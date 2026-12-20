@@ -124,6 +124,13 @@ object SiblingRoomMaterializer {
                         nostrEventId = anchorEventId,
                     ),
                 )
+            } else if (ownerProfile.createdAt == GENESIS_AT && ownerProfile.nostrEventId != anchorEventId) {
+                ensureSyntheticAnchor()
+                database.profileDao().reanchorPlaceholderProfile(
+                    publicKey = ownerProfile.publicKey,
+                    genesisAt = GENESIS_AT,
+                    anchorEventId = anchorEventId,
+                )
             }
 
             if (existingRoom == null) {
@@ -169,6 +176,13 @@ object SiblingRoomMaterializer {
                                 createdAt = GENESIS_AT,
                                 nostrEventId = anchorEventId,
                             ),
+                        )
+                    } else if (existingProfile.nostrEventId != anchorEventId) {
+                        ensureSyntheticAnchor()
+                        database.profileDao().reanchorPlaceholderProfile(
+                            publicKey = existingProfile.publicKey,
+                            genesisAt = GENESIS_AT,
+                            anchorEventId = anchorEventId,
                         )
                     }
                     profileKeysToSync += participant.participantPublicKey

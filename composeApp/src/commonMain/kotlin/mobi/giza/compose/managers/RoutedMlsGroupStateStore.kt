@@ -1,6 +1,8 @@
 package mobi.giza.compose.managers
 
 import com.vitorpamplona.marmot.groups.MlsGroupStateStore
+import kotlinx.coroutines.CancellationException
+import mobi.giza.compose.PlatformLock
 import mobi.giza.compose.database.GizaDatabase
 
 /** Routes ordinary rooms and one owner's hidden device groups through the engine's single manager. */
@@ -11,6 +13,21 @@ class RoutedMlsGroupStateStore(
     private val active: () -> Boolean,
     private val onMaterializeJoinedRoom: (suspend (routingId: String, stateBytes: ByteArray) -> Boolean)? = null,
 ) : EngineMlsGroupStateStore {
+    private val rejectedLock = PlatformLock()
+    private val rejectedMaterializations = linkedSetOf<String>()
+
+    internal fun drainRejectedMaterializations(): Set<String> = rejectedLock.withLock {
+        if (rejectedMaterializations.isEmpty()) emptySet() else rejectedMaterializations.toSet().also { rejectedMaterializations.clear() }
+    }
+
+    internal fun requeueRejectedMaterialization(routingId: String) {
+        rejectedLock.withLock { rejectedMaterializations += routingId.lowercase() }
+    }
+
+    private fun clearRejectedMaterialization(routingId: String) {
+        rejectedLock.withLock { rejectedMaterializations.remove(routingId.lowercase()) }
+    }
+
     private fun checkActive() = check(active()) { "The profile's Marmot engine has been retired" }
 
     private suspend fun roomExists(id: String): Boolean =
@@ -55,21 +72,50 @@ class RoutedMlsGroupStateStore(
         val device = deviceExists(nostrGroupId)
         check(!(room && device)) { "Group $nostrGroupId has both room and hidden device state" }
         when {
-            device -> devices.save(nostrGroupId, state)
-            room -> rooms.save(nostrGroupId, state, advanceRollbackEpoch)
-            SiblingRoomMaterializer.isDeviceGroupMlsState(state) -> devices.save(nostrGroupId, state)
+            device -> {
+                devices.save(nostrGroupId, state)
+                clearRejectedMaterialization(nostrGroupId)
+            }
+            room -> {
+                rooms.save(nostrGroupId, state, advanceRollbackEpoch)
+                clearRejectedMaterialization(nostrGroupId)
+            }
+            SiblingRoomMaterializer.isDeviceGroupMlsState(state) -> {
+                devices.save(nostrGroupId, state)
+                clearRejectedMaterialization(nostrGroupId)
+            }
             else -> {
-                val materialized = onMaterializeJoinedRoom?.invoke(nostrGroupId, state) == true
-                check(materialized && roomExists(nostrGroupId)) {
-                    "Refusing to persist joined room $nostrGroupId without an ordinary ChatRoom row"
+                val materialized = try {
+                    onMaterializeJoinedRoom?.invoke(nostrGroupId, state) == true && roomExists(nostrGroupId)
+                } catch (e: CancellationException) {
+                    requeueRejectedMaterialization(nostrGroupId)
+                    throw e
+                } catch (t: Throwable) {
+                    requeueRejectedMaterialization(nostrGroupId)
+                    throw t
                 }
+                if (!materialized) {
+                    requeueRejectedMaterialization(nostrGroupId)
+                    error("Refusing to persist joined room $nostrGroupId without an ordinary ChatRoom row")
+                }
+                clearRejectedMaterialization(nostrGroupId)
             }
         }
     }
 
     override suspend fun load(nostrGroupId: String): ByteArray? = route(nostrGroupId).load(nostrGroupId)
 
-    override suspend fun delete(nostrGroupId: String) = route(nostrGroupId).delete(nostrGroupId)
+    override suspend fun delete(nostrGroupId: String) {
+        checkActive()
+        val room = roomExists(nostrGroupId)
+        val device = deviceExists(nostrGroupId)
+        check(!(room && device)) { "Group $nostrGroupId has both room and hidden device state" }
+        clearRejectedMaterialization(nostrGroupId)
+        when {
+            device -> devices.delete(nostrGroupId)
+            room -> rooms.delete(nostrGroupId)
+        }
+    }
 
     override suspend fun listGroups(): List<String> {
         checkActive()

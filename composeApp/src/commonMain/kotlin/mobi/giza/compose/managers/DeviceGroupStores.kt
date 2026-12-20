@@ -232,6 +232,8 @@ class DeviceGroupStores(
     suspend fun loadPendingOutboxEvents(): List<PendingDeviceGroupEvent> =
         loadBlob(PENDING_OUTBOX_EVENTS)?.let(::decodePendingOutboxEvents).orEmpty()
 
+    suspend fun pendingOutboxCount(): Int = loadPendingOutboxEvents().size
+
     suspend fun enqueuePendingOutboxEvents(events: List<PendingDeviceGroupEvent>) {
         if (events.isEmpty()) return
         checkActive()
@@ -241,7 +243,9 @@ class DeviceGroupStores(
             val incomingIds = normalized.mapTo(hashSetOf()) { it.eventId }
             val merged = (loadPendingOutboxEvents().filterNot { it.eventId in incomingIds } + normalized)
                 .distinctBy { it.eventId }
-                .takeLast(MAX_PENDING_OUTBOX_EVENTS)
+            check(merged.size <= MAX_PENDING_OUTBOX_EVENTS) {
+                "Pending device-group outbox is full ($MAX_PENDING_OUTBOX_EVENTS)"
+            }
             saveBlob(PENDING_OUTBOX_EVENTS, encodePendingOutboxEvents(merged))
         }
     }
@@ -253,7 +257,7 @@ class DeviceGroupStores(
             val current = loadPendingOutboxEvents()
             val remaining = current.filterNot { it.eventId == eventId }
             if (remaining.size == current.size) return
-            database.withMonotonicStateAdvance(requireVerifiedScrubBeforeFinalize = true) {
+            database.withMonotonicStateAdvance {
                 val blobDao = database.marmotDeviceGroupBlobDao()
                 if (remaining.isEmpty()) {
                     blobDao.deleteIgnoringOwnerCase(owner, PENDING_OUTBOX_EVENTS)
@@ -429,7 +433,7 @@ class DeviceGroupStores(
         private const val PENDING_OUTBOX_VERSION = 1
         private const val RETAINED_EPOCHS_VERSION = 1
         private const val MAX_SNAPSHOT_ITEMS = 4096
-        private const val MAX_PENDING_OUTBOX_EVENTS = 128
+        internal const val MAX_PENDING_OUTBOX_EVENTS = 128
         private const val MAX_RETAINED_EPOCHS = 64
         internal const val MAX_SNAPSHOT_BYTES = 4 * 1024 * 1024
 

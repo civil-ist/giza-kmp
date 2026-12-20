@@ -44,6 +44,12 @@ interface ProfileDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertPlaceholderProfile(profile: Profile)
 
+    @Query(
+        "UPDATE Profile SET nostrEventId = :anchorEventId " +
+            "WHERE publicKey = :publicKey AND createdAt = :genesisAt AND nostrEventId != :anchorEventId"
+    )
+    suspend fun reanchorPlaceholderProfile(publicKey: String, genesisAt: Instant, anchorEventId: String): Int
+
     @Upsert
     suspend fun upsert(profile: Profile)
 

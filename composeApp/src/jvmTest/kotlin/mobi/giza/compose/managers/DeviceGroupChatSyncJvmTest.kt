@@ -37,6 +37,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import mobi.giza.compose.database.GENESIS_AT
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
 import mobi.giza.compose.database.dao.currentProfileKeyPackageEventFor
@@ -176,6 +178,14 @@ class DeviceGroupChatSyncJvmTest {
             wire(db)
             engine.ensureRestored()
             router.refresh()
+        }
+
+        suspend fun rewireWithoutRestore() {
+            engine.awaitDrained()
+            openDatabases.remove(db)
+            db.close()
+            db = openDb()
+            wire(db)
         }
     }
 
@@ -874,24 +884,44 @@ class DeviceGroupChatSyncJvmTest {
             ),
         )
 
+        val a = DeviceNode(account)
+        a.boot()
         val carol = KeyPair()
         val carolHex = carol.pubKey.toHexKey()
-        val anchorRoomId = "f".repeat(64)
-        val roomGroup = MarmotGroupFactory.create(
-            creator = account,
-            roomId = anchorRoomId,
+        val carolKp = seedPeerProfileAndKeyPackage(a, carolHex, currentProfileKeyPackageEventFor(carol))
+        val anchorRoomId = a.db.marmotOutboundDao().createMlsDirectMessageChatRoom(
             name = "Disposable Anchor Guard",
-            description = null,
-            adminPublicKeys = listOf(b.owner),
-            relays = listOf("wss://relay.invalid"),
-            profile = MarmotProfile.CURRENT,
+            creator = account,
+            peerPublicKey = carolHex,
+            peerKeyPackage = carolKp,
         )
+        val anchorRoutingId = a.db.chatRoomDao().findChatRoomById(anchorRoomId)!!.routingId
+        val roomStateBytes = a.engine.groupFor(anchorRoutingId)!!.saveState().encodeTls()
+
+        // Pre-seed both owner and peer as existing GENESIS_AT placeholders anchored to the disposable wrap.
+        b.db.profileDao().upsert(
+            Profile(
+                displayName = "LOADING...",
+                publicKey = b.owner,
+                createdAt = GENESIS_AT,
+                nostrEventId = disposableId,
+            ),
+        )
+        b.db.profileDao().upsert(
+            Profile(
+                displayName = "LOADING...",
+                publicKey = carolHex,
+                createdAt = GENESIS_AT,
+                nostrEventId = disposableId,
+            ),
+        )
+
         assertTrue(
             SiblingRoomMaterializer.materialize(
                 database = b.db,
                 ownerPublicKey = b.owner,
-                routingId = roomGroup.routingId,
-                stateBytes = roomGroup.group.saveState().encodeTls(),
+                routingId = anchorRoutingId,
+                stateBytes = roomStateBytes,
             ),
         )
         b.db.chatMessageDao().upsert(
@@ -912,7 +942,10 @@ class DeviceGroupChatSyncJvmTest {
         }
 
         assertNull(b.db.nostrEventDao().getNostrEventById(disposableId))
-        assertNotNull(b.db.profileDao().getProfileByPublicKey(b.owner))
+        val ownerAfter = assertNotNull(b.db.profileDao().getProfileByPublicKey(b.owner))
+        val carolAfter = assertNotNull(b.db.profileDao().getProfileByPublicKey(carolHex))
+        assertTrue(ownerAfter.nostrEventId != disposableId)
+        assertTrue(carolAfter.nostrEventId != disposableId)
         assertNull(b.db.profileDao().observeProfileWithFollowersByPublicKey(b.owner).first())
         assertNotNull(b.db.chatRoomDao().findChatRoomById(anchorRoomId))
         assertEquals(1, b.db.chatMessageDao().getChatMessagesByChatRoomId(anchorRoomId).size)
@@ -923,6 +956,19 @@ class DeviceGroupChatSyncJvmTest {
         val account = KeyPair()
         val b = DeviceNode(account)
         b.boot()
+
+        // An unrejected ordinary group held in memory is not scanned or evicted blindly on tick.
+        val healthyRoom = MarmotGroupFactory.create(
+            creator = account,
+            roomId = "c".repeat(64),
+            name = "Healthy In-Memory Group",
+            description = null,
+            adminPublicKeys = listOf(b.owner),
+            relays = listOf("wss://relay.invalid"),
+            profile = MarmotProfile.CURRENT,
+        )
+        b.manager.groupManager.adoptGroup(healthyRoom.routingId, healthyRoom.group)
+        assertTrue(healthyRoom.routingId in b.manager.groupManager.activeGroupIds())
 
         val stuckRoomId = "e".repeat(64)
         val stuckGroup = MarmotGroupFactory.create(
@@ -960,6 +1006,7 @@ class DeviceGroupChatSyncJvmTest {
 
         b.router.tick()
         assertFalse(stuckGroup.routingId in b.manager.groupManager.activeGroupIds())
+        assertTrue(healthyRoom.routingId in b.manager.groupManager.activeGroupIds())
 
         // Once unblocked, re-adopting succeeds without restart or AlreadyInGroup.
         b.db.useWriterConnection { conn ->
@@ -1017,12 +1064,86 @@ class DeviceGroupChatSyncJvmTest {
         a.router.onRoomAdmitted(routingId, founded = false)
         assertNotNull(a.manager.groupManager.getGroup(routingId))
 
-        val ackBeforeLeave = a.acked.size
-        a.router.beforeRoomLeave(routingId)
+        // Cold entry without calling ensureRestored() first must not self-deadlock on router mutex.
+        a.rewireWithoutRestore()
+        val ackBeforeColdEntry = a.acked.size
+        withTimeout(5_000L) {
+            a.router.onRoomAdmitted(routingId, founded = false)
+            a.router.beforeRoomLeave(routingId)
+        }
+        assertNotNull(a.manager.groupManager.getGroup(routingId))
         assertTrue(
-            a.acked.drop(ackBeforeLeave).any {
+            a.acked.drop(ackBeforeColdEntry).any {
                 it is GroupEvent && it.tags.any { tag -> tag.firstOrNull() == "h" && tag.getOrNull(1) == a.manager.deviceGroups!!.deviceGroupNostrId() }
             },
         )
+    }
+
+    @Test
+    fun tickPreservesOrdinaryRoomRawTlsPublishObligationsAndOutboxBackpressureNeverEvicts() = runBlocking<Unit> {
+        val account = KeyPair()
+        val a = DeviceNode(account)
+        val b = DeviceNode(account)
+        a.boot()
+        b.boot()
+        pairAndLink(a, b)
+
+        // 1. Ordinary-room raw TLS framedCommitBytes obligation must never be failed by device-group tick().
+        val carol = KeyPair()
+        val carolKp = seedPeerProfileAndKeyPackage(a, carol.pubKey.toHexKey(), currentProfileKeyPackageEventFor(carol))
+        val roomId = a.db.marmotOutboundDao().createMlsDirectMessageChatRoom(
+            name = "Ordinary Tls Obligation",
+            creator = account,
+            peerPublicKey = carol.pubKey.toHexKey(),
+            peerKeyPackage = carolKp,
+        )
+        val routingId = a.db.chatRoomDao().findChatRoomById(roomId)!!.routingId
+        assertNotNull(a.engine.groupFor(routingId))
+        val staged = a.engine.groupManager.stageCommit(routingId)
+        val tlsObligation = a.engine.gate.prepare(
+            groupId = routingId,
+            staged = staged,
+            outboundBytes = staged.result.framedCommitBytes,
+            recipientScope = listOf("wss://relay.invalid"),
+        )
+        a.router.tick()
+        assertTrue(
+            a.engine.gate.allPending().any { it.obligationId == tlsObligation.obligationId },
+            "Ordinary raw TLS obligation must remain intact rather than being resolved FAILED by device-group tick()",
+        )
+
+        // 2. Outbox capacity applies backpressure without evicting older pending events.
+        val signer = NostrSignerInternal(account)
+        val entries = (1..DeviceGroupStores.MAX_PENDING_OUTBOX_EVENTS).map { idx ->
+            val ev = signer.sign<GroupEvent>(
+                createdAt = b.now + idx,
+                kind = GroupEvent.KIND,
+                tags = arrayOf(arrayOf("h", b.manager.deviceGroups!!.deviceGroupNostrId()!!)),
+                content = "outbox-$idx",
+            )
+            PendingDeviceGroupEvent(ev.id, b.manager.deviceGroups!!.deviceGroupNostrId()!!, ev.toJson())
+        }
+        b.stores.enqueuePendingOutboxEvents(entries)
+        assertEquals(DeviceGroupStores.MAX_PENDING_OUTBOX_EVENTS, b.stores.pendingOutboxCount())
+
+        val overflowEv = signer.sign<GroupEvent>(
+            createdAt = b.now + 999L,
+            kind = GroupEvent.KIND,
+            tags = arrayOf(arrayOf("h", b.manager.deviceGroups!!.deviceGroupNostrId()!!)),
+            content = "overflow",
+        )
+        val overflowError = runCatching {
+            b.stores.enqueuePendingOutboxEvents(
+                listOf(
+                    PendingDeviceGroupEvent(
+                        overflowEv.id,
+                        b.manager.deviceGroups!!.deviceGroupNostrId()!!,
+                        overflowEv.toJson(),
+                    ),
+                ),
+            )
+        }.exceptionOrNull()
+        assertNotNull(overflowError)
+        assertEquals(entries.map { it.eventId }, b.stores.loadPendingOutboxEvents().map { it.eventId })
     }
 }

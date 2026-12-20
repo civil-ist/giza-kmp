@@ -147,5 +147,26 @@ class Nip17SelfHistoryReconciliationJvmTest {
             val peerMsg = assertNotNull(secondDeviceDb.chatMessageDao().getChatMessagesByGiftWrapPayloadId("5".repeat(64)))
             assertEquals(false, peerMsg.isUserMessage)
             assertEquals(1, secondDeviceDb.notificationDao().unreadCount(roomId))
+
+            // Peer-authored duplicate second seal must also deduplicate cleanly.
+            val peerDupPayload = peerPayload.copy(id = "6".repeat(64))
+            secondDeviceDb.giftWrapPayloadDao().upsert(peerDupPayload)
+            secondDeviceDb.nostrDao().persistInboundChatMessage(peerDupPayload, me)
+            assertEquals(2, secondDeviceDb.chatMessageDao().getChatMessagesByChatRoomId(roomId).size)
+            assertEquals(1, secondDeviceDb.notificationDao().unreadCount(roomId))
+
+            // More than 16 same-timestamp candidates in the room must never miss a duplicate.
+            repeat(20) { idx ->
+                val batchId = "7${idx.toString().padStart(63, '0')}"
+                val batchPayload = peerPayload.copy(id = batchId, content = "batch-$idx")
+                secondDeviceDb.giftWrapPayloadDao().upsert(batchPayload)
+                secondDeviceDb.nostrDao().persistInboundChatMessage(batchPayload, me)
+            }
+            assertEquals(22, secondDeviceDb.chatMessageDao().getChatMessagesByChatRoomId(roomId).size)
+
+            val dupBatch0 = peerPayload.copy(id = "8".repeat(64), content = "batch-0")
+            secondDeviceDb.giftWrapPayloadDao().upsert(dupBatch0)
+            secondDeviceDb.nostrDao().persistInboundChatMessage(dupBatch0, me)
+            assertEquals(22, secondDeviceDb.chatMessageDao().getChatMessagesByChatRoomId(roomId).size)
         }
 }

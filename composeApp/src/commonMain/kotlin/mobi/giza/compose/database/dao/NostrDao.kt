@@ -3127,30 +3127,26 @@ abstract class NostrDao(
 
         val isOwnAccount = decryptedGiftWrapPayload.publicKey.equals(activeKeyPair.pubKey.toHex(), ignoreCase = true)
         val canonicalRumorId = decryptedGiftWrapPayload.rumorEventId()
-        if (isOwnAccount) {
-            if (!canonicalRumorId.equals(decryptedGiftWrapPayload.id, ignoreCase = true) &&
-                database.chatMessageDao().getChatMessagesByGiftWrapPayloadId(canonicalRumorId) != null
-            ) {
-                logger.d("Chat message for canonical rumor $canonicalRumorId is already filed")
-                return
-            }
+        if (!canonicalRumorId.equals(decryptedGiftWrapPayload.id, ignoreCase = true) &&
+            database.chatMessageDao().getChatMessagesByGiftWrapPayloadId(canonicalRumorId) != null
+        ) {
+            logger.d("Chat message for canonical rumor $canonicalRumorId is already filed")
+            return
+        }
 
-            val matchingIds = database.giftWrapPayloadDao()
-                .getSameTimestampCandidates(
-                    chatRoomId = decryptedGiftWrapPayload.chatRoomId,
-                    kind = decryptedGiftWrapPayload.kind,
-                    publicKey = decryptedGiftWrapPayload.publicKey,
-                    createdAt = decryptedGiftWrapPayload.createdAt,
-                    excludeId = decryptedGiftWrapPayload.id,
-                )
-                .filter { existing -> existing.rumorEventId().equals(canonicalRumorId, ignoreCase = true) }
-                .map { it.id }
-            if (matchingIds.isNotEmpty() &&
-                database.chatMessageDao().hasAnyMessageForGiftWrapPayloads(decryptedGiftWrapPayload.chatRoomId, matchingIds)
-            ) {
-                logger.d("Chat message for duplicate gift wrap rumor $canonicalRumorId is already filed")
-                return
-            }
+        val duplicateFiled = database.giftWrapPayloadDao()
+            .getFiledSameRumorCandidates(
+                chatRoomId = decryptedGiftWrapPayload.chatRoomId,
+                kind = decryptedGiftWrapPayload.kind,
+                publicKey = decryptedGiftWrapPayload.publicKey,
+                createdAt = decryptedGiftWrapPayload.createdAt,
+                content = decryptedGiftWrapPayload.content,
+                excludeId = decryptedGiftWrapPayload.id,
+            )
+            .any { existing -> existing.rumorEventId().equals(canonicalRumorId, ignoreCase = true) }
+        if (duplicateFiled) {
+            logger.d("Chat message for duplicate gift wrap rumor $canonicalRumorId is already filed")
+            return
         }
 
         val replyToEvent = mobi.giza.compose.nostr.ChatReplies

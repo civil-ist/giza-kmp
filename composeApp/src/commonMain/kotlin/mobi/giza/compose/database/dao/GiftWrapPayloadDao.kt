@@ -64,16 +64,18 @@ interface GiftWrapPayloadDao {
     suspend fun getByKinds(kinds: List<Kind>): List<GiftWrapPayload>
 
     @Query(
-        "SELECT * FROM GiftWrapPayload " +
-            "WHERE chatRoomId = :chatRoomId AND kind = :kind AND publicKey = :publicKey " +
-            "AND createdAt = :createdAt AND id != :excludeId " +
-            "LIMIT 16"
+        "SELECT p.* FROM GiftWrapPayload p " +
+            "INNER JOIN ChatMessage m ON m.giftWrapPayloadId = p.id " +
+            "WHERE p.chatRoomId = :chatRoomId AND p.kind = :kind AND p.publicKey = :publicKey " +
+            "AND p.createdAt = :createdAt AND p.content = :content AND p.id != :excludeId " +
+            "ORDER BY p.id ASC"
     )
-    suspend fun getSameTimestampCandidates(
+    suspend fun getFiledSameRumorCandidates(
         chatRoomId: String,
         kind: Kind,
         publicKey: String,
         createdAt: Instant,
+        content: String,
         excludeId: String,
     ): List<GiftWrapPayload>
 
