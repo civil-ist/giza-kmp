@@ -25,6 +25,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -137,12 +139,14 @@ class GizaRuntime(
                             trustStore = stores.trust,
                             privateKeyPackageStore = stores.privateKeyPackages,
                             relays = emptyList(),
+                            accountSyncStore = stores.accountSync,
                             relayProvider = {
                                 chatRepository.getDmRelaysForPublicKey(owner).map { it.url }
                                     .ifEmpty { Relays.DefaultDMRelayList.map { relay -> relay.url } }
                             },
                             client = "Giza",
                             platform = platform.devicePlatformLabel,
+                            workStore = stores.work,
                         ),
                     )
                 },
@@ -152,6 +156,26 @@ class GizaRuntime(
 
     val deviceGroupOptIns: StateFlow<Set<String>> get() = identityTransitions.optInPublicKeys
     val activeDeviceGroupRouter: StateFlow<DeviceGroupRouter?> get() = identityTransitions.activeDeviceGroupRouter
+
+    init {
+        ioScope.launch {
+            combine(activeDeviceGroupRouter, AppLifecycle.holdConnections) { router, connected ->
+                router.takeIf { connected }
+            }.collectLatest { router ->
+                if (router == null) return@collectLatest
+                while (true) {
+                    try {
+                        router.tick()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (t: Throwable) {
+                        logger.w("Background device-group tick failed: ${t.message}")
+                    }
+                    delay(DEVICE_GROUP_TICK_INTERVAL)
+                }
+            }
+        }
+    }
 
     fun isDeviceGroupOptedIn(publicKey: String): Boolean = identityTransitions.isDeviceGroupOptedIn(publicKey)
 
@@ -394,6 +418,7 @@ class GizaRuntime(
 
     companion object {
         private const val TAG = "GizaRuntime"
+        private val DEVICE_GROUP_TICK_INTERVAL = 60.seconds
 
         @OptIn(ExperimentalAtomicApi::class)
         private val instance = ProcessSingleton<GizaRuntime>()

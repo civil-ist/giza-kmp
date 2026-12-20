@@ -1,7 +1,11 @@
 package mobi.giza.compose.managers
 
+import com.vitorpamplona.marmot.features.accountSync.AccountSyncState
+import com.vitorpamplona.marmot.features.accountSync.AccountSyncStore
 import com.vitorpamplona.marmot.features.deviceGroup.DeviceGroupTrust
 import com.vitorpamplona.marmot.features.deviceGroup.DeviceGroupTrustStore
+import com.vitorpamplona.marmot.features.deviceGroup.DeviceGroupWork
+import com.vitorpamplona.marmot.features.deviceGroup.DeviceGroupWorkStore
 import com.vitorpamplona.marmot.features.deviceGroup.MarmotDeviceGroupConfig
 import com.vitorpamplona.marmot.features.deviceGroup.PrivateKeyPackageStore
 import com.vitorpamplona.marmot.features.deviceGroup.PrivateKeyPackages
@@ -36,7 +40,8 @@ class DeviceGroupStores(
     ownerPublicKey: String,
     private val active: () -> Boolean = { true },
 ) {
-    private val owner = ownerPublicKey.lowercase()
+    internal val ownerPublicKey: String = ownerPublicKey.lowercase()
+    private val owner = this.ownerPublicKey
     private val pendingWelcomeMutex = Mutex()
 
     private fun checkActive() = check(active()) { "The profile's Marmot engine has been retired" }
@@ -144,6 +149,32 @@ class DeviceGroupStores(
         override suspend fun save(keyPackages: PrivateKeyPackages) = saveBlob(PRIVATE_KEY_PACKAGES, keyPackages.encode())
     }
 
+    val accountSync = object : AccountSyncStore {
+        override suspend fun load(): AccountSyncState? = loadBlob(ACCOUNT_SYNC)?.let { bytes ->
+            require(bytes.size <= MAX_SNAPSHOT_BYTES) { "Account sync state exceeds maximum size: ${bytes.size}" }
+            AccountSyncState.decode(bytes)
+        }
+
+        override suspend fun save(state: AccountSyncState) {
+            val encoded = state.encode()
+            require(encoded.size <= MAX_SNAPSHOT_BYTES) { "Account sync state exceeds maximum size: ${encoded.size}" }
+            saveBlob(ACCOUNT_SYNC, encoded)
+        }
+    }
+
+    val work = object : DeviceGroupWorkStore {
+        override suspend fun load(): DeviceGroupWork? = loadBlob(WORK)?.let { bytes ->
+            require(bytes.size <= MAX_SNAPSHOT_BYTES) { "Device-group work state exceeds maximum size: ${bytes.size}" }
+            DeviceGroupWork.decode(bytes)
+        }
+
+        override suspend fun save(work: DeviceGroupWork) {
+            val encoded = work.encode()
+            require(encoded.size <= MAX_SNAPSHOT_BYTES) { "Device-group work state exceeds maximum size: ${encoded.size}" }
+            saveBlob(WORK, encoded)
+        }
+    }
+
     val keyPackageRotation = object : KeyPackageBundleStore {
         override suspend fun save(snapshot: ByteArray) = saveBlob(KEY_PACKAGE_ROTATION, snapshot)
 
@@ -199,6 +230,14 @@ class DeviceGroupStores(
             PENDING_LINK_WELCOMES to { decodePendingLinkWelcomes(it) },
             TRUST to { DeviceGroupTrust.decode(it) },
             PRIVATE_KEY_PACKAGES to { PrivateKeyPackages.decode(it) },
+            ACCOUNT_SYNC to { bytes ->
+                require(bytes.size <= MAX_SNAPSHOT_BYTES) { "Account sync state exceeds maximum size: ${bytes.size}" }
+                AccountSyncState.decode(bytes)
+            },
+            WORK to { bytes ->
+                require(bytes.size <= MAX_SNAPSHOT_BYTES) { "Device-group work state exceeds maximum size: ${bytes.size}" }
+                DeviceGroupWork.decode(bytes)
+            },
         )
         for ((name, validator) in knownValidators) {
             val blob = blobDao.get(owner, name) ?: continue
@@ -303,16 +342,27 @@ class DeviceGroupStores(
         }
     }
 
-    fun config(relays: List<String>, relayProvider: (suspend () -> List<String>)? = null) = MarmotDeviceGroupConfig(
+    fun config(
+        relays: List<String>,
+        relayProvider: (suspend () -> List<String>)? = null,
+        client: String = "",
+        platform: String = "",
+    ) = MarmotDeviceGroupConfig(
         trustStore = trust,
         privateKeyPackageStore = privateKeyPackages,
         relays = relays,
+        accountSyncStore = accountSync,
         relayProvider = relayProvider,
+        client = client,
+        platform = platform,
+        workStore = work,
     )
 
     companion object {
         private const val TRUST = "trust"
         private const val PRIVATE_KEY_PACKAGES = "private_key_packages"
+        private const val ACCOUNT_SYNC = "account_sync"
+        private const val WORK = "work"
         private const val KEY_PACKAGE_ROTATION = "key_package_rotation"
         private const val PENDING_LINK_WELCOMES = "pending_link_welcomes"
         private const val RETAINED_EPOCHS_PREFIX = "retained_epochs:"

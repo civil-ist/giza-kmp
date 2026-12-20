@@ -9,6 +9,7 @@ class RoutedMlsGroupStateStore(
     private val rooms: RoomMlsGroupStateStore,
     private val devices: MlsGroupStateStore,
     private val active: () -> Boolean,
+    private val onMaterializeJoinedRoom: (suspend (routingId: String, stateBytes: ByteArray) -> Boolean)? = null,
 ) : EngineMlsGroupStateStore {
     private fun checkActive() = check(active()) { "The profile's Marmot engine has been retired" }
 
@@ -44,12 +45,25 @@ class RoutedMlsGroupStateStore(
         return device
     }
 
-    override suspend fun save(nostrGroupId: String, state: ByteArray) = writeRoute(nostrGroupId).save(nostrGroupId, state)
+    override suspend fun save(nostrGroupId: String, state: ByteArray) {
+        save(nostrGroupId, state, advanceRollbackEpoch = true)
+    }
 
     override suspend fun save(nostrGroupId: String, state: ByteArray, advanceRollbackEpoch: Boolean) {
-        when (val target = writeRoute(nostrGroupId)) {
-            rooms -> rooms.save(nostrGroupId, state, advanceRollbackEpoch)
-            else -> target.save(nostrGroupId, state)
+        checkActive()
+        val room = roomExists(nostrGroupId)
+        val device = deviceExists(nostrGroupId)
+        check(!(room && device)) { "Group $nostrGroupId has both room and hidden device state" }
+        when {
+            device -> devices.save(nostrGroupId, state)
+            room -> rooms.save(nostrGroupId, state, advanceRollbackEpoch)
+            SiblingRoomMaterializer.isDeviceGroupMlsState(state) -> devices.save(nostrGroupId, state)
+            else -> {
+                val materialized = onMaterializeJoinedRoom?.invoke(nostrGroupId, state) == true
+                check(materialized && roomExists(nostrGroupId)) {
+                    "Refusing to persist joined room $nostrGroupId without an ordinary ChatRoom row"
+                }
+            }
         }
     }
 

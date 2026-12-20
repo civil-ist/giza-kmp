@@ -114,8 +114,21 @@ class MarmotEngine(
         get() = active
 
     private val roomStore = RoomMlsGroupStateStore(database) { active }
-    val store: EngineMlsGroupStateStore = deviceStores?.let {
-        RoutedMlsGroupStateStore(database, roomStore, it.mls) { active }
+    val store: EngineMlsGroupStateStore = deviceStores?.let { stores ->
+        RoutedMlsGroupStateStore(
+            database = database,
+            rooms = roomStore,
+            devices = stores.mls,
+            active = { active },
+            onMaterializeJoinedRoom = { routingId, stateBytes ->
+                SiblingRoomMaterializer.materialize(
+                    database = database,
+                    ownerPublicKey = stores.ownerPublicKey,
+                    routingId = routingId,
+                    stateBytes = stateBytes,
+                )
+            },
+        )
     } ?: roomStore
     private val obligationStore = RoomPublishObligationStore(database) { active }
     // The factory receives these exact stores, so an injected manager cannot write through another pair.
