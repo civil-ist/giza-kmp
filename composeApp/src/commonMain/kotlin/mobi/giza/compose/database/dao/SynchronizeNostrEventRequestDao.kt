@@ -46,4 +46,7 @@ interface SynchronizeNostrEventRequestDao {
 
     @Query("SELECT * FROM SynchronizeNostrEventRequest")
     suspend fun getAll(): List<mobi.giza.compose.database.model.SynchronizeNostrEventRequest>
+
+    @Query("SELECT * FROM SynchronizeNostrEventRequest WHERE id IN (:ids)")
+    suspend fun getByIds(ids: List<String>): List<mobi.giza.compose.database.model.SynchronizeNostrEventRequest>
 }

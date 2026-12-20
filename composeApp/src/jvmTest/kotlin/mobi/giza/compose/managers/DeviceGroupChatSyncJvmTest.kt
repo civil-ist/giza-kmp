@@ -1,5 +1,6 @@
 package mobi.giza.compose.managers
 
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.room3.Room
 import androidx.room3.useWriterConnection
 import com.vitorpamplona.marmot.GroupEventResult
@@ -26,6 +27,8 @@ import fr.acinq.bitcoin.ByteVector32
 import fr.acinq.bitcoin.PrivateKey
 import fr.acinq.bitcoin.crypto.frost.Frost
 import fr.acinq.phoenix.security.JvmKeyStore
+import fr.acinq.phoenix.utils.preferences.InternalPrefs
+import fr.acinq.phoenix.utils.preferences.UserPrefs
 import java.io.File
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
@@ -41,14 +44,28 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonPrimitive
 import mobi.giza.compose.database.GENESIS_AT
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
@@ -65,16 +82,29 @@ import mobi.giza.compose.database.model.MarmotRouting
 import mobi.giza.compose.database.model.NostrEvent
 import mobi.giza.compose.database.model.Participant
 import mobi.giza.compose.database.model.Profile
+import mobi.giza.compose.database.model.Relay
 import mobi.giza.compose.database.model.SynchronizeNostrEventRequest
 import mobi.giza.compose.database.model.types.DkgRitualStage
+import mobi.giza.compose.database.model.types.SynchronizationFilter
 import mobi.giza.compose.database.repository.DatabaseChatRepository
 import mobi.giza.compose.database.repository.DatabaseMarmotRepository
 import mobi.giza.compose.database.repository.DatabaseNostrRepository
 import mobi.giza.compose.extensions.toHex
+import mobi.giza.compose.identity.Identity
+import mobi.giza.compose.identity.IdentityKind
+import mobi.giza.compose.identity.toWalletId
+import mobi.giza.compose.network.sockets.NostrIncomingMessage
+import mobi.giza.compose.network.sockets.NostrSocketClient
+import mobi.giza.compose.network.sockets.NostrSocketClientFactory
+import mobi.giza.compose.network.sockets.SocketConnectionClosedCallback
+import mobi.giza.compose.network.sockets.SocketConnectionOpenedCallback
+import mobi.giza.compose.network.sockets.SocketConnectionReopenedCallback
 import mobi.giza.compose.nostr.MarmotProfile
 import mobi.giza.compose.nostr.dkg.DkgRitualEvents
 import mobi.giza.compose.notifications.NotificationClassifier
+import mobi.giza.compose.repository.RelayRepository
 import mobi.giza.compose.security.DatabaseSecretKeySource
+import mobi.giza.compose.ui.view.model.SynchronizationViewModel
 import mobi.giza.compose.ui.view.state.AccountDevicesStatus
 import okio.Path.Companion.toPath
 import org.junit.Rule
@@ -1318,12 +1348,12 @@ class DeviceGroupChatSyncJvmTest {
             assertNull(b.db.chatRoomDao().findChatRoomById(room2Id)?.chatRoom?.leftGroupAt)
             assertEquals(criticalEntries.map { it.eventId }, b.stores.loadPendingCriticalOutboxEvents().map { it.eventId })
 
-            // After cold restart, pending_catchup_since survives until relays recover and tick() queues catch-up sync.
+            // After cold restart, pending_catchup_since survives until relays recover and tick() queues catch-up sync,
+            // and retryNeeded stays armed while catch-up requests remain pending.
             b.coldRestart()
             assertTrue(deviceGroupId.lowercase() in b.stores.loadPendingCatchupSince())
             b.allowAck = true
             b.router.tick()
-            assertTrue(b.stores.loadPendingCatchupSince().isEmpty())
             val catchupReq = b.db.synchronizeNostrEventRequestDao().getAll().firstOrNull { req ->
                 req.purpose == DeviceGroupRouter.DEVICE_GROUP_CATCHUP_PURPOSE &&
                     req.status == "pending" &&
@@ -1335,12 +1365,16 @@ class DeviceGroupChatSyncJvmTest {
                     filter.tags?.get("h")?.any { it.equals(deviceGroupId, ignoreCase = true) } == true
                 },
             )
+            assertTrue(deviceGroupId.lowercase() in b.stores.loadPendingCatchupSince())
 
-            // Redelivered decline from catch-up leaves room2 cleanly and routes SelfRemove to roomOnlyRelay.
+            // Redelivered decline from catch-up leaves room2 cleanly, completes the request, and clears catch-up debt.
+            b.db.synchronizeNostrEventRequestDao().upsert(catchupReq.copy(status = "processed"))
             assertEquals(
                 DeviceGroupRouter.GroupEventIngressResult.HANDLED,
                 b.router.onGroupEventIngress(declineEvent2),
             )
+            b.router.tick()
+            assertTrue(b.stores.loadPendingCatchupSince().isEmpty())
             assertNull(b.manager.groupManager.getGroup(room2RoutingId))
             assertTrue(b.stores.loadPendingCriticalOutboxEvents().isEmpty())
             val replayedSelfRemove = b.publishedWithRelays.firstOrNull { (ev, relays) ->
@@ -1635,6 +1669,8 @@ class DeviceGroupChatSyncJvmTest {
         reqDao.getAll()
             .filter { it.purpose == DeviceGroupRouter.DEVICE_GROUP_CATCHUP_PURPOSE }
             .forEach { reqDao.upsert(it.copy(status = "processed")) }
+        b.router.tick()
+        assertTrue(b.stores.loadPendingCatchupSince().isEmpty())
 
         // Normal (non-backpressured) UndecryptableOuter also returns RETRY_LATER and schedules durable catch-up.
         val undecryptable = spammer.sign<GroupEvent>(
@@ -1650,7 +1686,6 @@ class DeviceGroupChatSyncJvmTest {
         assertEquals(b.now - 120L, b.stores.loadPendingCatchupSince()[deviceGroupId.lowercase()])
         b.now += 30L
         b.router.tick()
-        assertTrue(b.stores.loadPendingCatchupSince().isEmpty())
         assertTrue(
             reqDao.getAll().any {
                 it.purpose == DeviceGroupRouter.DEVICE_GROUP_CATCHUP_PURPOSE &&
@@ -1658,6 +1693,15 @@ class DeviceGroupChatSyncJvmTest {
                     it.synchronizationFilters.any { f -> f.since?.epochSeconds == undecryptable.createdAt - 5L }
             },
         )
+        // Exhaust retry budget for the standalone undecryptable event so retryNeeded settles before malformedInner check.
+        repeat(3) {
+            reqDao.getAll()
+                .filter { it.purpose == DeviceGroupRouter.DEVICE_GROUP_CATCHUP_PURPOSE && it.status == "pending" }
+                .forEach { reqDao.upsert(it.copy(status = "complete")) }
+            b.now += 1_000L
+            b.router.tick()
+        }
+        assertTrue(b.stores.loadPendingCatchupSince().isEmpty())
 
         // Malformed inner MLS payload (valid outer encryption, non-proposal Failure) is consumed as HANDLED
         // and does NOT record a permanent retryable catch-up watermark.
@@ -1693,6 +1737,10 @@ class DeviceGroupChatSyncJvmTest {
         b.now += 30L
         b.router.tick()
         assertNull(b.manager.groupManager.getGroup(routingId))
+        reqDao.getAll()
+            .filter { it.purpose == DeviceGroupRouter.DEVICE_GROUP_CATCHUP_PURPOSE && it.status == "pending" }
+            .forEach { reqDao.upsert(it.copy(status = "processed")) }
+        b.router.tick()
         assertTrue(b.stores.loadPendingCatchupSince().isEmpty())
     }
 
@@ -2015,5 +2063,395 @@ class DeviceGroupChatSyncJvmTest {
             b.stores.loadPendingOutboxEvents().map { it.eventId },
             "Regular outbox byte backpressure must stop queueing new regular events once 4 MiB headroom is tight",
         )
+    }
+
+    @Test
+    fun saveNostrEventHiddenGroupMarksRequestProcessedWithoutForeignKeyViolation() = runBlocking<Unit> {
+        val account = KeyPair()
+        val a = DeviceNode(account)
+        val b = DeviceNode(account)
+        a.boot()
+        b.boot()
+        pairAndLink(a, b)
+
+        val deviceGroupId = assertNotNull(b.manager.deviceGroups!!.deviceGroupNostrId())
+        val aBeforeRename = a.acked.size
+        assertTrue(a.router.renameDevice(assertNotNull(a.router.state.value.ownSlot), "Relay Primary"))
+        val hiddenGroupEvent = a.acked.drop(aBeforeRename).filterIsInstance<GroupEvent>().last { ev ->
+            ev.tags.any { tag -> tag.firstOrNull() == "h" && tag.getOrNull(1) == deviceGroupId }
+        }
+        val nostrEvent = NostrEvent(
+            id = hiddenGroupEvent.id,
+            pubKey = hiddenGroupEvent.pubKey,
+            kind = hiddenGroupEvent.kind,
+            tags = hiddenGroupEvent.tags,
+            content = hiddenGroupEvent.content,
+            createdAt = Instant.fromEpochSeconds(hiddenGroupEvent.createdAt),
+            updatedAt = Instant.fromEpochSeconds(hiddenGroupEvent.createdAt),
+            sig = hiddenGroupEvent.sig,
+        )
+        val syncReq = SynchronizeNostrEventRequest(
+            purpose = DeviceGroupRouter.DEVICE_GROUP_CATCHUP_PURPOSE,
+            status = "sent",
+            relayURL = "wss://relay.invalid",
+            level = 0,
+            synchronizationFilters = arrayOf(
+                SynchronizationFilter(
+                    kinds = arrayOf(GroupEvent.KIND),
+                    tags = mapOf("h" to listOf(deviceGroupId)),
+                ),
+            ),
+            ownerPublicKey = b.owner,
+            createdAt = Instant.fromEpochSeconds(b.now),
+            updatedAt = Instant.fromEpochSeconds(b.now),
+        )
+        b.db.synchronizeNostrEventRequestDao().insert(listOf(syncReq))
+
+        b.nostrRepository.saveNostrEvent(
+            nostrEvent = nostrEvent,
+            synchronizeNostrEventRequest = syncReq,
+            synchronizationRelayURLs = listOf("wss://relay.invalid"),
+            activeKeyPair = account,
+        )
+
+        val storedReq = b.db.synchronizeNostrEventRequestDao().getByIds(listOf(syncReq.id)).single()
+        assertEquals("processed", storedReq.status)
+        assertNull(storedReq.nostrEventId, "Hidden device-group event must keep nostrEventId null so Room FK stays valid")
+        assertNull(b.db.nostrEventDao().getNostrEventById(hiddenGroupEvent.id))
+    }
+
+    @Test
+    fun catchupUsesProgressCursorRetainsDebtAcrossEoseAndCrashAndBoundsSpam() = runBlocking<Unit> {
+        val account = KeyPair()
+        val bDir = tempFolder.newFolder("catchup-debt-b")
+        JvmKeyStore.lock()
+        JvmKeyStore.unlock("phase3a-test".toCharArray(), bDir)
+        val a = DeviceNode(account)
+        val b = DeviceNode(account, dbDir = bDir)
+        a.boot()
+        b.boot()
+        pairAndLink(a, b)
+
+        val deviceGroupId = assertNotNull(b.manager.deviceGroups!!.deviceGroupNostrId())
+        val aSlot = assertNotNull(a.router.state.value.ownSlot)
+        val reqDao = b.db.synchronizeNostrEventRequestDao()
+
+        // 1. Deliver an initial rename commit C0 so B has a trusted settled progress cursor.
+        a.now += 100L
+        b.now = a.now
+        val beforeC0 = a.acked.size
+        assertTrue(a.router.renameDevice(aSlot, "Alpha-0"))
+        val c0 = a.acked.drop(beforeC0).filterIsInstance<GroupEvent>().last()
+        assertEquals(DeviceGroupRouter.GroupEventIngressResult.HANDLED, b.router.onGroupEventIngress(c0))
+        val afterC0 = assertNotNull(b.stores.loadCatchupStates()[deviceGroupId.lowercase()])
+        assertEquals(c0.createdAt, afterC0.settledCursorCreatedAt)
+        assertFalse(afterC0.retryNeeded)
+
+        // 2. Miss prerequisite C1 at t0+10, then deliver forged ancient undecryptable event + out-of-order C2 at t0+70.
+        a.now += 10L
+        val beforeC1 = a.acked.size
+        assertTrue(a.router.renameDevice(aSlot, "Alpha-1"))
+        val c1 = a.acked.drop(beforeC1).filterIsInstance<GroupEvent>().last()
+
+        a.now += 60L
+        b.now = a.now
+        val beforeC2 = a.acked.size
+        assertTrue(a.router.renameDevice(aSlot, "Alpha-2"))
+        val c2 = a.acked.drop(beforeC2).filterIsInstance<GroupEvent>().last()
+
+        val forgedSigner = NostrSignerInternal(KeyPair())
+        val forgedAncient = forgedSigner.sign<GroupEvent>(
+            createdAt = c0.createdAt - 50_000L,
+            kind = GroupEvent.KIND,
+            tags = arrayOf(arrayOf("h", deviceGroupId)),
+            content = "dW5kZWNyeXB0YWJsZQ==",
+        )
+        assertEquals(DeviceGroupRouter.GroupEventIngressResult.RETRY_LATER, b.router.onGroupEventIngress(forgedAncient))
+        assertEquals(DeviceGroupRouter.GroupEventIngressResult.RETRY_LATER, b.router.onGroupEventIngress(c2))
+
+        // Settled cursor must not move backward to forged timestamp or forward to failed C2.
+        val armed = assertNotNull(b.stores.loadCatchupStates()[deviceGroupId.lowercase()])
+        assertEquals(c0.createdAt, armed.settledCursorCreatedAt)
+        assertTrue(armed.retryNeeded)
+
+        b.router.tick()
+        val req1 = reqDao.getAll().last { it.purpose == DeviceGroupRouter.DEVICE_GROUP_CATCHUP_PURPOSE }
+        assertEquals(c0.createdAt - 5L, req1.synchronizationFilters.single().since?.epochSeconds)
+
+        // 3. Simulate in-flight "sent" crashed mid-sync across coldRestart, then EOSE ("complete") without missing events.
+        reqDao.upsert(req1.copy(status = "sent"))
+        b.coldRestart()
+        val reqDaoAfterRestart = b.db.synchronizeNostrEventRequestDao()
+        b.now += 1L
+        b.router.tick()
+        assertEquals("complete", reqDaoAfterRestart.getByIds(listOf(req1.id)).single().status)
+        b.now += 60L
+        b.router.tick()
+        val req2 = reqDaoAfterRestart.getAll().last {
+            it.purpose == DeviceGroupRouter.DEVICE_GROUP_CATCHUP_PURPOSE && it.id != req1.id && it.status == "pending"
+        }
+        // Even after EOSE ("complete"), retryNeeded stays true because C2/forged are still unresolved.
+        reqDaoAfterRestart.upsert(req2.copy(status = "complete"))
+        b.now += 310L
+        b.router.tick()
+        assertTrue(assertNotNull(b.stores.loadCatchupStates()[deviceGroupId.lowercase()]).retryNeeded)
+
+        // 4. Deliver missing C1 -> unlocks epoch, clears blocked list, runs follow-up REQ, and settles cleanly.
+        assertEquals(DeviceGroupRouter.GroupEventIngressResult.HANDLED, b.router.onGroupEventIngress(c1))
+        assertEquals(DeviceGroupRouter.GroupEventIngressResult.HANDLED, b.router.onGroupEventIngress(c2))
+        assertEquals("Alpha-2", b.router.state.value.otherDevices.firstOrNull { it.slot == aSlot }?.label)
+        reqDaoAfterRestart.getAll()
+            .filter { it.purpose == DeviceGroupRouter.DEVICE_GROUP_CATCHUP_PURPOSE && it.status == "pending" }
+            .forEach { reqDaoAfterRestart.upsert(it.copy(status = "processed")) }
+        b.router.tick()
+        assertFalse(b.stores.loadCatchupStates()[deviceGroupId.lowercase()]?.retryNeeded ?: false)
+
+        // 5. Repeat unchanged undecryptable spam until MAX_CATCHUP_RETRIES (3) exhausts; replay must not re-arm REQs.
+        val spam = forgedSigner.sign<GroupEvent>(
+            createdAt = b.now,
+            kind = GroupEvent.KIND,
+            tags = arrayOf(arrayOf("h", deviceGroupId)),
+            content = "Zm9yZ2VkLXNwYW0=",
+        )
+        assertEquals(DeviceGroupRouter.GroupEventIngressResult.RETRY_LATER, b.router.onGroupEventIngress(spam))
+        val backoffs = listOf(60L, 300L, 900L)
+        backoffs.forEach { waitSecs ->
+            b.router.tick()
+            reqDaoAfterRestart.getAll()
+                .filter { it.purpose == DeviceGroupRouter.DEVICE_GROUP_CATCHUP_PURPOSE && it.status == "pending" }
+                .forEach { reqDaoAfterRestart.upsert(it.copy(status = "complete")) }
+            b.now += waitSecs
+        }
+        b.router.tick()
+        assertFalse(assertNotNull(b.stores.loadCatchupStates()[deviceGroupId.lowercase()]).retryNeeded)
+        val totalReqsAtExhaustion = reqDaoAfterRestart.getAll().count { it.purpose == DeviceGroupRouter.DEVICE_GROUP_CATCHUP_PURPOSE }
+        assertEquals(DeviceGroupRouter.GroupEventIngressResult.RETRY_LATER, b.router.onGroupEventIngress(spam))
+        b.router.tick()
+        assertEquals(
+            totalReqsAtExhaustion,
+            reqDaoAfterRestart.getAll().count { it.purpose == DeviceGroupRouter.DEVICE_GROUP_CATCHUP_PURPOSE },
+            "Repeated unchanged UndecryptableOuter after retry exhaustion must not re-arm catch-up REQs",
+        )
+    }
+
+    @Test
+    fun onRoomAdmittedPersistsBeforePrepareFailureAndShardsOver512Admissions() = runBlocking<Unit> {
+        val account = KeyPair()
+        val bDir = tempFolder.newFolder("admit-shard-b")
+        JvmKeyStore.lock()
+        JvmKeyStore.unlock("phase3a-test".toCharArray(), bDir)
+        val a = DeviceNode(account)
+        val b = DeviceNode(account, dbDir = bDir)
+        a.boot()
+        b.boot()
+        pairAndLink(a, b)
+
+        // Create room on B cleanly inside DB, then intercept onRoomAdmitted prepare hook before ensureRestored/groupFor.
+        val room = MarmotGroupFactory.create(
+            creator = account,
+            roomId = "e".repeat(64),
+            name = "Pre-Prepare Hook Room",
+            description = null,
+            adminPublicKeys = listOf(b.owner),
+            relays = listOf("wss://relay.invalid"),
+            profile = MarmotProfile.CURRENT,
+        )
+        b.manager.groupManager.adoptGroup(room.routingId, room.group)
+        val routingId = room.routingId
+        b.router.beforeRoomAdmittedPrepareHookForTest = {
+            throw IllegalStateException("simulated prepare crash")
+        }
+        b.router.onRoomAdmitted(routingId, founded = true)
+        assertTrue(
+            b.stores.loadPendingRoomAdmissions().any { it.routingId.equals(routingId, ignoreCase = true) && it.founded },
+            "PendingRoomAdmission must persist BEFORE prepare runs",
+        )
+        b.router.beforeRoomAdmittedPrepareHookForTest = null
+        b.coldRestart()
+        b.router.tick()
+        assertTrue(
+            b.stores.loadPendingRoomAdmissions().none { it.routingId.equals(routingId, ignoreCase = true) },
+            "Cold restart + tick must replay and clear durable PendingRoomAdmission",
+        )
+
+        // Shard > 512 pending room admissions cleanly across shard 0 + shard :0001 and survive coldRestart/preflight.
+        for (i in 0 until 520) {
+            val rid = (i + 1).toString(16).padStart(64, '0')
+            assertTrue(b.stores.enqueuePendingRoomAdmission(PendingRoomAdmission(rid, founded = i % 2 == 0)))
+        }
+        assertNotNull(b.db.marmotDeviceGroupBlobDao().get(b.owner, "pending_room_admissions"))
+        assertNotNull(b.db.marmotDeviceGroupBlobDao().get(b.owner, "pending_room_admissions:0001"))
+
+        b.coldRestart()
+        b.stores.preflightRecovery(allowCanonicalizationWrite = false)
+        assertEquals(520, b.stores.loadPendingRoomAdmissions().size)
+    }
+
+    @Test
+    fun criticalOutboxShardIndexSettlesAffectedShardAcrossColdRestart() = runBlocking<Unit> {
+        val account = KeyPair()
+        val bDir = tempFolder.newFolder("critical-shard-index")
+        JvmKeyStore.lock()
+        JvmKeyStore.unlock("phase3a-test".toCharArray(), bDir)
+        val b = DeviceNode(account, dbDir = bDir)
+        b.boot()
+
+        val gid = "a".repeat(64)
+        val signer = NostrSignerInternal(account)
+        val events = (0 until 520).map { i ->
+            val ev = signer.sign<GroupEvent>(
+                createdAt = b.now + i,
+                kind = GroupEvent.KIND,
+                tags = arrayOf(arrayOf("h", gid)),
+                content = "shard-$i",
+            )
+            PendingDeviceGroupEvent(
+                eventId = ev.id,
+                nostrGroupId = gid,
+                eventJson = ev.toJson(),
+            )
+        }
+        b.stores.enqueuePendingCriticalOutboxEvents(events)
+        assertEquals(520, b.stores.pendingCriticalOutboxCount())
+
+        // Cold restart drops in-memory index, then removePendingCriticalOutboxEvent warms once and settles O(1) shards.
+        b.coldRestart()
+        for (i in 256 until 512) {
+            b.stores.removePendingCriticalOutboxEvent(events[i].eventId)
+        }
+        assertNull(b.db.marmotDeviceGroupBlobDao().get(b.owner, "pending_critical_outbox_events:0001"))
+        val remainingIds = b.stores.loadPendingCriticalOutboxEvents().mapTo(hashSetOf()) { it.eventId }
+        assertEquals(264, remainingIds.size)
+        assertTrue(events[0].eventId in remainingIds)
+        assertTrue(events[512].eventId in remainingIds)
+    }
+
+    @Test
+    fun endToEndSynchronizationViewModelPumpsDeviceGroupCatchupRequest() = runBlocking<Unit> {
+        val account = KeyPair()
+        val a = DeviceNode(account)
+        val b = DeviceNode(account)
+        a.boot()
+        b.boot()
+        pairAndLink(a, b)
+
+        val deviceGroupId = assertNotNull(b.manager.deviceGroups!!.deviceGroupNostrId())
+        val aSlot = assertNotNull(a.router.state.value.ownSlot)
+        a.now += 50L
+        b.now = a.now
+        val beforeRename = a.acked.size
+        assertTrue(a.router.renameDevice(aSlot, "Pumped Label"))
+        val renameEvent = a.acked.drop(beforeRename).filterIsInstance<GroupEvent>().last()
+        val wireNostrEvent = NostrEvent(
+            id = renameEvent.id,
+            pubKey = renameEvent.pubKey,
+            kind = renameEvent.kind,
+            tags = renameEvent.tags,
+            content = renameEvent.content,
+            createdAt = Instant.fromEpochSeconds(renameEvent.createdAt),
+            updatedAt = Instant.fromEpochSeconds(renameEvent.createdAt),
+            sig = renameEvent.sig,
+        )
+
+        val relayUrl = "wss://catchup.example/"
+        val incoming = MutableSharedFlow<NostrIncomingMessage>(extraBufferCapacity = 16)
+        val vmScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val prefsDir = tempFolder.newFolder("vm-prefs")
+            val bKey = PrivateKey(account.privKey!!)
+            val bIdentity = Identity.signing(
+                id = bKey.publicKey().xOnly().toWalletId(),
+                kind = IdentityKind.NostrSecret,
+                nostrPrivateKey = bKey,
+                userPrefs = UserPrefs(PreferenceDataStoreFactory.createWithPath { prefsDir.resolve("u.preferences_pb").path.toPath() }),
+                internalPrefs = InternalPrefs(PreferenceDataStoreFactory.createWithPath { prefsDir.resolve("i.preferences_pb").path.toPath() }),
+            )
+            val activeIdentity = MutableStateFlow<Identity?>(null)
+            val syncNostrRepo = DatabaseNostrRepository(b.db, repoScope, activeIdentity)
+            val syncChatRepo = DatabaseChatRepository(b.db, repoScope, activeIdentity)
+            val socketFactory = object : NostrSocketClientFactory {
+                override fun create(
+                    wssUrl: String,
+                    incomingCompressionEnabled: Boolean,
+                    onSocketConnectionOpened: SocketConnectionOpenedCallback?,
+                    onSocketConnectionClosed: SocketConnectionClosedCallback?,
+                    onSocketConnectionReopened: SocketConnectionReopenedCallback?,
+                ): NostrSocketClient = object : NostrSocketClient {
+                    override val socketUrl: String = wssUrl
+                    override val incomingMessages: SharedFlow<NostrIncomingMessage> = incoming.asSharedFlow()
+                    override var autoReconnect: Boolean = false
+                    override suspend fun close() = Unit
+                    override suspend fun ensureSocketConnectionOrThrow() {
+                        onSocketConnectionOpened?.invoke(wssUrl)
+                    }
+                    override suspend fun sendMESSAGE(text: String, ensureSessionBeforeSend: Boolean) {
+                        val parsed = runCatching { Json.parseToJsonElement(text).jsonArray }.getOrNull() ?: return
+                        if (parsed.firstOrNull()?.jsonPrimitive?.content == "REQ") {
+                            val subId = parsed.getOrNull(1)?.jsonPrimitive?.content ?: return
+                            vmScope.launch {
+                                delay(25)
+                                incoming.emit(NostrIncomingMessage.EventMessage(subId, wireNostrEvent))
+                                delay(25)
+                                incoming.emit(NostrIncomingMessage.EoseMessage(subId))
+                            }
+                        }
+                    }
+                    override suspend fun sendAUTH(signedEvent: JsonObject) = Unit
+                    override suspend fun sendCLOSE(subscriptionId: String) = Unit
+                    override suspend fun sendCOUNT(data: JsonObject): String = "unused"
+                    override suspend fun sendEVENT(signedEvent: JsonObject) = Unit
+                    override suspend fun sendREQ(subscriptionId: String, data: JsonObject) = Unit
+                }
+            }
+            val relayRepo = object : RelayRepository {
+                override suspend fun observePublicKeyRelays(publicKey: String): Flow<List<Relay>> = kotlinx.coroutines.flow.flow {
+                    emit(listOf(Relay(publicKey = publicKey, type = "user", url = relayUrl, read = true, write = true)))
+                    CompletableDeferred<Unit>().await()
+                }
+            }
+            SynchronizationViewModel(
+                activeIdentityStateFlow = activeIdentity,
+                nostrRepository = syncNostrRepo,
+                chatRepository = syncChatRepo,
+                relayRepository = relayRepo,
+                scope = vmScope,
+                nostrSocketClientFactory = socketFactory,
+            )
+            activeIdentity.value = bIdentity
+
+            val req = SynchronizeNostrEventRequest(
+                purpose = DeviceGroupRouter.DEVICE_GROUP_CATCHUP_PURPOSE,
+                status = "pending",
+                relayURL = relayUrl,
+                level = 0,
+                synchronizationFilters = arrayOf(
+                    SynchronizationFilter(
+                        kinds = arrayOf(GroupEvent.KIND),
+                        tags = mapOf("h" to listOf(deviceGroupId)),
+                    ),
+                ),
+                ownerPublicKey = b.owner,
+                createdAt = Instant.fromEpochSeconds(b.now),
+                updatedAt = Instant.fromEpochSeconds(b.now),
+            )
+            b.db.synchronizeNostrEventRequestDao().insert(listOf(req))
+
+            withTimeout(15_000) {
+                while (true) {
+                    val updated = b.db.synchronizeNostrEventRequestDao().getByIds(listOf(req.id)).single()
+                    val label = b.router.state.value.otherDevices.firstOrNull { it.slot == aSlot }?.label
+                    if (updated.status == "processed" && label == "Pumped Label") break
+                    delay(20)
+                }
+            }
+            val finalReq = b.db.synchronizeNostrEventRequestDao().getByIds(listOf(req.id)).single()
+            assertEquals("processed", finalReq.status)
+            assertNull(finalReq.nostrEventId)
+            assertNull(b.db.nostrEventDao().getNostrEventById(renameEvent.id))
+        } finally {
+            vmScope.cancel()
+            repoScope.cancel()
+        }
     }
 }

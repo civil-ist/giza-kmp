@@ -86,8 +86,8 @@ class DeviceGroupRouter(
     private val inFlightInventorySlots = hashMapOf<HexKey, MutableSet<HexKey>>()
     private val unpersistedOutbox = linkedMapOf<HexKey, PendingDeviceGroupEvent>()
     private val unpersistedCriticalOutbox = linkedMapOf<HexKey, PendingDeviceGroupEvent>()
-    private val pendingCatchupSinceInMemory = linkedMapOf<HexKey, Long>()
-    private val lastCatchupDispatchedAt = hashMapOf<HexKey, Long>()
+    private val catchupStateInMemory = linkedMapOf<HexKey, DeviceGroupCatchupState>()
+    private val dispatchedInThisSessionIds = hashSetOf<String>()
     private val pendingRoomAdmissionsInMemory = linkedMapOf<HexKey, PendingRoomAdmission>()
     private val keyPackageRequestedAt = hashMapOf<HexKey, Long>()
     private var initialBroadcastDone = false
@@ -106,12 +106,14 @@ class DeviceGroupRouter(
     private data class HiddenIngestOutcome(
         val result: MarmotIngestResult,
         val retryable: Boolean,
+        val transientStorageOrMls: Boolean,
     )
 
     internal var readStateHookForTest: (suspend () -> Unit)? = null
     internal var keyPackageFetchHookForTest: (suspend (HexKey) -> Unit)? = null
     internal var beforeRequestAdmissionHookForTest: (suspend () -> Unit)? = null
     internal var beforeCriticalOutboxPersistHookForTest: (suspend () -> Unit)? = null
+    internal var beforeRoomAdmittedPrepareHookForTest: (suspend () -> Unit)? = null
 
     private enum class PairingPhase {
         REQUEST,
@@ -862,8 +864,8 @@ class DeviceGroupRouter(
             inFlightInventorySlots.clear()
             unpersistedOutbox.clear()
             unpersistedCriticalOutbox.clear()
-            pendingCatchupSinceInMemory.clear()
-            lastCatchupDispatchedAt.clear()
+            catchupStateInMemory.clear()
+            dispatchedInThisSessionIds.clear()
             pendingRoomAdmissionsInMemory.clear()
             keyPackageRequestedAt.clear()
             initialBroadcastDone = false
@@ -877,7 +879,17 @@ class DeviceGroupRouter(
     /** Records invitation generation when this device creates or joins an ordinary room. */
     suspend fun onRoomAdmitted(routingId: HexKey, founded: Boolean) {
         if (!engine.isActive) return
+        // Record the admission obligation durably before ensureRestored/groupFor or onChatAdmitted
+        // so crashes or transient preparation errors never drop the room from device sync.
+        var admissionTracked = false
+        mutex.withLock {
+            if (!engine.isActive) return@withLock
+            recordPendingRoomAdmissionLocked(routingId, founded, allowDuringDrain = true)
+            admissionTracked = true
+        }
+        if (!admissionTracked) return
         runCatching {
+            beforeRoomAdmittedPrepareHookForTest?.invoke()
             engine.ensureRestored()
             engine.groupFor(routingId)
         }.onFailure { t ->
@@ -887,16 +899,17 @@ class DeviceGroupRouter(
         }
         mutex.withLock {
             if (!engine.isActive) return@withLock
+            var cleared = false
             runStepLocked("onRoomAdmitted") {
                 if (isRoomAdmissionAlreadyRecordedLocked(routingId, founded)) {
                     clearPendingRoomAdmissionLocked(routingId, allowDuringDrain = true)
+                    cleared = true
                     return@runStepLocked
                 }
                 val trust = groups.trust()
                 if (trust.trustsDeviceGroup && !trust.unlinked &&
                     !ensureCriticalOutboxCapacityLocked(1, ESTIMATED_CRITICAL_EVENT_BYTES)
                 ) {
-                    recordPendingRoomAdmissionLocked(routingId, founded, allowDuringDrain = true)
                     logger.w("Deferring onRoomAdmitted for $routingId: critical device-group outbox capacity unavailable")
                     return@runStepLocked
                 }
@@ -908,11 +921,13 @@ class DeviceGroupRouter(
                     capturedRelays = preAdmitRelays,
                     allowDuringDrain = true,
                 )
-                if (persisted) {
+                if (persisted && unpersistedCriticalOutbox.isEmpty()) {
                     clearPendingRoomAdmissionLocked(routingId, allowDuringDrain = true)
-                } else {
-                    recordPendingRoomAdmissionLocked(routingId, founded, allowDuringDrain = true)
+                    cleared = true
                 }
+            }
+            if (!cleared) {
+                recordPendingRoomAdmissionLocked(routingId, founded, allowDuringDrain = true)
             }
             runStepLocked("onRoomAdmitted.flush") {
                 flushPendingOutboxLocked()
@@ -1038,7 +1053,7 @@ class DeviceGroupRouter(
     /**
      * Routes a hidden kind:445 event, distinguishing non-device-group traffic from processed vs
      * retry-later hidden events so sync does not fall through to generic indexing and retryable
-     * arrivals record a durable catch-up watermark instead of local untrusted ciphertext queues.
+     * arrivals record durable catch-up retry state instead of local untrusted ciphertext queues.
      */
     suspend fun onGroupEventIngress(event: GroupEvent): GroupEventIngressResult {
         engine.ensureRestored()
@@ -1046,20 +1061,84 @@ class DeviceGroupRouter(
             check(engine.isActive) { "The profile's Marmot engine has been retired" }
             val groupId = event.groupId() ?: return@withLock GroupEventIngressResult.NOT_DEVICE_GROUP
             if (!groups.isOwnDeviceGroup(groupId)) return@withLock GroupEventIngressResult.NOT_DEVICE_GROUP
+            val now = clock()
             val (neededSlots, neededBytes) = requiredCriticalBudgetLocked(groupId, event)
             if (!ensureCriticalOutboxCapacityLocked(neededSlots, neededBytes)) {
-                recordPendingCatchupSinceLocked(groupId, event.createdAt, allowDuringDrain = true)
+                recordRetryableCatchupLocked(
+                    groupId = groupId,
+                    eventId = event.id,
+                    eventCreatedAt = event.createdAt,
+                    now = now,
+                    countsAsAttemptFailure = false,
+                    allowDuringDrain = true,
+                )
                 refreshSnapshotLocked()
                 return@withLock GroupEventIngressResult.RETRY_LATER
             }
             val outcome = ingestHiddenGroupEventLocked(event)
             if (outcome.retryable) {
-                recordPendingCatchupSinceLocked(groupId, event.createdAt, allowDuringDrain = true)
+                recordRetryableCatchupLocked(
+                    groupId = groupId,
+                    eventId = event.id,
+                    eventCreatedAt = event.createdAt,
+                    now = now,
+                    countsAsAttemptFailure = outcome.transientStorageOrMls,
+                    allowDuringDrain = true,
+                )
                 refreshSnapshotLocked()
                 return@withLock GroupEventIngressResult.RETRY_LATER
             }
             runPostIngestMaintenanceLocked()
-            if (outcome.result is MarmotIngestResult.Commit || outcome.result is MarmotIngestResult.ProposalStaged) {
+            val acceptedEvent = outcome.result is MarmotIngestResult.Commit ||
+                outcome.result is MarmotIngestResult.ProposalStaged ||
+                outcome.result is MarmotIngestResult.Message ||
+                (outcome.result is MarmotIngestResult.Ignored && outcome.result.reason.contains("duplicate", ignoreCase = true))
+            var shouldDispatchFollowup = false
+            if (acceptedEvent) {
+                val epochUnlocked = outcome.result is MarmotIngestResult.Commit ||
+                    outcome.result is MarmotIngestResult.ProposalStaged
+                val currentEpoch = if (epochUnlocked) currentDeviceGroupEpochLocked() else null
+                val boundedTs = event.createdAt.coerceIn(0L, now.coerceAtLeast(0L))
+                updateCatchupStateLocked(groupId, allowDuringDrain = true) { prev ->
+                    val settledCursor = maxOf(prev?.settledCursorCreatedAt ?: 0L, boundedTs)
+                    val remainingBlocked = prev?.blockedEventIds?.filterNot { it == event.id }.orEmpty()
+                    if (epochUnlocked) {
+                        val hadBlocked = remainingBlocked.isNotEmpty()
+                        if (hadBlocked) {
+                            shouldDispatchFollowup = true
+                        }
+                        DeviceGroupCatchupState(
+                            groupId = groupId.lowercase(),
+                            settledCursorCreatedAt = settledCursor,
+                            fallbackSince = null,
+                            retryNeeded = hadBlocked,
+                            epochAtArm = currentEpoch,
+                            consecutiveFailures = 0,
+                            nextRetryAt = 0L,
+                            dispatchedAt = 0L,
+                            activeRequestIds = emptyList(),
+                            blockedEventIds = emptyList(),
+                            exhaustedEventIds = emptyList(),
+                        )
+                    } else if (prev != null) {
+                        val doneNow = remainingBlocked.isEmpty() && prev.activeRequestIds.isEmpty()
+                        prev.copy(
+                            settledCursorCreatedAt = settledCursor,
+                            fallbackSince = if (doneNow) null else prev.fallbackSince,
+                            retryNeeded = if (doneNow) false else prev.retryNeeded,
+                            consecutiveFailures = if (doneNow) 0 else prev.consecutiveFailures,
+                            nextRetryAt = if (doneNow) 0L else prev.nextRetryAt,
+                            blockedEventIds = remainingBlocked,
+                        )
+                    } else {
+                        DeviceGroupCatchupState(
+                            groupId = groupId.lowercase(),
+                            settledCursorCreatedAt = settledCursor,
+                        )
+                    }
+                }
+            }
+            if (shouldDispatchFollowup) {
                 runStepLocked("dispatchPendingCatchupSync") {
                     dispatchPendingCatchupSyncLocked(clock(), forceImmediate = true)
                 }
@@ -1069,32 +1148,177 @@ class DeviceGroupRouter(
         }
     }
 
+    private suspend fun currentDeviceGroupEpochLocked(): Long? =
+        groups.deviceGroupNostrId()?.let { gid ->
+            runCatching { manager.groupManager.currentEpoch(gid) }.getOrNull()
+        }
+
     private fun clampCatchupSince(eventCreatedAt: Long, now: Long): Long {
         val floor = (now - MAX_CATCHUP_LOOKBACK_SECS).coerceAtLeast(0L)
         return eventCreatedAt.coerceIn(floor, now.coerceAtLeast(floor))
     }
 
-    private suspend fun recordPendingCatchupSinceLocked(
+    private fun mergeCatchupStates(
+        durable: DeviceGroupCatchupState?,
+        inMemory: DeviceGroupCatchupState?,
+    ): DeviceGroupCatchupState? {
+        if (durable == null) return inMemory
+        if (inMemory == null) return durable
+        val mergedSettled = listOfNotNull(durable.settledCursorCreatedAt, inMemory.settledCursorCreatedAt).maxOrNull()
+        val mergedFallback = listOfNotNull(durable.fallbackSince, inMemory.fallbackSince).minOrNull()
+        val mergedBlocked = (durable.blockedEventIds + inMemory.blockedEventIds)
+            .distinct()
+            .takeLast(DeviceGroupStores.MAX_CATCHUP_TRACKED_IDS)
+        val mergedExhausted = (durable.exhaustedEventIds + inMemory.exhaustedEventIds)
+            .distinct()
+            .takeLast(DeviceGroupStores.MAX_CATCHUP_TRACKED_IDS)
+        val mergedActive = (durable.activeRequestIds + inMemory.activeRequestIds)
+            .distinct()
+            .takeLast(DeviceGroupStores.MAX_CATCHUP_TRACKED_IDS)
+        return durable.copy(
+            settledCursorCreatedAt = mergedSettled,
+            fallbackSince = mergedFallback,
+            retryNeeded = durable.retryNeeded || inMemory.retryNeeded,
+            epochAtArm = inMemory.epochAtArm ?: durable.epochAtArm,
+            consecutiveFailures = maxOf(durable.consecutiveFailures, inMemory.consecutiveFailures),
+            nextRetryAt = maxOf(durable.nextRetryAt, inMemory.nextRetryAt),
+            dispatchedAt = maxOf(durable.dispatchedAt, inMemory.dispatchedAt),
+            activeRequestIds = mergedActive,
+            blockedEventIds = mergedBlocked,
+            exhaustedEventIds = mergedExhausted,
+        )
+    }
+
+    private suspend fun updateCatchupStateLocked(
         groupId: HexKey,
-        eventCreatedAt: Long,
         allowDuringDrain: Boolean = false,
-    ) {
+        transform: (DeviceGroupCatchupState?) -> DeviceGroupCatchupState?,
+    ): DeviceGroupCatchupState? {
         val normalized = groupId.lowercase()
-        val clamped = clampCatchupSince(eventCreatedAt, clock())
-        withContext(NonCancellable) {
+        return withContext(NonCancellable) {
             val stores = deviceStores
             if (stores != null) {
                 runCatching {
-                    stores.recordPendingCatchupSince(normalized, clamped, allowDuringDrain = allowDuringDrain)
-                }.onFailure {
-                    logger.w("Failed to persist pending catch-up watermark for $normalized: ${it.message}", it)
-                    val existing = pendingCatchupSinceInMemory[normalized]
-                    pendingCatchupSinceInMemory[normalized] = if (existing == null) clamped else minOf(existing, clamped)
-                }
+                    stores.updateCatchupState(normalized, allowDuringDrain = allowDuringDrain) { durable ->
+                        transform(mergeCatchupStates(durable, catchupStateInMemory[normalized]))
+                    }
+                }.onSuccess {
+                    catchupStateInMemory.remove(normalized)
+                }.onFailure { t ->
+                    logger.w("Failed to update catch-up state for $normalized: ${t.message}", t)
+                    val updated = transform(catchupStateInMemory[normalized])?.copy(groupId = normalized)
+                    if (updated == null) {
+                        catchupStateInMemory.remove(normalized)
+                    } else {
+                        catchupStateInMemory[normalized] = updated
+                    }
+                }.getOrElse { catchupStateInMemory[normalized] }
             } else {
-                val existing = pendingCatchupSinceInMemory[normalized]
-                pendingCatchupSinceInMemory[normalized] = if (existing == null) clamped else minOf(existing, clamped)
+                val updated = transform(catchupStateInMemory[normalized])?.copy(groupId = normalized)
+                if (updated == null) {
+                    catchupStateInMemory.remove(normalized)
+                } else {
+                    catchupStateInMemory[normalized] = updated
+                }
+                updated
             }
+        }
+    }
+
+    private suspend fun loadAllCatchupStatesLocked(): Map<HexKey, DeviceGroupCatchupState> {
+        val merged = linkedMapOf<HexKey, DeviceGroupCatchupState>()
+        deviceStores?.let { stores ->
+            runCatching { stores.loadCatchupStates() }
+                .onFailure { logger.w("Failed to load catch-up states: ${it.message}", it) }
+                .getOrNull()
+                ?.forEach { (gid, st) -> merged[gid.lowercase()] = st }
+        }
+        catchupStateInMemory.forEach { (gid, st) ->
+            val key = gid.lowercase()
+            merged[key] = mergeCatchupStates(merged[key], st) ?: st
+        }
+        return merged
+    }
+
+    private suspend fun recordRetryableCatchupLocked(
+        groupId: HexKey,
+        eventId: HexKey,
+        eventCreatedAt: Long,
+        now: Long,
+        countsAsAttemptFailure: Boolean,
+        allowDuringDrain: Boolean = false,
+    ) {
+        val normalized = groupId.lowercase()
+        val clamped = clampCatchupSince(eventCreatedAt, now)
+        val currentEpoch = currentDeviceGroupEpochLocked()
+        updateCatchupStateLocked(normalized, allowDuringDrain = allowDuringDrain) { prev ->
+            val sameEpoch = prev?.epochAtArm == currentEpoch
+            val prevFailures = if (sameEpoch) (prev?.consecutiveFailures ?: 0) else 0
+            val prevNextRetryAt = if (sameEpoch) (prev?.nextRetryAt ?: 0L) else 0L
+            val prevBlocked = if (sameEpoch) prev?.blockedEventIds.orEmpty() else emptyList()
+            val prevExhausted = if (sameEpoch) prev?.exhaustedEventIds.orEmpty() else emptyList()
+            val prevActive = if (sameEpoch) prev?.activeRequestIds.orEmpty() else emptyList()
+            val prevDispatchedAt = if (sameEpoch) (prev?.dispatchedAt ?: 0L) else 0L
+
+            if (countsAsAttemptFailure) {
+                val alreadyExhaustedInEpoch = sameEpoch && eventId in prevExhausted
+                val inExhaustedCooldown = prevFailures >= MAX_CATCHUP_RETRIES && now < prevNextRetryAt
+                if (alreadyExhaustedInEpoch || inExhaustedCooldown) {
+                    val updatedExhausted = if (alreadyExhaustedInEpoch) {
+                        prevExhausted
+                    } else {
+                        (prevExhausted + eventId).takeLast(DeviceGroupStores.MAX_CATCHUP_TRACKED_IDS)
+                    }
+                    return@updateCatchupStateLocked DeviceGroupCatchupState(
+                        groupId = normalized,
+                        settledCursorCreatedAt = prev?.settledCursorCreatedAt,
+                        fallbackSince = prev?.fallbackSince,
+                        retryNeeded = false,
+                        epochAtArm = currentEpoch,
+                        consecutiveFailures = maxOf(prevFailures, MAX_CATCHUP_RETRIES),
+                        nextRetryAt = prevNextRetryAt,
+                        dispatchedAt = prevDispatchedAt,
+                        activeRequestIds = emptyList(),
+                        blockedEventIds = prevBlocked,
+                        exhaustedEventIds = updatedExhausted,
+                    )
+                }
+            }
+
+            val resetAfterCooldown = countsAsAttemptFailure && prevFailures >= MAX_CATCHUP_RETRIES && now >= prevNextRetryAt
+            val nextFailures = when {
+                !countsAsAttemptFailure -> 0
+                resetAfterCooldown -> MAX_CATCHUP_RETRIES - 1
+                else -> prevFailures
+            }
+            val nextRetryTimer = when {
+                !countsAsAttemptFailure -> 0L
+                resetAfterCooldown -> now
+                else -> prevNextRetryAt
+            }
+            val nextFallback = if (prev?.settledCursorCreatedAt == null) {
+                listOfNotNull(prev?.fallbackSince, clamped).minOrNull()
+            } else {
+                prev.fallbackSince
+            }
+            val nextBlocked = if (!countsAsAttemptFailure || eventId in prevBlocked) {
+                prevBlocked
+            } else {
+                (prevBlocked + eventId).takeLast(DeviceGroupStores.MAX_CATCHUP_TRACKED_IDS)
+            }
+            DeviceGroupCatchupState(
+                groupId = normalized,
+                settledCursorCreatedAt = prev?.settledCursorCreatedAt,
+                fallbackSince = nextFallback,
+                retryNeeded = true,
+                epochAtArm = currentEpoch,
+                consecutiveFailures = nextFailures,
+                nextRetryAt = nextRetryTimer,
+                dispatchedAt = prevDispatchedAt,
+                activeRequestIds = prevActive,
+                blockedEventIds = nextBlocked,
+                exhaustedEventIds = prevExhausted,
+            )
         }
     }
 
@@ -1102,18 +1326,7 @@ class DeviceGroupRouter(
         groupId: HexKey,
         allowDuringDrain: Boolean = false,
     ) {
-        val normalized = groupId.lowercase()
-        pendingCatchupSinceInMemory.remove(normalized)
-        withContext(NonCancellable) {
-            val stores = deviceStores
-            if (stores != null) {
-                runCatching {
-                    stores.clearPendingCatchupSince(normalized, allowDuringDrain = allowDuringDrain)
-                }.onFailure {
-                    logger.w("Failed to clear pending catch-up watermark for $normalized: ${it.message}", it)
-                }
-            }
-        }
+        updateCatchupStateLocked(groupId, allowDuringDrain = allowDuringDrain) { null }
     }
 
     private fun requiredCriticalBudgetLocked(deviceGroupId: HexKey, event: GroupEvent): Pair<Int, Int> {
@@ -1128,6 +1341,26 @@ class DeviceGroupRouter(
             .coerceAtMost(maxBytes.toLong())
             .toInt()
         return neededSlots to neededBytes
+    }
+
+    private fun isRetryableFailure(failure: MarmotIngestResult.Failure): Boolean {
+        val cause = failure.cause
+        if (cause is MarmotMissingProposalException ||
+            cause?.let(MarmotMissingProposalException::isMissingProposal) == true
+        ) {
+            return true
+        }
+        if (failure.message.contains("references unknown proposal", ignoreCase = true) ||
+            failure.message.contains("references a proposal not received yet", ignoreCase = true) ||
+            failure.message.contains("is ahead of local epoch", ignoreCase = true)
+        ) {
+            return true
+        }
+        val causeName = cause?.let { it::class.simpleName }.orEmpty()
+        val causeMsg = cause?.message.orEmpty()
+        return causeName.contains("SQLite", ignoreCase = true) ||
+            causeMsg.contains("sqlite", ignoreCase = true) ||
+            causeMsg.contains("database is locked", ignoreCase = true)
     }
 
     private suspend fun ingestHiddenGroupEventLocked(event: GroupEvent): HiddenIngestOutcome {
@@ -1154,19 +1387,18 @@ class DeviceGroupRouter(
                 evictRejectedMaterializationsLocked()
             }
         }
-        val retryable = !criticalPersistOk || when (result) {
+        val transientMls = when (result) {
             is MarmotIngestResult.UndecryptableOuter -> true
             is MarmotIngestResult.Ignored ->
                 result.reason == "commit held for convergence" ||
                     result.reason == "app message on a candidate branch"
-            is MarmotIngestResult.Failure ->
-                result.cause?.let(MarmotMissingProposalException::isMissingProposal) == true ||
-                    result.message.contains("references unknown proposal", ignoreCase = true)
+            is MarmotIngestResult.Failure -> isRetryableFailure(result)
             else -> false
         }
         return HiddenIngestOutcome(
             result = result,
-            retryable = retryable,
+            retryable = !criticalPersistOk || transientMls,
+            transientStorageOrMls = transientMls,
         )
     }
 
@@ -1182,81 +1414,144 @@ class DeviceGroupRouter(
         }
     }
 
+    private fun catchupBackoffSecs(attemptNumber: Int): Long = when {
+        attemptNumber <= 1 -> CATCHUP_BACKOFF_1_SECS
+        attemptNumber == 2 -> CATCHUP_BACKOFF_2_SECS
+        else -> CATCHUP_BACKOFF_3_SECS
+    }
+
     private suspend fun dispatchPendingCatchupSyncLocked(now: Long, forceImmediate: Boolean = false) {
-        val stores = deviceStores
-        val combined = linkedMapOf<HexKey, Long>()
-        stores?.loadPendingCatchupSince()?.forEach { (gid, ts) ->
-            val normalized = gid.lowercase()
-            val prev = combined[normalized]
-            combined[normalized] = if (prev == null) ts else minOf(prev, ts)
-        }
-        pendingCatchupSinceInMemory.forEach { (gid, ts) ->
-            val normalized = gid.lowercase()
-            val prev = combined[normalized]
-            combined[normalized] = if (prev == null) ts else minOf(prev, ts)
-        }
-        if (combined.isEmpty()) return
+        val allStates = loadAllCatchupStatesLocked()
+        if (allStates.values.none { it.retryNeeded }) return
 
+        val reqDao = database.synchronizeNostrEventRequestDao()
+        val trackedIds = allStates.values.flatMap { it.activeRequestIds }.distinct()
+        val trackedById = HashMap<String, SynchronizeNostrEventRequest>(trackedIds.size)
+        for (chunk in trackedIds.chunked(500)) {
+            reqDao.getByIds(chunk).forEach { req -> trackedById[req.id] = req }
+        }
         val targetRelays = relays().map { it.url }.distinct()
-        if (targetRelays.isEmpty()) return
         val owner = manager.signer.pubKey.lowercase()
-        val existingRequests = database.synchronizeNostrEventRequestDao().getAll()
+        val nowInstant = Instant.fromEpochSeconds(now)
 
-        for ((groupId, sinceSecs) in combined) {
+        for ((groupId, state) in allStates) {
+            if (!state.retryNeeded) continue
             if (!groups.isOwnDeviceGroup(groupId)) {
                 clearPendingCatchupSinceLocked(groupId, allowDuringDrain = true)
                 continue
             }
+
+            // Reconcile any previously tracked active requests (including stale "sent" rows left
+            // behind after crashes or dead sockets).
+            var anyPending = false
+            var anyLiveSent = false
+            var anyProcessed = false
+            for (reqId in state.activeRequestIds) {
+                val req = trackedById[reqId] ?: continue
+                when (req.status) {
+                    "pending" -> anyPending = true
+                    "sent" -> {
+                        val isOrphanedFromPriorSession = req.id !in dispatchedInThisSessionIds
+                        val isStaleInSession = state.dispatchedAt > 0L && (now - state.dispatchedAt) >= STALE_SENT_TIMEOUT_SECS
+                        if (isOrphanedFromPriorSession || isStaleInSession) {
+                            reqDao.markCompleteIfSent(req.id, "complete", nowInstant)
+                        } else {
+                            anyLiveSent = true
+                        }
+                    }
+                    "processed" -> anyProcessed = true
+                }
+            }
+            if (anyPending || anyLiveSent) {
+                continue
+            }
+
+            // If previously tracked requests completed and nothing remains blocked (or a Commit
+            // cleared blockedEventIds and the follow-up finished), settle retry debt cleanly.
+            if (state.activeRequestIds.isNotEmpty() && (state.blockedEventIds.isEmpty() || anyProcessed)) {
+                val stillBlocked = state.blockedEventIds.isNotEmpty()
+                if (!stillBlocked) {
+                    updateCatchupStateLocked(groupId, allowDuringDrain = true) { prev ->
+                        prev?.copy(
+                            fallbackSince = null,
+                            retryNeeded = false,
+                            consecutiveFailures = 0,
+                            nextRetryAt = 0L,
+                            dispatchedAt = 0L,
+                            activeRequestIds = emptyList(),
+                        )
+                    }
+                    continue
+                }
+            }
+
+            // Bounded retries: once the final attempt finished without clearing blockedEventIds,
+            // transition to cooldown and stop arming catch-up until epoch change or cooldown expiry.
+            if (state.consecutiveFailures >= MAX_CATCHUP_RETRIES && state.activeRequestIds.isNotEmpty()) {
+                val cooldownUntil = maxOf(state.nextRetryAt, now + EXHAUSTED_COOLDOWN_SECS)
+                updateCatchupStateLocked(groupId, allowDuringDrain = true) { prev ->
+                    prev?.let {
+                        val mergedExhausted = (it.exhaustedEventIds + it.blockedEventIds)
+                            .distinct()
+                            .takeLast(DeviceGroupStores.MAX_CATCHUP_TRACKED_IDS)
+                        it.copy(
+                            retryNeeded = false,
+                            nextRetryAt = cooldownUntil,
+                            dispatchedAt = 0L,
+                            activeRequestIds = emptyList(),
+                            blockedEventIds = emptyList(),
+                            exhaustedEventIds = mergedExhausted,
+                        )
+                    }
+                }
+                continue
+            }
+
+            if (targetRelays.isEmpty()) continue
+            if (!forceImmediate && now < state.nextRetryAt) continue
             if (!ensureCriticalOutboxCapacityLocked(4, 4 * ESTIMATED_CRITICAL_EVENT_BYTES)) {
                 break
             }
-            val effectiveSince = (sinceSecs - CATCHUP_CLOCK_SKEW_SECS).coerceAtLeast(0L)
-            val matching = existingRequests.filter { req ->
-                req.purpose == DEVICE_GROUP_CATCHUP_PURPOSE &&
-                    req.ownerPublicKey.equals(owner, ignoreCase = true) &&
-                    req.synchronizationFilters.any { filter ->
-                        (filter.kinds?.any { it == GroupEvent.KIND } == true) &&
-                            (filter.tags?.get("h")?.any { it.equals(groupId, ignoreCase = true) } == true) &&
-                            (filter.since == null || filter.since.epochSeconds <= effectiveSince)
-                    }
+
+            val attemptNumber = (state.consecutiveFailures + 1).coerceAtMost(MAX_CATCHUP_RETRIES)
+            val baseCursor = if (state.settledCursorCreatedAt != null) {
+                state.settledCursorCreatedAt
+            } else if (state.consecutiveFailures >= 1) {
+                (now - MAX_CATCHUP_LOOKBACK_SECS).coerceAtLeast(0L)
+            } else {
+                state.fallbackSince ?: now
             }
-            if (matching.any { it.status == "sent" }) {
-                continue
-            }
-            val alreadyPendingRelays = matching
-                .filter { it.status == "pending" }
-                .mapTo(hashSetOf()) { it.relayURL }
-            val missingRelays = targetRelays.filterNot { it in alreadyPendingRelays }
-            if (missingRelays.isEmpty()) {
-                clearPendingCatchupSinceLocked(groupId, allowDuringDrain = true)
-                continue
-            }
-            val lastDispatched = lastCatchupDispatchedAt[groupId] ?: 0L
-            if (!forceImmediate && (now - lastDispatched) < CATCHUP_RETRY_BACKOFF_SECS) {
-                continue
-            }
+            val effectiveSince = (baseCursor - CATCHUP_CLOCK_SKEW_SECS).coerceAtLeast(0L)
             val filter = SynchronizationFilter(
                 kinds = arrayOf(GroupEvent.KIND),
                 tags = mapOf("h" to listOf(groupId)),
                 since = Instant.fromEpochSeconds(effectiveSince),
             )
-            val nowInstant = Instant.fromEpochSeconds(now)
-            database.synchronizeNostrEventRequestDao().insert(
-                missingRelays.map { relayUrl ->
-                    SynchronizeNostrEventRequest(
-                        purpose = DEVICE_GROUP_CATCHUP_PURPOSE,
-                        status = "pending",
-                        relayURL = relayUrl,
-                        level = 0,
-                        synchronizationFilters = arrayOf(filter),
-                        ownerPublicKey = owner,
-                        createdAt = nowInstant,
-                        updatedAt = nowInstant,
-                    )
-                },
-            )
-            lastCatchupDispatchedAt[groupId] = now
-            clearPendingCatchupSinceLocked(groupId, allowDuringDrain = true)
+            val newRequests = targetRelays.map { relayUrl ->
+                SynchronizeNostrEventRequest(
+                    purpose = DEVICE_GROUP_CATCHUP_PURPOSE,
+                    status = "pending",
+                    relayURL = relayUrl,
+                    level = 0,
+                    synchronizationFilters = arrayOf(filter),
+                    ownerPublicKey = owner,
+                    createdAt = nowInstant,
+                    updatedAt = nowInstant,
+                )
+            }
+            reqDao.insert(newRequests)
+            val newIds = newRequests.map { it.id }
+            dispatchedInThisSessionIds.addAll(newIds)
+            val nextRetry = now + catchupBackoffSecs(attemptNumber)
+            updateCatchupStateLocked(groupId, allowDuringDrain = true) { prev ->
+                (prev ?: state).copy(
+                    retryNeeded = true,
+                    consecutiveFailures = attemptNumber,
+                    nextRetryAt = nextRetry,
+                    dispatchedAt = now,
+                    activeRequestIds = newIds.takeLast(DeviceGroupStores.MAX_CATCHUP_TRACKED_IDS),
+                )
+            }
         }
     }
 
@@ -1344,7 +1639,17 @@ class DeviceGroupRouter(
         if (pending.isEmpty()) return true
         val trust = groups.trust()
         for (entry in pending) {
-            if (manager.groupManager.getGroup(entry.routingId) == null) {
+            val loadedGroup = manager.groupManager.getGroup(entry.routingId) ?: run {
+                val restored = runCatching { engine.groupFor(entry.routingId) }
+                if (restored.isFailure) {
+                    val t = restored.exceptionOrNull()
+                    if (t is CancellationException) throw t
+                    logger.w("Failed to restore room ${entry.routingId} for pending admission replay: ${t?.message}", t)
+                    return false
+                }
+                restored.getOrNull()
+            }
+            if (loadedGroup == null) {
                 clearPendingRoomAdmissionLocked(entry.routingId, allowDuringDrain = true)
                 continue
             }
@@ -1365,7 +1670,7 @@ class DeviceGroupRouter(
                 capturedRelays = preAdmitRelays,
                 allowDuringDrain = true,
             )
-            if (!persisted) return false
+            if (!persisted || unpersistedCriticalOutbox.isNotEmpty()) return false
             clearPendingRoomAdmissionLocked(entry.routingId, allowDuringDrain = true)
         }
         return true
@@ -2362,6 +2667,11 @@ class DeviceGroupRouter(
         private const val ESTIMATED_CRITICAL_EVENT_BYTES = 16 * 1024
         private const val MAX_CATCHUP_LOOKBACK_SECS = 7 * 24 * 60 * 60L
         private const val CATCHUP_CLOCK_SKEW_SECS = 5L
-        private const val CATCHUP_RETRY_BACKOFF_SECS = 15L
+        private const val MAX_CATCHUP_RETRIES = 3
+        private const val CATCHUP_BACKOFF_1_SECS = 60L
+        private const val CATCHUP_BACKOFF_2_SECS = 300L
+        private const val CATCHUP_BACKOFF_3_SECS = 900L
+        private const val STALE_SENT_TIMEOUT_SECS = 120L
+        private const val EXHAUSTED_COOLDOWN_SECS = 900L
     }
 }

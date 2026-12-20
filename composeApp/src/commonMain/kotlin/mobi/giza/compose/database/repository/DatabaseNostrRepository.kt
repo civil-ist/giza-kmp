@@ -1688,7 +1688,7 @@ class DatabaseNostrRepository(
         when (routeDeviceGroupEvent(nostrEvent, activeKeyPair)) {
             DeviceGroupRouter.GroupEventIngressResult.HANDLED -> {
                 database.synchronizeNostrEventRequestDao().upsert(
-                    synchronizeNostrEventRequest.copy(nostrEventId = nostrEvent.id, status = "processed"),
+                    synchronizeNostrEventRequest.copy(status = "processed", updatedAt = Clock.System.now()),
                 )
                 return
             }
