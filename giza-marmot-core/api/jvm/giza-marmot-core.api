@@ -1,0 +1,240 @@
+public final class mobi/giza/compose/extensions/MlsGroupExtensionsKt {
+	public static final fun exporterSecret (Lcom/vitorpamplona/mls/group/MlsGroup;)[B
+}
+
+public final class mobi/giza/compose/extensions/QuartzLogRedaction {
+	public static final field INSTANCE Lmobi/giza/compose/extensions/QuartzLogRedaction;
+	public final fun install ()V
+	public final fun redact (Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/extensions/QuietEventParserKt {
+	public static final fun parseEventQuietlyOrNull (Ljava/lang/String;)Lcom/vitorpamplona/quartz/nip01Core/core/Event;
+}
+
+public final class mobi/giza/compose/managers/ApplicationSenderIdentityKt {
+	public static final fun applicationSenderIdentity (Lcom/vitorpamplona/mls/group/MlsGroup;Lcom/vitorpamplona/marmot/GroupEventResult$ApplicationMessage;)Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/managers/GovernanceGate {
+	public static final field INSTANCE Lmobi/giza/compose/managers/GovernanceGate;
+	public final fun admit-0E7RQCE (Lcom/vitorpamplona/mls/group/MlsGroup;Ljava/lang/String;Lcom/vitorpamplona/quartz/nip01Core/core/Event;)Ljava/lang/Object;
+	public final fun check-BWLJW6A (Lcom/vitorpamplona/mls/group/MlsGroup;Ljava/lang/String;Lcom/vitorpamplona/quartz/nip01Core/core/Event;Z)Ljava/lang/Object;
+	public final fun commitMembershipDelta (Lcom/vitorpamplona/mls/group/MlsGroupState;Lcom/vitorpamplona/quartz/marmot/mip03GroupMessages/GroupEvent;Ljava/util/List;)Ljava/util/Set;
+	public final fun commitMembershipDelta (Lcom/vitorpamplona/mls/group/MlsGroupState;[B)Ljava/util/Set;
+	public final fun commitMembershipDeltaOrNull (Lcom/vitorpamplona/mls/group/MlsGroupState;Lcom/vitorpamplona/quartz/marmot/mip03GroupMessages/GroupEvent;Ljava/util/List;)Ljava/util/Set;
+	public final fun commitMembershipDeltaOrNull (Lcom/vitorpamplona/mls/group/MlsGroupState;[B)Ljava/util/Set;
+	public final fun extractAuthenticatedCommitBytes (Lcom/vitorpamplona/mls/group/MlsGroupState;Lcom/vitorpamplona/quartz/marmot/mip03GroupMessages/GroupEvent;[BLjava/lang/String;)[B
+	public static synthetic fun extractAuthenticatedCommitBytes$default (Lmobi/giza/compose/managers/GovernanceGate;Lcom/vitorpamplona/mls/group/MlsGroupState;Lcom/vitorpamplona/quartz/marmot/mip03GroupMessages/GroupEvent;[BLjava/lang/String;ILjava/lang/Object;)[B
+	public final fun hasPartialAccountRemoval (Lcom/vitorpamplona/mls/group/GroupView;Ljava/util/List;Lmobi/giza/compose/nostr/frost/GovernanceChange;Z)Z
+	public final fun inspect (Lcom/vitorpamplona/mls/group/MlsGroup;Lcom/vitorpamplona/quartz/marmot/mip03GroupMessages/GroupEvent;)Lmobi/giza/compose/managers/GovernanceGate$Inspection;
+	public final fun isAccountInternalDeviceChange (Lmobi/giza/compose/managers/GovernanceGate$Inspection;)Z
+	public final fun isAccountInternalDeviceCommit (Lcom/vitorpamplona/mls/group/MlsGroupState;[BLcom/vitorpamplona/mls/group/MlsGroupState;)Z
+	public final fun isBareCommit (Lcom/vitorpamplona/quartz/marmot/mip03GroupMessages/GroupEvent;Ljava/util/List;)Z
+	public final fun isGoverned (Lcom/vitorpamplona/mls/group/MlsGroup;)Z
+	public final fun isValidFramedCommit (Lcom/vitorpamplona/mls/group/MlsGroupState;[B[BLcom/vitorpamplona/mls/group/MlsGroupState;)Z
+	public static synthetic fun isValidFramedCommit$default (Lmobi/giza/compose/managers/GovernanceGate;Lcom/vitorpamplona/mls/group/MlsGroupState;[B[BLcom/vitorpamplona/mls/group/MlsGroupState;ILjava/lang/Object;)Z
+	public final fun minimumAdmins (Lcom/vitorpamplona/mls/group/MlsGroup;)Ljava/lang/Integer;
+}
+
+public final class mobi/giza/compose/managers/GovernanceGate$Inspection {
+	public fun <init> (Lcom/vitorpamplona/mls/group/GroupView;Ljava/util/List;Ljava/lang/String;ILcom/vitorpamplona/mls/group/MlsGroup;)V
+	public final fun getAfter ()Lcom/vitorpamplona/mls/group/MlsGroup;
+	public final fun getBefore ()Lcom/vitorpamplona/mls/group/GroupView;
+	public final fun getCommitter ()Ljava/lang/String;
+	public final fun getCommitterLeafIndex ()I
+	public final fun getProposals ()Ljava/util/List;
+}
+
+public final class mobi/giza/compose/managers/GovernanceGate$RecordingPolicy : com/vitorpamplona/mls/group/MlsGroupPolicy {
+	public fun <init> ()V
+	public fun authorizeCommit (Lcom/vitorpamplona/mls/group/GroupView;Ljava/util/List;I)V
+	public fun authorizeExternalCommit (Lcom/vitorpamplona/mls/group/GroupView;Lcom/vitorpamplona/mls/tree/LeafNode;Lcom/vitorpamplona/mls/tree/LeafNode;)V
+	public fun authorizeProposal (Lcom/vitorpamplona/mls/group/GroupView;Lcom/vitorpamplona/mls/group/PendingProposal;)V
+	public fun authorizeSelfRemove (Lcom/vitorpamplona/mls/group/GroupView;)V
+	public fun getCommitExporter ()Lcom/vitorpamplona/mls/group/MlsExporterLabel;
+	public fun getDefaultLeafCapabilities ()Lcom/vitorpamplona/mls/tree/Capabilities;
+	public fun getDefaultRequiredCapabilities ()Lcom/vitorpamplona/mls/tree/Extension;
+	public fun getGreaseCapabilities ()Z
+	public fun getKnownExtensionTypes ()Ljava/util/Set;
+	public fun getMaxForwardRatchetDistance ()I
+	public fun getMaxMessageSize ()I
+	public fun getOutOfOrderTolerance ()I
+	public final fun getSeen ()Lkotlin/Triple;
+	public fun getWireFormatPolicy ()Lcom/vitorpamplona/mls/group/WireFormatPolicy;
+	public fun resolveAppDataUpdate (Ljava/util/List;I[B[B)[B
+	public final fun setSeen (Lkotlin/Triple;)V
+	public fun validateCredential (Lcom/vitorpamplona/mls/tree/Credential;[B)V
+	public fun validateCredentialSuccession (Lcom/vitorpamplona/mls/tree/Credential;Lcom/vitorpamplona/mls/tree/Credential;)V
+	public fun validateJoin (Lcom/vitorpamplona/mls/group/GroupView;)V
+	public fun validateJoin (Lcom/vitorpamplona/mls/group/GroupView;ILjava/util/List;)V
+	public fun validateResultingState (Ljava/util/List;Ljava/util/List;ILcom/vitorpamplona/mls/group/GroupView;)V
+}
+
+public final class mobi/giza/compose/managers/GovernanceGate$Refused {
+	public fun <init> (Ljava/lang/String;)V
+	public final fun getReason ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/managers/GovernanceMarker {
+	public static final field INSTANCE Lmobi/giza/compose/managers/GovernanceMarker;
+	public final fun describe (Ljava/lang/String;I)Ljava/lang/String;
+	public final fun minimumAdmins (Ljava/lang/String;)Ljava/lang/Integer;
+}
+
+public final class mobi/giza/compose/managers/KeyedRoomPathParser {
+	public static final field INSTANCE Lmobi/giza/compose/managers/KeyedRoomPathParser;
+	public static final field PATH_MARKER Ljava/lang/String;
+	public final fun isKeyedRoom (Lcom/vitorpamplona/mls/group/MlsGroup;)Z
+	public final fun parsePath (Ljava/lang/String;)Ljava/util/List;
+	public final fun parsePathString (Ljava/lang/String;)Ljava/util/List;
+}
+
+public final class mobi/giza/compose/managers/MarmotRoomIdentity {
+	public static final field INSTANCE Lmobi/giza/compose/managers/MarmotRoomIdentity;
+	public final fun describe (Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;
+	public final fun parse (Ljava/lang/String;)Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/managers/MlsGroupProfileKt {
+	public static final fun getGIZA_ORDINARY_SUPPORTED_COMPONENTS ()Ljava/util/List;
+	public static final fun retentionSeconds (Lcom/vitorpamplona/mls/group/MlsGroup;)Ljava/lang/Long;
+	public static final fun roomDescription (Lcom/vitorpamplona/mls/group/MlsGroup;)Ljava/lang/String;
+	public static final fun roomId (Lcom/vitorpamplona/mls/group/MlsGroup;)Ljava/lang/String;
+	public static final fun roomName (Lcom/vitorpamplona/mls/group/MlsGroup;)Ljava/lang/String;
+	public static final fun roomRelays (Lcom/vitorpamplona/mls/group/MlsGroup;)Ljava/util/List;
+	public static final fun routingId (Lcom/vitorpamplona/mls/group/MlsGroup;)Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/managers/RetainedEpochAppGuard {
+	public static final field INSTANCE Lmobi/giza/compose/managers/RetainedEpochAppGuard;
+	public static final field REJECTION_REASON Ljava/lang/String;
+	public final fun processGroupEventVerified (Lcom/vitorpamplona/marmot/groups/MlsGroupManager;Lcom/vitorpamplona/marmot/MarmotInboundProcessor;Lcom/vitorpamplona/quartz/marmot/mip03GroupMessages/GroupEvent;Lkotlin/jvm/functions/Function1;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun processGroupEventVerified$default (Lmobi/giza/compose/managers/RetainedEpochAppGuard;Lcom/vitorpamplona/marmot/groups/MlsGroupManager;Lcom/vitorpamplona/marmot/MarmotInboundProcessor;Lcom/vitorpamplona/quartz/marmot/mip03GroupMessages/GroupEvent;Lkotlin/jvm/functions/Function1;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+}
+
+public final class mobi/giza/compose/managers/WelcomeBundleMatch {
+	public static final field INSTANCE Lmobi/giza/compose/managers/WelcomeBundleMatch;
+	public final fun addressedRefs ([B)Ljava/util/List;
+	public final fun select ([BLjava/util/List;Lkotlin/jvm/functions/Function1;)Ljava/lang/Object;
+}
+
+public final class mobi/giza/compose/nostr/frost/AddedMember {
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;)Lmobi/giza/compose/nostr/frost/AddedMember;
+	public static synthetic fun copy$default (Lmobi/giza/compose/nostr/frost/AddedMember;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Lmobi/giza/compose/nostr/frost/AddedMember;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAccount ()Ljava/lang/String;
+	public final fun getKeyPackageRef ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/nostr/frost/GovernanceCarrierEvent {
+	public static final field INSTANCE Lmobi/giza/compose/nostr/frost/GovernanceCarrierEvent;
+	public final fun assembleTags (Ljava/lang/String;)[[Ljava/lang/String;
+	public final fun getKIND ()I
+	public final fun statementOf (Lcom/vitorpamplona/quartz/nip01Core/core/Event;)Lcom/vitorpamplona/quartz/nip01Core/core/Event;
+}
+
+public final class mobi/giza/compose/nostr/frost/GovernanceChange {
+	public static final field Companion Lmobi/giza/compose/nostr/frost/GovernanceChange$Companion;
+	public fun <init> ()V
+	public fun <init> (Ljava/util/Set;Ljava/util/Set;Ljava/util/Set;Ljava/util/Map;)V
+	public synthetic fun <init> (Ljava/util/Set;Ljava/util/Set;Ljava/util/Set;Ljava/util/Map;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/util/Set;
+	public final fun component2 ()Ljava/util/Set;
+	public final fun component3 ()Ljava/util/Set;
+	public final fun component4 ()Ljava/util/Map;
+	public final fun copy (Ljava/util/Set;Ljava/util/Set;Ljava/util/Set;Ljava/util/Map;)Lmobi/giza/compose/nostr/frost/GovernanceChange;
+	public static synthetic fun copy$default (Lmobi/giza/compose/nostr/frost/GovernanceChange;Ljava/util/Set;Ljava/util/Set;Ljava/util/Set;Ljava/util/Map;ILjava/lang/Object;)Lmobi/giza/compose/nostr/frost/GovernanceChange;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAdds ()Ljava/util/Set;
+	public final fun getAdmins ()Ljava/util/Set;
+	public final fun getComponents ()Ljava/util/Map;
+	public final fun getRemoves ()Ljava/util/Set;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/nostr/frost/GovernanceChange$Companion {
+	public final fun isAdminSelfRemove (Lcom/vitorpamplona/mls/group/GroupView;Lcom/vitorpamplona/mls/group/PendingProposal;)Z
+	public final fun isExempt (Lcom/vitorpamplona/mls/group/GroupView;Ljava/util/List;)Z
+	public final fun of (Lcom/vitorpamplona/mls/group/GroupView;Ljava/util/List;)Lmobi/giza/compose/nostr/frost/GovernanceChange;
+}
+
+public final class mobi/giza/compose/nostr/frost/GovernanceEvents {
+	public static final field EPOCH_TAG Ljava/lang/String;
+	public static final field INSTANCE Lmobi/giza/compose/nostr/frost/GovernanceEvents;
+	public final fun epochOf (Lcom/vitorpamplona/quartz/nip01Core/core/Event;)Ljava/lang/Long;
+	public final fun getALL ()Ljava/util/Set;
+	public final fun innerCommitOf (Lcom/vitorpamplona/quartz/nip01Core/core/Event;)Lcom/vitorpamplona/quartz/marmot/mip03GroupMessages/GroupEvent;
+	public final fun roomOf (Lcom/vitorpamplona/quartz/nip01Core/core/Event;)Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/nostr/frost/GovernanceStatement {
+	public fun <init> (Ljava/lang/String;JLjava/lang/String;Lmobi/giza/compose/nostr/frost/GovernanceChange;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()J
+	public final fun component3 ()Ljava/lang/String;
+	public final fun component4 ()Lmobi/giza/compose/nostr/frost/GovernanceChange;
+	public final fun copy (Ljava/lang/String;JLjava/lang/String;Lmobi/giza/compose/nostr/frost/GovernanceChange;)Lmobi/giza/compose/nostr/frost/GovernanceStatement;
+	public static synthetic fun copy$default (Lmobi/giza/compose/nostr/frost/GovernanceStatement;Ljava/lang/String;JLjava/lang/String;Lmobi/giza/compose/nostr/frost/GovernanceChange;ILjava/lang/Object;)Lmobi/giza/compose/nostr/frost/GovernanceStatement;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getChange ()Lmobi/giza/compose/nostr/frost/GovernanceChange;
+	public final fun getChatRoomId ()Ljava/lang/String;
+	public final fun getEpoch ()J
+	public final fun getProposer ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/nostr/frost/GovernanceStatementEvent {
+	public static final field ADD_TAG Ljava/lang/String;
+	public static final field ADMINS_TAG Ljava/lang/String;
+	public static final field COMPONENT_TAG Ljava/lang/String;
+	public static final field EPOCH_TAG Ljava/lang/String;
+	public static final field INSTANCE Lmobi/giza/compose/nostr/frost/GovernanceStatementEvent;
+	public static final field PROPOSER_TAG Ljava/lang/String;
+	public static final field REMOVED Ljava/lang/String;
+	public static final field REMOVE_TAG Ljava/lang/String;
+	public final fun assembleTags (Ljava/lang/String;JLmobi/giza/compose/nostr/frost/GovernanceChange;Ljava/lang/String;)[[Ljava/lang/String;
+	public final fun authorises (Lcom/vitorpamplona/quartz/nip01Core/core/Event;Ljava/lang/String;JLmobi/giza/compose/nostr/frost/GovernanceChange;)Z
+	public final fun getKIND ()I
+	public final fun isGovernanceStatementKind (I)Z
+	public final fun parse (Lcom/vitorpamplona/quartz/nip01Core/core/Event;)Lmobi/giza/compose/nostr/frost/GovernanceStatement;
+}
+
+public final class mobi/giza/compose/nostr/frost/OwnCommitEvent {
+	public static final field INSTANCE Lmobi/giza/compose/nostr/frost/OwnCommitEvent;
+	public final fun assembleTags (Ljava/lang/String;J)[[Ljava/lang/String;
+	public final fun getKIND ()I
+}
+
+public final class mobi/giza/compose/nostr/frost/PromotionEvents {
+	public static final field HOST_KEY_TAG Ljava/lang/String;
+	public static final field INSTANCE Lmobi/giza/compose/nostr/frost/PromotionEvents;
+	public static final field MEMBER_INCARNATION_TAG Ljava/lang/String;
+	public static final field OFFER_EPOCH_TAG Ljava/lang/String;
+	public static final field OFFER_TAG Ljava/lang/String;
+	public static final field TARGET_TAG Ljava/lang/String;
+	public final fun acceptTags (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Long;)[[Ljava/lang/String;
+	public static synthetic fun acceptTags$default (Lmobi/giza/compose/nostr/frost/PromotionEvents;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Long;ILjava/lang/Object;)[[Ljava/lang/String;
+	public final fun getACCEPT ()I
+	public final fun getHANDOVER ()I
+	public final fun getOFFER ()I
+	public final fun getSTEP_DOWN ()I
+	public final fun handoverTags (Ljava/lang/String;Ljava/lang/String;)[[Ljava/lang/String;
+	public final fun offerTags (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Long;)[[Ljava/lang/String;
+	public static synthetic fun offerTags$default (Lmobi/giza/compose/nostr/frost/PromotionEvents;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Long;ILjava/lang/Object;)[[Ljava/lang/String;
+	public final fun stepDownTags (Ljava/lang/String;)[[Ljava/lang/String;
+	public final fun value ([[Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/nostr/frost/RoomSignatureCheck {
+	public static final field INSTANCE Lmobi/giza/compose/nostr/frost/RoomSignatureCheck;
+	public final fun isSignedByRoom (Lcom/vitorpamplona/quartz/nip01Core/core/Event;Ljava/lang/String;)Z
+}
+

@@ -47,6 +47,7 @@ jobs:
             :giza-agent-bridge:test \
             :composeApp:assembleDebugAndroidTest \
             :composeApp:m3Audit :composeApp:brandAudit :composeApp:walletAudit :composeApp:layerAudit :composeApp:magpieLockAudit \
+            :giza-marmot-core:checkKotlinAbi :giza-core:checkKotlinAbi :giza-ui:checkKotlinAbi \
             -x :lightning-kmp-app:lightning-kmp:bitcoin-kmp:secp256k1-kmp:native:buildSecp256k1LinuxArm64 \
             -x :lightning-kmp-app:lightning-kmp:bitcoin-kmp:secp256k1-kmp:jni:jvm:linux:copyJniArm64
 

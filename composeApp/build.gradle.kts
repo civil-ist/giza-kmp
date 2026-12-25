@@ -649,6 +649,8 @@ val gizaCoreFriendPaths = provider {
     val core = project(":giza-core").layout.buildDirectory
     listOf(
         core.dir("classes/kotlin/jvm/main").get().asFile,
+        // The jar is versioned since Phase 6 (giza.version); a friend path has to name it exactly.
+        core.file("libs/giza-core-jvm-${providers.gradleProperty("giza.version").get()}.jar").get().asFile,
         core.file("libs/giza-core-jvm.jar").get().asFile,
     ).joinToString(",") { it.absolutePath }
 }

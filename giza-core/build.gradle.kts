@@ -9,6 +9,7 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
  * string catalogue or Compose.
  */
 plugins {
+    `maven-publish`
     alias(libs.plugins.androidLibrary)
     alias(libs.plugins.androidx.room3)
     alias(libs.plugins.kotlinMultiplatform)
@@ -40,7 +41,15 @@ kotlin {
         compilerOptions {
             jvmTarget.set(JvmTarget.JVM_21)
         }
+        publishLibraryVariants("release")
     }
+
+    // The public surface, dumped and checked (docs/giza-library.md, D13): a change to what a host can
+    // call shows up in review as a diff of the dump under api/. `./gradlew :<module>:updateKotlinAbi`
+    // after an intended change. The iOS klibs join the dump only from a mac build.
+    @OptIn(org.jetbrains.kotlin.gradle.dsl.abi.ExperimentalAbiValidation::class)
+    abiValidation {}
+
 
     // The same mac-only gate as composeApp's: secp256k1-kmp's cinterop, down the composite chain,
     // leaves no ios variant of lightning-kmp-app on a linux or windows host.
@@ -211,4 +220,30 @@ tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
         .orElse(defaultParallelForks)
         .get()
         .coerceAtLeast(1)
+}
+
+/**
+ * Publishing (docs/giza-library.md, Phase 6, and docs/library/adopting.md). Group `mobi.giza`, the
+ * version from `giza.version`. No repository is named until the owners choose one (Q2): with
+ * `-Pgiza.publish.url=…` (and `giza.publish.user`/`giza.publish.password`, or GIZA_PUBLISH_USER and
+ * GIZA_PUBLISH_PASSWORD) it publishes there; without, `publishToMavenLocal` is what works.
+ */
+group = "mobi.giza"
+version = providers.gradleProperty("giza.version").get()
+
+publishing {
+    repositories {
+        providers.gradleProperty("giza.publish.url").orNull?.let { url ->
+            maven {
+                name = "gizaLibrary"
+                this.url = uri(url)
+                credentials {
+                    username = providers.gradleProperty("giza.publish.user")
+                        .orElse(providers.environmentVariable("GIZA_PUBLISH_USER")).orNull
+                    password = providers.gradleProperty("giza.publish.password")
+                        .orElse(providers.environmentVariable("GIZA_PUBLISH_PASSWORD")).orNull
+                }
+            }
+        }
+    }
 }
