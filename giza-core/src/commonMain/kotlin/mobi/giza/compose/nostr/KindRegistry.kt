@@ -17,8 +17,9 @@ object KindRegistry {
     val LIBRARY_BANDS: List<IntRange> = listOf(
         9430..9439,     // confederation statements and answers
         30310..30349,   // ChillDKG, FROST signing and its decline (30330), key state, chronicle,
-                        // subgroup certificates, the retired wallet kinds 30331-30337, share refresh/repair
-        30350..30366,   // retired: the group Lightning wallet
+                        // subgroup certificates, the retired RetiredKinds.WALLET, share refresh/repair
+        // Named, not spelled: wallet-audit.sh fails on a retired kind's number outside RetiredKinds.
+        RetiredKinds.GROUP_LIGHTNING,
         30370..30439,   // governance, confederation ceremony and signing, threshold ECDH, inbox,
                         // stored secrets, delivery receipts
         31980..31989,   // group bunker policy
