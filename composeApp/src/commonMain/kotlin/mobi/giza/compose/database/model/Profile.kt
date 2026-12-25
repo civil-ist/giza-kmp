@@ -1,19 +1,5 @@
 package mobi.giza.compose.database.model
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Card
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
 import androidx.room3.Entity
 import androidx.room3.ForeignKey
 import androidx.room3.Index
@@ -23,11 +9,6 @@ import com.vitorpamplona.quartz.nip51Lists.relayLists.FavoriteRelayListEvent
 import kotlin.time.Clock
 import kotlin.time.Instant
 import mobi.giza.compose.database.GENESIS_AT
-import mobi.giza.compose.ui.composable.navigation.routes.NostrEventDetailRoute
-import mobi.giza.compose.ui.composable.widgets.profile.ProfileAvatar
-import mobi.giza.compose.ui.composable.widgets.profile.ProfileColor
-import mobi.giza.compose.ui.theme.ConformancePreviews
-import mobi.giza.compose.ui.theme.GizaTheme
 
 @Entity(
     foreignKeys = [
@@ -133,70 +114,4 @@ data class Profile(
         return null
     }
 
-    @Composable
-    fun RenderAsListItem(
-        activeUserPublicKey: String,
-        onNavigateToEvent: (mobi.giza.compose.ui.composable.navigation.routes.Route) -> Unit
-    ) {
-        Card(
-            modifier = Modifier.fillMaxWidth().padding(
-                horizontal = 6.dp,
-                vertical = 3.dp
-            ),
-            onClick = {
-                onNavigateToEvent.invoke(
-                    NostrEventDetailRoute(
-                        activeUserPublicKey = activeUserPublicKey,
-                        nostrEventId
-                    )
-                )
-            }
-        ) {
-            ListItem(
-                leadingContent = {
-                    ProfileAvatar(
-                        publicKey = publicKey,
-                        profile = this@Profile
-                    )
-                },
-                headlineContent = {
-                    Text(
-                        text = humanReadableNameOrPubkey(),
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                },
-                supportingContent = {
-                    staticIdentifier()?.let { staticIdentifier ->
-                        Text(
-                            text = staticIdentifier,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = ProfileColor.fromPublicKey(publicKey)
-                        )
-                    }
-                }
-            )
-        }
-    }
-}
-
-@ConformancePreviews
-@Composable
-fun ProfileRenderAsListItemPreview() {
-    val profile = Profile(
-        publicKey = "pubKey",
-        displayName = "John Doe",
-        nip05 = "john@doe.com",
-        about = "I am the stone that the builder refused.",
-        nostrEventId = "nostrEventId"
-    )
-    GizaTheme {
-        Surface(
-            modifier = Modifier.padding(20.dp)
-        ) {
-            profile.RenderAsListItem(
-                activeUserPublicKey = "",
-                onNavigateToEvent = {}
-            )
-        }
-    }
 }

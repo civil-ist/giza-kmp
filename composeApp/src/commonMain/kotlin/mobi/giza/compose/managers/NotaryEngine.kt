@@ -1,9 +1,5 @@
-package mobi.giza.compose.ui.view.model
+package mobi.giza.compose.managers
 
-import androidx.lifecycle.ViewModel
-import androidx.lifecycle.ViewModelProvider
-import androidx.lifecycle.viewmodel.initializer
-import androidx.lifecycle.viewmodel.viewModelFactory
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.marmot.mip00KeyPackages.KeyPackageFetcher
 import com.vitorpamplona.quartz.marmot.mip00KeyPackages.KeyPackageEvent
@@ -55,7 +51,7 @@ internal fun Event.matchesSigningRequest(
     tags.contentDeepEquals(requestedTags) &&
     content == requestedContent
 
-class NotaryViewModel(
+class NotaryEngine(
     val activeIdentityStateFlow: StateFlow<Identity?>,
     val nostrRepository: mobi.giza.compose.repository.NostrRepository,
     val chatRepository: mobi.giza.compose.repository.ChatRepository,
@@ -66,33 +62,14 @@ class NotaryViewModel(
     private val maxTransientRetries: Int = 5,
     private val initialKeyPackageDelay: Duration = 3.seconds,
     private val elapsedMillis: () -> Long = defaultElapsedMillis(),
-): ViewModel() {
+) {
 
     companion object {
-        private const val TAG = "NotaryViewModel"
+        private const val TAG = "NotaryEngine"
 
         private fun defaultElapsedMillis(): () -> Long {
             val origin = TimeSource.Monotonic.markNow()
             return { origin.elapsedNow().inWholeMilliseconds }
-        }
-
-
-        fun factory(
-            activeIdentityStateFlow: StateFlow<Identity?>,
-            nostrRepository: mobi.giza.compose.repository.NostrRepository,
-            chatRepository: mobi.giza.compose.repository.ChatRepository,
-            marmotRepository: MarmotRepository,
-            scope: CoroutineScope,
-        ): ViewModelProvider.Factory = viewModelFactory {
-            initializer {
-                NotaryViewModel(
-                    activeIdentityStateFlow = activeIdentityStateFlow,
-                    nostrRepository = nostrRepository,
-                    chatRepository = chatRepository,
-                    marmotRepository = marmotRepository,
-                    scope = scope,
-                )
-            }
         }
     }
 

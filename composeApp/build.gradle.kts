@@ -512,6 +512,39 @@ val walletAudit = tasks.register("walletAudit") {
 tasks.named("check") { dependsOn(walletAudit) }
 
 /**
+ * The engine/screen line (docs/giza-library.md, Phase 2): nothing outside `ui/` names the screens,
+ * the string catalogue or Compose. It is the line `giza-core` and `giza-ui` are cut along, and a
+ * host that runs the engine without Giza's screens depends on it holding, so it is checked at the
+ * moment it moves rather than discovered at the split.
+ */
+val layerAudit = tasks.register("layerAudit") {
+    group = "verification"
+    description = "Checks that the engine names nothing from the screens."
+
+    val script = rootProject.layout.projectDirectory.file("docs/scripts/layer-audit.sh").asFile
+    val projectDirectory = rootProject.layout.projectDirectory.asFile
+
+    doLast {
+        val bash = listOf("/bin/bash", "/usr/bin/bash").firstOrNull { File(it).canExecute() }
+        if (bash == null) {
+            logger.warn("layerAudit: no bash found, skipping. Run docs/scripts/layer-audit.sh --check by hand.")
+            return@doLast
+        }
+        val result = providers.exec {
+            commandLine(bash, script.absolutePath, "--check")
+            workingDir = projectDirectory
+            isIgnoreExitValue = true
+        }
+        logger.lifecycle(result.standardOutput.asText.get())
+        if (result.result.get().exitValue != 0) {
+            throw GradleException("The engine names something from the screens. See the report above.")
+        }
+    }
+}
+
+tasks.named("check") { dependsOn(layerAudit) }
+
+/**
  * That the Marmot engine stays marmot-kmp's (docs/marmot-kmp.md, Phase 7): no import of a
  * class quartz 2.3.0 dropped. quartz keeps the event classes -- `KeyPackageEvent`,
  * `WelcomeEvent`, `GroupEvent`, the MIP-05 push events -- and those are not reported; the

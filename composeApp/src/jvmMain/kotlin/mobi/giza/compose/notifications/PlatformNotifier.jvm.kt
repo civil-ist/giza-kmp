@@ -1,7 +1,5 @@
 package mobi.giza.compose.notifications
 
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import kotlin.concurrent.Volatile
 import mobi.giza.compose.PlatformContext
 
@@ -49,12 +47,4 @@ object DesktopNotifier : PlatformNotifier {
 
     /** A tray notification cannot be taken back once shown. */
     override fun cancel(key: String) = Unit
-}
-
-@Composable
-actual fun rememberNotificationPermission(): NotificationPermission = remember {
-    object : NotificationPermission {
-        override val granted: Boolean = true
-        override fun request() = Unit
-    }
 }

@@ -38,8 +38,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import mobi.giza.compose.ui.composable.widgets.content.ContentParser
-import mobi.giza.compose.ui.composable.widgets.content.ContentSegment
+import mobi.giza.compose.text.content.ContentParser
+import mobi.giza.compose.text.content.ContentSegment
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals

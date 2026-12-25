@@ -1,4 +1,4 @@
-package mobi.giza.compose.ui.view.state
+package mobi.giza.compose.repository.model
 
 /**
  * The group's inbox as its row on the group's screen shows it (docs/group-inbox.md, Phase 7).

@@ -30,7 +30,7 @@ import mobi.giza.compose.identity.remote.EncryptedRemoteSigners
 import mobi.giza.compose.identity.remote.HostKeySeedStore
 import mobi.giza.compose.identity.remote.RemoteSignerConfig
 import mobi.giza.compose.identity.remote.RemoteSignerStore
-import mobi.giza.compose.ui.view.model.WritingSeedState
+import mobi.giza.compose.identity.WritingSeedState
 
 /**
  * Puts a new identity on disk, one function per kind, and prepares the per-identity

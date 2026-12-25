@@ -27,7 +27,7 @@ import com.vitorpamplona.quartz.nip01Core.crypto.EventHasher
 import mobi.giza.compose.nostr.DeliveryReceipt
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
 import com.vitorpamplona.quartz.nip01Core.crypto.verify
-import mobi.giza.compose.ui.view.model.matchesSigningRequest
+import mobi.giza.compose.managers.matchesSigningRequest
 import mobi.giza.compose.managers.AccountDevicesActivationResult
 import mobi.giza.compose.managers.AdminGovernance
 import mobi.giza.compose.managers.GovernanceGate
@@ -88,13 +88,13 @@ import mobi.giza.compose.database.model.types.MarmotReindexReport
 import mobi.giza.compose.identity.Identity
 import mobi.giza.compose.identity.toKeyPair
 import mobi.giza.compose.managers.ShareRefreshManager
-import mobi.giza.compose.ui.view.state.GovernanceStatus
-import mobi.giza.compose.ui.view.state.MemberActionOption
+import mobi.giza.compose.repository.model.GovernanceStatus
+import mobi.giza.compose.repository.model.MemberActionOption
 import mobi.giza.compose.managers.RotationHold
 import mobi.giza.compose.managers.RoomAdmins
-import mobi.giza.compose.ui.view.state.MemberActionBlocker
-import mobi.giza.compose.ui.view.state.SharesSummary
-import mobi.giza.compose.ui.view.state.RotationPreview
+import mobi.giza.compose.repository.model.MemberActionBlocker
+import mobi.giza.compose.repository.model.SharesSummary
+import mobi.giza.compose.repository.model.RotationPreview
 import mobi.giza.compose.database.model.types.ShareStanding
 import mobi.giza.compose.database.model.types.ShareRepairStage
 import mobi.giza.compose.database.model.types.ShareRefreshStage
@@ -416,22 +416,22 @@ class DatabaseChatRepository(
         null
     }
 
-    override suspend fun groupDmRow(chatRoomId: String, userPublicKey: HexKey): mobi.giza.compose.ui.view.state.GroupDmRow? {
+    override suspend fun groupDmRow(chatRoomId: String, userPublicKey: HexKey): mobi.giza.compose.repository.model.GroupDmRow? {
         val key = FrostSigningManager.completedKey(database, chatRoomId) ?: return null
         val receives = mobi.giza.compose.managers.GroupDmRelays.relaysOf(database, chatRoomId) != null
         val admin = RoomAdmins.of(database, chatRoomId)?.admins?.contains(userPublicKey) == true &&
             ShareGenerations.active(database, key).signerIds.containsKey(userPublicKey)
         return when {
-            admin && receives -> mobi.giza.compose.ui.view.state.GroupDmRow.Messages(
+            admin && receives -> mobi.giza.compose.repository.model.GroupDmRow.Messages(
                 unread = database.groupDmDao().countUnread(chatRoomId)
             )
-            admin -> mobi.giza.compose.ui.view.state.GroupDmRow.OpenMessages
-            receives -> mobi.giza.compose.ui.view.state.GroupDmRow.ReceivesMessages
+            admin -> mobi.giza.compose.repository.model.GroupDmRow.OpenMessages
+            receives -> mobi.giza.compose.repository.model.GroupDmRow.ReceivesMessages
             else -> null
         }
     }
 
-    override suspend fun inboxSummary(localChatRoom: LocalChatRoom): mobi.giza.compose.ui.view.state.InboxRowSummary? {
+    override suspend fun inboxSummary(localChatRoom: LocalChatRoom): mobi.giza.compose.repository.model.InboxRowSummary? {
         if (localChatRoom.chatRoom.mlsGroupState == null) return null
         val roomId = localChatRoom.chatRoom.id
         val user = localChatRoom.chatRoom.userPublicKey
@@ -441,7 +441,7 @@ class DatabaseChatRepository(
             mobi.giza.compose.managers.InboxKeyRitualManager.refusal(database, localChatRoom, user) == null
         if (!holds && !running && !canSetUp) return null
         val unread = if (holds) database.groupInboxDao().getMessages(roomId).count { !it.outgoing && it.readAt == null } else 0
-        return mobi.giza.compose.ui.view.state.InboxRowSummary(holdsKey = holds, unread = unread, ceremonyRunning = running, canSetUp = canSetUp)
+        return mobi.giza.compose.repository.model.InboxRowSummary(holdsKey = holds, unread = unread, ceremonyRunning = running, canSetUp = canSetUp)
     }
 
     override suspend fun confederationProposalCount(chatRoomId: String): Int =

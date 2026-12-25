@@ -1,8 +1,8 @@
 package mobi.giza.compose.managers
 
-import mobi.giza.compose.ui.view.state.MemberAction
-import mobi.giza.compose.ui.view.state.MemberActionBlocker
-import mobi.giza.compose.ui.view.state.MemberActionOption
+import mobi.giza.compose.repository.model.MemberAction
+import mobi.giza.compose.repository.model.MemberActionBlocker
+import mobi.giza.compose.repository.model.MemberActionOption
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull

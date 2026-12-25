@@ -388,8 +388,8 @@ data class NostrEvent(
             }
         }
 
-        val quotedNotes = mobi.giza.compose.ui.composable.widgets.content.ContentParser.parse(content.trimEnd('\n', '\r'), emptyMap(), emptyMap(), trimBlankLines = true)
-            .filterIsInstance<mobi.giza.compose.ui.composable.widgets.content.ContentSegment.NostrNoteSegment>()
+        val quotedNotes = mobi.giza.compose.text.content.ContentParser.parse(content.trimEnd('\n', '\r'), emptyMap(), emptyMap(), trimBlankLines = true)
+            .filterIsInstance<mobi.giza.compose.text.content.ContentSegment.NostrNoteSegment>()
             .firstOrNull()
 
         return quotedNotes?.let { quotedNote ->

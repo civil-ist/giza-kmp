@@ -1,12 +1,5 @@
 package mobi.giza.compose.database.model.intermdiate
 
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.room3.Embedded
 import androidx.room3.Relation
 import mobi.giza.compose.database.model.ChatMessage
@@ -14,14 +7,9 @@ import mobi.giza.compose.database.model.ChatRoom
 import mobi.giza.compose.database.model.MarmotRouting
 import mobi.giza.compose.database.model.Participant
 import mobi.giza.compose.extensions.memberName
-import mobi.giza.compose.ui.composable.widgets.profile.ProfileColor
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import mobi.giza.compose.database.model.title
 import mobi.giza.compose.nostr.NotesToSelf
-import mobi.giza.compose.resources.Res
-import mobi.giza.compose.resources.notes_to_self
-import mobi.giza.compose.resources.notes_to_self_preview_empty
-import org.jetbrains.compose.resources.stringResource
 
 data class LocalChatRoom(
     @Embedded val chatRoom: ChatRoom,
@@ -78,64 +66,12 @@ data class LocalChatRoom(
     val isNotesToSelf: Boolean
         get() = NotesToSelf.isNotesToSelf(chatRoom)
 
-    @Composable
-    fun RenderChatRoomTitleText() {
-        val title = chatRoom.title
-        if (title != null) {
-            Text(
-                text = title,
-                color = ProfileColor.fromPublicKey(chatRoom.id),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        } else {
-            if (isNotesToSelf) {
-                Text(
-                    text = stringResource(Res.string.notes_to_self),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            } else {
-                // Remove the active user publicKey from participants...
-                val participantNames = accountParticipants.filter { it.participant.participantPublicKey != chatRoom.userPublicKey }.map { buildAnnotatedString {
-                    withStyle(style = SpanStyle(color = ProfileColor.fromPublicKey(it.participant.participantPublicKey))) {
-                        append(it.profile?.humanReadableNameOrPubkey() ?: "unknown participant")
-                    }
-                } }
-
-                Text(
-                    text = buildAnnotatedString {
-                        participantNames.forEachIndexed { index, participantName ->
-                            if (index != 0) {
-                                append(", ")
-                            }
-                            append(participantName)
-                        }
-                    },
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-    }
-
     /**
      * One line saying what was last said here, under the room's name in the chat list.
      *
      * A quieter echo of how the transcript renders that same line, so the two never
      * disagree about what a room's newest activity was.
      */
-    @Composable
-    fun RenderChatRoomLastMessageText() {
-        Text(
-            text = lastChatMessagePreviewText()
-                ?: if (isNotesToSelf) stringResource(Res.string.notes_to_self_preview_empty) else "No messages yet",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
 
     /**
      * The room's newest line as a single line of text, or null if there is none.

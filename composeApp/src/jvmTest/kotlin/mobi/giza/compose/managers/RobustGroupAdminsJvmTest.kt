@@ -1,6 +1,6 @@
 package mobi.giza.compose.managers
 
-import mobi.giza.compose.ui.view.state.GovernanceStatus
+import mobi.giza.compose.repository.model.GovernanceStatus
 import androidx.room3.Room
 import com.vitorpamplona.marmot.groups.currentAdminIdentities
 import com.vitorpamplona.marmot.groups.isLocalAdmin

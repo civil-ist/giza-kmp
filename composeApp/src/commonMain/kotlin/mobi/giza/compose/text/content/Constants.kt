@@ -1,9 +1,8 @@
-package mobi.giza.compose.ui.composable.widgets.content
+package mobi.giza.compose.text.content
 
 import androidx.collection.LruCache
 
 object Constants {
-    internal const val INLINE_CONTENT_TAG = "androidx.compose.foundation.text.inlineContent"
 
     internal val imageExtensions = setOf("jpg", "jpeg", "png", "gif", "webp", "heic", "heif")
 

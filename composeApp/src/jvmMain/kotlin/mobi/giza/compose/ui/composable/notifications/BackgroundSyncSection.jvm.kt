@@ -1,4 +1,4 @@
-package mobi.giza.compose.notifications
+package mobi.giza.compose.ui.composable.notifications
 
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text

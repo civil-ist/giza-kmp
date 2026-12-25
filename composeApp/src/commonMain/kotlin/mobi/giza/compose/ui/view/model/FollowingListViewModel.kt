@@ -1,5 +1,6 @@
 package mobi.giza.compose.ui.view.model
 
+import mobi.giza.compose.ui.composable.widgets.rendering.RenderAsListItem
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer

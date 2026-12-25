@@ -1,5 +1,7 @@
 package mobi.giza.compose.notifications
 
+import mobi.giza.compose.ui.composable.notifications.badgeText
+import mobi.giza.compose.ui.composable.notifications.MarkReadWhileVisible
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.runDesktopComposeUiTest
 import androidx.room3.Room

@@ -1,5 +1,9 @@
 package mobi.giza.compose.ui.composable.widgets.content
 
+import mobi.giza.compose.text.content.MediaMeta
+import mobi.giza.compose.text.content.ContentSegment
+import mobi.giza.compose.text.content.ContentParser
+import mobi.giza.compose.text.content.Constants
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -181,7 +185,7 @@ fun RichContent(
                                 is ContentSegment.CustomEmojiSegment -> {
                                     if (seg.shortcode in emojiInlineContent) {
                                         pushStringAnnotation(
-                                            tag = Constants.INLINE_CONTENT_TAG,
+                                            tag = INLINE_CONTENT_TAG,
                                             annotation = seg.shortcode
                                         )
                                         append(":${seg.shortcode}:")
@@ -465,3 +469,5 @@ private fun RichContentPreview() {
         }
     }
 }
+/** The annotation tag Compose's `BasicText` reads inline content by. */
+private const val INLINE_CONTENT_TAG = "androidx.compose.foundation.text.inlineContent"

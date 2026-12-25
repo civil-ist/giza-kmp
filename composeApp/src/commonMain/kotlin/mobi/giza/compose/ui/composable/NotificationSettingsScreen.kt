@@ -1,5 +1,6 @@
 package mobi.giza.compose.ui.composable
 
+import androidx.compose.runtime.setValue
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -27,10 +28,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import kotlinx.coroutines.launch
 import mobi.giza.compose.database.model.NotificationLedger
-import mobi.giza.compose.notifications.BackgroundSyncSection
+import mobi.giza.compose.ui.composable.notifications.BackgroundSyncSection
 import mobi.giza.compose.notifications.NotificationSettings
 import mobi.giza.compose.notifications.NotificationSettingsStore
-import mobi.giza.compose.notifications.rememberNotificationPermission
+import mobi.giza.compose.ui.platform.rememberNotificationPermission
 import mobi.giza.compose.resources.Res
 import mobi.giza.compose.resources.allow_notifications
 import mobi.giza.compose.resources.notification_channel_group_activity

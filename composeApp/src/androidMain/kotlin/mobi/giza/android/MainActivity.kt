@@ -13,7 +13,7 @@ import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.navigation.compose.rememberNavController
 import mobi.giza.android.BuildConfig
 import mobi.giza.android.background.StayConnectedService
-import mobi.giza.compose.GizaApp
+import mobi.giza.compose.ui.GizaApp
 import mobi.giza.compose.bunker.NostrConnectDeepLinks
 import mobi.giza.compose.bunker.GroupBunkerNostrConnectUri
 import mobi.giza.compose.identity.remote.Nip55AndroidBridge

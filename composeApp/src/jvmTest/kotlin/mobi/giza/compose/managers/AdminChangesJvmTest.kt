@@ -40,10 +40,10 @@ import mobi.giza.compose.nostr.media.AttachmentPlans
 import mobi.giza.compose.nostr.media.AttachmentPlan
 import com.vitorpamplona.marmot.groups.currentGroupState
 import com.vitorpamplona.marmot.appComponents.EncryptedMediaPolicyV2
-import mobi.giza.compose.ui.view.state.AdminLeave
-import mobi.giza.compose.ui.view.state.MemberAction
-import mobi.giza.compose.ui.view.state.MemberActionBlocker
-import mobi.giza.compose.ui.view.state.MemberActionOption
+import mobi.giza.compose.repository.model.AdminLeave
+import mobi.giza.compose.repository.model.MemberAction
+import mobi.giza.compose.repository.model.MemberActionBlocker
+import mobi.giza.compose.repository.model.MemberActionOption
 
 /**
  * Promoting and demoting in a convenient room, which has no key to sign with and

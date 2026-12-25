@@ -1,6 +1,5 @@
 package mobi.giza.compose.notifications
 
-import androidx.compose.runtime.Composable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -52,17 +51,6 @@ interface PlatformNotifier {
 
 /** The notifier for this platform. */
 expect fun platformNotifier(platformContext: PlatformContext): PlatformNotifier
-
-/** Asking the platform for permission to notify, from a screen. */
-interface NotificationPermission {
-    val granted: Boolean
-
-    /** Asks, where the platform asks; does nothing where it does not. */
-    fun request()
-}
-
-@Composable
-expect fun rememberNotificationPermission(): NotificationPermission
 
 /** A notification somebody tapped: the room to open, for the identity it was posted for. */
 data class NotificationTap(val userPublicKey: String, val chatRoomId: String)

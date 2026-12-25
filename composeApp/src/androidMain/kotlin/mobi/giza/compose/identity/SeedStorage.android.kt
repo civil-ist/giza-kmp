@@ -1,6 +1,5 @@
-package mobi.giza.compose.ui.view.model
+package mobi.giza.compose.identity
 
-import mobi.giza.android.GizaApplication
 import fr.acinq.phoenix.PhoenixGlobal
 import fr.acinq.phoenix.data.DecryptSeedResult
 import fr.acinq.phoenix.data.WalletId
@@ -17,13 +16,11 @@ actual fun loadAndDecryptSeed(phoenixGlobal: PhoenixGlobal): DecryptSeedResult {
 }
 
 actual fun getAvailableWalletsMeta(phoenixGlobal: PhoenixGlobal): Flow<Map<WalletId, UserWalletMetadata>> {
-    val machankuraApplication = phoenixGlobal.ctx.applicationContext as GizaApplication
-    return machankuraApplication.getGlobalPrefs().getAvailableWalletsMeta
+    return AndroidGlobalPrefs.of(phoenixGlobal.ctx.applicationContext).getAvailableWalletsMeta
 }
 
 actual suspend fun saveAvailableWalletMeta(phoenixGlobal: PhoenixGlobal, metadata: UserWalletMetadata) {
-    val machankuraApplication = phoenixGlobal.ctx.applicationContext as GizaApplication
-    machankuraApplication.getGlobalPrefs().saveAvailableWalletMeta(metadata)
+    AndroidGlobalPrefs.of(phoenixGlobal.ctx.applicationContext).saveAvailableWalletMeta(metadata)
 }
 
 actual suspend fun saveAvailableWalletMeta(
@@ -33,8 +30,7 @@ actual suspend fun saveAvailableWalletMeta(
     avatar: String,
     isHidden: Boolean
 ) {
-    val machankuraApplication = phoenixGlobal.ctx.applicationContext as GizaApplication
-    machankuraApplication.getGlobalPrefs().saveAvailableWalletMeta(
+    AndroidGlobalPrefs.of(phoenixGlobal.ctx.applicationContext).saveAvailableWalletMeta(
         walletId = walletId,
         name = name,
         avatar = avatar,

@@ -1,5 +1,7 @@
 package mobi.giza.compose.ui.view.model
 
+import mobi.giza.compose.ui.composable.widgets.rendering.RenderChatRoomLastMessageText
+import mobi.giza.compose.ui.composable.widgets.rendering.RenderChatRoomTitleText
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -45,7 +47,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.combine
-import mobi.giza.compose.notifications.UnreadBadge
+import mobi.giza.compose.ui.composable.notifications.UnreadBadge
 import mobi.giza.compose.ui.theme.spacing
 import mobi.giza.compose.resources.Res
 import org.jetbrains.compose.resources.stringResource

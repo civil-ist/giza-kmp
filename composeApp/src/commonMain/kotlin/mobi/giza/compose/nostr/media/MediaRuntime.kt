@@ -76,6 +76,8 @@ class MediaRuntime(
     val directory: String,
     private val scope: CoroutineScope,
     private val http: HttpClient,
+    /** A picture's `dim` and `thumbhash`, from the presentation layer (PresentationServices). */
+    private val describeImage: suspend (ByteArray, String) -> ImageHints?,
     private val retryEvery: Duration = RETRY_EVERY,
     private val now: () -> Instant = { Clock.System.now() },
 ) : AttachmentTransfers {
@@ -155,7 +157,7 @@ class MediaRuntime(
             copies = copies,
             chatRepository = chatRepository,
             now = now,
-            describeImage = ImageHintsOf::of,
+            describeImage = describeImage,
         ).send(
             room = room,
             file = file,

@@ -1,5 +1,6 @@
 package mobi.giza.compose.nostr.media
 
+import mobi.giza.compose.ui.platform.ImageHintsOf
 import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
 import javax.imageio.ImageIO

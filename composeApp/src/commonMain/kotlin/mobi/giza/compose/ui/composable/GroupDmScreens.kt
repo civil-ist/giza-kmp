@@ -98,10 +98,10 @@ import mobi.giza.compose.ui.theme.spacing
 import mobi.giza.compose.ui.view.model.GroupDmConversationViewModel
 import mobi.giza.compose.ui.view.model.GroupDmListViewModel
 import mobi.giza.compose.ui.view.state.GroupDmConversationUIState
-import mobi.giza.compose.ui.view.state.GroupDmLine
+import mobi.giza.compose.repository.model.GroupDmLine
 import mobi.giza.compose.ui.view.state.GroupDmListUIState
-import mobi.giza.compose.ui.view.state.GroupDmOutgoingState
-import mobi.giza.compose.ui.view.state.GroupDmPending
+import mobi.giza.compose.repository.model.GroupDmOutgoingState
+import mobi.giza.compose.repository.model.GroupDmPending
 import org.jetbrains.compose.resources.stringResource
 
 /**

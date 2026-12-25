@@ -117,7 +117,7 @@ import mobi.giza.compose.ui.theme.ConformancePreviews
 import mobi.giza.compose.ui.theme.readableContent
 import mobi.giza.compose.ui.theme.spacing
 import mobi.giza.compose.ui.view.model.SignInToProfileViewModel
-import mobi.giza.compose.ui.view.model.WritingSeedState
+import mobi.giza.compose.identity.WritingSeedState
 import mobi.giza.compose.ui.view.state.SignInToProfileUIState
 
 /**

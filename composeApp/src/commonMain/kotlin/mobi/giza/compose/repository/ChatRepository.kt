@@ -31,10 +31,10 @@ import mobi.giza.compose.nostr.GroupPost
 import mobi.giza.compose.nostr.MarmotProfile
 import mobi.giza.compose.managers.PromotionManager
 import mobi.giza.compose.managers.MemberActionPolicy
-import mobi.giza.compose.ui.view.state.GovernanceStatus
-import mobi.giza.compose.ui.view.state.MemberActionOption
-import mobi.giza.compose.ui.view.state.SharesSummary
-import mobi.giza.compose.ui.view.state.RotationPreview
+import mobi.giza.compose.repository.model.GovernanceStatus
+import mobi.giza.compose.repository.model.MemberActionOption
+import mobi.giza.compose.repository.model.SharesSummary
+import mobi.giza.compose.repository.model.RotationPreview
 
 interface ChatRepository {
     suspend fun observeChatRoomListByPublicKey(publicKey: String): Flow<List<LocalChatRoom>>
@@ -195,7 +195,7 @@ interface ChatRepository {
      * The group's inbox as its row on the group's screen shows it, or null where this device
      * has nothing of it to show (docs/group-inbox.md, D9).
      */
-    suspend fun inboxSummary(localChatRoom: LocalChatRoom): mobi.giza.compose.ui.view.state.InboxRowSummary? = null
+    suspend fun inboxSummary(localChatRoom: LocalChatRoom): mobi.giza.compose.repository.model.InboxRowSummary? = null
 
 
     /**
@@ -206,7 +206,7 @@ interface ChatRepository {
     suspend fun memberConfederations(chatRoomId: String): List<Pair<String, String>> = emptyList()
 
     /** What [chatRoomId]'s screen says about its direct messages, to [userPublicKey]. docs/group-threshold-ecdh.md. */
-    suspend fun groupDmRow(chatRoomId: String, userPublicKey: HexKey): mobi.giza.compose.ui.view.state.GroupDmRow? = null
+    suspend fun groupDmRow(chatRoomId: String, userPublicKey: HexKey): mobi.giza.compose.repository.model.GroupDmRow? = null
 
     /**
      * Whether the signed-in identity can put a proposal for [confederationId] to sign something to

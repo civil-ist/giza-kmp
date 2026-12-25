@@ -2,9 +2,9 @@ package mobi.giza.compose.managers
 
 import com.vitorpamplona.marmot.groups.MarmotGroupPermissions
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
-import mobi.giza.compose.ui.view.state.MemberAction
-import mobi.giza.compose.ui.view.state.MemberActionBlocker
-import mobi.giza.compose.ui.view.state.MemberActionOption
+import mobi.giza.compose.repository.model.MemberAction
+import mobi.giza.compose.repository.model.MemberActionBlocker
+import mobi.giza.compose.repository.model.MemberActionOption
 
 /**
  * What kind of room a member row is in, as far as its admins go.

@@ -1,5 +1,7 @@
-package mobi.giza.compose.security
+package mobi.giza.compose.ui.platform
 
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -15,12 +17,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.ImeAction
@@ -43,11 +43,7 @@ import mobi.giza.compose.resources.device_auth_verify
 import mobi.giza.compose.ui.composable.widgets.UiTestTags
 import mobi.giza.compose.ui.theme.spacing
 import org.jetbrains.compose.resources.stringResource
-
-private data class PendingDesktopAuthPrompt(
-    val request: LocalAuthorizationRequest,
-    val deferred: CompletableDeferred<LocalAuthorizationResult>,
-)
+import mobi.giza.compose.security.*
 
 @Composable
 actual fun rememberPlatformLocalAuthorizer(
@@ -223,3 +219,8 @@ actual fun rememberPlatformLocalAuthorizer(
         )
     }
 }
+
+private data class PendingDesktopAuthPrompt(
+    val request: LocalAuthorizationRequest,
+    val deferred: CompletableDeferred<LocalAuthorizationResult>,
+)

@@ -178,9 +178,9 @@ class WriteNewNoteViewModel(
         isActionPending.value = true
 
         viewModelScope.launch(Dispatchers.IO) {
-            val mentionedPublicKeys = mobi.giza.compose.ui.composable.widgets.content.ContentParser.parse(
+            val mentionedPublicKeys = mobi.giza.compose.text.content.ContentParser.parse(
                 writeNewNoteFormState.textFieldForm.textFieldState.text.toString(),
-            ).filterIsInstance<mobi.giza.compose.ui.composable.widgets.content.ContentSegment.NostrProfileSegment>().map { it.pubkey }
+            ).filterIsInstance<mobi.giza.compose.text.content.ContentSegment.NostrProfileSegment>().map { it.pubkey }
 
             nostrRepository.createNewTextNote(
                 publicKey = activeUserPublicKey,

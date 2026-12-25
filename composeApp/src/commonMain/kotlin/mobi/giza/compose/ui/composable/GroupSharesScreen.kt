@@ -109,8 +109,8 @@ import mobi.giza.compose.ui.theme.readableContent
 import mobi.giza.compose.ui.theme.spacing
 import mobi.giza.compose.ui.view.model.ChatRoomDetailViewModel
 import mobi.giza.compose.ui.view.state.ChatRoomDetailUIState
-import mobi.giza.compose.ui.view.state.RotationPreview
-import mobi.giza.compose.ui.view.state.SharesSummary
+import mobi.giza.compose.repository.model.RotationPreview
+import mobi.giza.compose.repository.model.SharesSummary
 import org.jetbrains.compose.resources.stringResource
 
 /**

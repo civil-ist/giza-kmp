@@ -17,8 +17,8 @@ import mobi.giza.compose.database.model.types.ShareStanding
 import mobi.giza.compose.repository.ChatRepository
 import mobi.giza.compose.repository.NostrRepository
 import mobi.giza.compose.ui.view.state.ChatRoomDetailUIState
-import mobi.giza.compose.ui.view.state.SharesSummary
-import mobi.giza.compose.ui.view.state.RotationPreview
+import mobi.giza.compose.repository.model.SharesSummary
+import mobi.giza.compose.repository.model.RotationPreview
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test

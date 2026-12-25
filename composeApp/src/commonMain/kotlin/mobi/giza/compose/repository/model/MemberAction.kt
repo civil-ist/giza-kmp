@@ -1,4 +1,4 @@
-package mobi.giza.compose.ui.view.state
+package mobi.giza.compose.repository.model
 
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 

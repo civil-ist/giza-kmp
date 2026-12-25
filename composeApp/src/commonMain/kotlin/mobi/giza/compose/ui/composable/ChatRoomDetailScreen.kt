@@ -1,5 +1,6 @@
 package mobi.giza.compose.ui.composable
 
+import mobi.giza.compose.ui.composable.widgets.rendering.RenderChatRoomTitleText
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -327,11 +328,11 @@ import mobi.giza.compose.ui.theme.breakpoint
 import mobi.giza.compose.ui.theme.readableContent
 import mobi.giza.compose.ui.theme.spacing
 import mobi.giza.compose.ui.view.model.ChatRoomDetailViewModel
-import mobi.giza.compose.ui.view.state.AdminLeave
+import mobi.giza.compose.repository.model.AdminLeave
 import mobi.giza.compose.ui.view.state.ChatRoomDetailUIState
-import mobi.giza.compose.ui.view.state.GovernanceStatus
-import mobi.giza.compose.ui.view.state.GroupDmRow
-import mobi.giza.compose.ui.view.state.MemberAction
+import mobi.giza.compose.repository.model.GovernanceStatus
+import mobi.giza.compose.repository.model.GroupDmRow
+import mobi.giza.compose.repository.model.MemberAction
 import org.jetbrains.compose.resources.stringResource
 
 private enum class DangerAction {
@@ -672,7 +673,7 @@ fun ChatRoomDetailScreen(
                         notify(failure ?: sharesActionSent)
                     }
                 }
-                val onApprovePending: (mobi.giza.compose.ui.view.state.SharesSummary.PendingApproval) -> Unit = { approval ->
+                val onApprovePending: (mobi.giza.compose.repository.model.SharesSummary.PendingApproval) -> Unit = { approval ->
                     chatRoomDetailViewModel.approveShares(chatRoomDetailUIState.localChatRoom, approval) { failure ->
                         notify(failure ?: sharesActionSent)
                     }
@@ -1029,7 +1030,7 @@ private fun NeedsAttentionBlock(
     onAcceptPromotion: (String) -> Unit,
     onAbandonRunning: (String) -> Unit,
     onAbandonPending: (String) -> Unit,
-    onApprovePending: (mobi.giza.compose.ui.view.state.SharesSummary.PendingApproval) -> Unit,
+    onApprovePending: (mobi.giza.compose.repository.model.SharesSummary.PendingApproval) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(

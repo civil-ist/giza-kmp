@@ -1,5 +1,11 @@
 package mobi.giza.compose.ui.view.state
 
+import mobi.giza.compose.repository.model.SharesSummary
+import mobi.giza.compose.repository.model.MemberActionOption
+import mobi.giza.compose.repository.model.InboxRowSummary
+import mobi.giza.compose.repository.model.GroupDmRow
+import mobi.giza.compose.repository.model.GovernanceStatus
+import mobi.giza.compose.repository.model.AdminLeave
 import mobi.giza.compose.repository.GroupMadeHere
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import mobi.giza.compose.database.model.GroupKeyState

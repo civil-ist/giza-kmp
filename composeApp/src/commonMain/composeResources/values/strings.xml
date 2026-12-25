@@ -65,6 +65,7 @@
     <string name="before_the_room_exists_the_group_signs">Before the room exists, the group signs a statement of which key it will sign with. The room is then created already knowing it.</string>
     <string name="creating_new_chat">Creating new chat.</string>
     <string name="currently_no_contacts_please_search_and_chat">Currently no contacts. Please search and chat with a few people.</string>
+    <string name="chat_room_no_messages_yet">No messages yet</string>
     <string name="currently_no_messages_have_been_shared">Currently no messages have been shared.\nBreak the ice.</string>
     <string name="declined_to_sign">Declined to sign</string>
     <string name="delete_group">Delete group</string>

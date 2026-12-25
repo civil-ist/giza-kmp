@@ -62,10 +62,10 @@ import mobi.giza.compose.resources.why_this_is_unavailable
 import mobi.giza.compose.resources.make_admin_rotates_first
 import mobi.giza.compose.ui.theme.spacing
 import mobi.giza.compose.ui.composable.widgets.Decorative
-import mobi.giza.compose.ui.view.state.AdminLeave
-import mobi.giza.compose.ui.view.state.GovernanceStatus
-import mobi.giza.compose.ui.view.state.MemberAction
-import mobi.giza.compose.ui.view.state.MemberActionOption
+import mobi.giza.compose.repository.model.AdminLeave
+import mobi.giza.compose.repository.model.GovernanceStatus
+import mobi.giza.compose.repository.model.MemberAction
+import mobi.giza.compose.repository.model.MemberActionOption
 import org.jetbrains.compose.resources.stringResource
 
 /**

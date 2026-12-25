@@ -42,7 +42,7 @@ import mobi.giza.compose.identity.recoverycode.RecoveryCodeKeys
 import mobi.giza.compose.identity.remote.HostKeySeedStore
 import mobi.giza.compose.identity.remote.RemoteSignerConfig
 import mobi.giza.compose.identity.remote.RemoteSignerStore
-import mobi.giza.compose.ui.view.model.WritingSeedState
+import mobi.giza.compose.identity.WritingSeedState
 import okio.FileSystem
 import okio.SYSTEM
 

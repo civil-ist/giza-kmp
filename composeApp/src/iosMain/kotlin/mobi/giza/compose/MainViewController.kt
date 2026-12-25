@@ -1,5 +1,6 @@
 package mobi.giza.compose
 
+import mobi.giza.compose.ui.GizaApp
 import androidx.compose.ui.window.ComposeUIViewController
 import androidx.navigation.compose.rememberNavController
 import fr.acinq.phoenix.PhoenixGlobal
@@ -18,6 +19,7 @@ fun gizaRuntime(): GizaRuntime = GizaRuntime.getOrCreate {
     GizaRuntime(
         gizaGlobal = GizaGlobal(platformContext = platformContext),
         phoenixGlobal = PhoenixGlobal(ctx = fr.acinq.phoenix.utils.PlatformContext()),
+        presentation = mobi.giza.compose.ui.platform.ComposePresentationServices,
     )
 }
 

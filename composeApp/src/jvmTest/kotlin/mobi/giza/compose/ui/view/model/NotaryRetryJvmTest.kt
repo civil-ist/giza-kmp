@@ -1,5 +1,6 @@
 package mobi.giza.compose.ui.view.model
 
+import mobi.giza.compose.managers.NotaryEngine
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
@@ -151,7 +152,7 @@ class NotaryRetryJvmTest {
 
         val notaryScope = CoroutineScope(coroutineContext + Job())
         try {
-            NotaryViewModel(
+            NotaryEngine(
                 activeIdentityStateFlow = MutableStateFlow(remoteIdentity(signer)),
                 nostrRepository = nostrRepo,
                 chatRepository = chatRepo,
@@ -213,7 +214,7 @@ class NotaryRetryJvmTest {
 
         val notaryScope = CoroutineScope(coroutineContext + Job())
         try {
-            NotaryViewModel(
+            NotaryEngine(
                 activeIdentityStateFlow = MutableStateFlow(remoteIdentity(signer)),
                 nostrRepository = nostrRepo,
                 chatRepository = chatRepo,
@@ -281,7 +282,7 @@ class NotaryRetryJvmTest {
 
         val notaryScope = CoroutineScope(coroutineContext + Job())
         try {
-            NotaryViewModel(
+            NotaryEngine(
                 activeIdentityStateFlow = MutableStateFlow(remoteIdentity(signer)),
                 nostrRepository = nostrRepo,
                 chatRepository = chatRepo,
@@ -347,7 +348,7 @@ class NotaryRetryJvmTest {
 
         val notaryScope = CoroutineScope(coroutineContext + Job())
         try {
-            NotaryViewModel(
+            NotaryEngine(
                 activeIdentityStateFlow = MutableStateFlow(remoteIdentity(signer)),
                 nostrRepository = nostrRepo,
                 chatRepository = chatRepo,
@@ -428,7 +429,7 @@ class NotaryRetryJvmTest {
 
         val notaryScope = CoroutineScope(coroutineContext + Job())
         try {
-            NotaryViewModel(
+            NotaryEngine(
                 activeIdentityStateFlow = MutableStateFlow(remoteIdentity(signer)),
                 nostrRepository = nostrRepo,
                 chatRepository = chatRepo,
@@ -498,7 +499,7 @@ class NotaryRetryJvmTest {
         }
 
         val notaryScope = CoroutineScope(coroutineContext + Job())
-        NotaryViewModel(
+        NotaryEngine(
             activeIdentityStateFlow = MutableStateFlow(remoteIdentity(signer)),
             nostrRepository = nostrRepo,
             chatRepository = chatRepo,
@@ -586,7 +587,7 @@ class NotaryRetryJvmTest {
 
         val notaryScope = CoroutineScope(coroutineContext + Job())
         try {
-            NotaryViewModel(
+            NotaryEngine(
                 activeIdentityStateFlow = MutableStateFlow(remoteIdentity(signer)),
                 nostrRepository = nostrRepo,
                 chatRepository = chatRepo,
@@ -656,7 +657,7 @@ class NotaryRetryJvmTest {
 
         val notaryScope = CoroutineScope(coroutineContext + Job())
         try {
-            NotaryViewModel(
+            NotaryEngine(
                 activeIdentityStateFlow = MutableStateFlow(remoteIdentity(signer)),
                 nostrRepository = nostrRepo,
                 chatRepository = chatRepo,
@@ -738,7 +739,7 @@ class NotaryRetryJvmTest {
 
         val notaryScope = CoroutineScope(coroutineContext + Job())
         try {
-            NotaryViewModel(
+            NotaryEngine(
                 activeIdentityStateFlow = MutableStateFlow(remoteIdentity(signer)),
                 nostrRepository = nostrRepo,
                 chatRepository = chatRepo,

@@ -28,9 +28,9 @@ import mobi.giza.compose.ui.composable.navigation.routes.Route
 import mobi.giza.compose.ui.composable.widgets.ProvideSnackbarHost
 import mobi.giza.compose.ui.theme.GizaTheme
 import mobi.giza.compose.ui.view.state.ChatRoomDetailUIState
-import mobi.giza.compose.ui.view.state.MemberAction
-import mobi.giza.compose.ui.view.state.MemberActionBlocker
-import mobi.giza.compose.ui.view.state.MemberActionOption
+import mobi.giza.compose.repository.model.MemberAction
+import mobi.giza.compose.repository.model.MemberActionBlocker
+import mobi.giza.compose.repository.model.MemberActionOption
 import kotlin.test.Test
 import kotlin.test.assertEquals
 

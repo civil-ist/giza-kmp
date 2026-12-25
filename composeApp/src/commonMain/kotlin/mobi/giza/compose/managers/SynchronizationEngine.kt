@@ -1,9 +1,5 @@
-package mobi.giza.compose.ui.view.model
+package mobi.giza.compose.managers
 
-import androidx.lifecycle.ViewModel
-import androidx.lifecycle.ViewModelProvider
-import androidx.lifecycle.viewmodel.initializer
-import androidx.lifecycle.viewmodel.viewModelFactory
 import mobi.giza.compose.database.LinkPreviewRevokedException
 import mobi.giza.compose.database.model.BroadcastStatus
 import mobi.giza.compose.database.model.BroadcastNostrEventRequest
@@ -82,7 +78,7 @@ import mobi.giza.compose.repository.ConfederationRepository
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
-class SynchronizationViewModel(
+class SynchronizationEngine(
     val activeIdentityStateFlow: StateFlow<Identity?>,
     val nostrRepository: NostrRepository,
     val chatRepository: ChatRepository,
@@ -100,7 +96,7 @@ class SynchronizationViewModel(
     internal val maxConcurrentPublishesPerDisconnectedRelay: Int = MAX_CONCURRENT_PUBLISHES_PER_DISCONNECTED_RELAY,
     internal val deviceGroupRetryDelay: (Int) -> kotlin.time.Duration =
         mobi.giza.compose.database.repository.DatabaseNostrRepository::defaultDeviceGroupRetryDelay,
-): ViewModel() {
+) {
 
     val relaysSocketManager = RelaysSocketManager(
         activeIdentityStateFlow = activeIdentityStateFlow,
@@ -144,7 +140,7 @@ class SynchronizationViewModel(
     internal var afterBroadcastWorkerExitForTest: ((Long) -> Unit)? = null
 
     companion object {
-        private const val TAG = "SynchronizationViewModel"
+        private const val TAG = "SynchronizationEngine"
 
         internal const val MAX_CONCURRENT_PUBLISHES = 16
 
@@ -195,30 +191,6 @@ class SynchronizationViewModel(
         private const val NOSTR_EVENT_ID_HEX_LENGTH = 64
 
         private val mutex = Mutex()
-
-        fun factory(
-            activeIdentityStateFlow: StateFlow<Identity?>,
-            nostrRepository: NostrRepository,
-            chatRepository: ChatRepository,
-            relayRepository: RelayRepository,
-            scope: CoroutineScope,
-            confederationRepository: ConfederationRepository? = null,
-            groupDmRepository: mobi.giza.compose.repository.GroupDmRepository? = null,
-            groupInboxRepository: GroupInboxRepository? = null,
-        ): ViewModelProvider.Factory = viewModelFactory {
-            initializer {
-                SynchronizationViewModel(
-                    activeIdentityStateFlow = activeIdentityStateFlow,
-                    nostrRepository = nostrRepository,
-                    chatRepository = chatRepository,
-                    relayRepository = relayRepository,
-                    scope = scope,
-                    confederationRepository = confederationRepository,
-                    groupDmRepository = groupDmRepository,
-                    groupInboxRepository = groupInboxRepository,
-                )
-            }
-        }
     }
 
     private val logger = Logger.withTag(TAG)
@@ -248,7 +220,7 @@ class SynchronizationViewModel(
 
     /**
      * Keeps one bad request from killing the pump that is draining the queue. Mirrors
-     * `NotaryViewModel.guardNotarization`.
+     * `NotaryEngine.guardNotarization`.
      */
     private inline fun guardPump(what: String, block: () -> Unit) {
         try {

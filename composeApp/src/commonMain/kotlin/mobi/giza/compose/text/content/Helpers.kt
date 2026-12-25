@@ -1,4 +1,4 @@
-package mobi.giza.compose.ui.composable.widgets.content
+package mobi.giza.compose.text.content
 
 import com.vitorpamplona.quartz.nip68Picture.PictureEvent
 import com.vitorpamplona.quartz.nip71Video.VideoNormalEvent

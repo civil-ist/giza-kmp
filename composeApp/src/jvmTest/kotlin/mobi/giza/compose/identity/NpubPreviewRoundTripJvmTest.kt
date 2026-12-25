@@ -47,7 +47,7 @@ import mobi.giza.compose.database.repository.DatabaseMarmotRepository
 import mobi.giza.compose.database.repository.DatabaseNostrRepository
 import mobi.giza.compose.nostr.MarmotProfile
 import mobi.giza.compose.ui.view.model.NavigationViewModel
-import mobi.giza.compose.ui.view.model.NotaryViewModel
+import mobi.giza.compose.managers.NotaryEngine
 import mobi.giza.compose.ui.view.model.SignInToProfileViewModel
 import mobi.giza.compose.ui.view.state.NavigationUIState
 
@@ -60,7 +60,7 @@ import mobi.giza.compose.ui.view.state.NavigationUIState
  * list identities the way startup does, activate the read-only one, hand
  * NavigationViewModel the device: it lands on UnqueuedProfileSynchronization. Index the
  * kind 0 the relays would have answered with, through the read-only key pair: it lands
- * on ProfileLoaded. And with a real NotaryViewModel running against the same database
+ * on ProfileLoaded. And with a real NotaryEngine running against the same database
  * for longer than its key package delay: **nothing was signed** -- the only unsigned row
  * for the pubkey is the placeholder, still at genesis; no key package bundle; no
  * broadcast request; no node.
@@ -116,7 +116,7 @@ class NpubPreviewRoundTripJvmTest {
         nostrRepository = nostrRepository,
         writeNostrKey = { key -> IdentityWriter.writeNostrKey(log, phoenixGlobal, globalPrefs, key, isTorEnabled = false, customElectrumServer = null) },
         writeNostrPublicKey = { pubkey -> IdentityWriter.writeNostrPublicKey(log, phoenixGlobal, globalPrefs, pubkey, isTorEnabled = false, customElectrumServer = null) },
-        writeRecoveryPhrase = { _, _, onError -> onError(mobi.giza.compose.ui.view.model.WritingSeedState.Error.CannotLoadSeedMap) },
+        writeRecoveryPhrase = { _, _, onError -> onError(mobi.giza.compose.identity.WritingSeedState.Error.CannotLoadSeedMap) },
         writeRecoveryCode = { mobi.giza.compose.identity.IdentityWriter.WriteRecoveryCodeResult.CannotLoadKeys },
     )
 
@@ -165,7 +165,7 @@ class NpubPreviewRoundTripJvmTest {
             scope = scope,
         )
         // The real notary, watching the same rows the app's would.
-        NotaryViewModel(
+        NotaryEngine(
             activeIdentityStateFlow = activeIdentity,
             nostrRepository = nostrRepository,
             chatRepository = chatRepository,
@@ -226,7 +226,7 @@ class NpubPreviewRoundTripJvmTest {
             internalPrefs = dataStoreManager.loadInternalPrefsForWallet(stored.id),
         )
         val activeIdentity = MutableStateFlow<Identity?>(identity)
-        NotaryViewModel(
+        NotaryEngine(
             activeIdentityStateFlow = activeIdentity,
             nostrRepository = nostrRepository,
             chatRepository = chatRepository,

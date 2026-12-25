@@ -1,6 +1,5 @@
 package mobi.giza.compose.nostr.chronicle
 
-import androidx.compose.runtime.Immutable
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.Kind
@@ -42,7 +41,6 @@ import com.vitorpamplona.quartz.utils.TimeUtils
  * in a dependency graph rather than a timestamp, and is deliberately left out of
  * the first version.
  */
-@Immutable
 class ChronicleRequestEvent(
     id: HexKey,
     pubKey: HexKey,

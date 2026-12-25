@@ -1,5 +1,6 @@
 package mobi.giza.compose.ui.view.model
 
+import mobi.giza.compose.identity.WritingSeedState
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import fr.acinq.bitcoin.ByteVector32
 import fr.acinq.bitcoin.PrivateKey

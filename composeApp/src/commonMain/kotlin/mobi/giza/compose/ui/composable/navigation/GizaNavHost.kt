@@ -1,7 +1,7 @@
 package mobi.giza.compose.ui.composable.navigation
 
 import com.vitorpamplona.quartz.nip46RemoteSigner.signer.NostrSignerRemote
-import mobi.giza.compose.security.rememberPlatformLocalAuthorizer
+import mobi.giza.compose.ui.platform.rememberPlatformLocalAuthorizer
 import mobi.giza.compose.ui.composable.DevicesScreen
 import mobi.giza.compose.ui.composable.LinkDeviceScreen
 import mobi.giza.compose.ui.composable.navigation.routes.DevicesRoute
@@ -166,7 +166,7 @@ import mobi.giza.compose.ui.composable.RecoveryCodeScreen
 import mobi.giza.compose.ui.composable.ProfilePreviewScreen
 import mobi.giza.compose.ui.composable.ProfilesScreen
 import mobi.giza.compose.ui.view.model.ProfilesViewModel
-import mobi.giza.compose.ui.view.model.getAvailableWalletsMeta
+import mobi.giza.compose.identity.getAvailableWalletsMeta
 import mobi.giza.compose.ui.view.model.bareKeyProfileWriter
 import mobi.giza.compose.ui.view.model.recoveryCodeProfileWriter
 import mobi.giza.compose.ui.composable.navigation.routes.SearchMemberToAddToChatRoomRoute
@@ -189,9 +189,9 @@ import mobi.giza.compose.ui.composable.navigation.routes.UnsignedProfileRoute
 import mobi.giza.compose.ui.composable.navigation.routes.UnsyncedProfileRoute
 import mobi.giza.compose.ui.composable.navigation.routes.WriteNewNoteRoute
 import mobi.giza.compose.ui.view.model.NavigationViewModel
-import mobi.giza.compose.ui.view.model.NotaryViewModel
+import mobi.giza.compose.managers.NotaryEngine
 import mobi.giza.compose.ui.view.model.SovereignWalletViewModel
-import mobi.giza.compose.ui.view.model.SynchronizationViewModel
+import mobi.giza.compose.managers.SynchronizationEngine
 import mobi.giza.compose.ui.view.state.NavigationUIState
 import mobi.giza.compose.ui.view.state.NostrEventDetailUIState
 import mobi.giza.compose.ui.view.state.SearchUIState
@@ -274,8 +274,8 @@ fun GizaNavHost(
     )
 
     // One of each per process, started on first read and never cleared.
-    val notaryViewModel: NotaryViewModel = runtime.notary
-    val synchronizationViewModel: SynchronizationViewModel = runtime.synchronization
+    val notaryViewModel: NotaryEngine = runtime.notary
+    val synchronizationViewModel: SynchronizationEngine = runtime.synchronization
     remember(runtime) { runtime.notifications }
     remember(runtime) { runtime.disappearing }
     remember(runtime) { runtime.files }

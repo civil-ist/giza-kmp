@@ -8,14 +8,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.platform.LocalContext
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.Person
@@ -182,30 +174,5 @@ class AndroidNotifier(private val context: Context) : PlatformNotifier {
 
         /** One id for all: the key is the tag, and a tag and id together name a notification. */
         private const val NOTIFICATION_ID = 1
-    }
-}
-
-@Composable
-actual fun rememberNotificationPermission(): NotificationPermission {
-    val context = LocalContext.current
-    fun granted(): Boolean = AndroidNotifier(context.applicationContext).canPost()
-
-    var isGranted by remember { mutableStateOf(granted()) }
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { result ->
-        isGranted = result && granted()
-    }
-
-    return remember(isGranted, launcher) {
-        object : NotificationPermission {
-            override val granted: Boolean = isGranted
-
-            override fun request() {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                } else {
-                    isGranted = granted()
-                }
-            }
-        }
     }
 }

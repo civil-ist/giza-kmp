@@ -1,6 +1,5 @@
 package mobi.giza.compose.nostr.chronicle
 
-import androidx.compose.runtime.Immutable
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.Kind
@@ -39,7 +38,6 @@ import mobi.giza.compose.nostr.chronicle.tags.ChronicleRecipientTag
  *
  * It carries nothing in this app at the moment -- see [KINDS].
  */
-@Immutable
 class ChronicleEvent(
     id: HexKey,
     pubKey: HexKey,

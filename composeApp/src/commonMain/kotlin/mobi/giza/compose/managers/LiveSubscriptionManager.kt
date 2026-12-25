@@ -68,7 +68,7 @@ import kotlin.time.Duration.Companion.seconds
  *    events that make us a member of a group.
  *  - [GROUP_SUB_ID_PREFIX]`<n>`, kind 445 h-tagged with the groups we belong to, in chunks.
  *
- * This deliberately does NOT share `SynchronizationViewModel`'s subscription semaphore. That
+ * This deliberately does NOT share `SynchronizationEngine`'s subscription semaphore. That
  * budget is four permits across all relays, sized for requests that finish; a subscription
  * that never finishes would hold one forever and permanently halve the backfill throughput.
  * The two budgets have to be read together against what a relay will actually tolerate
@@ -356,7 +356,7 @@ class LiveSubscriptionManager(
 
     /**
      * Everything below inherits the caller's dispatcher rather than pinning Dispatchers.IO.
-     * `SynchronizationViewModel` already launches [observe] on IO, so nothing has moved — but
+     * `SynchronizationEngine` already launches [observe] on IO, so nothing has moved — but
      * a coroutine that picks its own dispatcher cannot be driven by a test scheduler.
      */
     private suspend fun runWhileForeground(publicKey: HexKey, keyPair: KeyPair): Unit = coroutineScope {

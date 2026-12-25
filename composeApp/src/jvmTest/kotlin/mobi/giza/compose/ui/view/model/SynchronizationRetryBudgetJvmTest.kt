@@ -1,5 +1,6 @@
 package mobi.giza.compose.ui.view.model
 
+import mobi.giza.compose.managers.SynchronizationEngine
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.room3.Room
 import fr.acinq.bitcoin.ByteVector32
@@ -147,7 +148,7 @@ class SynchronizationRetryBudgetJvmTest {
         )
         val nostrRepository = DatabaseNostrRepository(db, repoScope, activeIdentity)
         val chatRepository = DatabaseChatRepository(db, repoScope, activeIdentity)
-        val vm = SynchronizationViewModel(
+        val vm = SynchronizationEngine(
             activeIdentityStateFlow = activeIdentity,
             nostrRepository = nostrRepository,
             chatRepository = chatRepository,

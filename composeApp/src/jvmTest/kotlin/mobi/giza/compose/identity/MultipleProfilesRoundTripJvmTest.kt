@@ -42,10 +42,10 @@ import mobi.giza.compose.database.repository.DatabaseNostrRepository
 import mobi.giza.compose.extensions.getGlobalPrefs
 import mobi.giza.compose.ui.view.model.CreateProfileViewModel
 import mobi.giza.compose.ui.view.model.NavigationViewModel
-import mobi.giza.compose.ui.view.model.NotaryViewModel
+import mobi.giza.compose.managers.NotaryEngine
 import mobi.giza.compose.ui.view.model.SignInToProfileViewModel
 import mobi.giza.compose.ui.view.model.SovereignWalletViewModel
-import mobi.giza.compose.ui.view.model.WritingSeedState
+import mobi.giza.compose.identity.WritingSeedState
 import mobi.giza.compose.ui.view.model.bareKeyProfileWriter
 import mobi.giza.compose.ui.view.model.recoveryCodeProfileWriter
 import mobi.giza.compose.ui.view.state.CreateProfileUIState
@@ -181,7 +181,7 @@ class MultipleProfilesRoundTripJvmTest {
             nostrRepository = nostrRepository,
             scope = scope,
         )
-        NotaryViewModel(
+        NotaryEngine(
             activeIdentityStateFlow = sovereign.activeIdentity,
             nostrRepository = nostrRepository,
             chatRepository = chatRepository,

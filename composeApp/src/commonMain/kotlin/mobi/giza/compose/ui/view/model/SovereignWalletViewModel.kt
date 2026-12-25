@@ -1,5 +1,11 @@
 package mobi.giza.compose.ui.view.model
 
+import mobi.giza.compose.managers.SynchronizationEngine
+import mobi.giza.compose.managers.NotaryEngine
+import mobi.giza.compose.identity.saveAvailableWalletMeta
+import mobi.giza.compose.identity.loadAndDecryptSeed
+import mobi.giza.compose.identity.getAvailableWalletsMeta
+import mobi.giza.compose.identity.WritingSeedState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -48,32 +54,6 @@ import mobi.giza.compose.identity.remote.RemoteSignerPool
 import mobi.giza.compose.identity.remote.RemoteSignerStore
 import mobi.giza.compose.identity.remote.createNip55Signer
 import mobi.giza.compose.identity.remote.detachNip55Signer
-
-sealed class WritingSeedState {
-    data object Init : WritingSeedState()
-    data class Writing(val mnemonics: List<String>) : WritingSeedState()
-    data class WrittenToDisk(val walletId: WalletId) : WritingSeedState()
-    sealed class Error : WritingSeedState() {
-        data class Generic(val cause: Throwable) : Error()
-        data object CannotLoadSeedMap: Error()
-        /** [id] is the wallet's, so that a refusal from inside the app can offer to switch to it. */
-        data class SeedAlreadyExists(val id: WalletId): Error()
-    }
-}
-
-expect fun loadAndDecryptSeed(phoenixGlobal: PhoenixGlobal): DecryptSeedResult
-
-expect fun getAvailableWalletsMeta(phoenixGlobal: PhoenixGlobal): Flow<Map<WalletId, UserWalletMetadata>>
-
-expect suspend fun saveAvailableWalletMeta(phoenixGlobal: PhoenixGlobal, metadata: UserWalletMetadata)
-
-expect suspend fun saveAvailableWalletMeta(
-    phoenixGlobal: PhoenixGlobal,
-    walletId: WalletId,
-    name: String?,
-    avatar: String,
-    isHidden: Boolean
-)
 
 class SovereignWalletViewModel(
     val phoenixGlobal: PhoenixGlobal,
@@ -176,7 +156,7 @@ class SovereignWalletViewModel(
             }
             (next?.remoteSigner as? NostrSignerRemote)?.let { newRemote ->
                 // Open the kind:24133 response subscription before publishing the identity
-                // so NotaryViewModel and SynchronizationViewModel never race ahead of it.
+                // so NotaryEngine and SynchronizationEngine never race ahead of it.
                 newRemote.openSubscription()
             }
         }

@@ -1,8 +1,5 @@
 package mobi.giza.compose.security
 
-import androidx.compose.runtime.Composable
-import mobi.giza.compose.PlatformContext
-
 enum class LocalAuthorizationAction {
     START_LINKING,
     APPROVE_LINK,
@@ -54,9 +51,3 @@ class GuardedLocalDeviceAuthorizer(
         return result
     }
 }
-
-@Composable
-expect fun rememberPlatformLocalAuthorizer(
-    platformContext: PlatformContext,
-    currentAccountPublicKey: () -> String?,
-): LocalDeviceAuthorizer

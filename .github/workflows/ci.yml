@@ -46,7 +46,7 @@ jobs:
           ./gradlew \
             :giza-agent-bridge:test \
             :composeApp:assembleDebugAndroidTest \
-            :composeApp:m3Audit :composeApp:brandAudit :composeApp:walletAudit :composeApp:magpieLockAudit \
+            :composeApp:m3Audit :composeApp:brandAudit :composeApp:walletAudit :composeApp:layerAudit :composeApp:magpieLockAudit \
             -x :lightning-kmp-app:lightning-kmp:bitcoin-kmp:secp256k1-kmp:native:buildSecp256k1LinuxArm64 \
             -x :lightning-kmp-app:lightning-kmp:bitcoin-kmp:secp256k1-kmp:jni:jvm:linux:copyJniArm64
 

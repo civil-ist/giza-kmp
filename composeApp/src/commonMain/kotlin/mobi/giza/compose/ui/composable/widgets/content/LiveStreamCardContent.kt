@@ -1,5 +1,6 @@
 package mobi.giza.compose.ui.composable.widgets.content
 
+import mobi.giza.compose.text.content.MediaMeta
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row

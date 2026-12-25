@@ -9,7 +9,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import mobi.giza.compose.database.repository.DatabaseChatRepository
-import mobi.giza.compose.ui.view.state.InboxRowSummary
+import mobi.giza.compose.repository.model.InboxRowSummary
 
 /**
  * Who sees the group's inbox row (docs/group-inbox.md, D9): an admin who could set one up, an

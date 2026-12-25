@@ -51,7 +51,7 @@ import mobi.giza.compose.extensions.toHex
 import mobi.giza.compose.nostr.dkg.DkgRitualEvents
 import mobi.giza.compose.nostr.frost.FrostSigningEvents
 import mobi.giza.compose.nostr.frost.ShareRefreshEvents
-import mobi.giza.compose.ui.view.state.SharesSummary
+import mobi.giza.compose.repository.model.SharesSummary
 
 /**
  * A share refresh between devices (docs/frost-share-refresh.md, Phase 7).
@@ -640,7 +640,7 @@ class ShareRefreshRitualJvmTest {
 
     // ---- Phase 6 of rotate-shares-single-approval: the Shares section ------------------------------------------------
 
-    private suspend fun summaryOn(device: Device): mobi.giza.compose.ui.view.state.SharesSummary {
+    private suspend fun summaryOn(device: Device): mobi.giza.compose.repository.model.SharesSummary {
         val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined + kotlinx.coroutines.Job())
         return try {
             assertNotNull(mobi.giza.compose.database.repository.DatabaseChatRepository(device.db, scope).sharesSummary(device.room), "device ${device.index}")
@@ -654,8 +654,8 @@ class ShareRefreshRitualJvmTest {
     @Test
     fun `a rotation asks one thing, to take part`() {
         assertEquals(
-            listOf(mobi.giza.compose.ui.view.state.SharesSummary.PendingApproval.Kind.REFRESH_DEAL, mobi.giza.compose.ui.view.state.SharesSummary.PendingApproval.Kind.REPAIR_HELP),
-            mobi.giza.compose.ui.view.state.SharesSummary.PendingApproval.Kind.entries.toList(),
+            listOf(mobi.giza.compose.repository.model.SharesSummary.PendingApproval.Kind.REFRESH_DEAL, mobi.giza.compose.repository.model.SharesSummary.PendingApproval.Kind.REPAIR_HELP),
+            mobi.giza.compose.repository.model.SharesSummary.PendingApproval.Kind.entries.toList(),
         )
     }
 
@@ -669,8 +669,8 @@ class ShareRefreshRitualJvmTest {
 
         val asked = summaryOn(all[1])
         val row = asked.pending.single()
-        assertEquals(mobi.giza.compose.ui.view.state.SharesSummary.PendingApproval.Kind.REFRESH_DEAL, row.kind)
-        assertEquals(listOf(mobi.giza.compose.ui.view.state.SharesSummary.Withheld(nameOf(all[2]), ShareStanding.STALE)), row.withheld)
+        assertEquals(mobi.giza.compose.repository.model.SharesSummary.PendingApproval.Kind.REFRESH_DEAL, row.kind)
+        assertEquals(listOf(mobi.giza.compose.repository.model.SharesSummary.Withheld(nameOf(all[2]), ShareStanding.STALE)), row.withheld)
         assertNull(asked.running, "the row covers a member not yet asked")
 
         val withheld = summaryOn(all[2])
@@ -695,17 +695,17 @@ class ShareRefreshRitualJvmTest {
         pump(all)
 
         val dealing = assertNotNull(summaryOn(bob).running)
-        assertEquals(mobi.giza.compose.ui.view.state.SharesSummary.Running.Step.DEALING, dealing.step)
+        assertEquals(mobi.giza.compose.repository.model.SharesSummary.Running.Step.DEALING, dealing.step)
         assertEquals(listOf(nameOf(carol)), dealing.waitingOn)
         assertTrue(dealing.canAbandon, "a member who took part can still end it")
         assertTrue(summaryOn(bob).pending.isEmpty())
-        assertTrue(summaryOn(bob).rotation is mobi.giza.compose.ui.view.state.SharesSummary.Rotation.Held)
+        assertTrue(summaryOn(bob).rotation is mobi.giza.compose.repository.model.SharesSummary.Rotation.Held)
 
         // Carol takes part; her confirmation is slow to arrive.
         ShareRefreshManager.approve(carol.db, carol.room, refresh.id, carol.privateKey)
         pump(all, hold = { it.kind == ShareRefreshEvents.ROUND_2 && it.publicKey == carol.publicKey })
         val storing = assertNotNull(summaryOn(bob).running)
-        assertEquals(mobi.giza.compose.ui.view.state.SharesSummary.Running.Step.STORING, storing.step)
+        assertEquals(mobi.giza.compose.repository.model.SharesSummary.Running.Step.STORING, storing.step)
         assertEquals(listOf(nameOf(carol)), storing.waitingOn)
 
         // A relay repeating itself is not progress. Dated a day back first, so a
@@ -730,7 +730,7 @@ class ShareRefreshRitualJvmTest {
         pump(all, hold = { FrostSigningEvents.isProposal(it.kind) })
 
         val signing = assertNotNull(summaryOn(all[0]).running, "the coordinator's own key state is open")
-        assertEquals(mobi.giza.compose.ui.view.state.SharesSummary.Running.Step.SIGNING, signing.step)
+        assertEquals(mobi.giza.compose.repository.model.SharesSummary.Running.Step.SIGNING, signing.step)
         assertTrue(!signing.canAbandon)
 
         pump(all)
@@ -751,7 +751,7 @@ class ShareRefreshRitualJvmTest {
             val summary = summaryOn(device)
             assertNull(summary.running)
             assertTrue(summary.lastFailure!!.contains("Abandoned"), summary.lastFailure)
-            assertEquals(mobi.giza.compose.ui.view.state.SharesSummary.Rotation.Available, summary.rotation)
+            assertEquals(mobi.giza.compose.repository.model.SharesSummary.Rotation.Available, summary.rotation)
         }
     }
 

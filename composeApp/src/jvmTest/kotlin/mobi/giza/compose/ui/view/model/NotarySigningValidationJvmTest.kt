@@ -1,5 +1,6 @@
 package mobi.giza.compose.ui.view.model
 
+import mobi.giza.compose.managers.matchesSigningRequest
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import kotlin.test.Test
 import kotlin.test.assertFalse

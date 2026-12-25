@@ -3989,7 +3989,7 @@ object FrostSigningManager {
      * Queues one of this device's signing messages for the outbound pipeline,
      * on whichever transport the room it is in has.
      *
-     * In a Marmot room it is an unprocessed inner event: `NotaryViewModel` picks
+     * In a Marmot room it is an unprocessed inner event: `NotaryEngine` picks
      * it up, MLS-encrypts it and broadcasts it as a kind:445 for the room -- the
      * same path every other event in a Marmot group takes.
      *

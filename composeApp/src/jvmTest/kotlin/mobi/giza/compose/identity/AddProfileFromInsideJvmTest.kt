@@ -94,7 +94,7 @@ class AddProfileFromInsideJvmTest {
         nostrRepository = nostrRepository,
         writeNostrKey = { key -> sovereign.writeNostrKey(key) },
         writeNostrPublicKey = { pubkey -> sovereign.writeNostrPublicKey(pubkey) },
-        writeRecoveryPhrase = { _, _, onError -> onError(mobi.giza.compose.ui.view.model.WritingSeedState.Error.CannotLoadSeedMap) },
+        writeRecoveryPhrase = { _, _, onError -> onError(mobi.giza.compose.identity.WritingSeedState.Error.CannotLoadSeedMap) },
         writeRecoveryCode = { mobi.giza.compose.identity.IdentityWriter.WriteRecoveryCodeResult.CannotLoadKeys },
     )
 

@@ -1,9 +1,5 @@
 package mobi.giza.compose.security
 
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.ObjCObjectVar
 import kotlinx.cinterop.alloc
@@ -12,7 +8,6 @@ import kotlinx.cinterop.ptr
 import kotlinx.cinterop.value
 import kotlinx.coroutines.suspendCancellableCoroutine
 import mobi.giza.compose.AppLifecycle
-import mobi.giza.compose.PlatformContext
 import platform.Foundation.NSError
 import platform.LocalAuthentication.LAContext
 import platform.LocalAuthentication.LAErrorAppCancel
@@ -25,29 +20,6 @@ import platform.LocalAuthentication.LAPolicyDeviceOwnerAuthentication
 import platform.darwin.dispatch_async
 import platform.darwin.dispatch_get_main_queue
 import kotlin.coroutines.resume
-
-@Composable
-actual fun rememberPlatformLocalAuthorizer(
-    platformContext: PlatformContext,
-    currentAccountPublicKey: () -> String?,
-): LocalDeviceAuthorizer {
-    val latestAccount by rememberUpdatedState(currentAccountPublicKey)
-    return remember(latestAccount) {
-        val delegate = object : LocalDeviceAuthorizer {
-            override suspend fun authorize(request: LocalAuthorizationRequest): LocalAuthorizationResult =
-                evaluateIosLocalAuth(
-                    request = request,
-                    currentAccountPublicKey = { latestAccount() },
-                )
-        }
-        GuardedLocalDeviceAuthorizer(
-            delegate = delegate,
-            currentAccountPublicKey = { latestAccount() },
-            isForeground = { AppLifecycle.isVisible.value },
-            failClosedOnBackground = true,
-        )
-    }
-}
 
 @OptIn(ExperimentalForeignApi::class)
 private suspend fun evaluateIosLocalAuth(

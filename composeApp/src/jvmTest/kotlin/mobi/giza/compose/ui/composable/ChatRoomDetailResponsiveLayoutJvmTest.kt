@@ -27,8 +27,8 @@ import mobi.giza.compose.ui.composable.navigation.routes.Route
 import mobi.giza.compose.ui.composable.widgets.ProvideSnackbarHost
 import mobi.giza.compose.ui.theme.GizaTheme
 import mobi.giza.compose.ui.view.state.ChatRoomDetailUIState
-import mobi.giza.compose.ui.view.state.GovernanceStatus
-import mobi.giza.compose.ui.view.state.SharesSummary
+import mobi.giza.compose.repository.model.GovernanceStatus
+import mobi.giza.compose.repository.model.SharesSummary
 
 @OptIn(ExperimentalTestApi::class)
 class ChatRoomDetailResponsiveLayoutJvmTest {

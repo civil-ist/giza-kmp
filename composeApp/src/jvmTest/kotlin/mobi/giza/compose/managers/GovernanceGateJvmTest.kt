@@ -29,7 +29,7 @@ import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerSync
 import kotlin.test.AfterTest
 import mobi.giza.compose.extensions.exporterSecret
 import mobi.giza.compose.extensions.toHex
-import mobi.giza.compose.ui.view.state.GovernanceStatus
+import mobi.giza.compose.repository.model.GovernanceStatus
 import mobi.giza.compose.database.repository.DatabaseNostrRepository
 import mobi.giza.compose.database.repository.DatabaseChatRepository
 import kotlin.test.assertIs
@@ -537,11 +537,11 @@ class GovernanceGateJvmTest {
         governedRoom()
         appIsAdmin()
         val actions = AdminGovernance.memberActions(appGroup(), userHex, floor = 1)
-        assertTrue(mobi.giza.compose.ui.view.state.MemberAction.REMOVE_AS_ADMIN in actions[dana.hex].orEmpty())
-        assertTrue(mobi.giza.compose.ui.view.state.MemberAction.STEP_DOWN in actions[userHex].orEmpty(), "an admin's own row offered no step-down")
+        assertTrue(mobi.giza.compose.repository.model.MemberAction.REMOVE_AS_ADMIN in actions[dana.hex].orEmpty())
+        assertTrue(mobi.giza.compose.repository.model.MemberAction.STEP_DOWN in actions[userHex].orEmpty(), "an admin's own row offered no step-down")
         val atTheFloor = AdminGovernance.memberActions(appGroup(), userHex, floor = 2)
-        assertFalse(mobi.giza.compose.ui.view.state.MemberAction.REMOVE_AS_ADMIN in atTheFloor[dana.hex].orEmpty(), "the floor was ignored")
-        assertFalse(mobi.giza.compose.ui.view.state.MemberAction.STEP_DOWN in atTheFloor[userHex].orEmpty(), "the floor was ignored for a step-down")
+        assertFalse(mobi.giza.compose.repository.model.MemberAction.REMOVE_AS_ADMIN in atTheFloor[dana.hex].orEmpty(), "the floor was ignored")
+        assertFalse(mobi.giza.compose.repository.model.MemberAction.STEP_DOWN in atTheFloor[userHex].orEmpty(), "the floor was ignored for a step-down")
     }
 
     @Test
@@ -793,10 +793,10 @@ class GovernanceGateJvmTest {
 
         // The member rows say why, with the share holders' removal held and nobody else's.
         val options = chatRepository.memberActionOptions(room())
-        val rotating = options.getValue(dana.hex).first { it.action == mobi.giza.compose.ui.view.state.MemberAction.REMOVE_AS_ADMIN }.blockers
-        assertTrue(rotating.any { it is mobi.giza.compose.ui.view.state.MemberActionBlocker.RotationPending }, rotating.toString())
-        val erinRemoval = options.getValue(erin.hex).first { it.action == mobi.giza.compose.ui.view.state.MemberAction.REMOVE_FROM_GROUP }.blockers
-        assertTrue(erinRemoval.none { it is mobi.giza.compose.ui.view.state.MemberActionBlocker.RotationPending }, erinRemoval.toString())
+        val rotating = options.getValue(dana.hex).first { it.action == mobi.giza.compose.repository.model.MemberAction.REMOVE_AS_ADMIN }.blockers
+        assertTrue(rotating.any { it is mobi.giza.compose.repository.model.MemberActionBlocker.RotationPending }, rotating.toString())
+        val erinRemoval = options.getValue(erin.hex).first { it.action == mobi.giza.compose.repository.model.MemberAction.REMOVE_FROM_GROUP }.blockers
+        assertTrue(erinRemoval.none { it is mobi.giza.compose.repository.model.MemberActionBlocker.RotationPending }, erinRemoval.toString())
     }
 
     /** A6: only a change that moves who holds a share waits on a rotation. */

@@ -86,8 +86,8 @@ import mobi.giza.compose.ui.composable.widgets.ScreenStateTransition
 import mobi.giza.compose.ui.theme.readableContent
 import mobi.giza.compose.ui.theme.spacing
 import mobi.giza.compose.ui.view.model.MemberActionUnavailableViewModel
-import mobi.giza.compose.ui.view.state.MemberAction
-import mobi.giza.compose.ui.view.state.MemberActionBlocker
+import mobi.giza.compose.repository.model.MemberAction
+import mobi.giza.compose.repository.model.MemberActionBlocker
 import mobi.giza.compose.ui.view.state.MemberActionUnavailableUIState
 import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.stringResource

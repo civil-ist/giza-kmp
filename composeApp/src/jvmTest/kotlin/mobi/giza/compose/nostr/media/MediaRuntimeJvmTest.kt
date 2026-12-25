@@ -48,6 +48,7 @@ class MediaRuntimeJvmTest {
         directory = "/nonexistent",
         scope = CoroutineScope(Dispatchers.Unconfined),
         http = http,
+        describeImage = mobi.giza.compose.ui.platform.ComposePresentationServices::describeImage,
     )
 
     private suspend fun seedProfile(publicKey: String) {

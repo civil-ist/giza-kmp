@@ -1,7 +1,7 @@
 package mobi.giza.compose.ui.composable.widgets.chat
 
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
-import mobi.giza.compose.nostr.media.rememberLocalNetworkPermission
+import mobi.giza.compose.ui.platform.rememberLocalNetworkPermission
 import mobi.giza.compose.ui.composable.widgets.EmptyState
 import mobi.giza.compose.resources.notes_to_self_empty
 import mobi.giza.compose.resources.could_not_save_to_notes_to_self

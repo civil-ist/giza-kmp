@@ -1,4 +1,4 @@
-package mobi.giza.compose.ui.view.state
+package mobi.giza.compose.repository.model
 
 /**
  * A share rotation as the proposer's dialog shows it before anything is sent

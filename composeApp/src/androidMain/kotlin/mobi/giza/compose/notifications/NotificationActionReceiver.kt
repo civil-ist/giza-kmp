@@ -8,7 +8,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
-import mobi.giza.android.GizaApplication
+import mobi.giza.compose.GizaRuntime
 
 /**
  * A notification's Mark as read and Reply, run without opening the app. Phase 13.
@@ -23,7 +23,9 @@ class NotificationActionReceiver : BroadcastReceiver() {
         val userPublicKey = intent.getStringExtra(NotificationTaps.EXTRA_USER_PUBLIC_KEY) ?: return
         val chatRoomId = intent.getStringExtra(NotificationTaps.EXTRA_CHAT_ROOM_ID) ?: return
         val key = intent.getStringExtra(NotificationActions.EXTRA_KEY) ?: return
-        val runtime = (context.applicationContext as GizaApplication).runtime
+        // The host's Application builds the runtime in onCreate, which Android runs before any
+        // receiver; a library cannot cast to that class, so it asks the runtime's own holder.
+        val runtime = GizaRuntime.current() ?: return
 
         val pending = goAsync()
         scope.launch {

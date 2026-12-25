@@ -58,7 +58,7 @@ import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import kotlin.time.Clock
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import mobi.giza.compose.nostr.media.rememberLocalNetworkPermission
+import mobi.giza.compose.ui.platform.rememberLocalNetworkPermission
 import mobi.giza.compose.database.model.ChatMessage
 import mobi.giza.compose.database.model.intermdiate.LocalChatMessage
 import mobi.giza.compose.extensions.toFormattedTimeAndDateString

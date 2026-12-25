@@ -1,4 +1,4 @@
-package mobi.giza.compose.ui.composable.widgets.content
+package mobi.giza.compose.text.content
 
 import com.vitorpamplona.quartz.nip19Bech32.Nip19Parser
 import com.vitorpamplona.quartz.nip19Bech32.entities.NAddress

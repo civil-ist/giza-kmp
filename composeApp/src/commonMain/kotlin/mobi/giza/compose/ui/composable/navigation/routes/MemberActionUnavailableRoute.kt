@@ -2,7 +2,7 @@ package mobi.giza.compose.ui.composable.navigation.routes
 
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import kotlinx.serialization.Serializable
-import mobi.giza.compose.ui.view.state.MemberAction
+import mobi.giza.compose.repository.model.MemberAction
 
 /**
  * Why [memberAction] on [memberPublicKey] is not open in [chatRoomId] now. Carries

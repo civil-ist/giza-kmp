@@ -1753,7 +1753,7 @@ object ChillDkgRitualManager {
      * Queues one of this device's ritual messages for the outbound pipeline, on
      * whichever transport the room it is in has.
      *
-     * In a NIP-17 room it is a gift-wrap payload: `NotaryViewModel` picks it up,
+     * In a NIP-17 room it is a gift-wrap payload: `NotaryEngine` picks it up,
      * seals a copy per participant and broadcasts. In a Marmot room it is an
      * unprocessed inner event, MLS-encrypted and broadcast as a kind:445 for the
      * room. Both are the paths chat messages already take, which is why this

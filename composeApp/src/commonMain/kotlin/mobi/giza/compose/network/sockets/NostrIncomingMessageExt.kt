@@ -21,7 +21,7 @@ import kotlinx.coroutines.flow.transformWhile
  * a set of any size. Treating the first NEG-MSG as terminal made every sync a
  * single round and abandoned a reconciliation the relay was still in the middle
  * of. A negentropy exchange instead ends when `reconcile()` reports no further
- * message to send, which only the caller can see (see SynchronizationViewModel).
+ * message to send, which only the caller can see (see SynchronizationEngine).
  */
 fun NostrIncomingMessage.isTerminalFor(id: String): Boolean =
     (this is NostrIncomingMessage.EoseMessage && subscriptionId == id) ||

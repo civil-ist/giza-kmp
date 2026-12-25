@@ -38,7 +38,7 @@ import fr.acinq.phoenix.security.JvmKeyStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import mobi.giza.compose.GizaApp
+import mobi.giza.compose.ui.GizaApp
 import mobi.giza.compose.GizaGlobal
 import mobi.giza.compose.AppLifecycle
 import mobi.giza.compose.notifications.DesktopNotifier
@@ -192,6 +192,7 @@ fun main() {
                                     phoenixGlobal = PhoenixGlobal(
                                         ctx = fr.acinq.phoenix.utils.PlatformContext(applicationDir = appDir),
                                     ),
+                                    presentation = mobi.giza.compose.ui.platform.ComposePresentationServices,
                                 )
                             }
                         }

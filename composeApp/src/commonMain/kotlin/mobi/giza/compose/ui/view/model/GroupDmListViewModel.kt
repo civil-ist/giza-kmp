@@ -40,7 +40,7 @@ class GroupDmListViewModel(
                 GroupDmListUIState.Loaded(
                     localChatRoom = room,
                     conversations = if (isAdmin) conversations else emptyList(),
-                    pending = if (isAdmin) pending else mobi.giza.compose.ui.view.state.GroupDmPending(),
+                    pending = if (isAdmin) pending else mobi.giza.compose.repository.model.GroupDmPending(),
                     isAdmin = isAdmin,
                 )
             }.collect { uiState = it }

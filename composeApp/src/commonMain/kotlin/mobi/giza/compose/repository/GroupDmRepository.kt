@@ -35,13 +35,13 @@ interface GroupDmRepository {
     suspend fun receiveWrap(wrap: com.vitorpamplona.quartz.nip01Core.core.Event, userPublicKey: HexKey, nostrPrivateKey: ByteArray): Boolean
 
     /** The group's conversations, newest first (Phase 8). */
-    fun observeConversations(chatRoomId: HexKey): Flow<List<mobi.giza.compose.ui.view.state.GroupDmConversationSummary>>
+    fun observeConversations(chatRoomId: HexKey): Flow<List<mobi.giza.compose.repository.model.GroupDmConversationSummary>>
 
     /** What the group was sent and has not opened yet, and on whom it waits. */
-    fun observePending(chatRoomId: HexKey): Flow<mobi.giza.compose.ui.view.state.GroupDmPending>
+    fun observePending(chatRoomId: HexKey): Flow<mobi.giza.compose.repository.model.GroupDmPending>
 
     /** One conversation's messages, oldest first, in and out. */
-    fun observeConversation(chatRoomId: HexKey, conversationId: HexKey): Flow<List<mobi.giza.compose.ui.view.state.GroupDmLine>>
+    fun observeConversation(chatRoomId: HexKey, conversationId: HexKey): Flow<List<mobi.giza.compose.repository.model.GroupDmLine>>
 
     /** The participants of [conversationId], from the messages this device holds. */
     suspend fun participantsOf(chatRoomId: HexKey, conversationId: HexKey): List<HexKey>

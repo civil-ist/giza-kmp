@@ -39,7 +39,7 @@ import mobi.giza.compose.database.repository.DatabaseMarmotRepository
 import mobi.giza.compose.database.repository.DatabaseNostrRepository
 import mobi.giza.compose.extensions.getGlobalPrefs
 import mobi.giza.compose.ui.view.model.NavigationViewModel
-import mobi.giza.compose.ui.view.model.NotaryViewModel
+import mobi.giza.compose.managers.NotaryEngine
 import mobi.giza.compose.ui.view.model.SovereignWalletViewModel
 import mobi.giza.compose.ui.view.state.NavigationUIState
 import mobi.giza.compose.ui.view.state.StartupChoice
@@ -142,7 +142,7 @@ class IdentitySwitchJvmTest {
             nostrRepository = nostrRepository,
             scope = scope,
         )
-        NotaryViewModel(
+        NotaryEngine(
             activeIdentityStateFlow = sovereign.activeIdentity,
             nostrRepository = nostrRepository,
             chatRepository = chatRepository,

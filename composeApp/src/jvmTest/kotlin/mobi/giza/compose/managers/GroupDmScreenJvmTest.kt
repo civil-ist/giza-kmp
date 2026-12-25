@@ -13,8 +13,8 @@ import kotlinx.coroutines.runBlocking
 import mobi.giza.compose.database.model.MarmotInnerEvent
 import mobi.giza.compose.database.repository.DatabaseChatRepository
 import mobi.giza.compose.database.repository.DatabaseGroupDmRepository
-import mobi.giza.compose.ui.view.state.GroupDmPending
-import mobi.giza.compose.ui.view.state.GroupDmRow
+import mobi.giza.compose.repository.model.GroupDmPending
+import mobi.giza.compose.repository.model.GroupDmRow
 
 /**
  * Phase 8 of docs/group-threshold-ecdh.md, read through the repositories the screens read: who

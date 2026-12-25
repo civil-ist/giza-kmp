@@ -1,4 +1,4 @@
-package mobi.giza.compose.ui.composable.widgets.content
+package mobi.giza.compose.text.content
 
 internal data class OgData(
     val title: String?,

@@ -1,5 +1,6 @@
 package mobi.giza.compose.ui.view.state
 
+import mobi.giza.compose.repository.model.SharesSummary
 import mobi.giza.compose.database.model.types.ShareStanding
 import kotlin.test.Test
 import kotlin.test.assertEquals

@@ -1,4 +1,4 @@
-package mobi.giza.compose.ui.view.state
+package mobi.giza.compose.repository.model
 
 /**
  * How a keyed room needs the group's signature for its changes. Every keyed room

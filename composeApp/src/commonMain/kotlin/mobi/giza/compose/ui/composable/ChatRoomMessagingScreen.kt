@@ -1,5 +1,6 @@
 package mobi.giza.compose.ui.composable
 
+import mobi.giza.compose.ui.composable.widgets.rendering.RenderChatRoomTitleText
 import androidx.compose.runtime.remember
 import mobi.giza.compose.GizaRuntime
 import mobi.giza.compose.database.repository.DisappearingSettingsStore
@@ -80,7 +81,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import mobi.giza.compose.notifications.MarkReadWhileVisible
+import mobi.giza.compose.ui.composable.notifications.MarkReadWhileVisible
 import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -157,7 +158,7 @@ import io.github.vinceglb.filekit.size
 import mobi.giza.compose.nostr.media.AttachmentSender
 import mobi.giza.compose.nostr.media.MediaLifetimes
 import mobi.giza.compose.nostr.media.OutgoingFile
-import mobi.giza.compose.nostr.media.rememberLocalNetworkPermission
+import mobi.giza.compose.ui.platform.rememberLocalNetworkPermission
 import mobi.giza.compose.resources.attach_file
 import mobi.giza.compose.resources.before_you_send_a_file
 import mobi.giza.compose.resources.choose_a_file

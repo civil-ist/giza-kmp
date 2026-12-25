@@ -1,5 +1,6 @@
 package mobi.giza.compose.ui.composable
 
+import mobi.giza.compose.ui.composable.widgets.rendering.RenderNotePreview
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -212,8 +213,8 @@ fun WriteNewNoteScreen(
                                         },
                                         outputTransformation = OutputTransformation {
                                             val content = originalText.toString()
-                                            val nostrProfiles = mobi.giza.compose.ui.composable.widgets.content.ContentParser.parse(content.trimEnd('\n', '\r'), emptyMap(), emptyMap(), trimBlankLines = true)
-                                                .filterIsInstance<mobi.giza.compose.ui.composable.widgets.content.ContentSegment.NostrProfileSegment>()
+                                            val nostrProfiles = mobi.giza.compose.text.content.ContentParser.parse(content.trimEnd('\n', '\r'), emptyMap(), emptyMap(), trimBlankLines = true)
+                                                .filterIsInstance<mobi.giza.compose.text.content.ContentSegment.NostrProfileSegment>()
                                                 // TODO: We might want to order these profiles by the startIndex so that we can replace the better
 
                                             if (writeNewNoteViewModel.mentionedProfiles.isNotEmpty()) {

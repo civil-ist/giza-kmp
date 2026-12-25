@@ -38,10 +38,10 @@ import mobi.giza.compose.repository.NostrRepository
 import mobi.giza.compose.ui.composable.navigation.routes.HomeRoute
 import mobi.giza.compose.ui.composable.navigation.routes.Route
 import mobi.giza.compose.ui.view.state.ChatRoomDetailUIState
-import mobi.giza.compose.ui.view.state.GovernanceStatus
+import mobi.giza.compose.repository.model.GovernanceStatus
 import mobi.giza.compose.ui.view.state.MultiDeviceRoomStatus
-import mobi.giza.compose.ui.view.state.SharesSummary
-import mobi.giza.compose.ui.view.state.RotationPreview
+import mobi.giza.compose.repository.model.SharesSummary
+import mobi.giza.compose.repository.model.RotationPreview
 
 class ChatRoomDetailViewModel(
     val chatRoomId: String,

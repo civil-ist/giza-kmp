@@ -21,8 +21,8 @@ import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 import mobi.giza.compose.repository.ChatRepository
 import mobi.giza.compose.repository.NostrRepository
-import mobi.giza.compose.ui.view.state.MemberAction
-import mobi.giza.compose.ui.view.state.MemberActionBlocker
+import mobi.giza.compose.repository.model.MemberAction
+import mobi.giza.compose.repository.model.MemberActionBlocker
 import mobi.giza.compose.ui.view.state.MemberActionUnavailableUIState
 
 /**

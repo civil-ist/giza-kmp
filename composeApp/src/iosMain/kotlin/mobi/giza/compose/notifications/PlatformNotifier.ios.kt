@@ -1,10 +1,5 @@
 package mobi.giza.compose.notifications
 
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import mobi.giza.compose.PlatformContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -15,9 +10,6 @@ import platform.UserNotifications.UNNotificationActionOptionNone
 import platform.UserNotifications.UNNotificationCategory
 import platform.UserNotifications.UNNotificationCategoryOptionNone
 import platform.UserNotifications.UNTextInputNotificationAction
-import platform.UserNotifications.UNAuthorizationOptionAlert
-import platform.UserNotifications.UNAuthorizationOptionBadge
-import platform.UserNotifications.UNAuthorizationOptionSound
 import platform.UserNotifications.UNAuthorizationStatusAuthorized
 import platform.UserNotifications.UNAuthorizationStatusProvisional
 import platform.UserNotifications.UNMutableNotificationContent
@@ -123,29 +115,4 @@ fun notificationTapped(userInfo: Map<Any?, *>) {
     val userPublicKey = userInfo[NotificationTaps.EXTRA_USER_PUBLIC_KEY] as? String ?: return
     val chatRoomId = userInfo[NotificationTaps.EXTRA_CHAT_ROOM_ID] as? String ?: return
     NotificationTaps.opened(userPublicKey, chatRoomId)
-}
-
-@Composable
-actual fun rememberNotificationPermission(): NotificationPermission {
-    var isGranted by remember { mutableStateOf(false) }
-    val center = remember { UNUserNotificationCenter.currentNotificationCenter() }
-
-    remember {
-        center.getNotificationSettingsWithCompletionHandler { settings ->
-            isGranted = settings?.authorizationStatus == UNAuthorizationStatusAuthorized ||
-                settings?.authorizationStatus == UNAuthorizationStatusProvisional
-        }
-    }
-
-    return remember(isGranted) {
-        object : NotificationPermission {
-            override val granted: Boolean = isGranted
-
-            override fun request() {
-                center.requestAuthorizationWithOptions(
-                    UNAuthorizationOptionAlert or UNAuthorizationOptionSound or UNAuthorizationOptionBadge,
-                ) { granted, _ -> isGranted = granted }
-            }
-        }
-    }
 }

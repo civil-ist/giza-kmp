@@ -44,7 +44,6 @@ import mobi.giza.compose.managers.BackgroundSyncPass
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import mobi.giza.compose.notifications.NotificationDispatcher
-import mobi.giza.compose.notifications.NotificationResources
 import mobi.giza.compose.notifications.PlatformNotifier
 import mobi.giza.compose.notifications.VisibleConversation
 import mobi.giza.compose.notifications.platformNotifier
@@ -60,8 +59,8 @@ import mobi.giza.compose.database.repository.DatabaseSearchRepository
 import mobi.giza.compose.identity.Identity
 import mobi.giza.compose.managers.AuxDatabaseManager
 import mobi.giza.compose.nostr.Relays
-import mobi.giza.compose.ui.view.model.NotaryViewModel
-import mobi.giza.compose.ui.view.model.SynchronizationViewModel
+import mobi.giza.compose.managers.NotaryEngine
+import mobi.giza.compose.managers.SynchronizationEngine
 
 /**
  * Everything the app runs on that is not a screen: the database, the repositories over it, the
@@ -84,6 +83,8 @@ import mobi.giza.compose.ui.view.model.SynchronizationViewModel
 class GizaRuntime(
     val gizaGlobal: GizaGlobal,
     val phoenixGlobal: PhoenixGlobal,
+    /** Words and a picture decoder, from whatever draws the app (docs/giza-library.md, Phase 2). */
+    val presentation: PresentationServices,
 ) {
     private val logger = Logger.withTag(TAG)
 
@@ -286,8 +287,8 @@ class GizaRuntime(
     }
 
     /** Sends what this device has queued: seals gift wraps, encrypts Marmot events, signs. */
-    val notary: NotaryViewModel by lazy {
-        NotaryViewModel(
+    val notary: NotaryEngine by lazy {
+        NotaryEngine(
             activeIdentityStateFlow = activeIdentity,
             nostrRepository = nostrRepository,
             chatRepository = chatRepository,
@@ -297,8 +298,8 @@ class GizaRuntime(
     }
 
     /** The relay pool, the request pumps and the live subscriptions. */
-    val synchronization: SynchronizationViewModel by lazy {
-        SynchronizationViewModel(
+    val synchronization: SynchronizationEngine by lazy {
+        SynchronizationEngine(
             activeIdentityStateFlow = activeIdentity,
             nostrRepository = nostrRepository,
             chatRepository = chatRepository,
@@ -319,7 +320,7 @@ class GizaRuntime(
         NotificationDispatcher(
             database = auxDatabaseManager.auxDatabase,
             notifier = notifier,
-            strings = { NotificationResources.strings() },
+            strings = { presentation.notificationStrings() },
             appVisible = AppLifecycle.isVisible,
             visibleChatRoomId = VisibleConversation.chatRoomId,
             syncPending = { publicKey ->
@@ -334,7 +335,7 @@ class GizaRuntime(
      */
     val notifications: Job by lazy {
         ioScope.launch {
-            runCatching { notifier.prepare(NotificationResources.channelNames()) }
+            runCatching { notifier.prepare(presentation.notificationChannelNames()) }
                 .onFailure { logger.e("Could not prepare notification channels", it) }
             activeIdentity.collectLatest { identity ->
                 if (identity == null || !identity.canSign) return@collectLatest
@@ -375,6 +376,7 @@ class GizaRuntime(
             // Every Blossom fetch, upload and delete goes through the client remote media does:
             // `https` to public hosts, DNS pinned, redirects checked, a byte ceiling, timeouts.
             http = blossomHttp,
+            describeImage = presentation::describeImage,
         )
     }
 

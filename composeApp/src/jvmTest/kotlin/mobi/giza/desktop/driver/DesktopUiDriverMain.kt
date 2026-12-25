@@ -15,7 +15,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import fr.acinq.phoenix.PhoenixGlobal
 import mobi.giza.compose.AppLifecycle
-import mobi.giza.compose.GizaApp
+import mobi.giza.compose.ui.GizaApp
 import mobi.giza.compose.GizaGlobal
 import mobi.giza.compose.GizaRuntime
 import mobi.giza.compose.PlatformContext
@@ -273,6 +273,7 @@ private fun DriverGizaRoot(
                         phoenixGlobal = PhoenixGlobal(
                             ctx = fr.acinq.phoenix.utils.PlatformContext(applicationDir = appDir),
                         ),
+                        presentation = mobi.giza.compose.ui.platform.ComposePresentationServices,
                     )
                 }
             }

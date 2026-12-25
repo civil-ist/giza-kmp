@@ -244,6 +244,27 @@ A new kind gets a class in `DisappearingMessages.classOf`, with the reason for i
 week. A session that reads its rounds back from `GiftWrapPayload` answers in `ProtocolRetention`,
 or the sweeper will delete them once they expire. Seals stay untagged.
 
+## The engine never names the screens
+
+giza-kmp is becoming the library civil.ist, Curare and Mantra build on
+([docs/giza-library.md](docs/giza-library.md)), and they will run the engine without Giza's
+screens. So nothing outside `ui/` names `mobi.giza.compose.ui.*`, the string catalogue
+(`mobi.giza.compose.resources`) or Compose itself, by import or written out in full.
+
+```kotlin
+// managers/…, repository/…, nostr/…, database/…
+import mobi.giza.compose.repository.model.MemberAction      // yes
+import mobi.giza.compose.ui.view.state.MemberAction         // no
+```
+
+- A type a repository returns lives in `repository/model/`, not `ui/view/state/`.
+- A composable belongs under `ui/`, even one that renders a database model: write it as an
+  extension there (`ui/composable/widgets/rendering/`).
+- Words and pictures the engine needs come in through `PresentationServices`, which the launcher
+  hands to `GizaRuntime`. The engine never reads `Res`.
+
+**Budget: 0.** `./gradlew check` runs `docs/scripts/layer-audit.sh --check`.
+
 ## Engineering & architecture rules
 
 - **No feature flags for implemented features:** Features ship always on. Do not add `ExperimentalFeatures` gates, `isDevelopmentBuild()` feature switches, or flag-off vs. flag-on test pairs. Unfinished work stays on a branch; user-optional behavior uses a normal user preference, never a build flag.

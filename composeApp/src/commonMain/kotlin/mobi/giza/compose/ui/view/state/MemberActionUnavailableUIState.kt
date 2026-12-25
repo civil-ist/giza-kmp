@@ -1,5 +1,7 @@
 package mobi.giza.compose.ui.view.state
 
+import mobi.giza.compose.repository.model.MemberActionBlocker
+import mobi.giza.compose.repository.model.MemberAction
 import mobi.giza.compose.repository.AdminRoom
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 

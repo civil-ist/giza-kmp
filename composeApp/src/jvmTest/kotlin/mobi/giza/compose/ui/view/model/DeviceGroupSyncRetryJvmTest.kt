@@ -1,5 +1,6 @@
 package mobi.giza.compose.ui.view.model
 
+import mobi.giza.compose.managers.SynchronizationEngine
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.room3.Room
 import com.vitorpamplona.marmot.MarmotWelcomeSender
@@ -356,7 +357,7 @@ class DeviceGroupSyncRetryJvmTest {
             onRepoCreated(this)
         }
         val chatRepository = DatabaseChatRepository(scenario.dbC, targetRepoScope, activeIdentity)
-        SynchronizationViewModel(
+        SynchronizationEngine(
             activeIdentityStateFlow = activeIdentity,
             nostrRepository = nostrRepository,
             chatRepository = chatRepository,
@@ -369,7 +370,7 @@ class DeviceGroupSyncRetryJvmTest {
     }
 
     @Test
-    fun `deferRetry durably survives SynchronizationViewModel sent-to-EOSE completion and retries via pump`() = runBlocking {
+    fun `deferRetry durably survives SynchronizationEngine sent-to-EOSE completion and retries via pump`() = runBlocking {
         val scenario = setupPendingLinkScenario("wss://dg-sync-retry.invalid")
         scenario.storesC.beforeTrustSaveHookForTest = {
             scenario.storesC.beforeTrustSaveHookForTest = null
@@ -968,7 +969,7 @@ class DeviceGroupSyncRetryJvmTest {
         assertEquals("sent", scenario.dbC.synchronizeNostrEventRequestDao().getById(staleReqId)?.status)
         assertFalse(scenario.routerC.state.value.isLinked)
 
-        // Re-activate identity: because the first attempt threw, SynchronizationViewModel must retry.
+        // Re-activate identity: because the first attempt threw, SynchronizationEngine must retry.
         activeIdentity.value = null
         delay(50)
         activeIdentity.value = identityC
@@ -1087,7 +1088,7 @@ class DeviceGroupSyncRetryJvmTest {
                     }
                 }
             }
-            SynchronizationViewModel(
+            SynchronizationEngine(
                 activeIdentityStateFlow = activeIdentity,
                 nostrRepository = wrappingRepo,
                 chatRepository = DatabaseChatRepository(scenario.dbC, firstRepoScope, activeIdentity),

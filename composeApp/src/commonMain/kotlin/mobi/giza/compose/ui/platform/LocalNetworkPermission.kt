@@ -1,4 +1,4 @@
-package mobi.giza.compose.nostr.media
+package mobi.giza.compose.ui.platform
 
 import androidx.compose.runtime.Composable
 

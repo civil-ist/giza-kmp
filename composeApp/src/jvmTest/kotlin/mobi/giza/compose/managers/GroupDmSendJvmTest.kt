@@ -49,7 +49,7 @@ import mobi.giza.compose.nostr.groupdm.GroupDmManifest
 import mobi.giza.compose.nostr.groupdm.GroupDmSeal
 import mobi.giza.compose.repository.GroupDmRepository
 import mobi.giza.compose.text.ProposedEvent
-import mobi.giza.compose.ui.view.state.GroupDmOutgoingState
+import mobi.giza.compose.repository.model.GroupDmOutgoingState
 
 /**
  * Phase 9 of docs/group-threshold-ecdh.md: the group writing to someone. A proposed by A and

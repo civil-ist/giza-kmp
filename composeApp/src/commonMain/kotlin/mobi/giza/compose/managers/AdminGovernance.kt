@@ -9,8 +9,8 @@ import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.model.types.DkgRitualStage
-import mobi.giza.compose.ui.view.state.AdminLeave
-import mobi.giza.compose.ui.view.state.MemberAction
+import mobi.giza.compose.repository.model.AdminLeave
+import mobi.giza.compose.repository.model.MemberAction
 
 /**
  * Who may change who governs a room, in one place, so the screen that offers an

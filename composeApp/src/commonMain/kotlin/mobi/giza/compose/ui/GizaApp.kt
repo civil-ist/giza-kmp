@@ -1,4 +1,4 @@
-package mobi.giza.compose
+package mobi.giza.compose.ui
 
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
@@ -8,6 +8,7 @@ import androidx.navigation.NavHostController
 import coil3.ImageLoader
 import coil3.compose.setSingletonImageLoaderFactory
 import coil3.network.ktor3.KtorNetworkFetcherFactory
+import mobi.giza.compose.GizaRuntime
 import mobi.giza.compose.network.SafeRemoteMediaHttpClient
 import mobi.giza.compose.ui.composable.navigation.GizaNavHost
 import mobi.giza.compose.ui.composable.widgets.ProvideSnackbarHost

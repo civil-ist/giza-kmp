@@ -13,7 +13,7 @@ import kotlinx.coroutines.flow.first
 import mobi.giza.compose.extensions.getGlobalPrefs
 import mobi.giza.compose.identity.remote.HostKeySeedStore
 
-import mobi.giza.compose.ui.view.model.loadAndDecryptSeed
+import mobi.giza.compose.identity.loadAndDecryptSeed
 
 /**
  * The profile that opens on launch, read with no screen and no view model: what a background

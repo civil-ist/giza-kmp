@@ -1,5 +1,6 @@
 package mobi.giza.compose.ui.composable.widgets.content
 
+import mobi.giza.compose.ui.composable.widgets.rendering.RenderNotePreview
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Row

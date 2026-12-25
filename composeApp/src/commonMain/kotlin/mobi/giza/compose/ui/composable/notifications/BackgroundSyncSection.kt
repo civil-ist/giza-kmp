@@ -1,4 +1,4 @@
-package mobi.giza.compose.notifications
+package mobi.giza.compose.ui.composable.notifications
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column

@@ -18,7 +18,7 @@ import com.vitorpamplona.quartz.nip44Encryption.Nip44
 import com.vitorpamplona.quartz.nip59Giftwrap.rumors.RumorAssembler
 import com.vitorpamplona.quartz.nip59Giftwrap.seals.SealEvent
 import com.vitorpamplona.quartz.nip59Giftwrap.wraps.GiftWrapEvent
-import mobi.giza.compose.ui.view.model.matchesSigningRequest
+import mobi.giza.compose.managers.matchesSigningRequest
 
 /**
  * A one-to-one message carried inside a Marmot group, as the application payload of a

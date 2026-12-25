@@ -96,7 +96,7 @@ import mobi.giza.compose.nostr.media.MediaLocators
 import mobi.giza.compose.nostr.media.Torrents
 import mobi.giza.compose.repository.CachingImportRepository
 import mobi.giza.compose.repository.RelayRepository
-import mobi.giza.compose.ui.view.model.SynchronizationViewModel
+import mobi.giza.compose.managers.SynchronizationEngine
 
 /**
  * docs/link-previews.md, Phase 5: the preview the composer made goes into the rumor, before the
@@ -411,7 +411,7 @@ class LinkPreviewSendJvmTest {
         assertTrue(stalePayloadSnapshot.tags.any { it.firstOrNull() == LinkPreviews.TAG })
         assertNotNull(lineBeforeOptOut.linkPreview)
 
-        // Opt out before NotaryViewModel drains the queued payload, then seal passing the stale snapshot.
+        // Opt out before NotaryEngine drains the queued payload, then seal passing the stale snapshot.
         LinkPreviewSettingsStore(db).setGenerate(senderHex, false)
         assertNull(db.giftWrapPayloadDao().getById(stalePayloadSnapshot.id))
 
@@ -1171,7 +1171,7 @@ class LinkPreviewSendJvmTest {
     }
 
     @Test
-    fun `SynchronizationViewModel blocks post-registration NIP-17 and Marmot preview broadcasts on opt-out`() = runBlocking<Unit> {
+    fun `SynchronizationEngine blocks post-registration NIP-17 and Marmot preview broadcasts on opt-out`() = runBlocking<Unit> {
         val senderKeys = KeyPair()
         val senderHex = senderKeys.pubKey.toHexKey()
         val peerKeys = KeyPair()
@@ -1271,7 +1271,7 @@ class LinkPreviewSendJvmTest {
                 }
             }
             val firstWorkerExited = CompletableDeferred<Unit>()
-            val vm = SynchronizationViewModel(
+            val vm = SynchronizationEngine(
                 activeIdentityStateFlow = activeIdentity,
                 nostrRepository = nostrRepo,
                 chatRepository = chatRepo,
@@ -1396,7 +1396,7 @@ class LinkPreviewSendJvmTest {
                 }
             }
             val activeIdentityFlow = MutableStateFlow<Identity?>(null)
-            val vm = SynchronizationViewModel(
+            val vm = SynchronizationEngine(
                 activeIdentityStateFlow = activeIdentityFlow,
                 nostrRepository = nostrRepo,
                 chatRepository = chatRepo,

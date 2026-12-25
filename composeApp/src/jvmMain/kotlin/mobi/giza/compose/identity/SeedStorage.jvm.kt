@@ -6,7 +6,7 @@
 // set between iosMain and jvmMain, which is a change to how the module is wired rather than to
 // what it does.
 
-package mobi.giza.compose.ui.view.model
+package mobi.giza.compose.identity
 
 import fr.acinq.phoenix.PhoenixGlobal
 import fr.acinq.phoenix.data.DecryptSeedResult
