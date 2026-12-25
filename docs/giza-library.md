@@ -4,8 +4,25 @@ A plan to turn giza-kmp from a standalone app into the library that Giza, civil.
 Curare all build on. When a chat feature lands once, here — files over WebTorrent, a Marmot bump, a
 FROST fix — every app gets it with a version bump. Today each app has to re-implement the commits.
 
-Written against `a4bb0745` on 2026-12-25. **Not started.** Paths are under
+Written against `a4bb0745` on 2026-12-25. Paths are under
 `composeApp/src/commonMain/kotlin/mobi/giza/compose/` unless they say otherwise.
+
+### Where the build stands
+
+| phase | state |
+|---|---|
+| 0 | partly built. Baselines at `46806f18`: `:composeApp:jvmTest` 3,520 run, 0 failed, 4 skipped; `:giza-agent-bridge:test` 116 run, 0 failed, 9 skipped; `:giza-marmot-core:jvmTest` 72 run, 0 failed; `m3Audit`, `brandAudit` and `walletAudit` clean. The kind inventory is [kind-registry.md](./kind-registry.md). It found that Giza itself reuses 30330, and that Mantra's 30332 would be declined as a wallet proposal. **Not done:** the blob measurements and the interop matrix, which need real Curare and Mantra installs and a network; and Q1 and Q2, which are the owners' |
+| 1 | **moved to after Phase 5** (see below) |
+| 2–6 | not started |
+| 7–10 | not started; each needs its host repository |
+
+**Order as built.** Phase 1 runs after Phase 5, not first. It is the one phase with keystore
+risk, and its last checks (an iOS build on a Mac, an Android install over a current build) cannot
+run in the tree that does Phases 2–5. Nothing in Phases 2–5 needs it: the module split carries the
+`lightning-kmp-app` composite into `giza-core` unchanged. Doing it after Phase 4 also means the
+vendored storage lands in `giza-core` directly, rather than being moved twice. It must still be done
+before Phase 7, because D9's duplicate-class problem appears only when a host links its own
+`lightning-kmp-app`.
 
 ## Where the four apps stand
 
@@ -123,7 +140,7 @@ during it (Q1).
 | # | decision | why |
 |---|---|---|
 | D1 | **The library lives in giza-kmp**, and the Giza app stays in it as its first consumer and reference host | the history, the 59 design notes, the audits and CI are here. A library with an app beside it in CI is tested the way it is used |
-| D2 | **Packages do not move.** Files move between modules under their current `mobi.giza.compose…` packages. `Res` stays pinned at `mobi.giza.compose.resources` in `giza-ui`, and the app gets its own | a move and a rename in one commit cannot be reviewed. It would break every open branch and the Room schema directory, which is named after `mobi.giza.compose.database.GizaDatabase`. If a rename is wanted, it gets a separate plan |
+| D2 | **Packages do not move.** Files move between modules under their current `mobi.giza.compose…` packages. The exception is a type on the wrong side of the engine/screen line, such as a `ui.view.state` type that a repository returns. It moves to a package on the side it belongs to, because a `ui` package inside `giza-core` would defeat the layer audit. `Res` stays pinned at `mobi.giza.compose.resources` in `giza-ui`, and the app gets its own | a move and a rename in one commit cannot be reviewed. It would break every open branch and the Room schema directory, which is named after `mobi.giza.compose.database.GizaDatabase`. If a rename is wanted, it gets a separate plan |
 | D3 | **No app's name in library code.** The host supplies its identity in a `GizaHost`: name, client tag, user agent, NIP-46 client name and URL, default relays, desktop data directory, notification channel names, background-task ids. Protocol and at-rest constants belong to the library and are never configurable: the derivation tags, `giza-approval*` and `giza-notice`, `giza-db-*` and `giza-aead-v1:`, the keystore aliases | civil.ist's Phase 4 is the list. It names the 34 strings and the display constants that differ between two brands of one app. It also names the constants it marked `// brand-exempt:`, because changing those breaks interop or at-rest data |
 | D4 | **The library owns one Room database. Hosts never add entities to it.** A host keeps its own data in its own database and refers to library rows by id (event id, room id, profile key) | constraint 3. It also means a library migration never has to know about a host's schema |
 | D5 | **Extension is by registration, not by fork.** A host registers handlers when it builds the engine. Anything it doesn't register falls to the library's default | the three hosts' own features are all the same shape: kinds the group signs, lines in the chat, screens |
