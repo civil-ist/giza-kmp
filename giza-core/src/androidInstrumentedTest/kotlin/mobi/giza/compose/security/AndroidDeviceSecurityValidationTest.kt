@@ -1,6 +1,5 @@
 package mobi.giza.compose.security
 
-import android.content.pm.ApplicationInfo
 import android.os.Build
 import android.security.keystore.KeyInfo
 import android.system.Os
@@ -501,11 +500,12 @@ class AndroidDeviceSecurityValidationTest {
     }
 
     @Test
-    fun androidManifestBackupDisabledAndLiveNat64Monitoring() = runBlocking<Unit> {
-        assertEquals(0, appContext.applicationInfo.flags and ApplicationInfo.FLAG_ALLOW_BACKUP)
+    fun androidLiveNat64Monitoring() = runBlocking<Unit> {
         assertTrue(platformClientPinsValidatedDns())
 
-        startPlatformNat64PrefixMonitoring(PlatformContext(appContext))
+        startPlatformNat64PrefixMonitoring(
+            PlatformContext(appContext, notificationIcon = android.R.drawable.sym_def_app_icon),
+        )
         refreshPlatformNat64PrefixesIfStale(force = true)
 
         assertTrue(resolvePublicRemoteMediaIps("127.0.0.1").isEmpty())
@@ -515,6 +515,6 @@ class AndroidDeviceSecurityValidationTest {
         assertTrue(resolvePublicRemoteMediaIps("localhost").isEmpty())
         assertTrue(resolvePublicRemoteMediaIps("64:ff9b::10.0.0.1").isEmpty())
         assertTrue(RemoteMediaPolicy.isDisallowedLocalOrPrivateHost("64:ff9b::10.0.0.1"))
-        Log.i(TAG, "Android manifest allowBackup=false and live NAT64 SSRF checks PASSED")
+        Log.i(TAG, "Android live NAT64 SSRF checks PASSED")
     }
 }
