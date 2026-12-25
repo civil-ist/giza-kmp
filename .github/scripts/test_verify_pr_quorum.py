@@ -1088,6 +1088,76 @@ class PrQuorumVerifierTests(unittest.TestCase):
                 self.assertEqual(collected["pr-glm"]["event_id"], low_ev["id"])
                 self.assertEqual(collected["pr-glm"]["verdict"], expected_verdict)
 
+    def test_kind_31981_summary_preserves_long_text_and_respects_size_cap(self) -> None:
+        panel_pub, _ = make_signed_approval(privkey_int=113)
+        sha = "d4ce1981677d6d10a48ffe77cc30f60f6f9d7650"
+        long_summary = ("Detailed finding summary without mid-word truncation. " * 10).strip()
+        self.assertGreater(len(long_summary), 400)
+        glm_pub, ev = make_signed_review(
+            127,
+            panel_pubkey=panel_pub,
+            verdict="request_changes",
+            summary=long_summary,
+            blocking=[
+                {
+                    "severity": "P1",
+                    "location": "File.kt:42",
+                    "issue": "Issue detail " * 35,
+                    "fix": "Fix detail " * 35,
+                }
+            ],
+            non_blocking=[
+                {
+                    "severity": "P2",
+                    "location": "File.kt:99",
+                    "note": "Non-blocking detail " * 22,
+                }
+            ],
+        )
+        kimi_pub, _ = make_signed_review(131, panel_pubkey=panel_pub)
+        gpt_pub, _ = make_signed_review(137, panel_pubkey=panel_pub)
+        collected = collect_verified_pr_reviews(
+            [("relay", [ev])],
+            reviewers=[("pr-glm", glm_pub), ("pr-kimi", kimi_pub), ("pr-gpt", gpt_pub)],
+            expected_panel_pubkey=panel_pub,
+            expected_repo="civil-ist/giza-kmp",
+            expected_pr=32,
+            expected_head_sha=sha,
+        )
+        rendered = render_pr_review_summary_markdown(
+            repo="civil-ist/giza-kmp",
+            pr=32,
+            head_sha=sha,
+            panel_pubkey=panel_pub,
+            reviewers=[("pr-glm", glm_pub), ("pr-kimi", kimi_pub), ("pr-gpt", gpt_pub)],
+            verified_by_name=collected,
+        )
+        self.assertIn(long_summary, rendered)
+        self.assertIn("| `pr-kimi` | Pending | — | — |", rendered)
+        self.assertIn("| `pr-gpt` | Pending | — | — |", rendered)
+        self.assertLessEqual(len(rendered.encode("utf-8")), 32 * 1024)
+
+    def test_ws_interleaved_pong_invokes_callback_and_rejects_invalid_pong(self) -> None:
+        s1, s2 = socket.socketpair()
+        try:
+            def _server_send(fin: bool, opcode: int, data: bytes) -> bytes:
+                b1 = (0x80 if fin else 0x00) | opcode
+                return struct.pack("!BB", b1, len(data)) + data
+
+            pongs: list[bytes] = []
+            s1.sendall(_server_send(True, 0xA, b"keepalive"))
+            s1.sendall(_server_send(True, 0x1, b"after-pong"))
+            msg = _read_ws_message(s2, bytearray(), time.monotonic() + 2.0, on_pong=pongs.append)
+            self.assertEqual(msg, (0x1, b"after-pong"))
+            self.assertEqual(pongs, [b"keepalive"])
+
+            s1.sendall(_server_send(False, 0xA, b"bad"))
+            with self.assertRaisesRegex(ValueError, "invalid WebSocket pong"):
+                _read_ws_message(s2, bytearray(), time.monotonic() + 2.0, on_pong=pongs.append)
+        finally:
+            s1.close()
+            s2.close()
+
 
 if __name__ == "__main__":
     unittest.main()
