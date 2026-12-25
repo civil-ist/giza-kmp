@@ -631,8 +631,14 @@ class ShareRefreshAndRepairAdversarialJvmTest {
             val refresh = propose(all[0])
             pump(all)
             all.forEach { ShareRefreshManager.approve(it.db, it.room, refresh.id, it.privateKey) }
+            // Tamper a single dealer's ROUND_1: corrupting two dealers' last ciphertext byte with
+            // 00<->01 cancels out in coordinator_step1's scalar sum with probability 2/65536.
             pump(all, tamper = {
-                if (it.kind == ShareRefreshEvents.ROUND_1) it.copy(content = corrupt(it.content)) else it
+                if (it.kind == ShareRefreshEvents.ROUND_1 && it.publicKey == all[1].publicKey) {
+                    it.copy(content = corrupt(it.content))
+                } else {
+                    it
+                }
             })
 
             all.forEach { device ->

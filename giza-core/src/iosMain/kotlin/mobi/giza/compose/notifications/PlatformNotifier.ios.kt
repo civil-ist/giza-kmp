@@ -96,7 +96,7 @@ fun notificationAction(actionIdentifier: String, userInfo: Map<Any?, *>, text: S
     if (userPublicKey == null || chatRoomId == null || key == null) return onDone()
     actionScope.launch {
         try {
-            val runtime = mobi.giza.compose.gizaRuntime()
+            val runtime = mobi.giza.compose.GizaRuntime.current() ?: return@launch
             when (actionIdentifier) {
                 NotificationActions.ACTION_MARK_READ -> NotificationActions.markRead(runtime, chatRoomId, key)
                 NotificationActions.ACTION_REPLY -> NotificationActions.reply(runtime, userPublicKey, chatRoomId, key, text.orEmpty())

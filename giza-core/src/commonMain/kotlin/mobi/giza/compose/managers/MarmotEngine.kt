@@ -1665,43 +1665,43 @@ class MarmotEngine(
                 groupEvent = groupEvent,
                 onSettledResolutions = onSettled,
             )
-                if (result is GroupEventResult.ApplicationMessage) {
-                    val encoded = groupManager.readGroup(result.groupId) { it.saveState().encodeTls() }
-                    if (encoded != null) {
-                        beforeSaveHiddenApplicationMessageForTest?.invoke(result.groupId)
-                        check(active) { "The profile's Marmot engine has been retired" }
-                        if (beforeSaveApplicationMessage != null) {
-                            if (store is RoutedMlsGroupStateStore) {
-                                store.saveAtomicWith(result.groupId, encoded, advanceRollbackEpoch = false) {
-                                    beforeSaveApplicationMessage(result)
-                                }
-                            } else {
-                                database.withMonotonicStateAdvance(shouldAdvance = { it }) {
-                                    val didSidecar = beforeSaveApplicationMessage(result)
-                                    store.save(result.groupId, encoded, advanceRollbackEpoch = false)
-                                    didSidecar
-                                }
+            if (result is GroupEventResult.ApplicationMessage) {
+                val encoded = groupManager.readGroup(result.groupId) { it.saveState().encodeTls() }
+                if (encoded != null) {
+                    beforeSaveHiddenApplicationMessageForTest?.invoke(result.groupId)
+                    check(active) { "The profile's Marmot engine has been retired" }
+                    if (beforeSaveApplicationMessage != null) {
+                        if (store is RoutedMlsGroupStateStore) {
+                            store.saveAtomicWith(result.groupId, encoded, advanceRollbackEpoch = false) {
+                                beforeSaveApplicationMessage(result)
                             }
                         } else {
-                            store.save(result.groupId, encoded, advanceRollbackEpoch = false)
+                            database.withMonotonicStateAdvance(shouldAdvance = { it }) {
+                                val didSidecar = beforeSaveApplicationMessage(result)
+                                store.save(result.groupId, encoded, advanceRollbackEpoch = false)
+                                didSidecar
+                            }
                         }
-                    } else if (beforeSaveApplicationMessage != null) {
-                        beforeSaveApplicationMessage(result)
+                    } else {
+                        store.save(result.groupId, encoded, advanceRollbackEpoch = false)
                     }
+                } else if (beforeSaveApplicationMessage != null) {
+                    beforeSaveApplicationMessage(result)
                 }
-                if (result is GroupEventResult.CommitPending && result.forkDetected) {
-                    settleLater()
-                }
-                when (result) {
-                    is GroupEventResult.ApplicationMessage ->
-                        activeManager?.subscriptionManager?.updateGroupSince(result.groupId, groupEvent.createdAt)
-                    is GroupEventResult.CommitProcessed ->
-                        activeManager?.subscriptionManager?.updateGroupSince(result.groupId, groupEvent.createdAt)
-                    is GroupEventResult.ProposalStaged ->
-                        activeManager?.subscriptionManager?.updateGroupSince(result.groupId, groupEvent.createdAt)
-                    else -> Unit
-                }
-                result
+            }
+            if (result is GroupEventResult.CommitPending && result.forkDetected) {
+                settleLater()
+            }
+            when (result) {
+                is GroupEventResult.ApplicationMessage ->
+                    activeManager?.subscriptionManager?.updateGroupSince(result.groupId, groupEvent.createdAt)
+                is GroupEventResult.CommitProcessed ->
+                    activeManager?.subscriptionManager?.updateGroupSince(result.groupId, groupEvent.createdAt)
+                is GroupEventResult.ProposalStaged ->
+                    activeManager?.subscriptionManager?.updateGroupSince(result.groupId, groupEvent.createdAt)
+                else -> Unit
+            }
+            result
             }
     }
 
