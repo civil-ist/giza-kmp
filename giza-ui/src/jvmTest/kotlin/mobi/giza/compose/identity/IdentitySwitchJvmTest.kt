@@ -238,4 +238,31 @@ class IdentitySwitchJvmTest {
         delay(500)
 
     }
+
+    @Test
+    fun `rapid back-to-back identity switches persist default wallet in FIFO order`() = runBlocking<Unit> {
+        val idA = signIn(keyA)
+        val idB = signIn(keyB)
+        val viewModel = SovereignWalletViewModel(phoenixGlobal, remoteSignerPool = mobi.giza.compose.testRemoteSignerPool())
+        withTimeout(15_000) { viewModel.availableIdentities.first { it.size == 2 } }
+        val storedA = assertIs<StoredIdentity.NostrSecret>(viewModel.availableIdentities.value[idA])
+        val storedB = assertIs<StoredIdentity.NostrSecret>(viewModel.availableIdentities.value[idB])
+        val prefs = viewModel.getGlobalPrefs()
+
+        repeat(5) {
+            viewModel.setActiveIdentity(activated(storedA))
+            viewModel.setActiveIdentity(activated(storedB))
+            viewModel.setActiveIdentity(activated(storedA))
+            viewModel.setActiveIdentity(activated(storedB))
+            withTimeout(5_000) { prefs.getDefaultWallet.first { it == idB } }
+            delay(200)
+            assertEquals(idB, prefs.getDefaultWallet.first(), "earlier idA write must not overwrite later idB write")
+
+            viewModel.setActiveIdentity(activated(storedA))
+            viewModel.forgetDefaultIdentity()
+            withTimeout(5_000) { prefs.getDefaultWallet.first { it == EmptyWalletId } }
+            delay(200)
+            assertEquals(EmptyWalletId, prefs.getDefaultWallet.first(), "earlier idA write must not overwrite forgetDefaultIdentity")
+        }
+    }
 }

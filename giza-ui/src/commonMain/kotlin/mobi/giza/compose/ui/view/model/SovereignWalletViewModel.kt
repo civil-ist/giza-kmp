@@ -32,9 +32,11 @@ import fr.acinq.phoenix.security.NostrCredential
 import fr.acinq.phoenix.managers.nostrPrivateKey
 import fr.acinq.phoenix.utils.preferences.GlobalPrefs
 import fr.acinq.phoenix.utils.preferences.UserWalletMetadata
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -94,6 +96,7 @@ class SovereignWalletViewModel(
     private val _desiredWalletId = MutableStateFlow<WalletId?>(null)
     val desiredWalletId = _desiredWalletId.asStateFlow()
     val startWalletImmediately = MutableStateFlow(true)
+    private val defaultWalletWrites = Channel<suspend GlobalPrefs.() -> Unit>(Channel.UNLIMITED)
 
     /**
      * The identity the app is running as, or null while nothing has been started.
@@ -134,6 +137,17 @@ class SovereignWalletViewModel(
         // over a living process would otherwise begin with the last activity's identity set
         // and skip the startup that decides it. Null first is what every start did before.
         transitionActiveIdentity(null)
+        viewModelScope.launch(Dispatchers.IO) {
+            for (write in defaultWalletWrites) {
+                try {
+                    getGlobalPrefs().write()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    log.e("could not record which profile is open", e)
+                }
+            }
+        }
         listIdentities(onDone = {})
     }
 
@@ -225,10 +239,7 @@ class SovereignWalletViewModel(
 
     /** A default that could not be written is a selector on the next boot, not a crash now. */
     private fun rememberDefault(write: suspend GlobalPrefs.() -> Unit) {
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching { getGlobalPrefs().write() }
-                .onFailure { log.e("could not record which profile is open", it) }
-        }
+        defaultWalletWrites.trySend(write)
     }
 
     /**
