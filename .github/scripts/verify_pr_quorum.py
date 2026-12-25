@@ -799,8 +799,7 @@ def _read_ws_message(
     fragments: list[bytes] = []
     total_bytes = 0
     while True:
-        frame_deadline = deadline if data_opcode is None else max(deadline, time.monotonic() + 5.0)
-        fin, opcode, payload = _read_ws_frame(sock, buf, frame_deadline)
+        fin, opcode, payload = _read_ws_frame(sock, buf, deadline)
         if opcode == 0x8:  # Close
             return None
         if opcode == 0x9:  # Ping

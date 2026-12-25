@@ -1252,6 +1252,25 @@ class PrQuorumVerifierTests(unittest.TestCase):
             s1.close()
             s2.close()
 
+    def test_ws_fragmented_message_enforces_caller_deadline_across_control_and_continuation_frames(self) -> None:
+        s1, s2 = socket.socketpair()
+        try:
+            def _server_send(fin: bool, opcode: int, data: bytes) -> bytes:
+                b1 = (0x80 if fin else 0x00) | opcode
+                return struct.pack("!BB", b1, len(data)) + data
+
+            s1.sendall(_server_send(False, 0x1, b"part1-"))
+            s1.sendall(_server_send(True, 0x9, b"ping"))
+            s1.sendall(_server_send(True, 0xA, b"pong"))
+            start = time.monotonic()
+            with self.assertRaises(TimeoutError):
+                _read_ws_message(s2, bytearray(), start + 0.1)
+            elapsed = time.monotonic() - start
+            self.assertLess(elapsed, 1.0)
+        finally:
+            s1.close()
+            s2.close()
+
 
 if __name__ == "__main__":
     unittest.main()
