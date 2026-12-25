@@ -21,7 +21,7 @@ import sys
 import time
 import urllib.parse
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 PR_APPROVAL_KIND = 31980
 PR_REVIEW_KIND = 31981
@@ -645,14 +645,14 @@ def render_pr_review_summary_markdown(
             lines.append(f"| `{name}` | Pending | — | — |")
             continue
         verdict_label = "APPROVE" if rev["verdict"] == "approve" else "REQUEST_CHANGES"
-        summary_safe = _escape_md_inline(rev["summary"], max_chars=240)
+        summary_safe = _escape_md_inline(rev["summary"], max_chars=_MAX_PR_REVIEW_SUMMARY_CHARS)
         lines.append(f"| `{name}` | **{verdict_label}** | {summary_safe} | `{rev['event_id'][:12]}…` |")
 
         for finding in rev["blocking"]:
             blocking_rows.append(
                 f"- **{finding['severity']}** (`{name}`) {_escape_code_span(finding['location'])}: "
-                f"{_escape_md_inline(finding['issue'], max_chars=320)} "
-                f"— *Fix:* {_escape_md_inline(finding['fix'], max_chars=320)}"
+                f"{_escape_md_inline(finding['issue'], max_chars=600)} "
+                f"— *Fix:* {_escape_md_inline(finding['fix'], max_chars=600)}"
             )
 
         detail_rows.append(
@@ -661,7 +661,7 @@ def render_pr_review_summary_markdown(
         for nb in rev["non_blocking"]:
             detail_rows.append(
                 f"  - {nb['severity']} {_escape_code_span(nb['location'])}: "
-                f"{_escape_md_inline(nb['note'], max_chars=300)}"
+                f"{_escape_md_inline(nb['note'], max_chars=500)}"
             )
         if rev["checks"]:
             safe_checks = ", ".join(_escape_code_span(c, max_chars=120) for c in rev["checks"])
@@ -768,7 +768,13 @@ def _read_ws_frame(sock: socket.socket, buf: bytearray, deadline: float) -> tupl
     return fin, opcode, payload
 
 
-def _read_ws_message(sock: socket.socket, buf: bytearray, deadline: float) -> tuple[int, bytes] | None:
+def _read_ws_message(
+    sock: socket.socket,
+    buf: bytearray,
+    deadline: float,
+    *,
+    on_pong: Callable[[bytes], None] | None = None,
+) -> tuple[int, bytes] | None:
     """Read one complete (possibly fragmented) data message, handling interleaved control frames."""
     data_opcode: int | None = None
     fragments: list[bytes] = []
@@ -785,6 +791,8 @@ def _read_ws_message(sock: socket.socket, buf: bytearray, deadline: float) -> tu
         if opcode == 0xA:  # Pong
             if not fin or len(payload) > 125:
                 raise ValueError("invalid WebSocket pong control frame")
+            if on_pong is not None:
+                on_pong(payload)
             continue
         if opcode == 0x0:  # Continuation
             if data_opcode is None:

@@ -18,6 +18,9 @@ name: Civilist FROST PR Quorum Check
 #   FROST quorum approval for the exact live PR `head_sha` targeting `default_branch`,
 #   minting a short-lived token scoped solely to `pull-requests: write` on this
 #   repository.
+# - `workflow_dispatch` with `mode=reviews` syncs verified `kind:31981` reviews onto
+#   the PR conversation without failing pre-quorum (while still checking `kind:31980`
+#   and approving if already present); `mode=reviews` never grants formal `APPROVE`.
 # - `sync-pr-check` runs ONLY after `verify-quorum` verifies FROST quorum on
 #   `workflow_dispatch` or trusted `issue_comment` (never on `pull_request_target`)
 #   and holds `actions: write` solely to re-run a failed `pull_request_target`
@@ -43,6 +46,14 @@ on:
         description: 'Optional GitHub PR comment ID containing a trusted fallback attestation'
         required: false
         type: string
+      mode:
+        description: 'Run mode: quorum (enforce 3-of-3 FROST gate, default) or reviews (sync kind:31981 comment without failing pre-quorum)'
+        required: false
+        default: 'quorum'
+        type: choice
+        options:
+          - quorum
+          - reviews
 
 permissions:
   contents: read
@@ -88,6 +99,7 @@ jobs:
         env:
           INPUT_PR_NUMBER: ${{ inputs.pr_number }}
           INPUT_COMMENT_ID: ${{ inputs.comment_id }}
+          INPUT_MODE: ${{ inputs.mode || 'quorum' }}
         with:
           script: |
             const path = require('path');
@@ -100,6 +112,11 @@ jobs:
               'collect_pr_comments.js'
             );
             const { collectTrustedPrComments } = require(collectorPath);
+
+            const dispatchMode = String(process.env.INPUT_MODE || 'quorum').trim().toLowerCase() || 'quorum';
+            if (context.eventName === 'workflow_dispatch' && dispatchMode !== 'quorum' && dispatchMode !== 'reviews') {
+              throw new Error(`Invalid workflow_dispatch mode: ${dispatchMode}`);
+            }
 
             let prNumber;
             if (context.eventName === 'pull_request_target') {
@@ -123,10 +140,10 @@ jobs:
 
             if (pr.state !== 'open' || pr.base.ref !== defaultBranch) {
               const reason = `PR #${prNumber} is not eligible (state=${pr.state}, base=${pr.base.ref}, expected open -> ${defaultBranch})`;
-              if (context.eventName !== 'issue_comment') {
+              if (context.eventName !== 'issue_comment' && !(context.eventName === 'workflow_dispatch' && dispatchMode === 'reviews')) {
                 throw new Error(reason);
               }
-              core.info(`Skipping quorum check: ${reason}`);
+              core.info(`Skipping ${dispatchMode === 'reviews' ? 'review sync' : 'quorum check'}: ${reason}`);
               core.setOutput('eligible', 'false');
               return;
             }
@@ -425,7 +442,7 @@ jobs:
             core.info(`Submitted formal APPROVE review for ${owner}/${repo}#${pull_number}@${headSha} as ${botLogin}`);
 
       - name: Enforce FROST quorum gate
-        if: steps.pr.outputs.eligible == 'true' && steps.verify.outputs.quorum_verified != 'true'
+        if: steps.pr.outputs.eligible == 'true' && steps.verify.outputs.quorum_verified != 'true' && !(github.event_name == 'workflow_dispatch' && inputs.mode == 'reviews')
         env:
           REPOSITORY: ${{ github.repository }}
           PR_NUMBER: ${{ steps.pr.outputs.number }}
