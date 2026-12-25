@@ -12,7 +12,7 @@ Written against `a4bb0745` on 2026-12-25. Paths are under
 | phase | state |
 |---|---|
 | 0 | partly built. Baselines at `46806f18`: `:composeApp:jvmTest` 3,520 run, 0 failed, 4 skipped; `:giza-agent-bridge:test` 116 run, 0 failed, 9 skipped; `:giza-marmot-core:jvmTest` 72 run, 0 failed; `m3Audit`, `brandAudit` and `walletAudit` clean. The kind inventory is [kind-registry.md](./kind-registry.md). It found that Giza itself reuses 30330, and that Mantra's 30332 would be declined as a wallet proposal. **Not done:** the blob measurements and the interop matrix, which need real Curare and Mantra installs and a network; and Q1 and Q2, which are the owners' |
-| 1 | **moved to after Phase 5** (see below) |
+| 1 | **scoped, not built.** Measured after Phase 5: the classes Giza imports from `lightning-kmp-app` close over 194 files and 19,421 lines, because `PhoenixGlobal` builds Phoenix's app database and business layer, and they reach 109 lightning-kmp types (channels, payments, Electrum, `LocalKeyManager`). Vendoring them is not the job; rewriting the storage subset is. See [Phase 1 as measured](#phase-1-as-measured). It needs its own branch, and its last checks -- an Android install over a current build and an iOS build on a Mac -- cannot run where Phases 2-5 were built |
 | 2 | built. `docs/scripts/layer-audit.sh` runs in `check` and CI at a budget of 0, and CLAUDE.md states the rule. The changes: types that repositories return move to `repository/model/`; the seed-storage expects move to `identity/`; `NotaryViewModel` and `SynchronizationViewModel` become `NotaryEngine` and `SynchronizationEngine` in `managers/`, no longer `ViewModel`s; the content parser moves to `text/content/`; the database models' composables become extensions under `ui/composable/widgets/rendering/` and come onto the spacing scale (a 3dp card inset is now 4dp); composables in engine packages move to `ui/platform/` and `ui/composable/notifications/`; the engine reaches its words and its picture decoder through a new `PresentationServices` that the launchers pass to `GizaRuntime`; and three Android casts to `GizaApplication` become `AndroidGlobalPrefs` and `GizaRuntime.current()`. `text/Sats.kt`, a wallet leftover used only by its own test, is gone. `jvmTest` 3,514 run, 0 failed, 4 skipped (the baseline less `SatsTest`'s 6); bridge 116, 0 failed; `m3Audit` numbers equal to Phase 0's. Android compiles. **The iOS actuals moved without an iOS build** |
 | 3 | built. `GizaHost` carries the name, the `client` tags, the NIP-46 client metadata and the desktop data directory; `GizaRuntime` takes one, and Giza's is `mobi.giza.app.GizaAppHost`. `UserAgent`, `DatabaseMarmotRepository.CLIENT_NAME`, `RemoteSignerPool.CLIENT_METADATA` and `APP_DIR_NAME` are gone, and with them two repositories nothing constructed (`NostrNotaryRepository`, `NostrPublisherRepository`). The 39 catalogue sentences that said Giza take the name as an argument, from `appName()`, which `GizaApp` provides through `LocalGizaHost`. Refusals on the wire say "this device" instead of naming an app. `brand-audit.sh` fails on Giza in a library string or the catalogue. On Android the engine no longer names `MainActivity`, `R` or `BuildConfig`'s version: `PlatformContext` carries the host's notification icon, and the label, the launch intent and the version come from the host's package. `GizaHostJvmTest` pins each seam and Giza's own values. What did not need a seam, against the plan: notification channel ids, intent actions and WorkManager names are per-app on Android, and iOS's BGTask ids already live in the host's Swift. Found on the way: Curare's desktop directory is `curated`, the same as Bennu's, so its host has to keep that name, and the clash with Bennu predates this plan. `BackgroundSyncWorker` keeps its package, because WorkManager stores the class name. `jvmTest` 3,519 run, 0 failed, 4 skipped; bridge 116, 0 failed; Android compiles; all audits clean. One run hit an uncaught exception leaked into `InboxWireTest` from a test that deletes its `room-prep-post-join-cancel` directory under a live Room invalidation; it did not recur, and is older than this plan. **iOS actuals changed without an iOS build** |
 | 4 | built, but for three items below. `giza-core` (the engine, 600 source files) and `giza-ui` (the screens, 400) are modules; `composeApp` keeps `GizaAppHost`, the launchers, the Android resources and manifest entries that are the app's, and the release configuration. Packages did not move. `Res` stays `mobi.giza.compose.resources`, now public, from `giza-ui`. Room's KSP and `schemas/` moved to `giza-core`, with the schema directory's name unchanged. What the split needed that the plan did not foresee: the desktop thumbnailer drew with Skia through Compose, so `giza-core` takes Skiko directly; the engine's Android components and permissions moved into `giza-core`'s own manifest, so a host gets them by merging; the DM-relay development knob is `giza-core`'s `BuildConfig`; a few `internal` declarations the screens use became public (the content parser, `SafeRemoteMediaHttpClient`, `DesktopProfileLock`); 27 smart casts across the module line became local values; tests of view models reach the engine's `…ForTest` hooks through Kotlin friend paths rather than by making them public; the fixtures both sides use live in `giza-core/src/testFixtures`; tests that read the source tree read every module through `SourceTree`, so a rule about the whole app cannot pass for code that moved out of view; `m3-audit.sh`'s colour exemptions stopped matching once a module path held a hyphen, and now grep from inside the UI folder. `jvmTest`: `giza-core` 2,753, `giza-ui` 753, `composeApp` 15, 0 failed (Phase 3's 3,519, plus 2 from splitting `FullTagTextJvmTest` out of the engine's bunker test); bridge 116; `m3Audit` numbers equal to Phase 0's; every audit clean; Android compiles, and a debug APK builds whose merged manifest carries the engine's receiver, service, permissions and NIP-55 query from `giza-core`. **Not done:** the `build-logic` convention plugin (the three modules repeat their KMP and Android setup); `explicitApi()` with a reviewed public surface; and moving the agent bridge onto `giza-core`. **The iOS framework now exports both modules without an iOS build** |
@@ -235,6 +235,35 @@ The bitcoin-kmp `threshold` fork comes in as its own composite, with bitcoin-kmp
 
 *Done when:* `grep -r 'fr.acinq.phoenix\|fr.acinq.lightning'` finds nothing, and the
 `lightning-kmp-app` submodule is gone.
+
+### Phase 1 as measured
+
+What Giza uses, of all that: the seed file (`SeedManager`: read, write, `getDatadir`; `EncryptedSeed`
+V2 single and multiple), the Nostr credentials and keys files, the recovery codes file, the keystore
+expects with their three actuals (`KeystoreHelper`, `JvmKeyStore`, `KeyChainHelper`/`CCCipher`),
+`DataStoreManager`'s preference paths, `GlobalPrefs` for the wallet list and its metadata, and eight
+preference keys of `UserPrefs` (the seed-backup and seed-loss flags, the PIN and biometric lock and its
+delay, and two wallet keys that should simply go). `PhoenixGlobal` is used only for its `ctx`.
+
+The rewrite, in order, each step its own commit:
+
+1. **Golden files first**, while `lightning-kmp-app` is still on the classpath: a `seed.dat` (single and
+   multiple), a `nostr-credentials.dat`, a `recovery-codes.dat` and each `*.preferences_pb`, written by
+   today's code under a fixed key, committed as test resources, with the profile id (`WalletId`) each
+   seed names. `PhraseKeys` already derives that id with bitcoin-kmp alone and `ForkCompatibilityTest`
+   pins it, so nothing of `LocalKeyManager` needs to come across.
+2. **The storage package**, `mobi.giza.compose.identity.storage`: the formats re-implemented, not
+   copied -- `EncryptedSeed` without Phoenix's `PinManager` migration, `SeedManager` deriving the id
+   through `PhraseKeys`, the preference files with only the keys above, the keystore actuals moved
+   verbatim (package changed, nothing else, because a keychain detail is where a mistake loses data).
+   The golden files must read back unchanged, and files the new code writes must read in the old.
+3. **The switch**: `PhoenixGlobal` gives way to Giza's own `PlatformContext`, the imports move, and the
+   bitcoin-kmp `threshold` fork becomes its own composite build.
+4. **Off the composite**: `lightning-kmp-app` leaves `settings.gradle.kts`, `.gitmodules` and the
+   catalogue; `wallet-audit.sh` gains `fr.acinq.phoenix` as a forbidden import.
+
+The checks stay as the plan has them: `./gradlew check`; an Android install over a current build
+where every profile opens; a desktop build opening a current data directory; an iOS build on a Mac.
 
 ### Phase 2 — the engine stops reaching into the screens · M
 
