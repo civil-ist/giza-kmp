@@ -1,5 +1,6 @@
 package mobi.giza.compose.ui.composable
 
+import mobi.giza.compose.ui.platform.appName
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
@@ -77,7 +78,7 @@ fun DeliveryReceiptsScreen(
                             }
                             item {
                                 Text(
-                                    text = stringResource(Res.string.delivery_receipts_explanation),
+                                    text = stringResource(Res.string.delivery_receipts_explanation, appName()),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(horizontal = MaterialTheme.spacing.screenMargin),

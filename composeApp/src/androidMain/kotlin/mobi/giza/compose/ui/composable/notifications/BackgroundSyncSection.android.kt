@@ -1,5 +1,6 @@
 package mobi.giza.compose.ui.composable.notifications
 
+import mobi.giza.compose.ui.platform.appName
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -18,7 +19,7 @@ import org.jetbrains.compose.resources.stringResource
 
 @Composable
 actual fun PlatformBackgroundExplanation() {
-    Text(stringResource(Res.string.background_android_explanation), style = MaterialTheme.typography.bodyMedium)
+    Text(stringResource(Res.string.background_android_explanation, appName()), style = MaterialTheme.typography.bodyMedium)
 }
 
 /** Stay connected, which only Android offers: the others either cannot or need not. Phase 10. */

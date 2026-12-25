@@ -62,6 +62,7 @@ class MarmotOutboundQueueJvmTest {
     private val repository = DatabaseMarmotRepository(
         database = db,
         scope = CoroutineScope(Dispatchers.Default),
+        keyPackageClientName = mobi.giza.compose.TestHost.keyPackageClientName,
     )
 
     private val statelessRoomId = "a".repeat(64)

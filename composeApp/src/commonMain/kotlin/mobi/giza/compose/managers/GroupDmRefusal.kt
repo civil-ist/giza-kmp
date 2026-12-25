@@ -32,7 +32,7 @@ import mobi.giza.compose.nostr.groupdm.GroupDmSeal
  * 6. every `created_at` is within two days before now and not ahead of it.
  */
 object GroupDmRefusal {
-    const val REASON = "Giza doesn't sign a private message unless it can read it, and it says the same thing to everyone"
+    const val REASON = "This device doesn't sign a private message unless it can read it, and it says the same thing to everyone"
     const val CANNOT_READ = "This device can't read what the group would be sending"
 
     /** How far a seal's `created_at` may be from now: NIP-59's two days back, and a little skew forward. */

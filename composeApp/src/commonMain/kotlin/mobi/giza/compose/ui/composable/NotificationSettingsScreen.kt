@@ -1,5 +1,6 @@
 package mobi.giza.compose.ui.composable
 
+import mobi.giza.compose.ui.platform.appName
 import androidx.compose.runtime.setValue
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -120,7 +121,7 @@ fun NotificationSettingsScreen(
                                         modifier = Modifier.padding(MaterialTheme.spacing.containerPadding),
                                         verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.itemGap),
                                     ) {
-                                        Text(stringResource(Res.string.notifications_not_allowed))
+                                        Text(stringResource(Res.string.notifications_not_allowed, appName()))
                                         Button(onClick = { permission.request() }) {
                                             Text(stringResource(Res.string.allow_notifications))
                                         }

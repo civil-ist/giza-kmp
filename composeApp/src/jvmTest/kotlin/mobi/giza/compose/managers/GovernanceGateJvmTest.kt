@@ -65,7 +65,7 @@ import mobi.giza.compose.nostr.frost.OwnCommitEvent
 class GovernanceGateJvmTest {
 
     private val db: GizaDatabase = getRoomDatabase(Room.inMemoryDatabaseBuilder<GizaDatabase>())
-    private val marmotRepository = DatabaseMarmotRepository(db, CoroutineScope(Dispatchers.Default))
+    private val marmotRepository = DatabaseMarmotRepository(db, CoroutineScope(Dispatchers.Default), keyPackageClientName = mobi.giza.compose.TestHost.keyPackageClientName)
     private val chatRepository = DatabaseChatRepository(db, CoroutineScope(Dispatchers.Default))
     private val nostrRepository = DatabaseNostrRepository(db, CoroutineScope(Dispatchers.Default))
 

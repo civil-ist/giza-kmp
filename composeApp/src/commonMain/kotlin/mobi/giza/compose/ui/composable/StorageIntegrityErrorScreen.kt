@@ -1,5 +1,6 @@
 package mobi.giza.compose.ui.composable
 
+import mobi.giza.compose.ui.platform.appName
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -84,7 +85,7 @@ fun StorageIntegrityErrorScreen(
                 style = MaterialTheme.typography.headlineSmall,
             )
             Text(
-                text = stringResource(bodyRes),
+                text = stringResource(bodyRes, appName()),
                 style = MaterialTheme.typography.bodyLarge,
             )
             Text(

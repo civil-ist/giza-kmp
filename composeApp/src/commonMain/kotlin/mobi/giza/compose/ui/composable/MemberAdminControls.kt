@@ -1,5 +1,6 @@
 package mobi.giza.compose.ui.composable
 
+import mobi.giza.compose.ui.platform.appName
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -145,7 +146,7 @@ internal fun ConfirmAdminChangeDialog(
         )
         MemberAction.STEP_DOWN -> Triple(
             stringResource(Res.string.step_down_title),
-            stringResource(if (keyed) Res.string.step_down_body_keyed else Res.string.step_down_body),
+            stringResource(if (keyed) Res.string.step_down_body_keyed else Res.string.step_down_body, appName()),
             stringResource(Res.string.step_down),
         )
         // Removal keeps the immediate action it always had.

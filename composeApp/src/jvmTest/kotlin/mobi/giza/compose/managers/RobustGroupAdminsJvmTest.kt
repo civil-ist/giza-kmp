@@ -61,7 +61,7 @@ class RobustGroupAdminsJvmTest {
         val db: GizaDatabase = getRoomDatabase(Room.inMemoryDatabaseBuilder<GizaDatabase>())
         val chatRepository = DatabaseChatRepository(db, CoroutineScope(Dispatchers.Default))
         private val nostrRepository = DatabaseNostrRepository(db, CoroutineScope(Dispatchers.Default))
-        private val marmotRepository = DatabaseMarmotRepository(db, CoroutineScope(Dispatchers.Default))
+        private val marmotRepository = DatabaseMarmotRepository(db, CoroutineScope(Dispatchers.Default), keyPackageClientName = mobi.giza.compose.TestHost.keyPackageClientName)
 
         /** This phone's key package, as another phone would have synced it. */
         lateinit var keyPackage: MarmotKeyPackage

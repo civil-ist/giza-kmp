@@ -83,6 +83,8 @@ import mobi.giza.compose.managers.SynchronizationEngine
 class GizaRuntime(
     val gizaGlobal: GizaGlobal,
     val phoenixGlobal: PhoenixGlobal,
+    /** Who the app is: its name, its `client` tag, its desktop directory (docs/giza-library.md, D3). */
+    val host: GizaHost,
     /** Words and a picture decoder, from whatever draws the app (docs/giza-library.md, Phase 2). */
     val presentation: PresentationServices,
 ) {
@@ -146,7 +148,7 @@ class GizaRuntime(
                             },
                             workStore = stores.work,
                             outboxStore = stores.outbox,
-                            client = "Giza",
+                            client = host.clientTag,
                             platform = platform.devicePlatformLabel,
                         ),
                     )
@@ -195,7 +197,7 @@ class GizaRuntime(
 
     /** Dedicated NIP-46 bunker client & signer factory, isolated from Giza's DM/outbox relay pool. */
     val remoteSignerPool: RemoteSignerPool by lazy {
-        RemoteSignerPool(scope = ioScope)
+        RemoteSignerPool(clientMetadata = RemoteSignerPool.clientMetadataOf(host), scope = ioScope)
     }
 
     /** Non-secret endpoint configuration for the Hermes provisioning server (`agents.civil.ist`). */
@@ -279,7 +281,11 @@ class GizaRuntime(
     }
 
     val marmotRepository: DatabaseMarmotRepository by lazy {
-        DatabaseMarmotRepository(database = auxDatabaseManager.auxDatabase, ioScope)
+        DatabaseMarmotRepository(
+            database = auxDatabaseManager.auxDatabase,
+            scope = ioScope,
+            keyPackageClientName = host.keyPackageClientName,
+        )
     }
 
     val searchRepository: DatabaseSearchRepository by lazy {

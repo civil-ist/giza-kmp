@@ -1,5 +1,6 @@
 package mobi.giza.compose.ui.composable
 
+import mobi.giza.compose.ui.platform.appName
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -556,7 +557,7 @@ private fun HermesProfileCard(
             status?.let {
                 Text(
                     text = if (it.platform == "giza" && !it.bridgeConnected) {
-                        "${it.status} — ${stringResource(Res.string.hermes_bridge_not_connected)}"
+                        "${it.status} — ${stringResource(Res.string.hermes_bridge_not_connected, appName())}"
                     } else {
                         it.status
                     },
@@ -568,7 +569,7 @@ private fun HermesProfileCard(
             startResult?.let {
                 if (it.platform == "giza" && !it.bridgeConnected) {
                     Text(
-                        text = stringResource(Res.string.hermes_bridge_not_connected),
+                        text = stringResource(Res.string.hermes_bridge_not_connected, appName()),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

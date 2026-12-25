@@ -68,7 +68,7 @@ class IdentitySwitchJvmTest {
     private val scope = CoroutineScope(Job() + Dispatchers.IO)
     private val nostrRepository = DatabaseNostrRepository(db, scope)
     private val chatRepository = DatabaseChatRepository(db, scope)
-    private val marmotRepository = DatabaseMarmotRepository(db, scope)
+    private val marmotRepository = DatabaseMarmotRepository(db, scope, keyPackageClientName = mobi.giza.compose.TestHost.keyPackageClientName)
 
     private val log = Logger.withTag("IdentitySwitchJvmTest")
     private val keyA = PrivateKey(RandomInstance.bytes(32))
@@ -131,7 +131,7 @@ class IdentitySwitchJvmTest {
         val idA = signIn(keyA)
         val idB = signIn(keyB)
 
-        val sovereign = SovereignWalletViewModel(phoenixGlobal)
+        val sovereign = SovereignWalletViewModel(phoenixGlobal, remoteSignerPool = mobi.giza.compose.testRemoteSignerPool())
         withTimeout(15_000) { sovereign.availableIdentities.first { it.size == 2 } }
         val storedA = assertIs<StoredIdentity.NostrSecret>(sovereign.availableIdentities.value[idA])
         val storedB = assertIs<StoredIdentity.NostrSecret>(sovereign.availableIdentities.value[idB])
@@ -185,7 +185,7 @@ class IdentitySwitchJvmTest {
     fun `the last profile opened is the one a cold boot resolves, until it is forgotten`() = runBlocking<Unit> {
         val idA = signIn(keyA)
         val idB = signIn(keyB)
-        val first = SovereignWalletViewModel(phoenixGlobal)
+        val first = SovereignWalletViewModel(phoenixGlobal, remoteSignerPool = mobi.giza.compose.testRemoteSignerPool())
         withTimeout(15_000) { first.availableIdentities.first { it.size == 2 } }
         val storedA = assertIs<StoredIdentity.NostrSecret>(first.availableIdentities.value[idA])
         val storedB = assertIs<StoredIdentity.NostrSecret>(first.availableIdentities.value[idB])
@@ -202,7 +202,7 @@ class IdentitySwitchJvmTest {
 
         // A cold boot: a fresh view model over the same directory, nothing desired,
         // nothing forced, and the user has not asked for the list.
-        val booted = SovereignWalletViewModel(phoenixGlobal)
+        val booted = SovereignWalletViewModel(phoenixGlobal, remoteSignerPool = mobi.giza.compose.testRemoteSignerPool())
         withTimeout(15_000) { booted.availableIdentities.first { it.size == 2 } }
         val resolved = StartupChoice.resolve(
             force = null,
@@ -229,7 +229,7 @@ class IdentitySwitchJvmTest {
 
     @Test
     fun `switching from nothing, or from a bare key, stops nothing`() = runBlocking<Unit> {
-        val sovereign = SovereignWalletViewModel(phoenixGlobal)
+        val sovereign = SovereignWalletViewModel(phoenixGlobal, remoteSignerPool = mobi.giza.compose.testRemoteSignerPool())
         val target = StoredIdentity.nostrSecret(keyB).id
 
         sovereign.switchToIdentity(target)

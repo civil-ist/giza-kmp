@@ -15,7 +15,7 @@ import mobi.giza.compose.notifications.*
 @Composable
 actual fun rememberNotificationPermission(): NotificationPermission {
     val context = LocalContext.current
-    fun granted(): Boolean = AndroidNotifier(context.applicationContext).canPost()
+    fun granted(): Boolean = AndroidNotifier.canPost(context.applicationContext)
 
     var isGranted by remember { mutableStateOf(granted()) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { result ->

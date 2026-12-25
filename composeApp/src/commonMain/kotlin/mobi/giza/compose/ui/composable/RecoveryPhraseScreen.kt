@@ -1,5 +1,6 @@
 package mobi.giza.compose.ui.composable
 
+import mobi.giza.compose.ui.platform.appName
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -152,7 +153,7 @@ private fun RecoveryPhraseContent(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(vertical = MaterialTheme.spacing.containerPadding),
-                    text = stringResource(Res.string.the_recovery_phrase_sometimes_called_a_seed),
+                    text = stringResource(Res.string.the_recovery_phrase_sometimes_called_a_seed, appName()),
                     style = MaterialTheme.typography.bodyMedium
                 )
             }

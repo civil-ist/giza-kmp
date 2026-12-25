@@ -211,7 +211,7 @@ class FileMessageFilingJvmTest {
     fun `inbound Marmot file message rolls back atomically when attachment persistence fails`() = runBlocking<Unit> {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {
-            val marmotRepo = DatabaseMarmotRepository(database = db, scope = scope)
+            val marmotRepo = DatabaseMarmotRepository(database = db, scope = scope, keyPackageClientName = mobi.giza.compose.TestHost.keyPackageClientName)
             val standIn = MarmotStandIn()
             MarmotStandIn.seedProfile(db, user, "user")
             MarmotStandIn.seedProfile(db, standIn.hex, "standin")

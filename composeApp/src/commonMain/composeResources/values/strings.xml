@@ -27,7 +27,6 @@
     <string name="it_ends_for_everyone_in_it_no_key_is_created">It ends for everyone in it. No key is created, and the ceremony can be started again.</string>
     <string name="abandoned_nothing_was_signed">Abandoned. Nothing was signed.</string>
     <string name="filter_all">All</string>
-    <string name="app_name">Giza</string>
     <string name="unlock_s">Unlock %1$s</string>
     <string name="add_to_group">Add to group</string>
     <string name="after_this_there_is_no_turning_back">After this there is no turning back.</string>
@@ -65,6 +64,7 @@
     <string name="before_the_room_exists_the_group_signs">Before the room exists, the group signs a statement of which key it will sign with. The room is then created already knowing it.</string>
     <string name="creating_new_chat">Creating new chat.</string>
     <string name="currently_no_contacts_please_search_and_chat">Currently no contacts. Please search and chat with a few people.</string>
+    <string name="this_app">this app</string>
     <string name="chat_room_no_messages_yet">No messages yet</string>
     <string name="currently_no_messages_have_been_shared">Currently no messages have been shared.\nBreak the ice.</string>
     <string name="declined_to_sign">Declined to sign</string>
@@ -97,7 +97,7 @@
     <string name="how_many_members_will_it_take_to_sign">How many members will it take to sign?</string>
     <string name="i_have_saved_my_recovery_phrase_somewhere">I have saved my recovery phrase somewhere safe.</string>
     <string name="i_understand_that_if_i_lose_this_phone_and">I understand that if I lose this phone and my recovery phrase, I lose this profile.</string>
-    <string name="if_you_are_new_to_torch_or_just_want_to">If you are new to Giza or just want to create a fresh profile</string>
+    <string name="if_you_are_new_to_torch_or_just_want_to">If you are new to %1$s or just want to create a fresh profile</string>
     <string name="input_npub_or_nip05">Input npub... or nip05</string>
     <string name="introduce_yourself">Introduce yourself</string>
     <string name="invite">Invite</string>
@@ -126,7 +126,7 @@
     <string name="step_down_title">Step down as admin?</string>
     <string name="step_down_body">You stay in the group as a member. Only an admin can make you one again.</string>
     <string name="step_down">Step down</string>
-    <string name="step_down_body_keyed">You stay in the group as a member. Another admin's Giza proposes it for the group to sign, and your share of the group's key is rotated away once it's done.</string>
+    <string name="step_down_body_keyed">You stay in the group as a member. Another admin's %1$s proposes it for the group to sign, and your share of the group's key is rotated away once it's done.</string>
     <string name="step_down_requested">Asked the other admins; it happens once the group signs it</string>
     <string name="admin_change_requested">Sent; it takes effect once a relay accepts it</string>
     <string name="leave_as_admin_title">Leave the group?</string>
@@ -214,7 +214,6 @@
     <string name="lose_this_phone_before_you_do_and_the">Lose this phone before you do, and the profile goes with it.</string>
     <string name="lock_prompt_coming_soon">Lock prompt coming soon.</string>
     <string name="malformed_note">Malformed note</string>
-    <string name="giza">Giza</string>
     <string name="members">Members</string>
     <string name="members_2">members</string>
     <string name="name">Name</string>
@@ -262,7 +261,7 @@
     <string name="read_to_the_end_of_the_list_to_sign">Read to the end of the list to sign.</string>
     <string name="recovery_phrase">Recovery phrase</string>
     <string name="recovery_code">Recovery code</string>
-    <string name="the_recovery_code_is_nine_blocks">Your recovery code is nine blocks of four letters and digits. It is the only way back to this profile: the key that signs as you is derived from it.\n\nOnly you have this code. Keep it private — nobody from Giza will ever ask you for it.\n\nWrite all nine blocks down and keep them somewhere safe that is not this phone. If you lose both the phone and the code, this profile is gone for good.</string>
+    <string name="the_recovery_code_is_nine_blocks">Your recovery code is nine blocks of four letters and digits. It is the only way back to this profile: the key that signs as you is derived from it.\n\nOnly you have this code. Keep it private — nobody from %1$s will ever ask you for it.\n\nWrite all nine blocks down and keep them somewhere safe that is not this phone. If you lose both the phone and the code, this profile is gone for good.</string>
     <string name="display_recovery_code">Display recovery code</string>
     <string name="unlocking_your_code">Unlocking your code…</string>
     <string name="keep_this_code_safe_do_not_share_it">Keep this code safe.\nDo not share it.</string>
@@ -341,7 +340,7 @@
     <string name="the_group_can_hold_one_key_together_split_so">The group can hold one key together, split so that no single member holds it. Signing with it takes a quorum.</string>
     <string name="the_group_has_a_shared_key">The group has a shared key.</string>
     <string name="s_has_a_shared_key">%1$s has a shared key.</string>
-    <string name="the_recovery_phrase_sometimes_called_a_seed">The recovery phrase (sometimes called a seed) is a list of 12 English words. It is the only way back to this profile: the key that signs as you is derived from it.\n\nOnly you have this phrase. Keep it private — nobody from Giza will ever ask you for it.\n\nDo not lose it. Write it down and keep it somewhere safe that is not this phone. If you lose both the phone and the phrase, this profile is gone for good.</string>
+    <string name="the_recovery_phrase_sometimes_called_a_seed">The recovery phrase (sometimes called a seed) is a list of 12 English words. It is the only way back to this profile: the key that signs as you is derived from it.\n\nOnly you have this phrase. Keep it private — nobody from %1$s will ever ask you for it.\n\nDo not lose it. Write it down and keep it somewhere safe that is not this phone. If you lose both the phone and the phrase, this profile is gone for good.</string>
     <string name="these_are_your_keys_keep_them_safe_so_they">These are your keys. Keep them safe so they can keep unlocking this profile, even when you lose or change your phone.</string>
     <string name="this_device_holds_no_phrase_for_the_profile">This device holds no phrase for the profile that is signed in.</string>
     <string name="this_group_has_not_been_asked_to_sign">This group has not been asked to sign anything yet.</string>
@@ -359,7 +358,7 @@
     <string name="this_device_holds_no_key_for_s_so_there">This device holds no key for %1$s, so there is nothing to lose. The profile stays on the relays, and you can sign in again any time.</string>
     <string name="could_not_sign_out_please_try_again">Could not sign out. Please try again.</string>
     <string name="this_will_give_you_write_access_to_the">This will give you write access to the profile.</string>
-    <string name="torch_will_be_broadcast_what_you_publish_to">Giza broadcasts what you publish to a distributed set of relays, so it stays decentralised.</string>
+    <string name="torch_will_be_broadcast_what_you_publish_to">%1$s broadcasts what you publish to a distributed set of relays, so it stays decentralised.</string>
     <string name="transmit_note">Transmit note</string>
     <string name="trending_notes_functionality_coming_soon_in">Trending notes functionality coming soon. In the meantime search for what you are looking for.</string>
     <string name="try_again">Try again</string>
@@ -441,8 +440,8 @@
     <string name="key_package_rotated">Key package rotated</string>
     <string name="subgroups">Subgroups</string>
     <string name="add_subgroup">Add subgroup</string>
-    <string name="this_subgroup_s_wallet_is_to_be_guarded">This subgroup is to keep a guarded wallet. Giza doesn't take part in wallets, so it can't join this ceremony.</string>
-    <string name="subgroups_of_this_group_need_a_wallet">This group's subgroups must keep guarded wallets. Giza doesn't take part in wallets, so it can't add a subgroup here.</string>
+    <string name="this_subgroup_s_wallet_is_to_be_guarded">This subgroup is to keep a guarded wallet. %1$s doesn't take part in wallets, so it can't join this ceremony.</string>
+    <string name="subgroups_of_this_group_need_a_wallet">This group's subgroups must keep guarded wallets. %1$s doesn't take part in wallets, so it can't add a subgroup here.</string>
     <string name="no_subgroups_have_been_made_by_this_group">No subgroups have been made by this group.</string>
     <string name="certified_not_yet_created">Certified, not created yet</string>
     <string name="created_you_are_not_a_member">Created, you aren't a member</string>
@@ -486,7 +485,7 @@
     <string name="paste">Paste</string>
     <string name="recognised_as_a_nostr_secret_key_no_wallet">Recognised as a nostr secret key.</string>
     <string name="recognised_as_a_recovery_phrase_it_also">Recognised as a recovery phrase.</string>
-    <string name="once_restored_here_stop_using_this_phrase">Giza keeps no wallet. Restoring the phrase here brings back the profile it signs as, and nothing else.</string>
+    <string name="once_restored_here_stop_using_this_phrase">%1$s keeps no wallet. Restoring the phrase here brings back the profile it signs as, and nothing else.</string>
     <string name="recognised_as_a_public_key_you_will_see">Recognised as a public key. You will see this profile and the people it follows; messages stay closed and nothing can be sent. Paste the nsec later to open it.</string>
     <string name="recovery_phrase_nsec_or_npub">Recovery code, phrase, nsec or npub</string>
     <string name="sign_in_with_a_recovery_phrase_an_nsec_or">Sign in with a recovery code, a recovery phrase or an nsec, or an npub to look around</string>
@@ -496,13 +495,13 @@
     <string name="that_nostr_secret_key_is_not_valid">That nostr secret key is not valid.</string>
     <string name="that_recovery_phrase_is_not_valid_check">That recovery phrase is not valid. Check each word and the order.</string>
     <string name="the_key_could_not_be_saved_on_this_device">The key could not be saved on this device.</string>
-    <string name="the_words_or_the_key_never_leave_this_device">Whatever you paste stays on this device. Giza checks it, shows you the profile it opens, and writes nothing until you confirm.</string>
+    <string name="the_words_or_the_key_never_leave_this_device">Whatever you paste stays on this device. %1$s checks it, shows you the profile it opens, and writes nothing until you confirm.</string>
     <string name="this_key_is_already_on_this_device">This key is already on this device.</string>
     <string name="twelve_words_nsec1_or_npub1">LB… code, twelve words, nsec1… or npub1…</string>
     <string name="recognised_as_a_recovery_code">Recognised as a recovery code.</string>
     <string name="that_is_not_a_recovery_code_check_it_has_nine_blocks">That is not a recovery code. Check that it has nine blocks of four.</string>
     <string name="there_s_a_typo_in_this_code_check_each_block">There's a typo in this code. Check each block.</string>
-    <string name="that_is_an_older_eight_block_code">That is an older eight-block code. Giza only uses nine-block recovery codes.</string>
+    <string name="that_is_an_older_eight_block_code">That is an older eight-block code. %1$s only uses nine-block recovery codes.</string>
     <string name="block_character_looks_wrong_did_you_mean">Block %1$d, character %2$d looks wrong. Did you mean %3$s?</string>
     <string name="use_this_code">Use this code</string>
     <string name="use_a_different_key">Use a different key</string>
@@ -517,7 +516,7 @@
     <string name="copy_nsec">Copy nsec</string>
     <string name="could_not_forget_the_key_please_try_again">Could not forget the key. Please try again.</string>
     <string name="could_not_unlock_your_key_please_try">Could not unlock your key. Please try again.</string>
-    <string name="giza_will_delete_the_nsec_for_s_from_this">Giza will delete the nsec for %1$s from this device. Anything not yet published is lost. The profile stays on the relays, and the key can be signed in again.</string>
+    <string name="giza_will_delete_the_nsec_for_s_from_this">%2$s will delete the nsec for %1$s from this device. Anything not yet published is lost. The profile stays on the relays, and the key can be signed in again.</string>
     <string name="display_nostr_secret_key">Display nostr secret key</string>
     <string name="forget">Forget</string>
     <string name="forget_this_key">Forget this key</string>
@@ -530,7 +529,7 @@
     <string name="nostr_secret_key">Nostr secret key</string>
     <string name="remove_the_key_from_this_device_the_profile">Remove the key from this device. The profile stays on the relays.</string>
     <string name="store_the_nsec_that_signs_as_this_profile">Store the nsec that signs as this profile. There is no phrase behind it: the key is the whole backup.</string>
-    <string name="the_nsec_is_the_key_that_signs_as_you_this">The nsec is the key that signs as you. This profile was signed in with it rather than made from a recovery phrase, so there is no phrase to write down: the key is the whole of the backup.\n\nOnly you have it. Keep it private — nobody from Giza will ever ask you for it.\n\nDo not lose it. Store it somewhere safe that is not this phone. If you lose both the phone and the key, this profile is gone for good.</string>
+    <string name="the_nsec_is_the_key_that_signs_as_you_this">The nsec is the key that signs as you. This profile was signed in with it rather than made from a recovery phrase, so there is no phrase to write down: the key is the whole of the backup.\n\nOnly you have it. Keep it private — nobody from %1$s will ever ask you for it.\n\nDo not lose it. Store it somewhere safe that is not this phone. If you lose both the phone and the key, this profile is gone for good.</string>
     <string name="this_device_holds_no_key_for_the_profile">This device holds no nostr secret key for the profile that is open. If it was made from a recovery phrase, the phrase is its backup.</string>
     <string name="unlocking_your_key">Unlocking your key…</string>
     <string name="you_have_not_backed_up_your_nostr_secret_key">You have not backed up your nostr secret key</string>
@@ -560,7 +559,7 @@
     <string name="start_new_chat">Start new chat</string>
     <string name="you_already_have_a_chat_with_s">You already have a chat with %1$s.</string>
     <string name="checking_whether_s_can_receive_messages_here">Checking whether %1$s can receive messages here.</string>
-    <string name="s_hasn_t_set_up_encrypted_messaging_yet">%1$s hasn't set up encrypted messaging yet. Try again later, or ask them to open Giza.</string>
+    <string name="s_hasn_t_set_up_encrypted_messaging_yet">%1$s hasn't set up encrypted messaging yet. Try again later, or ask them to open %2$s.</string>
     <string name="join_the_key_ceremony_question">Join the key ceremony?</string>
     <string name="join_the_ceremony">Join the ceremony</string>
     <string name="this_group">this group</string>
@@ -613,7 +612,7 @@
     <string name="member_action_no_admins_body">Its members run the group from the group's admin room. Make the change there.</string>
     <string name="open_the_admin_room">Open the admin room</string>
     <string name="member_action_legacy_title">This group uses an older format</string>
-    <string name="member_action_legacy_body">Giza can't change who runs a group made in the older format. A new group can.</string>
+    <string name="member_action_legacy_body">%1$s can't change who runs a group made in the older format. A new group can.</string>
     <string name="member_action_disbanded_title">This group was disbanded</string>
     <string name="member_action_disbanded_body">Nothing can change a group once it has been disbanded.</string>
     <string name="member_action_you_left_title">You've left this group</string>
@@ -621,7 +620,7 @@
     <string name="member_action_not_an_admin_title">Only admins can do this</string>
     <string name="member_action_not_an_admin_body">Ask one of the group's admins: %1$s.</string>
     <string name="member_action_signatures_title">This group was made before signed changes</string>
-    <string name="member_action_signatures_body">Who runs a group with a shared key changes only with the group's signature. This group was made before Giza asked for one, so its admins stay as they are. A new group can change them.</string>
+    <string name="member_action_signatures_body">Who runs a group with a shared key changes only with the group's signature. This group was made before %1$s asked for one, so its admins stay as they are. A new group can change them.</string>
     <string name="member_action_not_in_group_title">%1$s isn't fully in the group</string>
     <string name="member_action_not_in_group_body">They're still being added, or they're already being removed. Try again once that has happened.</string>
     <string name="member_action_only_admin_title">%1$s is the only admin</string>
@@ -956,7 +955,7 @@
     <string name="notes_to_self_storage_supporting">On this device and on your relays</string>
     <string name="notes_to_self_delete">Delete</string>
     <string name="notes_to_self_delete_title">Delete this note?</string>
-    <string name="notes_to_self_delete_body">It will be deleted from your devices. An encrypted copy may stay on your relays, but Giza won't show it again.</string>
+    <string name="notes_to_self_delete_body">It will be deleted from your devices. An encrypted copy may stay on your relays, but %1$s won't show it again.</string>
     <string name="notes_to_self_deleted">Note deleted</string>
     <string name="notes_to_self_could_not_delete">Couldn't delete the note</string>
     <string name="save_to_notes_to_self">Save to notes to self</string>
@@ -973,7 +972,7 @@
     <string name="notification_channel_group_activity_description">Members joining and leaving, and ceremonies finishing</string>
     <string name="notifications">Notifications</string>
     <string name="notifications_start_after_first_sync">Notifications start once this profile has finished its first sync with the relays.</string>
-    <string name="notifications_not_allowed">This device is not letting Giza show notifications.</string>
+    <string name="notifications_not_allowed">This device is not letting %1$s show notifications.</string>
     <string name="allow_notifications">Allow notifications</string>
     <string name="notifications_master_supporting">For this profile, on this device</string>
     <string name="notifications_messages_supporting">What people say to you</string>
@@ -991,7 +990,7 @@
     <string name="choose_a_file">Choose a file</string>
     <string name="file_fetching">Fetching the file</string>
     <string name="file_waiting_for_sender">Waiting for the sender to come online</string>
-    <string name="file_not_in_this_version">This version of Giza cannot open files yet</string>
+    <string name="file_not_in_this_version">This version of %1$s cannot open files yet</string>
     <string name="file_did_not_match">This file did not match what was sent, so it was not opened</string>
     <string name="file_peers_connected">Peers connected: %1$d</string>
     <string name="file_server_copy">A copy is on your server</string>
@@ -1020,17 +1019,17 @@
     <string name="background_sync">Background sync</string>
     <string name="background_last_checked">Last checked while closed: %1$s</string>
     <string name="background_never_checked">Not checked while closed yet</string>
-    <string name="background_android_explanation">While Giza is closed, Android lets it check for messages about every 15 minutes, and less often while the phone is idle.</string>
-    <string name="background_ios_explanation">While Giza is closed, iOS decides when it may check for messages: sometimes within minutes, sometimes a few times a day, and not at all after Giza is swiped away.</string>
-    <string name="background_ios_refresh_off">Background App Refresh is off for Giza, so it cannot check for messages while closed. You can turn it on in the Settings app.</string>
-    <string name="background_desktop_explanation">Giza checks for messages while it is running, minimised or not. Closed, it checks nothing.</string>
+    <string name="background_android_explanation">While %1$s is closed, Android lets it check for messages about every 15 minutes, and less often while the phone is idle.</string>
+    <string name="background_ios_explanation">While %1$s is closed, iOS decides when it may check for messages: sometimes within minutes, sometimes a few times a day, and not at all after %1$s is swiped away.</string>
+    <string name="background_ios_refresh_off">Background App Refresh is off for %1$s, so it cannot check for messages while closed. You can turn it on in the Settings app.</string>
+    <string name="background_desktop_explanation">%1$s checks for messages while it is running, minimised or not. Closed, it checks nothing.</string>
     <string name="stay_connected">Stay connected</string>
     <string name="stay_connected_supporting">Messages arrive within seconds. Android shows a notification for as long as it is on, and the battery runs down faster.</string>
     <string name="stay_connected_channel">Connection</string>
     <string name="stay_connected_notification">Connected for new messages</string>
     <string name="tray_open">Open window</string>
     <string name="tray_quit">Quit</string>
-    <string name="still_running">Giza is still running</string>
+    <string name="still_running">%1$s is still running</string>
     <string name="still_running_detail">It keeps checking for messages until you quit it from the tray.</string>
     <string name="action_mark_read">Mark as read</string>
     <string name="action_reply">Reply</string>
@@ -1039,15 +1038,15 @@
     <string name="disappearing_messages">Disappearing messages</string>
     <string name="delivery_receipts">Delivery receipts</string>
     <string name="delivery_receipts_supporting">Let people in your groups know when their messages reach this device, and see when yours reach theirs</string>
-    <string name="delivery_receipts_explanation">Receipts are exchanged in groups where everyone uses Giza and has them on. A receipt tells the whole group roughly when this device was online. Turning them off stops them for everyone in your groups, you included: nobody there sends or gets one until you turn them back on.</string>
+    <string name="delivery_receipts_explanation">Receipts are exchanged in groups where everyone uses %1$s and has them on. A receipt tells the whole group roughly when this device was online. Turning them off stops them for everyone in your groups, you included: nobody there sends or gets one until you turn them back on.</string>
     <string name="disappearing_messages_profile_supporting">How long the messages you send last, in direct messages and in quorum and confederation conversations</string>
     <string name="disappearing_messages_room_supporting">How long the messages you send here last</string>
     <string name="disappearing_off">Off</string>
     <string name="disappearing_custom">Custom…</string>
     <string name="disappearing_use_default">Use your default (%1$s)</string>
     <string name="disappearing_default_value">Default (%1$s)</string>
-    <string name="disappearing_explanation">Messages you send are deleted from your devices and from the recipient's Giza after this time, and relays are asked to delete them too. Other apps, screenshots and relays that ignore the request can keep a copy.</string>
-    <string name="disappearing_offline_warning">If someone does not open Giza within this time, they may never receive the message.</string>
+    <string name="disappearing_explanation">Messages you send are deleted from your devices and from the recipient's %1$s after this time, and relays are asked to delete them too. Other apps, screenshots and relays that ignore the request can keep a copy.</string>
+    <string name="disappearing_offline_warning">If someone does not open %1$s within this time, they may never receive the message.</string>
     <string name="disappearing_protocol_note">Signing and key ceremony messages always expire. They are kept for at least a day, or a week for key ceremonies, and are not deleted from this device until the ceremony they belong to has finished.</string>
     <string name="disappearing_groups_note">A group's own room follows the group's setting, not this one.</string>
     <string name="disappearing_saved">Disappearing messages set to %1$s</string>
@@ -1095,7 +1094,7 @@
     <string name="copy_group_host_key">Copy group host key</string>
     <string name="group_host_key_copied">Group host key copied</string>
     <string name="sign_in_with_external_signer">Sign in with external signer</string>
-    <string name="recognised_as_an_external_signer">External signer on this device. Your key stays in the signer app and never enters Giza.</string>
+    <string name="recognised_as_an_external_signer">External signer on this device. Your key stays in the signer app and never enters %1$s.</string>
     <string name="copy_message">Copy message</string>
     <string name="link_preview_description">Link preview: %1$s, %2$s</string>
     <string name="remove_link_preview">Remove link preview</string>
@@ -1168,7 +1167,7 @@
     <string name="hermes_invite_to_group">Invite to group</string>
     <string name="hermes_agent_created">Created %1$s</string>
     <string name="hermes_agent_started">Started %1$s</string>
-    <string name="hermes_bridge_not_connected">Giza agent bridge not connected yet</string>
+    <string name="hermes_bridge_not_connected">%1$s agent bridge not connected yet</string>
     <string name="agent_notice_one_earlier_update">1 earlier update</string>
     <string name="agent_notice_n_earlier_updates">%1$d earlier updates</string>
     <string name="agent_notice_hide_earlier_updates">Hide earlier updates</string>
@@ -1245,7 +1244,7 @@
     <string name="stored_secret_holder_checked">Has its share</string>
     <string name="stored_secret_holder_waiting">Hasn't checked its share yet</string>
     <string name="stored_secret_holder_declined">Declined: %1$s</string>
-    <string name="stored_secret_forget_reminder">The group holds this now. Delete the copy you stored it from: Giza has already forgotten it.</string>
+    <string name="stored_secret_forget_reminder">The group holds this now. Delete the copy you stored it from: %1$s has already forgotten it.</string>
     <string name="stored_secret_failure">%1$s</string>
     <string name="stored_secret_recover">Recover</string>
     <string name="stored_secret_recover_reason">Why do you need it?</string>
@@ -1282,8 +1281,8 @@
     <!-- Group NIP-46 bunker (org remote signer spike) -->
     <string name="group_bunker_title">Org remote signer (NIP-46 bunker)</string>
     <string name="group_bunker_title_short">External apps (NIP-46)</string>
-    <string name="group_bunker_description">Let external Nostr apps sign as this group through a quorum approval in Giza. Signing only; encryption is disabled.</string>
-    <string name="group_bunker_stored_secret_description">Let external Nostr apps sign as %1$s through a quorum approval in Giza. Signing only; encryption is disabled.</string>
+    <string name="group_bunker_description">Let external Nostr apps sign as this group through a quorum approval in %1$s. Signing only; encryption is disabled.</string>
+    <string name="group_bunker_stored_secret_description">Let external Nostr apps sign as %1$s through a quorum approval in %2$s. Signing only; encryption is disabled.</string>
     <string name="group_bunker_signing_as_label">Signing as %1$s</string>
     <string name="group_bunker_start">Start bunker</string>
     <string name="group_bunker_stop">Stop bunker</string>
@@ -1309,7 +1308,7 @@
     <string name="group_bunker_connect_relays_label">Relays</string>
     <string name="group_bunker_connect_permissions_label">Requested permissions</string>
     <string name="group_bunker_connect_unsupported_perms">Encryption and reserved protocol requests are disabled by group bunker policy and will be refused.</string>
-    <string name="group_bunker_connect_signing_notice">Signing only — encryption is disabled. Every signature request still requires explicit admin quorum approval in Giza.</string>
+    <string name="group_bunker_connect_signing_notice">Signing only — encryption is disabled. Every signature request still requires explicit admin quorum approval in %1$s.</string>
     <string name="group_bunker_connect_no_keyed_groups">No keyed groups available. Create or join a group with an active shared key first.</string>
     <string name="group_bunker_connect_no_identities">No signable groups or stored keys available.</string>
     <string name="group_bunker_connect_select_prompt">Select an identity to connect.</string>
@@ -1335,8 +1334,8 @@
     <string name="message_not_sent">Not sent</string>
     <string name="message_info">Message info</string>
     <string name="message_delivered_to_n_of_m">Delivered to %1$d of %2$d</string>
-    <string name="message_info_explanation">Sent means a relay has it. Delivered means their device sent a receipt, or they replied or reacted to it. A message can arrive without Giza being able to tell.</string>
-    <string name="message_info_no_recipients">Giza didn't record who this message was for. It was sent before Giza kept track.</string>
+    <string name="message_info_explanation">Sent means a relay has it. Delivered means their device sent a receipt, or they replied or reacted to it. A message can arrive without %1$s being able to tell.</string>
+    <string name="message_info_no_recipients">%1$s didn't record who this message was for. It was sent before %1$s kept track.</string>
     <string name="message_info_recipients">Recipients</string>
     <string name="recipient_replied">Replied</string>
     <string name="recipient_reacted">Reacted</string>
@@ -1415,7 +1414,7 @@
     <string name="linked_devices">Linked devices</string>
     <string name="pending_device_links_badge">Pending device link requests: %1$d</string>
     <string name="device_groups_opt_in_title">Enable device linking</string>
-    <string name="device_groups_opt_in_supporting">Opt-in preview for linking your own local-secret Giza devices</string>
+    <string name="device_groups_opt_in_supporting">Opt-in preview for linking your own local-secret %1$s devices</string>
     <string name="device_groups_opt_in_disabled_body">Device linking is off by default for this profile. Turn it on to link another device holding your same key or review incoming link requests.</string>
     <string name="device_groups_ineligible_body">Device linking requires a local recovery phrase or nsec secret on this device. External signers and read-only profiles are not supported.</string>
     <string name="device_group_section_this_device">This device</string>
@@ -1423,7 +1422,7 @@
     <string name="device_group_section_being_removed">Being removed</string>
     <string name="device_group_pending_requests">Pending link requests</string>
     <string name="device_group_outgoing_pairing">Linking this device</string>
-    <string name="device_group_empty_roster">No device group is active yet. Link another Giza device or approve an incoming request to start.</string>
+    <string name="device_group_empty_roster">No device group is active yet. Link another %1$s device or approve an incoming request to start.</string>
     <string name="device_group_read_error_title">Couldn't refresh device state</string>
     <string name="device_group_read_error_supporting">Showing the last known device state while the local database or group state couldn't be read.</string>
     <string name="device_group_retry">Retry</string>
@@ -1526,9 +1525,9 @@
     <string name="storage_integrity_error_title_rollback">Storage integrity check failed</string>
     <string name="storage_integrity_error_title_key">Storage encryption key unavailable</string>
     <string name="storage_integrity_error_title_decryption">Encrypted storage verification failed</string>
-    <string name="storage_integrity_error_body_rollback">Giza stopped opening this profile because the local database state epoch does not match the device\'s monotonic integrity anchor. This can happen after an abrupt power loss or if an older database copy was restored.\n\nTo protect your group encryption state and threshold signing keys from reuse, Giza will not continue with mismatched storage.</string>
-    <string name="storage_integrity_error_body_key">Giza stopped opening this profile because the database encryption key could not be loaded or authenticated from device key storage.\n\nTo protect your local secrets, Giza will not generate a replacement key or continue without the original key.</string>
-    <string name="storage_integrity_error_body_decryption">Giza stopped opening this profile because encrypted data in the local database failed integrity verification.\n\nTo protect your group encryption state and threshold signing keys, Giza will not continue with unverified storage.</string>
+    <string name="storage_integrity_error_body_rollback">%1$s stopped opening this profile because the local database state epoch does not match the device\'s monotonic integrity anchor. This can happen after an abrupt power loss or if an older database copy was restored.\n\nTo protect your group encryption state and threshold signing keys from reuse, %1$s will not continue with mismatched storage.</string>
+    <string name="storage_integrity_error_body_key">%1$s stopped opening this profile because the database encryption key could not be loaded or authenticated from device key storage.\n\nTo protect your local secrets, %1$s will not generate a replacement key or continue without the original key.</string>
+    <string name="storage_integrity_error_body_decryption">%1$s stopped opening this profile because encrypted data in the local database failed integrity verification.\n\nTo protect your group encryption state and threshold signing keys, %1$s will not continue with unverified storage.</string>
     <string name="storage_integrity_error_guidance">Back up your app data directory before taking any recovery action, or restore your profile from your recovery phrase on a clean storage directory.</string>
     <string name="storage_integrity_error_details_label">Details</string>
 </resources>

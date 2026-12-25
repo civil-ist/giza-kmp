@@ -1,5 +1,6 @@
 package mobi.giza.compose.ui.composable.widgets
 
+import mobi.giza.compose.ui.platform.appName
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -79,7 +80,7 @@ fun RemoteSignerBunkerCard(
     identityLabel: String? = null,
     signingPubKeyHex: HexKey? = null,
     title: String = stringResource(Res.string.group_bunker_title),
-    description: String = stringResource(Res.string.group_bunker_description),
+    description: String = stringResource(Res.string.group_bunker_description, appName()),
     allowInsecureRelaysForTest: Boolean = false,
 ) {
     val bunkerScope = rememberCoroutineScope()

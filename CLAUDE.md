@@ -188,10 +188,18 @@ tween(300)                                                   // no
 `MaterialTheme.motionScheme` is the public surface. Honour `MaterialTheme.reducedMotion`
 — it means drop the movement, not the transition.
 
-## The app is Giza; Bennu is only protocol
+## The app's name comes from its host; Bennu is only protocol
 
-Giza is a fork of Bennu ([docs/giza-rebrand.md](docs/giza-rebrand.md)). Name the app Giza
-everywhere a person reads it, and never name Bennu outside a comment.
+Giza is a fork of Bennu ([docs/giza-rebrand.md](docs/giza-rebrand.md)), and its code is becoming
+the library civil.ist, Curare and Mantra build on. So library code names no app at all: the name a
+person reads comes from `GizaHost` -- `appName()` in a composable, `host.appName` elsewhere -- and
+only `mobi/giza/app` and the launchers say "Giza". Never name Bennu outside a comment.
+
+```kotlin
+Text(stringResource(Res.string.notifications_not_allowed, appName()))   // yes: "…letting %1$s show…"
+Text("Giza is still running")                                          // no
+const val REASON = "This device doesn't sign for wallets"              // yes: names no app
+```
 
 The derivation tags -- `mantra/…` -- look like brand strings and are hash inputs. Renaming one
 derives different keys from the same seed and cuts Giza off from every Bennu peer. Leave them
@@ -203,7 +211,7 @@ Text("Open Bennu")                                         // no
 ```
 
 `./gradlew check` runs `docs/scripts/brand-audit.sh --check`, which fails on Bennu anywhere
-in `composeApp` or `iosApp` but a comment. There used to be `bennu/…` tags too; every one was
+in `composeApp` or `iosApp` but a comment, and on Giza in a library string or the catalogue. There used to be `bennu/…` tags too; every one was
 a wallet's, so one appearing now is a wallet coming back, and fails.
 
 ## Giza keeps no wallet

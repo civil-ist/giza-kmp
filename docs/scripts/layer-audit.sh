@@ -8,8 +8,10 @@
 #   mobi.giza.compose.resources.*   the string catalogue
 #   androidx.compose.* / org.jetbrains.compose.*   Compose itself
 #
-# whether by import or written out in full. The launchers -- `mobi/giza/android`, `mobi/giza/desktop`,
-# iOS's `MainViewController.kt` -- are the app, not the engine, and are left out.
+# whether by import or written out in full. The app -- `mobi/giza/app`, `mobi/giza/desktop`, Android's
+# `MainActivity` and `GizaApplication`, and iOS's `MainViewController.kt` -- is not the engine, and is
+# left out. Android's background worker and service, beside them in `mobi/giza/android/background`,
+# are the engine's: a host runs them too.
 #
 #   docs/scripts/layer-audit.sh           report
 #   docs/scripts/layer-audit.sh --list    every offending line
@@ -32,7 +34,8 @@ hits=$(
   for root in "${roots[@]}"; do
     grep -rnE "$pattern" --include='*.kt' "$root" \
       | grep -vE "^$root/mobi/giza/compose/ui/" \
-      | grep -vE "^$root/mobi/giza/(android|desktop)/" \
+      | grep -vE "^$root/mobi/giza/(desktop|app)/" \
+      | grep -vE "^$root/mobi/giza/android/(MainActivity|GizaApplication)\.kt:" \
       | grep -vE "^$root/mobi/giza/compose/MainViewController\.kt:" \
       || true
   done

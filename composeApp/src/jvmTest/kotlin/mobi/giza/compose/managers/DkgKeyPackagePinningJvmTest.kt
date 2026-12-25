@@ -44,7 +44,7 @@ class DkgKeyPackagePinningJvmTest {
             val participant = network.devices[1]
 
             // Sign and publish participant's active KeyPackage bundle before joining.
-            val marmotRepo = DatabaseMarmotRepository(participant.db, CoroutineScope(Dispatchers.Default))
+            val marmotRepo = DatabaseMarmotRepository(participant.db, CoroutineScope(Dispatchers.Default), keyPackageClientName = mobi.giza.compose.TestHost.keyPackageClientName)
             marmotRepo.publishMarmotKeyPackageBundle(participant.keys)
             val unsigned = participant.db.unsignedNostrEventDao().getAllUnprocessedUnsignedNostrEvents()
                 .single { it.kind == KeyPackageEvent.KIND && it.pubKey == participant.publicKey }
@@ -134,7 +134,7 @@ class DkgKeyPackagePinningJvmTest {
     fun `publishHostKey heals superseded unrotated bundle instead of pinning relay-rejected id`(): Unit = runBlocking {
         CeremonyNetwork.nip17(size = 3).use { network ->
             val participant = network.devices[1]
-            val marmotRepo = DatabaseMarmotRepository(participant.db, CoroutineScope(Dispatchers.Default))
+            val marmotRepo = DatabaseMarmotRepository(participant.db, CoroutineScope(Dispatchers.Default), keyPackageClientName = mobi.giza.compose.TestHost.keyPackageClientName)
 
             marmotRepo.publishMarmotKeyPackageBundle(participant.keys)
             val olderBundle = participant.db.marmotKeyPackageBundleDao()

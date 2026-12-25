@@ -1,5 +1,6 @@
 package mobi.giza.compose.ui.composable
 
+import mobi.giza.compose.ui.platform.appName
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -53,7 +54,7 @@ fun UnannouncedProfileScreen() {
                 )
 
                 Text(
-                    text = stringResource(Res.string.torch_will_be_broadcast_what_you_publish_to),
+                    text = stringResource(Res.string.torch_will_be_broadcast_what_you_publish_to, appName()),
                     style = MaterialTheme.typography.bodySmall,
                     textAlign = TextAlign.Center
                 )

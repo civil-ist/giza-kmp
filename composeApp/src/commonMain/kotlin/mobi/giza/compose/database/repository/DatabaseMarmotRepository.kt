@@ -37,7 +37,9 @@ import mobi.giza.compose.repository.MarmotRepository
  */
 class DatabaseMarmotRepository(
     val database: GizaDatabase,
-    val scope: CoroutineScope
+    val scope: CoroutineScope,
+    /** The `client` of every KeyPackage published: the host's (`GizaHost.keyPackageClientName`). */
+    private val keyPackageClientName: String,
 ): MarmotRepository {
     private val logger = Logger.withTag(TAG)
 
@@ -99,7 +101,7 @@ class DatabaseMarmotRepository(
             val template = KeyPackageEvent.buildCurrentProfileFrom(
                 keyPackage = bundle.keyPackage,
                 dTagSlot = dTag,
-                clientName = CLIENT_NAME,
+                clientName = keyPackageClientName,
                 createdAt = createdAt,
             )
             queueKeyPackage(publicKey, template, bundle, MarmotProfile.CURRENT, dTag)
@@ -281,8 +283,5 @@ class DatabaseMarmotRepository(
 
     companion object {
         private const val TAG = "DatabaseMarmotRepository"
-
-        /** The `client` tag on every kind:30443 this app publishes. */
-        const val CLIENT_NAME = "giza"
     }
 }

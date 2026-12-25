@@ -1,5 +1,6 @@
 package mobi.giza.compose.ui.composable.widgets.chat
 
+import mobi.giza.compose.ui.platform.appName
 import mobi.giza.compose.nostr.DeliveryReceipt
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -93,7 +94,7 @@ internal fun MessageInfoSheetContent(
         if (isNotesToSelf) {
             // Nothing: the relays say it all.
         } else if (legs.isEmpty()) {
-            EmptyState(message = stringResource(Res.string.message_info_no_recipients))
+            EmptyState(message = stringResource(Res.string.message_info_no_recipients, appName()))
         } else {
             legs.forEach { (recipient, leg) ->
                 ListItem(
@@ -118,7 +119,7 @@ internal fun MessageInfoSheetContent(
         }
 
         Text(
-            stringResource(if (isNotesToSelf) Res.string.notes_to_self_info_explanation else Res.string.message_info_explanation),
+            stringResource(if (isNotesToSelf) Res.string.notes_to_self_info_explanation else Res.string.message_info_explanation, appName()),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

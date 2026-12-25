@@ -1,5 +1,6 @@
 package mobi.giza.compose.ui.composable
 
+import mobi.giza.compose.setHostedContent
 import mobi.giza.compose.nostr.MarmotProfile
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -190,7 +191,7 @@ class ProfilePreviewScreenJvmTest {
         ProfilePreviewUIState.Loaded(profile = alice, readiness = Readiness.NotYetOnGiza)
     ) {
         onNodeWithText("Start new chat").assertIsNotEnabled()
-        onNodeWithText("Alice hasn't set up encrypted messaging yet. Try again later, or ask them to open Giza.").assertIsDisplayed()
+        onNodeWithText("Alice hasn't set up encrypted messaging yet. Try again later, or ask them to open Test app.").assertIsDisplayed()
         onNodeWithText("Try again").assertIsDisplayed()
     }
 
@@ -259,7 +260,7 @@ class ProfilePreviewScreenJvmTest {
         onStartChat: (Route) -> Unit = {},
         assertions: ComposeUiTest.() -> Unit,
     ) = runDesktopComposeUiTest(width = 400, height = 1200) {
-        setContent {
+        setHostedContent {
             GizaTheme {
                 ProvideSnackbarHost {
                     CompositionLocalProvider(

@@ -87,7 +87,7 @@ class GovernanceCarrierReplayJvmTest {
         routingId = dana.createGroup("keyed", GovernanceMarker.describe(keyed, minimumAdmins = 1))
         dana.inviteApp(
             db,
-            DatabaseMarmotRepository(db, CoroutineScope(Dispatchers.Default)),
+            DatabaseMarmotRepository(db, CoroutineScope(Dispatchers.Default), keyPackageClientName = mobi.giza.compose.TestHost.keyPackageClientName),
             user,
             routingId,
             roomId = roomId,

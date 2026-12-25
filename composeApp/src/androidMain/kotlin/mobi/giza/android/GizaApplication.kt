@@ -31,7 +31,10 @@ class GizaApplication: Application() {
         // has no activity at all, and the pass declines to run while the app is "visible".
         AppLifecycle.enteredBackground()
         Nip55AndroidBridge.init(applicationContext)
-        val gizaPlatformContext = mobi.giza.compose.PlatformContext(applicationContext = applicationContext)
+        val gizaPlatformContext = mobi.giza.compose.PlatformContext(
+            applicationContext = applicationContext,
+            notificationIcon = R.drawable.ic_launcher_monochrome,
+        )
         startPlatformNat64PrefixMonitoring(gizaPlatformContext)
 
         phoenixGlobal = PhoenixGlobal(PlatformContext(applicationContext))
@@ -42,6 +45,7 @@ class GizaApplication: Application() {
                     platformContext = gizaPlatformContext
                 ),
                 phoenixGlobal = phoenixGlobal,
+                host = mobi.giza.app.GizaAppHost,
                 presentation = mobi.giza.compose.ui.platform.ComposePresentationServices,
             )
         }

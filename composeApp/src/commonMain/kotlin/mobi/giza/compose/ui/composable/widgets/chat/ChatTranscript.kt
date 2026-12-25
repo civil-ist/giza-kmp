@@ -1,5 +1,6 @@
 package mobi.giza.compose.ui.composable.widgets.chat
 
+import mobi.giza.compose.ui.platform.appName
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import mobi.giza.compose.ui.platform.rememberLocalNetworkPermission
 import mobi.giza.compose.ui.composable.widgets.EmptyState
@@ -262,7 +263,7 @@ fun ChatTranscript(
         AlertDialog(
             onDismissRequest = { viewModel.askToDelete(null) },
             title = { Text(stringResource(Res.string.notes_to_self_delete_title)) },
-            text = { Text(stringResource(Res.string.notes_to_self_delete_body)) },
+            text = { Text(stringResource(Res.string.notes_to_self_delete_body, appName())) },
             confirmButton = {
                 TextButton(
                     onClick = {

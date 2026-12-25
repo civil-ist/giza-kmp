@@ -1,5 +1,6 @@
 package mobi.giza.compose.ui.composable
 
+import mobi.giza.compose.ui.platform.appName
 import androidx.compose.material3.Icon
 import mobi.giza.compose.ui.composable.widgets.Decorative
 import androidx.compose.foundation.layout.Arrangement
@@ -404,7 +405,7 @@ private fun ReadinessLine(
         )
         Readiness.NotYetOnGiza -> ReadinessCard(
             icon = Icons.Default.Info,
-            text = stringResource(Res.string.s_hasn_t_set_up_encrypted_messaging_yet, name),
+            text = stringResource(Res.string.s_hasn_t_set_up_encrypted_messaging_yet, name, appName()),
             action = {
                 TextButton(onClick = onRetry) {
                     Text(stringResource(Res.string.try_again))

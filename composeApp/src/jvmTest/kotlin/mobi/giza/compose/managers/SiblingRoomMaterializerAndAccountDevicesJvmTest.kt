@@ -180,7 +180,7 @@ class SiblingRoomMaterializerAndAccountDevicesJvmTest {
         }
         val router = DeviceGroupRouter(engine, db, manager.publisher, stores) { now }
         val chatRepository = DatabaseChatRepository(db, CoroutineScope(Dispatchers.Default))
-        val marmotRepository = DatabaseMarmotRepository(db, CoroutineScope(Dispatchers.Default))
+        val marmotRepository = DatabaseMarmotRepository(db, CoroutineScope(Dispatchers.Default), keyPackageClientName = mobi.giza.compose.TestHost.keyPackageClientName)
 
         suspend fun boot(name: String = "Device") {
             val profileEventId = owner.take(32).padEnd(64, 'c')

@@ -18,16 +18,10 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import mobi.giza.android.GizaApplication
-import mobi.giza.android.MainActivity
-import mobi.giza.android.R
 import mobi.giza.compose.AppLifecycle
+import mobi.giza.compose.GizaRuntime
 import mobi.giza.compose.identity.DefaultIdentity
 import mobi.giza.compose.identity.Identity
-import mobi.giza.compose.resources.Res
-import mobi.giza.compose.resources.stay_connected_channel
-import mobi.giza.compose.resources.stay_connected_notification
-import org.jetbrains.compose.resources.getString
 
 /**
  * Stay connected: the live subscriptions, held open while the app is closed, for as long as the
@@ -55,7 +49,7 @@ class StayConnectedService : Service() {
         )
         AppLifecycle.keepConnected(AppLifecycle.KEEP_STAY_CONNECTED)
 
-        val runtime = (application as GizaApplication).runtime
+        val runtime = GizaRuntime.current() ?: run { stopSelf(); return START_NOT_STICKY }
         scope.launch {
             runtime.synchronization
             runtime.notary
@@ -75,8 +69,8 @@ class StayConnectedService : Service() {
 
     override fun onDestroy() {
         AppLifecycle.release(AppLifecycle.KEEP_STAY_CONNECTED)
-        val runtime = (application as GizaApplication).runtime
-        activatedHere?.let { identity ->
+        val runtime = GizaRuntime.current()
+        if (runtime != null) activatedHere?.let { identity ->
             if (!AppLifecycle.isVisible.value) runtime.compareAndTransitionActiveIdentity(identity, null)
         }
         scope.cancel()
@@ -85,8 +79,9 @@ class StayConnectedService : Service() {
 
     private fun notification(): android.app.Notification {
         // Read once, here, before startForeground's deadline; a resource read is not slow.
+        val runtime = GizaRuntime.current()
         val (channelName, text) = runBlocking {
-            getString(Res.string.stay_connected_channel) to getString(Res.string.stay_connected_notification)
+            runtime?.presentation?.stayConnectedStrings() ?: ("" to "")
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             getSystemService(NotificationManager::class.java)?.createNotificationChannel(
@@ -94,12 +89,12 @@ class StayConnectedService : Service() {
             )
         }
         val open = PendingIntent.getActivity(
-            this, 0, Intent(this, MainActivity::class.java),
+            this, 0, runtime?.gizaGlobal?.platformContext?.launchIntent() ?: Intent(),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         return NotificationCompat.Builder(this, CHANNEL)
-            .setSmallIcon(R.drawable.ic_launcher_monochrome)
-            .setContentTitle(getString(R.string.app_name))
+            .setSmallIcon(runtime?.gizaGlobal?.platformContext?.notificationIcon ?: applicationInfo.icon)
+            .setContentTitle(applicationInfo.loadLabel(packageManager).toString())
             .setContentText(text)
             .setPriority(NotificationCompat.PRIORITY_MIN)
             .setOngoing(true)

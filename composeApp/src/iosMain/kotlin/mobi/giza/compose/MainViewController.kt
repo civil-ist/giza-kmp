@@ -19,6 +19,7 @@ fun gizaRuntime(): GizaRuntime = GizaRuntime.getOrCreate {
     GizaRuntime(
         gizaGlobal = GizaGlobal(platformContext = platformContext),
         phoenixGlobal = PhoenixGlobal(ctx = fr.acinq.phoenix.utils.PlatformContext()),
+        host = mobi.giza.app.GizaAppHost,
         presentation = mobi.giza.compose.ui.platform.ComposePresentationServices,
     )
 }

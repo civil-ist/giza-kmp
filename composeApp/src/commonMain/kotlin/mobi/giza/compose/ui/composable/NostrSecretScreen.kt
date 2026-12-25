@@ -1,5 +1,6 @@
 package mobi.giza.compose.ui.composable
 
+import mobi.giza.compose.ui.platform.appName
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -184,7 +185,7 @@ private fun NostrSecretContent(
             onDismissRequest = onCancelForget,
             icon = { Icon(Icons.Default.DeleteForever, contentDescription = Decorative) },
             title = { Text(stringResource(Res.string.forget_this_key_question)) },
-            text = { Text(stringResource(Res.string.giza_will_delete_the_nsec_for_s_from_this, npub ?: "")) },
+            text = { Text(stringResource(Res.string.giza_will_delete_the_nsec_for_s_from_this, npub ?: "", appName())) },
             confirmButton = {
                 TextButton(onClick = onForget) { Text(stringResource(Res.string.forget)) }
             },
@@ -216,7 +217,7 @@ private fun NostrSecretContent(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(vertical = MaterialTheme.spacing.containerPadding),
-                    text = stringResource(Res.string.the_nsec_is_the_key_that_signs_as_you_this),
+                    text = stringResource(Res.string.the_nsec_is_the_key_that_signs_as_you_this, appName()),
                     style = MaterialTheme.typography.bodyMedium
                 )
             }

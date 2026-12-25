@@ -78,7 +78,7 @@ class MarmotAutoReplayJvmTest {
 
     private val db: GizaDatabase = getRoomDatabase(Room.inMemoryDatabaseBuilder<GizaDatabase>())
     private val scope = CoroutineScope(Dispatchers.Default)
-    private val marmotRepository = DatabaseMarmotRepository(db, scope)
+    private val marmotRepository = DatabaseMarmotRepository(db, scope, keyPackageClientName = mobi.giza.compose.TestHost.keyPackageClientName)
     private val chatRepository = DatabaseChatRepository(db, scope)
     private val nostrRepository = DatabaseNostrRepository(db, scope)
 
@@ -1908,7 +1908,7 @@ class MarmotAutoReplayJvmTest {
             MarmotStandIn.seedProfile(fileDb1, userHex, "us")
             MarmotStandIn.seedProfile(fileDb1, dana.hex, "Dana")
             val routingId = dana.createGroup("ungoverned-restart")
-            dana.inviteApp(fileDb1, DatabaseMarmotRepository(fileDb1, scope), user, routingId, roomId = routingId)
+            dana.inviteApp(fileDb1, DatabaseMarmotRepository(fileDb1, scope, keyPackageClientName = mobi.giza.compose.TestHost.keyPackageClientName), user, routingId, roomId = routingId)
             val initialEpoch = fileDb1.marmotEngine.groupFor(routingId)!!.epoch
             val replayBase = fileDb1.chatRoomDao().findChatRoomById(routingId)!!.chatRoom.joinedGroupAt!!.epochSeconds + 10
 

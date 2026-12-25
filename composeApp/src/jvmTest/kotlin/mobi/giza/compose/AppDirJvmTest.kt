@@ -23,7 +23,7 @@ class AppDirJvmTest {
     fun `the directory is giza on linux, macos and windows`() {
         for (os in listOf("Linux", "Mac OS X", "Windows 11")) {
             System.setProperty("os.name", os)
-            assertEquals("giza", defaultGizaDir().name, "on $os")
+            assertEquals("giza", defaultAppDataDir(mobi.giza.app.GizaAppHost.desktopDataDirName).name, "on $os")
         }
     }
 }

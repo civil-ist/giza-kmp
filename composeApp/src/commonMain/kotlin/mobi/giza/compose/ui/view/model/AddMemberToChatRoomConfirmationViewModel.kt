@@ -114,7 +114,7 @@ class AddMemberToChatRoomConfirmationViewModel(
             val lookupTimeout = launch {
                 delay(RELAY_LOOKUP_TIMEOUT)
                 addMemberToChatRoomConfirmationUIState =
-                    AddMemberToChatRoomConfirmationUIState.Error("Profile missing key package event. Try again later or tell ${latestProfile.humanReadableNameOrPubkey()} to use Giza.")
+                    AddMemberToChatRoomConfirmationUIState.Error("Profile missing key package event. Try again later, or ask ${latestProfile.humanReadableNameOrPubkey()} to set up encrypted messaging.")
             }
 
             // Observe rather than read once: the key package usually lands a moment after

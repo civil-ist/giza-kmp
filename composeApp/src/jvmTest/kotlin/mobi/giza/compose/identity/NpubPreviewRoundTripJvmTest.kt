@@ -82,7 +82,7 @@ class NpubPreviewRoundTripJvmTest {
     private val scope = CoroutineScope(Job() + Dispatchers.IO)
     private val nostrRepository = DatabaseNostrRepository(db, scope)
     private val chatRepository = DatabaseChatRepository(db, scope)
-    private val marmotRepository = DatabaseMarmotRepository(db, scope)
+    private val marmotRepository = DatabaseMarmotRepository(db, scope, keyPackageClientName = mobi.giza.compose.TestHost.keyPackageClientName)
 
     private val log = Logger.withTag("NpubPreviewRoundTripJvmTest")
     private val privateKey = PrivateKey(RandomInstance.bytes(32))

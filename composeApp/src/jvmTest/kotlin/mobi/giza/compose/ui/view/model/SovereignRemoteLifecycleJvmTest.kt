@@ -80,7 +80,7 @@ class SovereignRemoteLifecycleJvmTest {
             client = client,
             permissions = RemoteSignerPool.DEFAULT_PERMISSIONS,
             secret = null,
-            clientMetadata = RemoteSignerPool.CLIENT_METADATA,
+            clientMetadata = RemoteSignerPool.clientMetadataOf(mobi.giza.compose.TestHost),
         ).apply { bindUserPubkey(userKey.nostrPublicKeyHex()) }
         val config = RemoteSignerConfig(
             userPublicKey = userKey.nostrPublicKeyHex(),
@@ -105,13 +105,13 @@ class SovereignRemoteLifecycleJvmTest {
         firstCalls.clear()
         val activeIdentity = MutableStateFlow<Identity?>(null)
         val store = ViewModelStore()
-        val first = SovereignWalletViewModel(phoenixGlobal, activeIdentity)
+        val first = SovereignWalletViewModel(phoenixGlobal, activeIdentity, remoteSignerPool = mobi.giza.compose.testRemoteSignerPool())
         store.put("first", first)
 
         first.setActiveIdentity(identity)
         assertEquals(listOf("subscribe"), firstCalls)
 
-        val recreated = SovereignWalletViewModel(phoenixGlobal, activeIdentity)
+        val recreated = SovereignWalletViewModel(phoenixGlobal, activeIdentity, remoteSignerPool = mobi.giza.compose.testRemoteSignerPool())
         assertEquals(listOf("subscribe", "unsubscribe"), firstCalls)
         assertNull(activeIdentity.value)
 
@@ -150,7 +150,7 @@ class SovereignRemoteLifecycleJvmTest {
             )
 
             val activeIdentity = MutableStateFlow<Identity?>(null)
-            val vm = SovereignWalletViewModel(phoenixGlobal, activeIdentity)
+            val vm = SovereignWalletViewModel(phoenixGlobal, activeIdentity, remoteSignerPool = mobi.giza.compose.testRemoteSignerPool())
             vm.switchToIdentity(walletId)
             assertEquals(walletId, vm.desiredWalletId.value)
             assertTrue(vm.startWalletImmediately.value)

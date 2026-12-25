@@ -1,5 +1,6 @@
 package mobi.giza.compose.ui.composable
 
+import mobi.giza.compose.ui.platform.appName
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -315,11 +316,11 @@ private fun MemberActionBlocker.title(memberName: String): String = when (this) 
 @Composable
 private fun MemberActionBlocker.body(names: Map<HexKey, String>): String = when (this) {
     MemberActionBlocker.NoAdminsInThisRoom -> stringResource(Res.string.member_action_no_admins_body)
-    MemberActionBlocker.LegacyRoom -> stringResource(Res.string.member_action_legacy_body)
+    MemberActionBlocker.LegacyRoom -> stringResource(Res.string.member_action_legacy_body, appName())
     MemberActionBlocker.Disbanded -> stringResource(Res.string.member_action_disbanded_body)
     MemberActionBlocker.YouLeft -> stringResource(Res.string.member_action_you_left_body)
     is MemberActionBlocker.NotAnAdmin -> stringResource(Res.string.member_action_not_an_admin_body, admins.namedBy(names))
-    MemberActionBlocker.SignaturesNotRequired -> stringResource(Res.string.member_action_signatures_body)
+    MemberActionBlocker.SignaturesNotRequired -> stringResource(Res.string.member_action_signatures_body, appName())
     MemberActionBlocker.NotInGroupYet -> stringResource(Res.string.member_action_not_in_group_body)
     MemberActionBlocker.OnlyAdmin -> stringResource(Res.string.member_action_only_admin_body)
     is MemberActionBlocker.BelowFloor -> stringResource(Res.string.member_action_below_floor_body)

@@ -1,5 +1,6 @@
 package mobi.giza.compose.ui.composable
 
+import mobi.giza.compose.ui.platform.appName
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -173,7 +174,7 @@ internal fun RecoveryCodeContent(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(vertical = MaterialTheme.spacing.containerPadding),
-                    text = stringResource(Res.string.the_recovery_code_is_nine_blocks),
+                    text = stringResource(Res.string.the_recovery_code_is_nine_blocks, appName()),
                     style = MaterialTheme.typography.bodyMedium,
                 )
             }

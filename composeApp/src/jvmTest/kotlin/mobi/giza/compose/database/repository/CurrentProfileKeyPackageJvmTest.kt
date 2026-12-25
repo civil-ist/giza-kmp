@@ -62,7 +62,7 @@ class CurrentProfileKeyPackageJvmTest {
         Room.inMemoryDatabaseBuilder<GizaDatabase>()
     )
     private val scope = CoroutineScope(Dispatchers.Default)
-    private val marmotRepository = DatabaseMarmotRepository(db, scope)
+    private val marmotRepository = DatabaseMarmotRepository(db, scope, keyPackageClientName = mobi.giza.compose.TestHost.keyPackageClientName)
 
     @AfterTest
     fun closeDb() = db.close()

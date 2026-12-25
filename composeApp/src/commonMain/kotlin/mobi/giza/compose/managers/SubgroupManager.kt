@@ -254,7 +254,7 @@ object SubgroupManager {
         val parentCertificate = database.groupKeyStateDao().getByChatRoomId(parentChatRoomId)
             ?.birthCertificateJson?.let { Event.fromJsonOrNull(it) }
         check(parentCertificate == null || !WalletRefusal.isGuarded(parentCertificate)) {
-            "This group's subgroups must keep guarded wallets, and Giza doesn't take part in wallets."
+            "This group's subgroups must keep guarded wallets, and this app doesn't take part in wallets."
         }
 
         logger.i("Asking $parentChatRoomId to certify $subgroupChatRoomId as its subgroup")

@@ -54,7 +54,7 @@ class DeliveryEvidenceJvmTest {
 
     private val chats = DatabaseChatRepository(database = db, scope = CoroutineScope(Dispatchers.Unconfined))
     private val nostr = DatabaseNostrRepository(database = db, scope = CoroutineScope(Dispatchers.Unconfined))
-    private val marmot = DatabaseMarmotRepository(db, CoroutineScope(Dispatchers.Default))
+    private val marmot = DatabaseMarmotRepository(db, CoroutineScope(Dispatchers.Default), keyPackageClientName = mobi.giza.compose.TestHost.keyPackageClientName)
 
     private suspend fun seedProfile(publicKey: String) {
         val nostrEventId = publicKey.take(63) + "f"

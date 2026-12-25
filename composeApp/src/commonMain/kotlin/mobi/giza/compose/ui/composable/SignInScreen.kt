@@ -1,5 +1,6 @@
 package mobi.giza.compose.ui.composable
 
+import mobi.giza.compose.ui.platform.appName
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -282,7 +283,7 @@ private fun InputPrompt(
         verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.sectionGap),
     ) {
         Text(
-            text = stringResource(Res.string.the_words_or_the_key_never_leave_this_device),
+            text = stringResource(Res.string.the_words_or_the_key_never_leave_this_device, appName()),
             style = MaterialTheme.typography.bodyMedium,
         )
 
@@ -486,7 +487,7 @@ private fun Confirm(
                     // is not Giza's to warn about; what it can say is that nothing but the
                     // profile comes back here (docs/giza-wallet-removal.md, Phase 6).
                     Text(
-                        text = stringResource(Res.string.once_restored_here_stop_using_this_phrase),
+                        text = stringResource(Res.string.once_restored_here_stop_using_this_phrase, appName()),
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 }
@@ -525,7 +526,8 @@ private fun Confirm(
                                 Res.string.recognised_as_an_external_signer
                             } else {
                                 Res.string.recognised_as_a_remote_signer
-                            }
+                            },
+                            appName(),
                         ),
                         style = MaterialTheme.typography.bodyMedium,
                     )
@@ -612,7 +614,9 @@ private fun problemMessageOf(problem: CredentialProblem): String = stringResourc
         CredentialProblem.RemoteSignerFailed -> Res.string.could_not_connect_to_remote_signer
         CredentialProblem.AlreadyOnThisDevice -> Res.string.this_key_is_already_on_this_device
         CredentialProblem.CouldNotWrite -> Res.string.the_key_could_not_be_saved_on_this_device
-    }
+    },
+    // One sentence of these names the app; the rest ignore the extra argument.
+    appName(),
 )
 
 @ConformancePreviews

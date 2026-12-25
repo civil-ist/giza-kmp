@@ -206,7 +206,7 @@ class NotificationDispatcherJvmTest {
         val me = KeyPair()
         val meHex = me.pubKey.toHexKey()
         val client = MarmotClientStandIn()
-        val marmot = DatabaseMarmotRepository(db, CoroutineScope(Dispatchers.Default))
+        val marmot = DatabaseMarmotRepository(db, CoroutineScope(Dispatchers.Default), keyPackageClientName = mobi.giza.compose.TestHost.keyPackageClientName)
         MarmotStandIn.seedProfile(db, meHex, "us")
         MarmotStandIn.seedProfile(db, client.hex, "amethyst")
         val roomId = client.inviteApp(db, marmot, me, client.createGroup("Hikers"))

@@ -72,7 +72,7 @@ class SecretLoggingCanaryJvmTest {
         Room.inMemoryDatabaseBuilder<GizaDatabase>()
     )
     private val scope = CoroutineScope(Dispatchers.Default)
-    private val marmotRepository = DatabaseMarmotRepository(db, scope)
+    private val marmotRepository = DatabaseMarmotRepository(db, scope, keyPackageClientName = mobi.giza.compose.TestHost.keyPackageClientName)
     private val chatRepository = DatabaseChatRepository(db, scope)
 
     @AfterTest

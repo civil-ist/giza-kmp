@@ -120,7 +120,7 @@ object GroupBunkerPolicy {
             return Decision.Refused("Event kind must be in the NIP-01 range 0..65535")
         }
         if (isBlockedKind(kind)) {
-            return Decision.Refused("Event kind $kind is reserved for internal Giza protocol use")
+            return Decision.Refused("Event kind $kind is reserved for this app's own protocol")
         }
         if (createdAt != null) {
             if (createdAt <= 0L) {

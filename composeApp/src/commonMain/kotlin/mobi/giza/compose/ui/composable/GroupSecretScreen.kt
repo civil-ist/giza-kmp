@@ -1,5 +1,6 @@
 package mobi.giza.compose.ui.composable
 
+import mobi.giza.compose.ui.platform.appName
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -260,6 +261,7 @@ fun GroupSecretScreen(
                                         description = stringResource(
                                             Res.string.group_bunker_stored_secret_description,
                                             state.secret.label,
+                                        appName(),
                                         ),
                                     )
                                 }
@@ -446,7 +448,7 @@ private fun Header(state: GroupSecretUIState.Loaded) {
         if (state.isDealer && secret.state == StoredSecretState.HELD) {
             Card {
                 Text(
-                    stringResource(Res.string.stored_secret_forget_reminder),
+                    stringResource(Res.string.stored_secret_forget_reminder, appName()),
                     modifier = Modifier.padding(MaterialTheme.spacing.containerPadding),
                     style = MaterialTheme.typography.bodyMedium,
                 )

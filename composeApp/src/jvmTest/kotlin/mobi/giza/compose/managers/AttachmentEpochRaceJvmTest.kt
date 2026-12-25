@@ -65,7 +65,7 @@ class AttachmentEpochRaceJvmTest {
     private val scope = CoroutineScope(Dispatchers.Default)
     private val chatRepository = DatabaseChatRepository(db, scope)
     private val nostrRepository = DatabaseNostrRepository(db, scope)
-    private val marmotRepository = DatabaseMarmotRepository(db, scope)
+    private val marmotRepository = DatabaseMarmotRepository(db, scope, keyPackageClientName = mobi.giza.compose.TestHost.keyPackageClientName)
 
     @AfterTest
     fun closeDb() = db.close()

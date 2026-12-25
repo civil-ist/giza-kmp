@@ -1,5 +1,6 @@
 package mobi.giza.compose.ui.composable.widgets.chat
 
+import mobi.giza.compose.setHostedContent
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -73,7 +74,7 @@ class MessageInfoSheetJvmTest {
                 ),
             )
 
-            setContent {
+            setHostedContent {
                 GizaTheme {
                     Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                         MessageInfoSheetContent(
@@ -105,7 +106,7 @@ class MessageInfoSheetJvmTest {
                 ),
             )
 
-            setContent {
+            setHostedContent {
                 GizaTheme {
                     Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                         MessageInfoSheetContent(
@@ -144,7 +145,7 @@ class MessageInfoSheetJvmTest {
                 ),
             )
 
-            setContent {
+            setHostedContent {
                 GizaTheme {
                     Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                         MessageInfoSheetContent(
@@ -184,7 +185,7 @@ class MessageInfoSheetJvmTest {
                 recipients = emptyList(),
             )
 
-            setContent {
+            setHostedContent {
                 GizaTheme {
                     Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                         MessageInfoSheetContent(
@@ -197,7 +198,7 @@ class MessageInfoSheetJvmTest {
             }
 
             waitForIdle()
-            onNodeWithText("Giza didn't record who this message was for. It was sent before Giza kept track.")
+            onNodeWithText("Test app didn't record who this message was for. It was sent before Test app kept track.")
                 .assertExists()
         }
 }

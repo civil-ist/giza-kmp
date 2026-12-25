@@ -58,7 +58,7 @@ class RemoteMarmotInboundJvmTest {
     @get:Rule
     val temporaryFolder = TemporaryFolder()
     private val db: GizaDatabase = getRoomDatabase(Room.inMemoryDatabaseBuilder<GizaDatabase>())
-    private val marmotRepository = DatabaseMarmotRepository(db, CoroutineScope(Dispatchers.Default))
+    private val marmotRepository = DatabaseMarmotRepository(db, CoroutineScope(Dispatchers.Default), keyPackageClientName = mobi.giza.compose.TestHost.keyPackageClientName)
     private val user = KeyPair()
     private val userHex = user.pubKey.toHexKey()
     private val publicUser = KeyPair(pubKey = user.pubKey)

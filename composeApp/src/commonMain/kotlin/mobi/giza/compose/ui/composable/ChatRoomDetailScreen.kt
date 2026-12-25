@@ -1,5 +1,6 @@
 package mobi.giza.compose.ui.composable
 
+import mobi.giza.compose.ui.platform.appName
 import mobi.giza.compose.ui.composable.widgets.rendering.RenderChatRoomTitleText
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -1520,7 +1521,7 @@ private fun LazyListScope.hubSections(
 
             if (uiState.subgroupsNeedAWallet) {
                 Text(
-                    text = stringResource(Res.string.subgroups_of_this_group_need_a_wallet),
+                    text = stringResource(Res.string.subgroups_of_this_group_need_a_wallet, appName()),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

@@ -36,7 +36,7 @@ object ConfederationRefusal {
     private val logger = Logger.withTag("ConfederationRefusal")
 
     const val SHAPE = "Declined a confederation statement in a form this device does not sign"
-    const val PUBLIC = "Declined: Giza says what it says about a confederation to the groups, not to relays"
+    const val PUBLIC = "Declined: this device says what it says about a confederation to the groups, not to relays"
     const val CANNOT_READ = "Declined: this device can't read what the group would be sending"
     const val SEALS = "Declined: the sealed copies don't all hold the statement, to the groups it names"
     const val NO_INBOX = "Declined: a group the proposal names has announced no inbox to send to"

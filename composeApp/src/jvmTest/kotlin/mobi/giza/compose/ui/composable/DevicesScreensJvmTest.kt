@@ -1,5 +1,6 @@
 package mobi.giza.compose.ui.composable
 
+import mobi.giza.compose.setHostedContent
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
@@ -45,7 +46,7 @@ class DevicesScreensJvmTest {
             isOptedIn = false,
             snapshot = null,
         )
-        setContent {
+        setHostedContent {
             GizaTheme {
                 DevicesScreenContent(
                     uiState = state,
@@ -125,7 +126,7 @@ class DevicesScreensJvmTest {
                 ),
             )
             var removeConfirmedCalled = false
-            setContent {
+            setHostedContent {
                 GizaTheme {
                     DevicesScreenContent(
                         uiState = state,
@@ -181,7 +182,7 @@ class DevicesScreensJvmTest {
                     hasLoadedSuccessfully = true,
                 ),
             )
-            setContent {
+            setHostedContent {
                 GizaTheme {
                     LinkDeviceScreenContent(
                         uiState = idleState,
@@ -211,7 +212,7 @@ class DevicesScreensJvmTest {
                     newDevicePairing = NewDevicePairingPhase.Comparing("s1", sampleEmojis),
                 ),
             )
-            setContent {
+            setHostedContent {
                 GizaTheme {
                     LinkDeviceScreenContent(
                         uiState = comparingState,
@@ -249,7 +250,7 @@ class DevicesScreensJvmTest {
                     ),
                 ),
             )
-            setContent {
+            setHostedContent {
                 GizaTheme {
                     LinkDeviceScreenContent(
                         uiState = incomingWaitingCommit,
@@ -281,7 +282,7 @@ class DevicesScreensJvmTest {
                 isOptedIn = true,
                 snapshot = null,
             )
-            setContent {
+            setHostedContent {
                 GizaTheme {
                     DevicesScreenContent(
                         uiState = loadingState,
@@ -302,7 +303,7 @@ class DevicesScreensJvmTest {
                 }
             }
             onNodeWithText("Loading").assertIsDisplayed()
-            onNodeWithText("No device group is active yet. Link another Giza device or approve an incoming request to start.").assertDoesNotExist()
+            onNodeWithText("No device group is active yet. Link another Test app device or approve an incoming request to start.").assertDoesNotExist()
             onNodeWithTag(UiTestTags.START_LINKING_BUTTON).assertDoesNotExist()
 
             val failedState = loadingState.copy(
@@ -312,7 +313,7 @@ class DevicesScreensJvmTest {
                     readError = DeviceGroupReadError.STATE_READ_FAILED,
                 ),
             )
-            setContent {
+            setHostedContent {
                 GizaTheme {
                     DevicesScreenContent(
                         uiState = failedState,
@@ -333,10 +334,10 @@ class DevicesScreensJvmTest {
                 }
             }
             onNodeWithTag(UiTestTags.RETRY_DEVICES_BUTTON).assertIsDisplayed()
-            onNodeWithText("No device group is active yet. Link another Giza device or approve an incoming request to start.").assertDoesNotExist()
+            onNodeWithText("No device group is active yet. Link another Test app device or approve an incoming request to start.").assertDoesNotExist()
             onNodeWithTag(UiTestTags.START_LINKING_BUTTON).assertDoesNotExist()
 
-            setContent {
+            setHostedContent {
                 GizaTheme {
                     LinkDeviceScreenContent(
                         uiState = failedState,
@@ -372,7 +373,7 @@ class DevicesScreensJvmTest {
                     hasLoadedSuccessfully = true,
                 ),
             )
-            setContent {
+            setHostedContent {
                 GizaTheme {
                     LinkDeviceScreenContent(
                         uiState = baseState,
@@ -407,7 +408,7 @@ class DevicesScreensJvmTest {
                     hasLoadedSuccessfully = true,
                 ),
             )
-            setContent {
+            setHostedContent {
                 GizaTheme {
                     LinkDeviceScreenContent(
                         uiState = existingLinked,
@@ -443,7 +444,7 @@ class DevicesScreensJvmTest {
                     hasLoadedSuccessfully = true,
                 ),
             )
-            setContent {
+            setHostedContent {
                 GizaTheme {
                     LinkDeviceScreenContent(
                         uiState = incomingComparing,

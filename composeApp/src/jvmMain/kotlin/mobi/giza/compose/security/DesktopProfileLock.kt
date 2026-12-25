@@ -60,7 +60,7 @@ internal class DesktopProfileLock private constructor(
 
             synchronized(heldLocks) {
                 check(heldLocks.add(lockPath)) {
-                    "Another Giza desktop process or UI driver in this JVM already holds profile lock: $lockPath"
+                    "Another desktop process of this app or UI driver in this JVM already holds profile lock: $lockPath"
                 }
             }
 
@@ -85,7 +85,7 @@ internal class DesktopProfileLock private constructor(
                 }
                 if (lock == null) {
                     throw IllegalStateException(
-                        "Another Giza desktop process or UI driver already holds profile lock: $lockPath",
+                        "Another desktop process of this app or UI driver already holds profile lock: $lockPath",
                     )
                 }
                 return DesktopProfileLock(

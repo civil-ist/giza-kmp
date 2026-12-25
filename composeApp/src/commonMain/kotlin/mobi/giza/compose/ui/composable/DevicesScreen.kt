@@ -1,5 +1,6 @@
 package mobi.giza.compose.ui.composable
 
+import mobi.giza.compose.ui.platform.appName
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -232,7 +233,7 @@ fun DevicesScreenContent(
                         Box(modifier = Modifier.testTag(UiTestTags.DEVICE_OPT_IN_SWITCH)) {
                             SwitchRow(
                                 headline = stringResource(Res.string.device_groups_opt_in_title),
-                                supporting = stringResource(Res.string.device_groups_opt_in_supporting),
+                                supporting = stringResource(Res.string.device_groups_opt_in_supporting, appName()),
                                 checked = uiState.isOptedIn,
                                 enabled = !uiState.actionInProgress,
                                 onCheckedChange = onToggleOptIn,
@@ -369,7 +370,7 @@ fun DevicesScreenContent(
                     item(key = "empty-roster") {
                         InfoNoticeCard(
                             title = stringResource(Res.string.linked_devices),
-                            body = stringResource(Res.string.device_group_empty_roster),
+                            body = stringResource(Res.string.device_group_empty_roster, appName()),
                         )
                     }
                 }

@@ -23,4 +23,10 @@ interface PresentationServices {
      * are not a picture this platform decodes. The file then goes without them.
      */
     suspend fun describeImage(bytes: ByteArray, mediaType: String): ImageHints?
+
+    /**
+     * Android's "stay connected" foreground service: its notification channel's name, and the line
+     * its ongoing notification shows (docs/notifications-and-background-sync.md).
+     */
+    suspend fun stayConnectedStrings(): Pair<String, String>
 }

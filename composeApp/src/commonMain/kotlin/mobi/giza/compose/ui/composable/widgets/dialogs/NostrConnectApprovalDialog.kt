@@ -1,5 +1,6 @@
 package mobi.giza.compose.ui.composable.widgets.dialogs
 
+import mobi.giza.compose.ui.platform.appName
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -249,7 +250,7 @@ fun NostrConnectApprovalDialog(
                 }
 
                 Text(
-                    text = stringResource(Res.string.group_bunker_connect_signing_notice),
+                    text = stringResource(Res.string.group_bunker_connect_signing_notice, appName()),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

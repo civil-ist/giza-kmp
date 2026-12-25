@@ -13,19 +13,18 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.Person
 import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
-import mobi.giza.android.MainActivity
-import mobi.giza.android.R
 import mobi.giza.compose.PlatformContext
 
 actual fun platformNotifier(platformContext: PlatformContext): PlatformNotifier =
-    AndroidNotifier(platformContext.applicationContext)
+    AndroidNotifier(platformContext)
 
 /**
  * Android's half of Phase 6: a channel per category, a `MessagingStyle` per room and category,
  * tagged with the notification's key so a newer post replaces the older one, and a lock-screen
  * version that names neither the room nor what was said (D9).
  */
-class AndroidNotifier(private val context: Context) : PlatformNotifier {
+class AndroidNotifier(private val platformContext: PlatformContext) : PlatformNotifier {
+    private val context: Context = platformContext.applicationContext
 
     private val manager = NotificationManagerCompat.from(context)
 
@@ -48,11 +47,7 @@ class AndroidNotifier(private val context: Context) : PlatformNotifier {
         )
     }
 
-    override fun canPost(): Boolean {
-        if (!manager.areNotificationsEnabled()) return false
-        return Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-    }
+    override fun canPost(): Boolean = canPost(context)
 
     override fun post(notification: RoomNotification) {
         if (!canPost()) return
@@ -68,13 +63,13 @@ class AndroidNotifier(private val context: Context) : PlatformNotifier {
         }
 
         val locked = NotificationCompat.Builder(context, channelOf(notification.category))
-            .setSmallIcon(R.drawable.ic_launcher_monochrome)
-            .setContentTitle(context.getString(R.string.app_name))
+            .setSmallIcon(platformContext.notificationIcon)
+            .setContentTitle(platformContext.appLabel)
             .setContentText(names.newMessage)
             .build()
 
         val built = NotificationCompat.Builder(context, channelOf(notification.category))
-            .setSmallIcon(R.drawable.ic_launcher_monochrome)
+            .setSmallIcon(platformContext.notificationIcon)
             .setStyle(style)
             .setContentTitle(notification.title)
             .setContentText(notification.lines.lastOrNull()?.text)
@@ -112,7 +107,7 @@ class AndroidNotifier(private val context: Context) : PlatformNotifier {
     }
 
     private fun openRoom(notification: RoomNotification): PendingIntent {
-        val intent = Intent(context, MainActivity::class.java)
+        val intent = platformContext.launchIntent()
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             .putExtra(NotificationTaps.EXTRA_USER_PUBLIC_KEY, notification.userPublicKey)
             .putExtra(NotificationTaps.EXTRA_CHAT_ROOM_ID, notification.chatRoomId)
@@ -168,6 +163,13 @@ class AndroidNotifier(private val context: Context) : PlatformNotifier {
     }
 
     companion object {
+        /** Whether [context]'s app may post notifications now: switched on, and permitted on 13+. */
+        fun canPost(context: Context): Boolean {
+            if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return false
+            return Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        }
+
         const val CHANNEL_MESSAGES = "messages"
         const val CHANNEL_NEEDS_YOU = "needs_you"
         const val CHANNEL_GROUP_ACTIVITY = "group_activity"

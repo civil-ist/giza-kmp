@@ -60,7 +60,7 @@ class AddProfileFromInsideJvmTest {
     private val db: GizaDatabase = getRoomDatabase(Room.inMemoryDatabaseBuilder<GizaDatabase>())
     private val scope = CoroutineScope(Job() + Dispatchers.IO)
     private val nostrRepository = DatabaseNostrRepository(db, scope)
-    private val marmotRepository = DatabaseMarmotRepository(db, scope)
+    private val marmotRepository = DatabaseMarmotRepository(db, scope, keyPackageClientName = mobi.giza.compose.TestHost.keyPackageClientName)
 
     private val log = Logger.withTag("AddProfileFromInsideJvmTest")
     private val keyA = PrivateKey(RandomInstance.bytes(32))
@@ -88,7 +88,7 @@ class AddProfileFromInsideJvmTest {
         appDir.deleteRecursively()
     }
 
-    private fun sovereign() = SovereignWalletViewModel(phoenixGlobal)
+    private fun sovereign() = SovereignWalletViewModel(phoenixGlobal, remoteSignerPool = mobi.giza.compose.testRemoteSignerPool())
 
     private fun signInViewModel(sovereign: SovereignWalletViewModel) = SignInToProfileViewModel(
         nostrRepository = nostrRepository,

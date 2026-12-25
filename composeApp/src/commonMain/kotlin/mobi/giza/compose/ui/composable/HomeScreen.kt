@@ -1,5 +1,6 @@
 package mobi.giza.compose.ui.composable
 
+import mobi.giza.compose.ui.platform.appName
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -66,7 +67,6 @@ import kotlinx.coroutines.launch
 import mobi.giza.compose.ui.theme.spacing
 import mobi.giza.compose.resources.Res
 import org.jetbrains.compose.resources.stringResource
-import mobi.giza.compose.resources.giza
 import mobi.giza.compose.resources.new_chat
 import mobi.giza.compose.ui.composable.widgets.ErrorState
 import androidx.compose.material3.SnackbarHost
@@ -177,7 +177,7 @@ fun HomeScreen(
                                 // `BennuTheme`, is `GizaTheme`, and no error string names any of
                                 // them. Bennu survives only where it is protocol: the `bennu/`
                                 // derivation tags, which a Bennu peer has to share.
-                                Text(stringResource(Res.string.giza))
+                                Text(appName())
                             },
                             // No navigation icon and no actions. The avatar in the leading
                             // slot and the search icon in the trailing one were the app's only

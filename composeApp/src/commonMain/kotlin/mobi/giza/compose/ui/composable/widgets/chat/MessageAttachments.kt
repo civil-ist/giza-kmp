@@ -1,5 +1,6 @@
 package mobi.giza.compose.ui.composable.widgets.chat
 
+import mobi.giza.compose.ui.platform.appName
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.ui.geometry.Rect
@@ -146,7 +147,7 @@ private fun AttachmentItem(
                 }
                 ChatAttachment.State.PENDING, ChatAttachment.State.FETCHING -> if (!transfersRun) {
                     if (attachment.mediaType.startsWith("image/")) ThumbHashPreview(attachment)
-                    StatusRow(Icons.Default.CloudOff, stringResource(Res.string.file_not_in_this_version), attachment.filename)
+                    StatusRow(Icons.Default.CloudOff, stringResource(Res.string.file_not_in_this_version, appName()), attachment.filename)
                 } else {
                     if (attachment.mediaType.startsWith("image/")) ThumbHashPreview(attachment)
                     StatusRow(Icons.Default.HourglassEmpty, stringResource(Res.string.file_fetching), attachment.filename)

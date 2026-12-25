@@ -22,7 +22,7 @@ import com.vitorpamplona.quartz.nip10Notes.TextNoteEvent
  */
 object GroupStatementRefusal {
     /** What a decline says, on the wire and in this device's transcript. */
-    const val REASON = "Giza doesn't sign a profile or a post that nothing could show"
+    const val REASON = "This device doesn't sign a profile or a post that nothing could show"
 
     /**
      * Whether [content] under [tags] is not a profile at all.

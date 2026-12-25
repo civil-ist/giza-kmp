@@ -1,5 +1,6 @@
 package mobi.giza.compose.ui.composable
 
+import mobi.giza.compose.ui.platform.appName
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -27,7 +28,6 @@ import mobi.giza.compose.resources.create_profile
 import mobi.giza.compose.resources.if_you_are_new_to_torch_or_just_want_to
 import mobi.giza.compose.resources.keep_the_feed_alive
 import mobi.giza.compose.resources.learn_more
-import mobi.giza.compose.resources.giza
 import mobi.giza.compose.resources.sign_in
 import mobi.giza.compose.resources.sign_in_with_a_recovery_phrase_an_nsec_or
 import androidx.compose.material3.SnackbarHost
@@ -52,7 +52,7 @@ fun LandingScreen(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
-                    text = stringResource(Res.string.giza),
+                    text = appName(),
                     style = MaterialTheme.typography.headlineLarge
                 )
 
@@ -107,7 +107,7 @@ fun LandingScreen(
 
                 }
                 Text(
-                    text = stringResource(Res.string.if_you_are_new_to_torch_or_just_want_to),
+                    text = stringResource(Res.string.if_you_are_new_to_torch_or_just_want_to, appName()),
                     modifier = Modifier.padding(MaterialTheme.spacing.space125),
                     style = MaterialTheme.typography.labelSmall,
                     textAlign = TextAlign.Center

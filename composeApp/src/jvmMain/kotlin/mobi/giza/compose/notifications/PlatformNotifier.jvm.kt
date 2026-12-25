@@ -21,7 +21,7 @@ object DesktopNotifier : PlatformNotifier {
 
     /** Generic title used for desktop tray alerts; set by `main()` from app resources. */
     @Volatile
-    var appName: String = "Giza"
+    var appName: String = ""
 
     @Volatile
     private var channelNames: NotificationChannelNames? = null

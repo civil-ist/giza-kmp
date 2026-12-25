@@ -67,7 +67,7 @@ class DeliveryReceiptsJvmTest {
     private val relay = "wss://relay.example"
 
     private val chats = DatabaseChatRepository(database = db, scope = CoroutineScope(Dispatchers.Unconfined))
-    private val marmot = DatabaseMarmotRepository(db, CoroutineScope(Dispatchers.Default))
+    private val marmot = DatabaseMarmotRepository(db, CoroutineScope(Dispatchers.Default), keyPackageClientName = mobi.giza.compose.TestHost.keyPackageClientName)
     private val nostr = DatabaseNostrRepository(db, CoroutineScope(Dispatchers.Unconfined))
     private val settings = DeliveryReceiptSettingsStore(db)
 

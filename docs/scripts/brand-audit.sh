@@ -57,8 +57,42 @@ if (( count > 0 )); then
     printf '%s\n' "$violations" | sed 's/^/  /'
 fi
 
+# The second rule, the other way round (docs/giza-library.md, Phase 3): the library names no app.
+# civil.ist, Curare and Mantra draw the same screens and run the same engine, so a sentence or a
+# display string that says Giza in library code says it in their apps too. The app's name comes
+# from GizaHost: `appName()` in a composable, `host.appName` elsewhere.
+#
+# Checked: string literals in composeApp's Kotlin sources, and the bodies of the string catalogue.
+# Not checked: comments; `mobi/giza/app`, the launchers (`mobi/giza/android`, `mobi/giza/desktop`,
+# iOS's MainViewController.kt) and tests, which are Giza's own; identifiers such as `GizaDatabase`,
+# where Giza is part of a longer word; and a line marked `brand-exempt`, for the protocol strings
+# that must stay byte-identical across every host.
+giza=$(
+    {
+        grep -rnP '"[^"]*\bGiza\b[^"]*"' --include='*.kt' \
+            composeApp/src/commonMain composeApp/src/androidMain composeApp/src/jvmMain composeApp/src/iosMain 2>/dev/null \
+            | grep -vE '^composeApp/src/[a-zA-Z]+/kotlin/mobi/giza/(app|android|desktop)/' \
+            | grep -vE '/MainViewController\.kt:' \
+            | grep -v 'brand-exempt' \
+            | awk '{ text = $0; sub(/^[^:]*:[^:]*:/, "", text); sub(/^[ \t]+/, "", text);
+                     if (text ~ /^\/\// || text ~ /^\/\*/ || text ~ /^\*/) next; print }'
+        perl -0777 -ne 's/<!--.*?-->//gs; while (/<string name="([^"]+)">([^<]*\bGiza\b[^<]*)<\/string>/g) { print "composeApp/src/commonMain/composeResources/values/strings.xml: $1\n" }' \
+            composeApp/src/commonMain/composeResources/values/strings.xml
+    }
+)
+giza_count=0
+[[ -n "$giza" ]] && giza_count=$(printf '%s\n' "$giza" | wc -l)
+echo "Giza in library strings: $giza_count"
+if (( giza_count > 0 )); then
+    printf '%s\n' "$giza" | sed 's/^/  /'
+fi
+
 if (( CHECK && count > 0 )); then
     echo "Name it Giza. A bennu/ derivation tag is a wallet coming back: see docs/giza-wallet-removal.md." >&2
+    exit 1
+fi
+if (( CHECK && giza_count > 0 )); then
+    echo "The library names no app: take the name from GizaHost (docs/giza-library.md, Phase 3)." >&2
     exit 1
 fi
 exit 0

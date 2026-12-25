@@ -62,7 +62,8 @@ class SovereignWalletViewModel(
      * that outlive this view model follow the identity it sets; a test passes nothing.
      */
     activeIdentityState: MutableStateFlow<Identity?> = MutableStateFlow(null),
-    val remoteSignerPool: RemoteSignerPool = RemoteSignerPool(),
+    /** The runtime's pool, which knows the host's NIP-46 client name (docs/giza-library.md, Phase 3). */
+    val remoteSignerPool: RemoteSignerPool,
     private val identityTransition: (Identity?) -> Unit = { activeIdentityState.value = it },
 ): ViewModel() {
     private val log = Logger.withTag("SovereignWalletViewModel")
@@ -589,7 +590,7 @@ class SovereignWalletViewModel(
         fun factory(
             phoenixGlobal: PhoenixGlobal,
             activeIdentityState: MutableStateFlow<Identity?> = MutableStateFlow(null),
-            remoteSignerPool: RemoteSignerPool = RemoteSignerPool(),
+            remoteSignerPool: RemoteSignerPool,
             identityTransition: (Identity?) -> Unit = { activeIdentityState.value = it },
         ): ViewModelProvider.Factory = viewModelFactory {
             initializer {

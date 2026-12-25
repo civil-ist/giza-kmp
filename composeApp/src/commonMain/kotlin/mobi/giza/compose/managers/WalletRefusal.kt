@@ -21,7 +21,7 @@ import mobi.giza.compose.nostr.subgroup.SubgroupBirthCertificateEvent
  */
 object WalletRefusal {
     /** What a decline says, on the wire and in this device's transcript. */
-    const val REASON = "Giza doesn't sign for wallets"
+    const val REASON = "This device doesn't sign for wallets"
 
     private const val GUARDIAN_TAG = "guardian"
     private const val WALLET_TAG = "wallet"

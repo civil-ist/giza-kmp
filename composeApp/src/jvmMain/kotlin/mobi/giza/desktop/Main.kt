@@ -1,5 +1,6 @@
 package mobi.giza.desktop
 
+import mobi.giza.compose.ui.platform.appName
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -54,12 +55,12 @@ import java.awt.SystemTray
 import mobi.giza.compose.GizaRuntime
 import mobi.giza.compose.network.startPlatformNat64PrefixMonitoring
 import mobi.giza.compose.PlatformContext
-import mobi.giza.compose.defaultGizaDir
+import mobi.giza.app.GizaAppHost
+import mobi.giza.compose.defaultAppDataDir
 import mobi.giza.compose.security.DesktopKeyStoreBootstrap
 import mobi.giza.compose.security.DesktopProfileLock
 import mobi.giza.compose.security.DesktopStoragePermissions
 import mobi.giza.compose.resources.Res
-import mobi.giza.compose.resources.app_name
 import mobi.giza.compose.resources.compose_multiplatform
 import mobi.giza.compose.resources.unlock_s
 import org.jetbrains.compose.resources.painterResource
@@ -81,7 +82,7 @@ import kotlin.system.exitProcess
  *    keeps a single place on disk rather than two named after different projects.
  */
 fun main() {
-    val rawAppDir = defaultGizaDir()
+    val rawAppDir = defaultAppDataDir(GizaAppHost.desktopDataDirName)
     val profileLock = try {
         DesktopProfileLock.acquire(rawAppDir)
     } catch (e: IllegalStateException) {
@@ -99,8 +100,8 @@ fun main() {
             val trayState = rememberTrayState()
             var windowVisible by remember { mutableStateOf(true) }
             var toldStillRunning by remember { mutableStateOf(false) }
-            val appName = stringResource(Res.string.app_name)
-            val stillRunning = stringResource(Res.string.still_running)
+            val appName = GizaAppHost.appName
+            val stillRunning = stringResource(Res.string.still_running, appName())
             val stillRunningDetail = stringResource(Res.string.still_running_detail)
 
             // A hidden window is nobody looking, whatever its lifecycle says; the policy posts for the
@@ -192,6 +193,7 @@ fun main() {
                                     phoenixGlobal = PhoenixGlobal(
                                         ctx = fr.acinq.phoenix.utils.PlatformContext(applicationDir = appDir),
                                     ),
+                                    host = mobi.giza.app.GizaAppHost,
                                     presentation = mobi.giza.compose.ui.platform.ComposePresentationServices,
                                 )
                             }
@@ -273,7 +275,7 @@ internal fun PassphraseGate(appDir: File, onUnlocked: () -> Unit) {
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Text(
-                stringResource(Res.string.unlock_s, stringResource(Res.string.app_name)),
+                stringResource(Res.string.unlock_s, GizaAppHost.appName),
                 style = MaterialTheme.typography.headlineSmall,
             )
             Text(

@@ -13,51 +13,39 @@ import java.util.Locale
  * directory to both so one install keeps one place on disk.
  */
 actual class PlatformContext(
-    val applicationDir: File = defaultGizaDir(),
+    val applicationDir: File,
 )
 
 /**
- * The conventional per-user application data directory for the host os.
+ * The conventional per-user application data directory for the host os, named [dirName]: the host's
+ * `GizaHost.desktopDataDirName` (docs/giza-library.md, Phase 3).
  *
  * Pointedly not `java.io.tmpdir`, which is what the abandoned Aux implementation used
  * behind a TODO: most systems clear it on reboot, and the chat history and marmot group
  * state live here.
  */
-internal fun defaultGizaDir(): File {
+fun defaultAppDataDir(dirName: String): File {
     val home = File(System.getProperty("user.home"))
     val os = System.getProperty("os.name").orEmpty().lowercase(Locale.ROOT)
     return when {
         os.contains("win") ->
             (System.getenv("LOCALAPPDATA") ?: System.getenv("APPDATA"))
                 ?.takeIf { it.isNotBlank() }
-                ?.let { File(it, APP_DIR_NAME) }
-                ?: File(home, "AppData/Local/$APP_DIR_NAME")
+                ?.let { File(it, dirName) }
+                ?: File(home, "AppData/Local/$dirName")
 
         os.contains("mac") || os.contains("darwin") ->
-            File(home, "Library/Application Support/$APP_DIR_NAME")
+            File(home, "Library/Application Support/$dirName")
 
         else ->
             System.getenv("XDG_DATA_HOME")
                 ?.takeIf { it.isNotBlank() }
-                ?.let { File(it, APP_DIR_NAME) }
-                ?: File(home, ".local/share/$APP_DIR_NAME")
+                ?.let { File(it, dirName) }
+                ?: File(home, ".local/share/$dirName")
     }
 }
 
-/**
- * The one directory holding the Room database, the marmot group state, the phoenix wallet
- * and the [fr.acinq.phoenix.security.JvmKeyStore]. Its name is load-bearing twice over.
- *
- * It has to differ from Bennu's. Giza is a fork, and the two are installed side by side:
- * Bennu's desktop app lives in `curated`, a name it kept through the rebrands to Curare and
- * Bennu because renaming it would have stranded every existing install. A Giza build that
- * kept that name would open Bennu's install -- two schemas writing one database, and two
- * Lightning nodes with one node id on one set of channels. So the fork, which has no
- * install of its own yet, is where the name changes (docs/giza-rebrand.md, Phase 2).
- *
- * And from here on it has to stay. Renaming it again strands Giza's installs the way
- * renaming `curated` would have stranded Bennu's: it silently starts a new install beside
- * the old one, and the old chat history and seed sit in a directory nothing reads. Doing
- * it is a migration -- copy or move on first run, then flip this -- not part of a rebrand.
- */
-private const val APP_DIR_NAME = "giza"
+// The name of that directory used to be a constant here, `giza`, with the warning that renaming it
+// strands every install. It is the host's now -- `GizaHost.desktopDataDirName` -- and the warning
+// moved with it: Giza's stays `giza` (mobi.giza.app.GizaAppHost), and a host adopting the library
+// keeps the name its own standalone app used.

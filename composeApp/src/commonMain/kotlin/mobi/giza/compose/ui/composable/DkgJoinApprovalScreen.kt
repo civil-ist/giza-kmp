@@ -1,5 +1,6 @@
 package mobi.giza.compose.ui.composable
 
+import mobi.giza.compose.ui.platform.appName
 import org.jetbrains.compose.resources.stringResource
 import mobi.giza.compose.resources.this_subgroup_s_wallet_is_to_be_guarded
 import mobi.giza.compose.database.model.isGuardedSubgroup
@@ -108,7 +109,7 @@ fun DkgJoinApprovalScreen(
         // docs/giza-wallet-removal.md). Said rather than hidden.
         if (session.isGuardedSubgroup) {
             Text(
-                text = stringResource(Res.string.this_subgroup_s_wallet_is_to_be_guarded),
+                text = stringResource(Res.string.this_subgroup_s_wallet_is_to_be_guarded, appName()),
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.error
             )

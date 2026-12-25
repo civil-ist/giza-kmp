@@ -6,6 +6,8 @@ import mobi.giza.compose.notifications.NotificationChannelNames
 import mobi.giza.compose.notifications.NotificationStrings
 import mobi.giza.compose.resources.Res
 import mobi.giza.compose.resources.action_mark_read
+import mobi.giza.compose.resources.stay_connected_channel
+import mobi.giza.compose.resources.stay_connected_notification
 import mobi.giza.compose.resources.action_reply
 import mobi.giza.compose.resources.action_reply_hint
 import mobi.giza.compose.resources.notification_channel_group_activity
@@ -53,4 +55,7 @@ object ComposePresentationServices : PresentationServices {
 
     override suspend fun describeImage(bytes: ByteArray, mediaType: String): ImageHints? =
         ImageHintsOf.of(bytes, mediaType)
+
+    override suspend fun stayConnectedStrings(): Pair<String, String> =
+        getString(Res.string.stay_connected_channel) to getString(Res.string.stay_connected_notification)
 }

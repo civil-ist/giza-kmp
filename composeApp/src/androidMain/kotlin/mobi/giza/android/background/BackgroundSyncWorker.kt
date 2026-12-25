@@ -10,7 +10,7 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import java.util.concurrent.TimeUnit
 import kotlin.time.Duration.Companion.minutes
-import mobi.giza.android.GizaApplication
+import mobi.giza.compose.GizaRuntime
 import mobi.giza.compose.managers.BackgroundSyncPass
 
 /**
@@ -23,7 +23,9 @@ import mobi.giza.compose.managers.BackgroundSyncPass
 class BackgroundSyncWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
 
     override suspend fun doWork(): Result {
-        val runtime = (applicationContext as GizaApplication).runtime
+        // The host's Application builds the runtime in onCreate, before any worker runs. A worker
+        // left from an older install whose runtime is somehow absent has nothing to sync with.
+        val runtime = GizaRuntime.current() ?: return Result.success()
         // Inside WorkManager's ten minutes, so the pass ends itself rather than being stopped.
         runtime.backgroundSync.run(BackgroundSyncPass.Kind.Full, deadline = 9.minutes)
         return Result.success()

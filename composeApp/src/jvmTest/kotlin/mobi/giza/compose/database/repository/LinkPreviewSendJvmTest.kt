@@ -449,7 +449,7 @@ class LinkPreviewSendJvmTest {
         val senderHex = senderKeys.pubKey.toHexKey()
         val standIn = MarmotStandIn()
         val scope = CoroutineScope(Dispatchers.Unconfined)
-        val marmotRepo = DatabaseMarmotRepository(db, scope)
+        val marmotRepo = DatabaseMarmotRepository(db, scope, keyPackageClientName = mobi.giza.compose.TestHost.keyPackageClientName)
         val chatRepo = DatabaseChatRepository(db, scope)
         val store = LinkPreviewSettingsStore(db)
 
@@ -638,7 +638,7 @@ class LinkPreviewSendJvmTest {
         val senderHex = senderKeys.pubKey.toHexKey()
         val standIn = MarmotStandIn()
         val scope = CoroutineScope(Dispatchers.Unconfined)
-        val marmotRepo = DatabaseMarmotRepository(db, scope)
+        val marmotRepo = DatabaseMarmotRepository(db, scope, keyPackageClientName = mobi.giza.compose.TestHost.keyPackageClientName)
         val chatRepo = DatabaseChatRepository(db, scope)
         val store = LinkPreviewSettingsStore(db)
 
@@ -700,7 +700,7 @@ class LinkPreviewSendJvmTest {
         val peerHex = peerKeys.pubKey.toHexKey()
         val standIn = MarmotStandIn()
         val scope = CoroutineScope(Dispatchers.Unconfined)
-        val marmotRepo = DatabaseMarmotRepository(db, scope)
+        val marmotRepo = DatabaseMarmotRepository(db, scope, keyPackageClientName = mobi.giza.compose.TestHost.keyPackageClientName)
         val chatRepo = DatabaseChatRepository(db, scope)
         val nostrRepo = DatabaseNostrRepository(db, scope)
         val store = LinkPreviewSettingsStore(db)
@@ -886,7 +886,7 @@ class LinkPreviewSendJvmTest {
         val senderHex = senderKeys.pubKey.toHexKey()
         val standIn = MarmotStandIn()
         val scope = CoroutineScope(Dispatchers.Unconfined)
-        val marmotRepo = DatabaseMarmotRepository(db, scope)
+        val marmotRepo = DatabaseMarmotRepository(db, scope, keyPackageClientName = mobi.giza.compose.TestHost.keyPackageClientName)
         val store = LinkPreviewSettingsStore(db)
         val sameSecond = 1_800_000_100L
         val text = "same second marmot $url"
@@ -1149,7 +1149,7 @@ class LinkPreviewSendJvmTest {
 
             // Seed Marmot preview event after NIP-17's opt-out so it is not pre-revoked before its own handoff.
             val standInB = MarmotStandIn()
-            val marmotRepoB = DatabaseMarmotRepository(db, repoScope)
+            val marmotRepoB = DatabaseMarmotRepository(db, repoScope, keyPackageClientName = mobi.giza.compose.TestHost.keyPackageClientName)
             val groupRoomIdB = standInB.inviteApp(db, marmotRepoB, senderKeys, standInB.createGroup("barrier-marmot-drain"))
             store.setGenerate(senderHex, true)
             repository.sendChatMessage(
@@ -1184,7 +1184,7 @@ class LinkPreviewSendJvmTest {
         val tempDir = Files.createTempDirectory("link-preview-sync-barrier").toFile()
         try {
             val nostrRepo = DatabaseNostrRepository(db, repoScope, MutableStateFlow(null))
-            val marmotRepo = DatabaseMarmotRepository(db, repoScope)
+            val marmotRepo = DatabaseMarmotRepository(db, repoScope, keyPackageClientName = mobi.giza.compose.TestHost.keyPackageClientName)
             val chatRepo = DatabaseChatRepository(db, repoScope, MutableStateFlow(null))
             MarmotStandIn.seedProfile(db, senderHex, "sender")
             MarmotStandIn.seedProfile(db, peerHex, "peer")
@@ -1310,7 +1310,7 @@ class LinkPreviewSendJvmTest {
         val tempDir = Files.createTempDirectory("link-preview-stale-reenable").toFile()
         try {
             val nostrRepo = DatabaseNostrRepository(db, repoScope, MutableStateFlow(null))
-            val marmotRepo = DatabaseMarmotRepository(db, repoScope)
+            val marmotRepo = DatabaseMarmotRepository(db, repoScope, keyPackageClientName = mobi.giza.compose.TestHost.keyPackageClientName)
             val chatRepo = DatabaseChatRepository(db, repoScope, MutableStateFlow(null))
             MarmotStandIn.seedProfile(db, senderHex, "sender")
             MarmotStandIn.seedProfile(db, peerHex, "peer")
@@ -1533,7 +1533,7 @@ class LinkPreviewSendJvmTest {
         val peerHex = peerKeys.pubKey.toHexKey()
         val standIn = MarmotStandIn()
         val scope = CoroutineScope(Dispatchers.Unconfined)
-        val marmotRepo = DatabaseMarmotRepository(db, scope)
+        val marmotRepo = DatabaseMarmotRepository(db, scope, keyPackageClientName = mobi.giza.compose.TestHost.keyPackageClientName)
         val store = LinkPreviewSettingsStore(db)
         val text = "preview first $url"
         val preview = LinkPreviews.LinkPreview(url = url, title = "First Preview")
@@ -1625,7 +1625,7 @@ class LinkPreviewSendJvmTest {
         val store = LinkPreviewSettingsStore(db)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {
-            val marmotRepo = DatabaseMarmotRepository(database = db, scope = scope)
+            val marmotRepo = DatabaseMarmotRepository(database = db, scope = scope, keyPackageClientName = mobi.giza.compose.TestHost.keyPackageClientName)
             val nostrRepo = DatabaseNostrRepository(database = db, scope = scope)
 
             val senderKeys = KeyPair()
@@ -1719,7 +1719,7 @@ class LinkPreviewSendJvmTest {
         val store = LinkPreviewSettingsStore(db)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {
-            val marmotRepo = DatabaseMarmotRepository(database = db, scope = scope)
+            val marmotRepo = DatabaseMarmotRepository(database = db, scope = scope, keyPackageClientName = mobi.giza.compose.TestHost.keyPackageClientName)
 
             val senderKeys = KeyPair()
             val senderHex = senderKeys.pubKey.toHexKey()
@@ -1942,7 +1942,7 @@ class LinkPreviewSendJvmTest {
         val store = LinkPreviewSettingsStore(db)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {
-            val marmotRepo = DatabaseMarmotRepository(database = db, scope = scope)
+            val marmotRepo = DatabaseMarmotRepository(database = db, scope = scope, keyPackageClientName = mobi.giza.compose.TestHost.keyPackageClientName)
 
             val senderKeys = KeyPair()
             val senderHex = senderKeys.pubKey.toHexKey()

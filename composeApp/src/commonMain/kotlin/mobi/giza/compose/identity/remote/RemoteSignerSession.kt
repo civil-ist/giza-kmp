@@ -89,6 +89,8 @@ internal class NostrConnectPairingValidator(
  * from Giza's DM/outbox [mobi.giza.compose.network.relays.RelaysSocketManager] pool.
  */
 class RemoteSignerPool(
+    /** What a signer shows when this app pairs with it: the host's name and URL ([clientMetadataOf]). */
+    private val clientMetadata: BunkerClientMetadata,
     private val scope: CoroutineScope = CoroutineScope(Dispatchers.IO + SupervisorJob()),
     private val clientFactory: () -> INostrClient = {
         NostrClient(
@@ -130,7 +132,7 @@ class RemoteSignerPool(
             client = client,
             permissions = DEFAULT_PERMISSIONS,
             secret = config.secret,
-            clientMetadata = CLIENT_METADATA,
+            clientMetadata = clientMetadata,
             onRelaysSwitched = onRelaysSwitched,
         ).apply {
             bindUserPubkey(config.userPublicKey)
@@ -160,7 +162,7 @@ class RemoteSignerPool(
             client = client,
             permissions = DEFAULT_PERMISSIONS,
             secret = parsed.secret,
-            clientMetadata = CLIENT_METADATA,
+            clientMetadata = clientMetadata,
         )
 
         signer.openSubscription()
@@ -213,8 +215,8 @@ class RemoteSignerPool(
             relays = normalizedRelays,
             secret = secret,
             perms = DEFAULT_PERMISSIONS,
-            name = CLIENT_NAME,
-            url = CLIENT_URL,
+            name = clientMetadata.name,
+            url = clientMetadata.url,
         )
 
         val subId = "nip46-pair-${RandomInstance.bytes(6).toHexKey()}"
@@ -257,7 +259,7 @@ class RemoteSignerPool(
                     client = client,
                     permissions = DEFAULT_PERMISSIONS,
                     secret = secret,
-                    clientMetadata = CLIENT_METADATA,
+                    clientMetadata = clientMetadata,
                 )
                 signer.openSubscription()
                 try {
@@ -293,12 +295,10 @@ class RemoteSignerPool(
 
     companion object {
         private const val TAG = "RemoteSignerPool"
-        private const val CLIENT_NAME = "Giza"
-        private const val CLIENT_URL = "https://giza.mobi"
-
-        val CLIENT_METADATA = BunkerClientMetadata(
-            name = CLIENT_NAME,
-            url = CLIENT_URL,
+        /** The NIP-46 client metadata a host's [mobi.giza.compose.GizaHost] gives. */
+        fun clientMetadataOf(host: mobi.giza.compose.GizaHost) = BunkerClientMetadata(
+            name = host.remoteSignerClientName,
+            url = host.remoteSignerClientUrl,
         )
 
         /** Default relays offered for `nostrconnect://` QR pairing. */

@@ -196,7 +196,7 @@ class GroupLifecycleJvmTest {
         val admin = MarmotStandIn()
         MarmotStandIn.seedProfile(db, user)
         val routingId = admin.createGroup("theirs")
-        admin.inviteApp(db, DatabaseMarmotRepository(db, scope), keyPair, routingId)
+        admin.inviteApp(db, DatabaseMarmotRepository(db, scope, keyPackageClientName = mobi.giza.compose.TestHost.keyPackageClientName), keyPair, routingId)
         val theirRoom = db.chatRoomDao().findChatRoomById(routingId)!!
 
         chatRepository.leaveChatRoom(theirRoom) {}

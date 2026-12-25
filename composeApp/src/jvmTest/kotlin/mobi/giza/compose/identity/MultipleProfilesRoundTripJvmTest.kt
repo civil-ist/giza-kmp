@@ -77,7 +77,7 @@ class MultipleProfilesRoundTripJvmTest {
     private val scope = CoroutineScope(Job() + Dispatchers.IO)
     private val nostrRepository = DatabaseNostrRepository(db, scope)
     private val chatRepository = DatabaseChatRepository(db, scope)
-    private val marmotRepository = DatabaseMarmotRepository(db, scope)
+    private val marmotRepository = DatabaseMarmotRepository(db, scope, keyPackageClientName = mobi.giza.compose.TestHost.keyPackageClientName)
 
     private val keyB = PrivateKey(RandomInstance.bytes(32))
 
@@ -174,7 +174,7 @@ class MultipleProfilesRoundTripJvmTest {
 
     @Test
     fun `several profiles, both ways, and a boot`() = runBlocking<Unit> {
-        val sovereign = SovereignWalletViewModel(phoenixGlobal)
+        val sovereign = SovereignWalletViewModel(phoenixGlobal, remoteSignerPool = mobi.giza.compose.testRemoteSignerPool())
         val navigation = NavigationViewModel(
             activeIdentityStateFlow = sovereign.activeIdentity,
             initialNavigationUIState = NavigationUIState.Loading(""),
@@ -265,7 +265,7 @@ class MultipleProfilesRoundTripJvmTest {
 
         // A cold boot: a fresh view model over the same directory. The repair finds nothing
         // to do, A is listed alone, and startup opens it without asking.
-        val booted = SovereignWalletViewModel(phoenixGlobal)
+        val booted = SovereignWalletViewModel(phoenixGlobal, remoteSignerPool = mobi.giza.compose.testRemoteSignerPool())
         val identities = withTimeout(15_000) { booted.availableIdentities.first { it.isNotEmpty() } }
         assertEquals(setOf(idA), identities.keys)
         assertEquals(storedA.privateKey, assertIs<StoredIdentity.RecoveryCode>(identities[idA]).privateKey, "listed from the credential, not derived")

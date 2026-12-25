@@ -702,7 +702,7 @@ class MarmotGroupCreationJvmTest {
 
         val repoScope = CoroutineScope(Dispatchers.Default)
         try {
-            val marmotRepo = DatabaseMarmotRepository(db, repoScope)
+            val marmotRepo = DatabaseMarmotRepository(db, repoScope, keyPackageClientName = mobi.giza.compose.TestHost.keyPackageClientName)
             marmotRepo.publishMarmotKeyPackageBundle(signer, setOf(MarmotProfile.CURRENT))
             val persisted = assertNotNull(
                 db.marmotKeyPackageBundleDao().getAllMarmotKeyPackageBundles(signer.pubKey).singleOrNull(),

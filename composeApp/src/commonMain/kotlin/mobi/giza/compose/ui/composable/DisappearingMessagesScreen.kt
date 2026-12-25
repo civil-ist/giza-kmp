@@ -1,5 +1,6 @@
 package mobi.giza.compose.ui.composable
 
+import mobi.giza.compose.ui.platform.appName
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -211,8 +212,8 @@ fun DisappearingMessagesScreen(
                                     modifier = Modifier.padding(MaterialTheme.spacing.screenMargin),
                                     verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.itemGap),
                                 ) {
-                                    Explanation(stringResource(Res.string.disappearing_explanation))
-                                    Explanation(stringResource(Res.string.disappearing_offline_warning))
+                                    Explanation(stringResource(Res.string.disappearing_explanation, appName()))
+                                    Explanation(stringResource(Res.string.disappearing_offline_warning, appName()))
                                     Explanation(stringResource(Res.string.disappearing_protocol_note))
                                     Explanation(stringResource(Res.string.disappearing_groups_note))
                                 }
