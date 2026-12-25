@@ -19,8 +19,9 @@ name: Civilist FROST PR Quorum Check
 #   minting a short-lived token scoped solely to `pull-requests: write` on this
 #   repository.
 # - `workflow_dispatch` with `mode=reviews` syncs verified `kind:31981` reviews onto
-#   the PR conversation without failing pre-quorum (while still checking `kind:31980`
-#   and approving if already present); `mode=reviews` never grants formal `APPROVE`.
+#   the PR conversation without failing pre-quorum; it still checks `kind:31980` so
+#   a queued reviews run never swallows a completed quorum, and formal `APPROVE`
+#   remains strictly gated on a verified 3-of-3 `kind:31980` attestation.
 # - `sync-pr-check` runs ONLY after `verify-quorum` verifies FROST quorum on
 #   `workflow_dispatch` or trusted `issue_comment` (never on `pull_request_target`)
 #   and holds `actions: write` solely to re-run a failed `pull_request_target`
@@ -117,6 +118,7 @@ jobs:
             if (context.eventName === 'workflow_dispatch' && dispatchMode !== 'quorum' && dispatchMode !== 'reviews') {
               throw new Error(`Invalid workflow_dispatch mode: ${dispatchMode}`);
             }
+            core.setOutput('dispatch_mode', dispatchMode);
 
             let prNumber;
             if (context.eventName === 'pull_request_target') {
@@ -442,7 +444,7 @@ jobs:
             core.info(`Submitted formal APPROVE review for ${owner}/${repo}#${pull_number}@${headSha} as ${botLogin}`);
 
       - name: Enforce FROST quorum gate
-        if: steps.pr.outputs.eligible == 'true' && steps.verify.outputs.quorum_verified != 'true' && !(github.event_name == 'workflow_dispatch' && inputs.mode == 'reviews')
+        if: steps.pr.outputs.eligible == 'true' && steps.verify.outputs.quorum_verified != 'true' && !(github.event_name == 'workflow_dispatch' && steps.pr.outputs.dispatch_mode == 'reviews')
         env:
           REPOSITORY: ${{ github.repository }}
           PR_NUMBER: ${{ steps.pr.outputs.number }}

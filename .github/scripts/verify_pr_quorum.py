@@ -732,7 +732,7 @@ def _encode_ws_frame(opcode: int, payload: bytes, *, mask_key: bytes | None = No
     return header + key + masked
 
 
-def _recv_exact(sock: socket.socket, buf: bytearray, n: int, deadline: float) -> bytes:
+def _ensure_buffered(sock: socket.socket, buf: bytearray, n: int, deadline: float) -> None:
     while len(buf) < n:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -742,27 +742,46 @@ def _recv_exact(sock: socket.socket, buf: bytearray, n: int, deadline: float) ->
         if not chunk:
             raise EOFError("WebSocket connection closed unexpectedly")
         buf.extend(chunk)
+
+
+def _recv_exact(sock: socket.socket, buf: bytearray, n: int, deadline: float) -> bytes:
+    _ensure_buffered(sock, buf, n, deadline)
     out = bytes(buf[:n])
     del buf[:n]
     return out
 
 
 def _read_ws_frame(sock: socket.socket, buf: bytearray, deadline: float) -> tuple[bool, int, bytes]:
-    b1, b2 = _recv_exact(sock, buf, 2, deadline)
+    # Wait for the full frame before deleting from `buf` so a TimeoutError mid-frame
+    # leaves the frame boundary intact for the caller's next read.
+    _ensure_buffered(sock, buf, 2, deadline)
+    b1, b2 = buf[0], buf[1]
     if b1 & 0x70:
         raise ValueError("unsupported WebSocket RSV bits set")
     fin = bool(b1 & 0x80)
     opcode = b1 & 0x0F
     masked = bool(b2 & 0x80)
     length = b2 & 0x7F
+    offset = 2
     if length == 126:
-        length = struct.unpack("!H", _recv_exact(sock, buf, 2, deadline))[0]
+        _ensure_buffered(sock, buf, offset + 2, deadline)
+        length = struct.unpack_from("!H", buf, offset)[0]
+        offset += 2
     elif length == 127:
-        length = struct.unpack("!Q", _recv_exact(sock, buf, 8, deadline))[0]
+        _ensure_buffered(sock, buf, offset + 8, deadline)
+        length = struct.unpack_from("!Q", buf, offset)[0]
+        offset += 8
     if length > _MAX_WS_FRAME_BYTES:
         raise ValueError(f"WebSocket frame exceeds {_MAX_WS_FRAME_BYTES} byte limit ({length} bytes)")
-    mask_key = _recv_exact(sock, buf, 4, deadline) if masked else None
-    payload = _recv_exact(sock, buf, length, deadline)
+    mask_key: bytes | None = None
+    if masked:
+        _ensure_buffered(sock, buf, offset + 4, deadline)
+        mask_key = bytes(buf[offset : offset + 4])
+        offset += 4
+    total_len = offset + length
+    _ensure_buffered(sock, buf, total_len, deadline)
+    payload = bytes(buf[offset:total_len])
+    del buf[:total_len]
     if mask_key is not None:
         payload = bytes(b ^ mask_key[i & 3] for i, b in enumerate(payload))
     return fin, opcode, payload
@@ -780,7 +799,8 @@ def _read_ws_message(
     fragments: list[bytes] = []
     total_bytes = 0
     while True:
-        fin, opcode, payload = _read_ws_frame(sock, buf, deadline)
+        frame_deadline = deadline if data_opcode is None else max(deadline, time.monotonic() + 5.0)
+        fin, opcode, payload = _read_ws_frame(sock, buf, frame_deadline)
         if opcode == 0x8:  # Close
             return None
         if opcode == 0x9:  # Ping
