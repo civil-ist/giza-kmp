@@ -18,6 +18,9 @@ import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlinx.coroutines.runBlocking
 import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.extension.GizaExtensions
+import mobi.giza.compose.extension.HostExtensions
+import mobi.giza.compose.extension.HostKind
 import mobi.giza.compose.database.builder.getRoomDatabase
 import mobi.giza.compose.database.model.ChatRoom
 import mobi.giza.compose.database.model.DkgParticipantMessage
@@ -176,6 +179,48 @@ class WalletDeclineJvmTest {
         assertEquals(1, declines.size, "the decline is published, so the group counts it")
         assertEquals(WalletRefusal.REASON, declines.single().content)
         assertEquals(emptyList(), queued(FrostSigningEvents.NONCE), "and nothing of the signature goes out")
+    }
+
+    /**
+     * The process's extensions for the length of [block], as a host's GizaRuntime installs them,
+     * and the ones before put back after (docs/giza-library.md, Phase 5).
+     */
+    private suspend fun <T> withExtensions(extensions: GizaExtensions, block: suspend () -> T): T {
+        val before = HostExtensions.current
+        HostExtensions.install(extensions)
+        try {
+            return block()
+        } finally {
+            HostExtensions.install(before)
+        }
+    }
+
+    @Test
+    fun `a retired kind a host claims is not declined, and waits like any other proposal`() = runBlocking {
+        withExtensions(GizaExtensions(listOf(HostKind(30331)))) {
+            val sessionId = proposalReachesBob(30331)
+            val session = assertNotNull(db.frostSigningSessionDao().getSessionById(sessionId))
+            assertNull(session.signDeclinedAt, "a host with a wallet of its own signs its wallet's kinds")
+            assertEquals(emptyList(), queued(FrostSigningEvents.DECLINE))
+        }
+    }
+
+    @Test
+    fun `a host's check declines a kind it claims, with the host's own reason`() = runBlocking {
+        val reason = "This device signs only entries its schema allows"
+        withExtensions(GizaExtensions(listOf(HostKind(31888, check = { reason })))) {
+            val sessionId = proposalReachesBob(31888)
+            val session = assertNotNull(db.frostSigningSessionDao().getSessionById(sessionId))
+            assertNotNull(session.signDeclinedAt)
+            assertEquals(listOf(reason), queued(FrostSigningEvents.DECLINE).map { it.content })
+        }
+    }
+
+    @Test
+    fun `a kind nobody claims is signed as before, wallets apart`() = runBlocking {
+        val sessionId = proposalReachesBob(31888)
+        val session = assertNotNull(db.frostSigningSessionDao().getSessionById(sessionId))
+        assertNull(session.signDeclinedAt, "the library declines wallets, not kinds it does not know")
     }
 
     @Test

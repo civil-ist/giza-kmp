@@ -1,5 +1,6 @@
 package mobi.giza.compose.ui.composable.navigation
 
+import mobi.giza.compose.ui.extension.GizaUiExtensions
 import com.vitorpamplona.quartz.nip46RemoteSigner.signer.NostrSignerRemote
 import mobi.giza.compose.ui.platform.rememberPlatformLocalAuthorizer
 import mobi.giza.compose.ui.composable.DevicesScreen
@@ -220,7 +221,9 @@ import mobi.giza.compose.ui.composable.ProposalListScreen
 @Composable
 fun GizaNavHost(
     runtime: GizaRuntime,
-    navController: NavHostController
+    navController: NavHostController,
+    /** The host's screens and navigation items (docs/giza-library.md, Phase 5). */
+    ui: GizaUiExtensions = GizaUiExtensions.NONE,
 ) {
     val logger = Logger.withTag("GizaNavHost")
 
@@ -432,7 +435,9 @@ fun GizaNavHost(
             TopLevelDestination.Messages -> currentBackStackEntry?.toRoute<HomeRoute>()?.activeUserPublicKey
             TopLevelDestination.Search -> currentBackStackEntry?.toRoute<SearchRoute>()?.activeUserPublicKey
             TopLevelDestination.Profile -> currentBackStackEntry?.toRoute<ActiveProfileRoute>()?.activeUserPublicKey
-            null -> null
+            // A host's own top-level screen carries the key too, and says where.
+            null -> ui.topLevelDestinations.firstOrNull { it.isCurrent(destination) }
+                ?.let { host -> currentBackStackEntry?.let(host.activeUserPublicKeyOf) }
         }
     }
 
@@ -569,6 +574,7 @@ fun GizaNavHost(
         activeProfileNostrEventId = activeProfileNostrEventId,
         unreadConversations = unreadConversations,
         pendingDeviceLinks = pendingDeviceLinks,
+        hostDestinations = ui.topLevelDestinations,
     ) {
         NavHost(
             navController = navController,
@@ -584,6 +590,9 @@ fun GizaNavHost(
             popEnterTransition = NavigationMotion.popEnter(),
             popExitTransition = NavigationMotion.popExit(),
         ) {
+            // The host's screens, beside the library's.
+            ui.destinations(this, navController)
+
             composable<SovereignWalletStartupRoute> { backStackEntry ->
                 val route = backStackEntry.toRoute<SovereignWalletStartupRoute>()
 

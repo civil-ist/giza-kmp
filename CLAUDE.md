@@ -275,6 +275,9 @@ import mobi.giza.compose.ui.view.state.MemberAction         // no
   extension there (`ui/composable/widgets/rendering/`).
 - Words and pictures the engine needs come in through `PresentationServices`, which the launcher
   hands to `GizaRuntime`. The engine never reads `Res`.
+- A kind of the library's goes in a band `KindRegistry` reserves (docs/kind-registry.md);
+  `KindRegistryJvmTest` fails on one outside. A host's kinds come in through `GizaExtensions`, and
+  its screens, items and colours through `GizaUiExtensions`; neither is a fork.
 
 **Budget: 0.** `./gradlew check` runs `docs/scripts/layer-audit.sh --check`.
 

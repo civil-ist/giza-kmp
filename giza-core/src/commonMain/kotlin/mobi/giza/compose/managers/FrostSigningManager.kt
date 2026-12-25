@@ -1,5 +1,6 @@
 package mobi.giza.compose.managers
 
+import mobi.giza.compose.extension.HostExtensions
 import mobi.giza.compose.database.repository.DisappearingSettingsStore
 import androidx.room3.immediateTransaction
 import androidx.room3.useWriterConnection
@@ -782,8 +783,9 @@ object FrostSigningManager {
         // Filed as a session so that [advance] publishes the decline the way it
         // publishes any other -- and again after a crash, until a copy is on file.
         // docs/giza-wallet-removal.md, Phase 1.
-        WalletRefusal.of(unsignedEvents)?.let { why ->
-            logger.w("Signing proposal $sessionId $why; declining")
+        // A host that claims a kind decides it with its own check instead (docs/giza-library.md, D7).
+        UnclaimedProposalRefusal.of(unsignedEvents, HostExtensions.current)?.let { refusal ->
+            logger.w("Signing proposal $sessionId ${refusal.detail}; declining")
             val declined = newSession(sessionId, localChatRoom, innerEvent, userPublicKey, key, signerId, path, generation ?: 0, participantCount = n)
                 .copy(signDeclinedAt = Clock.System.now())
             database.frostSigningSessionDao().upsertSessionAndItems(declined, itemsOver(sessionId, unsignedEvents))
@@ -1285,15 +1287,20 @@ object FrostSigningManager {
     /** Whether [session] is waiting on this device and is a wallet's to sign. */
     private suspend fun declinesAsWallet(database: GizaDatabase, session: FrostSigningSession): Boolean =
         session.signApprovedAt == null && session.signDeclinedAt == null &&
-            isWalletSession(session, database.frostSigningSessionDao().getItems(session.id))
+            refusedSessionReason(session, database.frostSigningSessionDao().getItems(session.id)) != null
 
     /**
-     * A transaction, a sweep, or events [WalletRefusal] says are a wallet's: what this
-     * device declines rather than signs. docs/giza-wallet-removal.md, Phase 1.
+     * Why this device declines [session] rather than signs it: a transaction or a sweep, events
+     * [WalletRefusal] says are a wallet's, or events a host's check refuses
+     * ([UnclaimedProposalRefusal]); null when none of these applies.
+     * docs/giza-wallet-removal.md, Phase 1, and docs/giza-library.md, D7.
      */
-    private fun isWalletSession(session: FrostSigningSession, items: List<FrostSigningItem>): Boolean =
-        session.subject != FrostSigningSubject.EVENTS ||
-            items.any { item -> Event.fromJsonOrNull(item.unsignedEventJson)?.let(WalletRefusal::of) != null }
+    private fun refusedSessionReason(session: FrostSigningSession, items: List<FrostSigningItem>): String? {
+        if (session.subject != FrostSigningSubject.EVENTS) return WalletRefusal.REASON
+        return items.firstNotNullOfOrNull { item ->
+            Event.fromJsonOrNull(item.unsignedEventJson)?.let { UnclaimedProposalRefusal.of(it, HostExtensions.current) }
+        }?.reason
+    }
 
     /**
      * Events [GroupStatementRefusal] says nothing would show once signed: a profile
@@ -3095,7 +3102,7 @@ object FrostSigningManager {
 
         // Nothing should be asking, since [processSigningPayload] declines these on arrival. This is
         // the backstop, for a session filed before it did.
-        if (isWalletSession(session, items)) {
+        if (refusedSessionReason(session, items) != null) {
             logger.w("Session $sessionId is a wallet's to sign, and this device declines those; declining")
             update(database, session) { it.copy(signDeclinedAt = Clock.System.now()) }
             advance(database, localChatRoom, sessionId)
@@ -3743,10 +3750,11 @@ object FrostSigningManager {
         val items = database.frostSigningSessionDao().getItems(session.id)
         val confederationReason = ConfederationRefusal.reasonFor(database, session.id)
         val inboxReason = InboxRefusal.reasonFor(database, session.id)
+        val refusedReason = refusedSessionReason(session, items)
         val reason = when {
             confederationReason != null -> confederationReason
             inboxReason != null -> inboxReason
-            isWalletSession(session, items) -> WalletRefusal.REASON
+            refusedReason != null -> refusedReason
             isUnshowableSession(session, items) -> GroupStatementRefusal.REASON
             session.subject == FrostSigningSubject.EVENTS && GroupDmRefusal.involvesItems(items) ->
                 GroupDmRefusal.reasonFor(database, session.chatRoomId, session.userPublicKey)

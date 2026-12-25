@@ -87,7 +87,15 @@ class GizaRuntime(
     val host: GizaHost,
     /** Words and a picture decoder, from whatever draws the app (docs/giza-library.md, Phase 2). */
     val presentation: PresentationServices,
+    /** The kinds the host owns, and what the engine does with them (docs/giza-library.md, Phase 5). */
+    val extensions: mobi.giza.compose.extension.GizaExtensions = mobi.giza.compose.extension.GizaExtensions.NONE,
 ) {
+    init {
+        // The signing and expiry rules are static and read the process's extensions; install them
+        // before anything this runtime starts can ask.
+        mobi.giza.compose.extension.HostExtensions.install(extensions)
+    }
+
     private val logger = Logger.withTag(TAG)
 
     val ioScope: CoroutineScope = CoroutineScope(

@@ -41,9 +41,15 @@ three places:
 | 21059, 25100 | WebTorrent peer signals | relay (ephemeral) | `nostr/media/PeerSignals.kt` |
 | 31980, 31981 | group bunker policy | relay | `bunker/GroupBunkerPolicy.kt` |
 
-The reserved bands for D8 are **9430–9439, 30310–30349, 30370–30439, 31980–31989** and the two
-peer-signal kinds. 30300–30309 and 30350–30369 are free. Giza's FROST note says 30300–30309 were
-vacated when the nip30303 documents left Bennu.
+The reserved bands for D8 are **9430–9439, 30310–30349, 30350–30366, 30370–30439, 31980–31989** and
+the two peer-signal kinds. They are code now, in `KindRegistry`, and `KindRegistryJvmTest` fails when
+the library declares a kind outside them. 30350–30366 is the retired group Lightning wallet
+(`RetiredKinds.GROUP_LIGHTNING`), and 30331–30337 inside the second band the retired member and group
+wallets: none of them is free, because a Bennu peer still sends them. What is free near the library is
+30300–30309, which Giza's FROST note says the nip30303 documents vacated in Bennu, and 30367–30369.
+
+*Corrected in giza-library Phase 5: this note first called 30350–30369 free, missing the retired
+Lightning band.*
 
 ## The hosts' own kinds
 
@@ -67,6 +73,8 @@ vacated when the nip30303 documents left Bennu.
 | 30309 | — | Mantra: chunk *and* chunk proposal | inside Mantra only | Mantra, in the same renumbering |
 | 30330 | FROST `DECLINE` | Giza: Marmot DM envelope | **inside the library itself**: both are inner kinds. Every inner event reaches `NostrDao.dispatchProtocolInnerEvent`, so a DM envelope is also handed to `FrostSigningManager.processSigningPayload`. It is dropped there only because it has no `frost_session` tag ("has no session tag; dropping"). The envelope is filed separately, as a direct message, by `pendingMarmotDirectMessage`. It works, but by accident of a tag | Phase 5's `KindRegistryTest` allows exactly this shared kind, naming the tag that tells the two apart. A test that sends a DM envelope through the dispatch should then assert that no signing session is touched |
 
-Mantra's 17 document kinds fit in the free 30300–30309 and 30350–30369 bands, with room to spare.
-Moving them is Mantra's protocol change and its own decision (giza-library Q4). The library offers
-the bands and the test that guards them.
+Mantra's 17 document kinds do not fit in what is free near the library (13 kinds). They want a band
+of their own clear of every app, and 30500–30599 is: none of the four apps sends anything between
+30440 and 30616 (NIP-34's repository kinds start at 30617). Moving them is Mantra's protocol change and its own decision (giza-library Q4). The
+library offers `GizaExtensions`, which refuses a host claim inside its bands, and the test that guards
+the bands themselves.

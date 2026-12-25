@@ -1,5 +1,6 @@
 package mobi.giza.compose.ui
 
+import mobi.giza.compose.ui.extension.GizaUiExtensions
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
@@ -28,6 +29,8 @@ private val imageHttpClient by lazy { SafeRemoteMediaHttpClient.create() }
 fun GizaApp(
     navController: NavHostController,
     runtime: GizaRuntime,
+    /** The host's colours, screens and navigation items (docs/giza-library.md, Phase 5). */
+    ui: GizaUiExtensions = GizaUiExtensions.NONE,
 ) {
     setSingletonImageLoaderFactory { context ->
         ImageLoader.Builder(context)
@@ -39,7 +42,7 @@ fun GizaApp(
 
     // Whose app this is, for every sentence in the catalogue that names it (docs/giza-library.md, Phase 3).
     CompositionLocalProvider(LocalGizaHost provides runtime.host) {
-        GizaTheme {
+        GizaTheme(colorSchemes = ui.colorSchemes) {
             Surface(
                 modifier = Modifier.fillMaxSize()
             ) {
@@ -51,7 +54,8 @@ fun GizaApp(
                 ProvideSnackbarHost {
                     GizaNavHost(
                         runtime = runtime,
-                        navController = navController
+                        navController = navController,
+                        ui = ui,
                     )
                 }
             }

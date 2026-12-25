@@ -458,14 +458,11 @@ enum class ThemeContrast {
  * -- what contrast was asked for, and whether there is a wallpaper palette to prefer --
  * which is the part that genuinely differs.
  */
-internal fun appColorScheme(darkTheme: Boolean, contrast: ThemeContrast): ColorScheme =
-    when (contrast) {
-        ThemeContrast.Standard -> if (darkTheme) darkScheme else lightScheme
-        ThemeContrast.Medium ->
-            if (darkTheme) mediumContrastDarkColorScheme else mediumContrastLightColorScheme
-        ThemeContrast.High ->
-            if (darkTheme) highContrastDarkColorScheme else highContrastLightColorScheme
-    }
+internal fun appColorScheme(
+    darkTheme: Boolean,
+    contrast: ThemeContrast,
+    colorSchemes: GizaColorSchemes = GizaColorSchemes.Default,
+): ColorScheme = colorSchemes.schemeFor(darkTheme, contrast)
 
 /**
  * The app's theme: colour, shape, type and motion, in one place.
@@ -494,6 +491,9 @@ fun GizaTheme(
     // A desktop cannot see what its desktop environment was told, and a settings screen
     // will eventually want to override this on every platform.
     reducedMotion: Boolean = platformReducedMotion(),
+    // The host's six schemes and brand pair (docs/giza-library.md, D14). Everything else in the
+    // theme is the library's.
+    colorSchemes: GizaColorSchemes = GizaColorSchemes.Default,
     content: @Composable () -> Unit
 ) {
     // Dynamic colour wins when the platform offers it, because it is the user's own
@@ -508,7 +508,7 @@ fun GizaTheme(
     // docs/material-design-conformance.md -- but it is why a change to Color.kt shows
     // up on desktop and ios and not on a modern phone.
     val colorScheme = dynamicColorScheme(darkTheme, dynamicColor)
-        ?: appColorScheme(darkTheme, contrast)
+        ?: appColorScheme(darkTheme, contrast, colorSchemes)
 
     // Classified once, here, so that every screen below reads the same answer. Doing it
     // per screen would let two of them disagree about the window they are both in, which
@@ -516,7 +516,7 @@ fun GizaTheme(
     val breakpoint = currentBreakpoint()
 
     CompositionLocalProvider(
-        LocalExtendedColors provides extendedColorsFor(darkTheme),
+        LocalExtendedColors provides colorSchemes.extendedFor(darkTheme),
         LocalBreakpoint provides breakpoint,
         // Provided once here rather than read per animation, so a screen cannot animate
         // against a setting a neighbouring screen is honouring.

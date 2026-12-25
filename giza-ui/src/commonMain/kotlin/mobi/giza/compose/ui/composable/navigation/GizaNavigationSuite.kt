@@ -1,5 +1,6 @@
 package mobi.giza.compose.ui.composable.navigation
 
+import mobi.giza.compose.ui.extension.HostTopLevelDestination
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.ui.Modifier
@@ -73,17 +74,20 @@ fun GizaNavigationSuite(
      */
     unreadConversations: Int = 0,
     pendingDeviceLinks: Int = 0,
+    /** A host's own items, after the library's three (docs/giza-library.md, Phase 5). */
+    hostDestinations: List<HostTopLevelDestination> = emptyList(),
     content: @Composable () -> Unit,
 ) {
     val currentDestination: NavDestination? =
         navController.currentBackStackEntryAsState().value?.destination
     val selected = TopLevelDestination.of(currentDestination)
+    val hostSelected = currentDestination?.let { current -> hostDestinations.firstOrNull { it.isCurrent(current) } }
 
     val suiteType = navigationSuiteTypeFor(
         breakpoint = breakpoint,
         // Not on a top-level destination, or nobody is signed in, so there is nothing for
         // the component to switch between.
-        isTopLevel = selected != null && activeUserPublicKey != null,
+        isTopLevel = (selected != null || hostSelected != null) && activeUserPublicKey != null,
     )
 
     NavigationSuiteScaffold(
@@ -166,6 +170,26 @@ fun GizaNavigationSuite(
                         }
                     },
                     label = { Text(stringResource(destination.label)) },
+                )
+            }
+
+            hostDestinations.forEach { destination ->
+                NavigationSuiteItem(
+                    navigationSuiteType = suiteType,
+                    selected = destination == hostSelected,
+                    modifier = Modifier.testTag(UiTestTags.navDestination("host-${destination.key}")),
+                    onClick = {
+                        if (destination != hostSelected) {
+                            // The same options as the library's items, for the same reasons.
+                            navController.navigate(destination.route(activeUserPublicKey)) {
+                                popUpTo<HomeRoute> { saveState = true }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                        }
+                    },
+                    icon = { Icon(imageVector = destination.icon, contentDescription = Decorative) },
+                    label = { Text(destination.label()) },
                 )
             }
         },

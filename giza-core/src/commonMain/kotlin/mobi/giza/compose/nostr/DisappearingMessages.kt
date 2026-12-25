@@ -119,7 +119,14 @@ object DisappearingMessages {
         data class Protocol(val floorSeconds: Long, val classified: Boolean = true) : ExpiryClass
     }
 
-    fun classOf(kind: Kind): ExpiryClass = when (kind) {
+    /**
+     * [kind]'s expiry class: the library's, or for a kind a host claims, the host's
+     * ([mobi.giza.compose.extension.HostKind.expiry]; docs/giza-library.md, Phase 5).
+     */
+    fun classOf(
+        kind: Kind,
+        extensions: mobi.giza.compose.extension.GizaExtensions = mobi.giza.compose.extension.HostExtensions.current,
+    ): ExpiryClass = when (kind) {
         in WRITTEN_KINDS -> ExpiryClass.Written
         in SIGNING_KINDS -> ExpiryClass.Protocol(SIGNING_FLOOR)
         in CEREMONY_KINDS -> ExpiryClass.Protocol(CEREMONY_FLOOR)
@@ -127,7 +134,7 @@ object DisappearingMessages {
         in STATEMENT_KINDS -> ExpiryClass.Protocol(ConfederationKinds.MAX_EXPIRY_SECONDS)
         in ConfederationKinds.CHANGE_KINDS -> ExpiryClass.Protocol(ConfederationKinds.MAX_CHANGE_EXPIRY_SECONDS)
         in PEER_SIGNAL_KINDS -> ExpiryClass.Protocol(PeerSignals.LIFETIME_SECONDS)
-        else -> ExpiryClass.Protocol(UNCLASSIFIED_FLOOR, classified = false)
+        else -> extensions.kinds[kind]?.expiry ?: ExpiryClass.Protocol(UNCLASSIFIED_FLOOR, classified = false)
     }
 
     /** Whether [seconds] is a policy a person may choose: Off, or within the bounds. */
