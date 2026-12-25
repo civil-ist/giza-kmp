@@ -8,7 +8,7 @@ composed per platform:
 
   ios      iosApp/iosApp/Assets.xcassets/AppIcon.appiconset/AppIcon-{light,dark,tinted}.png
   desktop  composeApp/desktop-icons/giza.{icns,ico,png}
-  xml      composeApp/src/commonMain/composeResources/drawable/compose-multiplatform.xml
+  xml      giza-ui/src/commonMain/composeResources/drawable/compose-multiplatform.xml
 
 Needs Python 3 and ImageMagick's `convert` (6 or 7) and `montage` (for --sheet). Nothing
 else: ImageMagick's own SVG renderer draws the master correctly, and the .icns is written

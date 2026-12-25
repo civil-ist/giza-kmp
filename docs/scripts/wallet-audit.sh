@@ -32,21 +32,26 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.." || exit 1
 CHECK=0
 [[ "${1:-}" == "--check" ]] && CHECK=1
 
-MAIN=(composeApp/src/commonMain composeApp/src/androidMain composeApp/src/jvmMain composeApp/src/iosMain)
+MAIN=()
+for module in composeApp giza-core giza-ui; do
+    for set in commonMain androidMain jvmMain iosMain; do
+        MAIN+=("$module/src/$set")
+    done
+done
 
 kinds=$(
     git grep -nE '\b303(3[1-7]|5[0-9]|6[0-6])\b' -- "${MAIN[@]}" \
         ':!*/nostr/RetiredKinds.kt' ':!*/database/migrations/*'
 )
 
-lightning=$(git grep -nE '^import fr\.acinq\.lightning' -- composeApp)
+lightning=$(git grep -nE '^import fr\.acinq\.lightning' -- composeApp giza-core giza-ui)
 
 files=$(
-    git ls-files composeApp/src \
+    git ls-files composeApp/src giza-core/src giza-ui/src \
         | grep -E '/(GroupWallet|GroupLightning|Iceberg|Guardian|GuardedWallet|MemberWallet|MemberSend|GroupSend|GroupSpend|GroupTransaction|GroupOnchain|GroupChainClients|StandaloneElectrum|IdentityElectrum|ProposedSpend)[A-Za-z]*\.kt$'
 )
 
-sats=$(git grep -niE '>[^<]*\b(sats?|satoshis?)\b' -- composeApp/src/commonMain/composeResources)
+sats=$(git grep -niE '>[^<]*\b(sats?|satoshis?)\b' -- giza-ui/src/commonMain/composeResources)
 
 phrases=$(git grep -nE 'MnemonicCode\.toMnemonics' -- "${MAIN[@]}" ':!*/identity/recoverycode/RecoveryCodeKeys.kt')
 

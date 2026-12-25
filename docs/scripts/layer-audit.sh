@@ -24,6 +24,8 @@ cd "$(dirname "$0")/../.."
 roots=()
 for set in commonMain androidMain jvmMain iosMain; do
   for root in composeApp/src/$set/kotlin giza-core/src/$set/kotlin; do
+    # giza-ui is the screens, and may name all of these; it is checked from the other side by
+    # the build itself, since giza-core cannot depend on it.
     [[ -d $root ]] && roots+=("$root")
   done
 done

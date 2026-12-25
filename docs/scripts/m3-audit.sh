@@ -18,7 +18,7 @@ set -uo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/../.." || exit 1
 
-UI=composeApp/src/commonMain/kotlin/mobi/giza/compose/ui
+UI=giza-ui/src/commonMain/kotlin/mobi/giza/compose/ui
 THEME="$UI/theme"
 
 # ---------------------------------------------------------------------------
@@ -82,14 +82,21 @@ NOT_A_COMMENT='^[^:]*:[[:space:]]*(//|\*|/\*)'
 # above a literal suppresses it; the reason travels with the code rather than living
 # in a list of file names in this script.
 hardcoded_colours() {
-  grep -rE -A 8 'm3-color-exempt' "$UI" --include=*.kt 2>/dev/null \
-    | grep -E 'Color\(0x|Color\.(Red|Blue|Green|Gray|LightGray|DarkGray|White|Black|Yellow|Magenta|Cyan)' \
-    | sed 's/^\([^-:]*\)[-:]/\1:/' | sort -u > /tmp/.m3-exempt-lines.$$
-  grep -rE 'Color\(0x|Color\.(Red|Blue|Green|Gray|LightGray|DarkGray|White|Black|Yellow|Magenta|Cyan)' \
-    "$UI" --include=*.kt 2>/dev/null \
-    | grep -v "^$THEME/" | grep -vE "$NOT_A_COMMENT" \
-    | grep -vxFf /tmp/.m3-exempt-lines.$$ 2>/dev/null
-  rm -f /tmp/.m3-exempt-lines.$$
+  # Grepped from inside $UI, with paths relative to it: `grep -A` marks a context line as
+  # `file-line-text`, and the sed below splits there. A module directory with a hyphen in its
+  # name -- giza-ui, since docs/giza-library.md Phase 4 -- would otherwise be split in the
+  # wrong place, and no exempt line would ever match.
+  (
+    cd "$UI" || exit 0
+    grep -rE -A 8 'm3-color-exempt' . --include=*.kt 2>/dev/null \
+      | grep -E 'Color\(0x|Color\.(Red|Blue|Green|Gray|LightGray|DarkGray|White|Black|Yellow|Magenta|Cyan)' \
+      | sed 's/^\([^-:]*\)[-:]/\1:/' | sort -u > /tmp/.m3-exempt-lines.$$
+    grep -rE 'Color\(0x|Color\.(Red|Blue|Green|Gray|LightGray|DarkGray|White|Black|Yellow|Magenta|Cyan)' \
+      . --include=*.kt 2>/dev/null \
+      | grep -v "^\./theme/" | grep -vE "$NOT_A_COMMENT" \
+      | grep -vxFf /tmp/.m3-exempt-lines.$$ 2>/dev/null
+    rm -f /tmp/.m3-exempt-lines.$$
+  ) | sed "s|^\./|$UI/|"
 }
 
 # Count matches across the UI tree, optionally excluding the theme package.

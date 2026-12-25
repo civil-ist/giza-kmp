@@ -17,8 +17,8 @@ Usage:
 """
 import os, re, sys, io, collections
 
-UI = 'composeApp/src/commonMain/kotlin/mobi/giza/compose/ui'
-STRINGS = 'composeApp/src/commonMain/composeResources/values/strings.xml'
+UI = 'giza-ui/src/commonMain/kotlin/mobi/giza/compose/ui'
+STRINGS = 'giza-ui/src/commonMain/composeResources/values/strings.xml'
 DRY = '--apply' not in sys.argv
 
 # Literals inside a `Text(...)` call, with no `$` inside.

@@ -54,7 +54,7 @@ arbitrary photograph — mark it at the site:
 ```
 
 **Budget: 0 hardcoded colours outside `ui/theme/`.** `ColorSchemeContrastTest` measures
-every pair in all six schemes; it runs in `:composeApp:jvmTest`.
+every pair in all six schemes; it runs in `:giza-ui:jvmTest`.
 
 ## Text comes from the catalogue, in sentence case
 
@@ -63,7 +63,7 @@ Text(stringResource(Res.string.publish_new_key_package))   // yes
 Text("Publish New Key Package")                            // no, twice over
 ```
 
-Strings live in `composeApp/src/commonMain/composeResources/values/strings.xml`.
+Strings live in `giza-ui/src/commonMain/composeResources/values/strings.xml`.
 Interpolation is a format argument (`%1$s`), not a `"${…}"`.
 
 Capitalisation is **sentence case everywhere** — titles, headings, labels, menu items,
@@ -211,7 +211,7 @@ Text("Open Bennu")                                         // no
 ```
 
 `./gradlew check` runs `docs/scripts/brand-audit.sh --check`, which fails on Bennu anywhere
-in `composeApp` or `iosApp` but a comment, and on Giza in a library string or the catalogue. There used to be `bennu/…` tags too; every one was
+in `composeApp`, `giza-core`, `giza-ui` or `iosApp` but a comment, and on Giza in a library string or the catalogue. There used to be `bennu/…` tags too; every one was
 a wallet's, so one appearing now is a wallet coming back, and fails.
 
 ## Giza keeps no wallet
@@ -254,10 +254,12 @@ or the sweeper will delete them once they expire. Seals stay untagged.
 
 ## The engine never names the screens
 
-giza-kmp is becoming the library civil.ist, Curare and Mantra build on
-([docs/giza-library.md](docs/giza-library.md)), and they will run the engine without Giza's
-screens. So nothing outside `ui/` names `mobi.giza.compose.ui.*`, the string catalogue
-(`mobi.giza.compose.resources`) or Compose itself, by import or written out in full.
+giza-kmp is the library civil.ist, Curare and Mantra build on ([docs/giza-library.md](docs/giza-library.md)):
+`giza-core` is the engine, `giza-ui` the screens over it, and `composeApp` only the Giza app --
+`GizaAppHost`, the launchers, the release identity. Hosts run the engine without Giza's screens, so
+nothing in `giza-core` names `mobi.giza.compose.ui.*`, the string catalogue
+(`mobi.giza.compose.resources`) or Compose itself. The build enforces it, since `giza-core` cannot
+see `giza-ui`; the audit also catches the fully written-out name and a stray Compose import.
 
 ```kotlin
 // managers/…, repository/…, nostr/…, database/…
@@ -265,7 +267,10 @@ import mobi.giza.compose.repository.model.MemberAction      // yes
 import mobi.giza.compose.ui.view.state.MemberAction         // no
 ```
 
-- A type a repository returns lives in `repository/model/`, not `ui/view/state/`.
+- A type a repository returns lives in `repository/model/` in `giza-core`, not `ui/view/state/`.
+- A test of the engine goes in `giza-core/src/jvmTest`; a test of a screen or view model in
+  `giza-ui/src/jvmTest`, which sees `giza-core`'s internals through friend paths. Fixtures both
+  use live in `giza-core/src/testFixtures`.
 - A composable belongs under `ui/`, even one that renders a database model: write it as an
   extension there (`ui/composable/widgets/rendering/`).
 - Words and pictures the engine needs come in through `PresentationServices`, which the launcher
@@ -276,7 +281,7 @@ import mobi.giza.compose.ui.view.state.MemberAction         // no
 ## Engineering & architecture rules
 
 - **No feature flags for implemented features:** Features ship always on. Do not add `ExperimentalFeatures` gates, `isDevelopmentBuild()` feature switches, or flag-off vs. flag-on test pairs. Unfinished work stays on a branch; user-optional behavior uses a normal user preference, never a build flag.
-- **No speculative modules:** Put code in Kotlin packages inside `:composeApp`. Do not create a new Gradle module or git submodule unless an external consumer or separate deployable binary requires it.
+- **No speculative modules:** Put code in Kotlin packages inside `:giza-core` (the engine) or `:giza-ui` (the screens); `:composeApp` is only the Giza app. Do not create a new Gradle module or git submodule unless an external consumer or separate deployable binary requires it.
 - **Small, reviewable PRs:** Split multi-phase work into focused slices (e.g., protocol/DB, then UI) rather than 10k+ LOC PRs that stall in review.
 - **Fast, parallel-safe tests (keep security rigor):** Keep fail-closed validation, crypto invariants, and targeted adversarial tests. Do not use real wall-clock `delay()` / `Thread.sleep()` waits or mutable global test overrides in JVM unit tests; use virtual time (`runTest`) or injected clocks.
 - **Concise docs:** Keep design notes and plans tight and scannable.
@@ -288,7 +293,7 @@ import mobi.giza.compose.ui.view.state.MemberAction         // no
 ```
 
 ```bash
-./gradlew :composeApp:compileDebugKotlinAndroid :composeApp:jvmTest
+./gradlew :giza-core:compileDebugKotlinAndroid :giza-ui:compileDebugKotlinAndroid :composeApp:compileDebugKotlinAndroid :giza-core:jvmTest :giza-ui:jvmTest :composeApp:jvmTest
 ```
 
 quartz, marmot-kmp, mls-kmp and crypto-kmp come through Magpie, not Maven Central, so the

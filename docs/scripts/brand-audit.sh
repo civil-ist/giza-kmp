@@ -5,7 +5,8 @@
 #   docs/scripts/brand-audit.sh           lists the lines that break the rule
 #   docs/scripts/brand-audit.sh --check   and exits 1 if there are any
 #
-# The rule, in the parts that build or ship (composeApp, iosApp and the gradle scripts):
+# The rule, in the parts that build or ship (composeApp, giza-core, giza-ui, iosApp and the gradle
+# scripts):
 # Bennu may be named in a comment, and nowhere else. A comment can explain the fork.
 # Anything else -- a string a person reads, a client tag, an identifier, a package, a
 # derivation tag -- is a leftover.
@@ -33,7 +34,7 @@ CHECK=0
 
 violations=$(
     git grep -niI 'bennu' -- \
-        composeApp iosApp settings.gradle.kts build.gradle.kts \
+        composeApp giza-core giza-ui iosApp settings.gradle.kts build.gradle.kts \
     | awk '
         {
             # path:line:text -- the text may itself contain colons.
@@ -62,22 +63,20 @@ fi
 # display string that says Giza in library code says it in their apps too. The app's name comes
 # from GizaHost: `appName()` in a composable, `host.appName` elsewhere.
 #
-# Checked: string literals in composeApp's Kotlin sources, and the bodies of the string catalogue.
-# Not checked: comments; `mobi/giza/app`, the launchers (`mobi/giza/android`, `mobi/giza/desktop`,
-# iOS's MainViewController.kt) and tests, which are Giza's own; identifiers such as `GizaDatabase`,
+# Checked: string literals in the library's Kotlin sources (giza-core, giza-ui), and the bodies of the
+# string catalogue. Not checked: comments; composeApp, which is the Giza app and may say so; tests; identifiers such as `GizaDatabase`,
 # where Giza is part of a longer word; and a line marked `brand-exempt`, for the protocol strings
 # that must stay byte-identical across every host.
 giza=$(
     {
         grep -rnP '"[^"]*\bGiza\b[^"]*"' --include='*.kt' \
-            composeApp/src/commonMain composeApp/src/androidMain composeApp/src/jvmMain composeApp/src/iosMain 2>/dev/null \
-            | grep -vE '^composeApp/src/[a-zA-Z]+/kotlin/mobi/giza/(app|android|desktop)/' \
-            | grep -vE '/MainViewController\.kt:' \
+            giza-core/src/commonMain giza-core/src/androidMain giza-core/src/jvmMain giza-core/src/iosMain \
+            giza-ui/src/commonMain giza-ui/src/androidMain giza-ui/src/jvmMain giza-ui/src/iosMain 2>/dev/null \
             | grep -v 'brand-exempt' \
             | awk '{ text = $0; sub(/^[^:]*:[^:]*:/, "", text); sub(/^[ \t]+/, "", text);
                      if (text ~ /^\/\// || text ~ /^\/\*/ || text ~ /^\*/) next; print }'
-        perl -0777 -ne 's/<!--.*?-->//gs; while (/<string name="([^"]+)">([^<]*\bGiza\b[^<]*)<\/string>/g) { print "composeApp/src/commonMain/composeResources/values/strings.xml: $1\n" }' \
-            composeApp/src/commonMain/composeResources/values/strings.xml
+        perl -0777 -ne 's/<!--.*?-->//gs; while (/<string name="([^"]+)">([^<]*\bGiza\b[^<]*)<\/string>/g) { print "giza-ui/src/commonMain/composeResources/values/strings.xml: $1\n" }' \
+            giza-ui/src/commonMain/composeResources/values/strings.xml
     }
 )
 giza_count=0
