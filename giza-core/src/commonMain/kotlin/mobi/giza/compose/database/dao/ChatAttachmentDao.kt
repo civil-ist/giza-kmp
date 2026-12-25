@@ -156,9 +156,12 @@ interface ChatAttachmentDao {
     suspend fun rekeyMessageEventId(oldId: HexKey, newId: HexKey): Int
 
     companion object {
-        /** The attachment's group message is still queued: its inner event is not yet carried by a group event. */
+        /**
+         * The attachment's group message is still queued: its inner event has neither been wrapped in
+         * a group event nor imported pre-read via device-group history sync (`viewedAt IS NULL`).
+         */
         const val UNSENT =
             "EXISTS (SELECT 1 FROM MarmotInnerEvent WHERE MarmotInnerEvent.id = ChatAttachment.messageEventId " +
-                "AND MarmotInnerEvent.marmotGroupEventId IS NULL)"
+                "AND MarmotInnerEvent.marmotGroupEventId IS NULL AND MarmotInnerEvent.viewedAt IS NULL)"
     }
 }

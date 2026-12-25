@@ -199,7 +199,7 @@ class LinkPreviewSettingsStore(private val database: GizaDatabase) {
 
     internal suspend fun stripQueuedMarmotInnerEventInTx(inner: MarmotInnerEvent): MarmotInnerEvent? {
         val current = database.marmotInnerEventDao().getById(inner.id) ?: return null
-        if (current.marmotGroupEventId != null || current.deletedAt != null || !hasPreviewTag(current.tags)) {
+        if (current.marmotGroupEventId != null || current.deletedAt != null || current.viewedAt != null || !hasPreviewTag(current.tags)) {
             return current
         }
         val strippedTags = stripPreviewTags(current.tags)

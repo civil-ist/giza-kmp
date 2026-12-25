@@ -15,12 +15,12 @@ import mobi.giza.compose.database.model.ChatAttachment
  */
 object AttachmentRecords {
 
-    /** The `imeta` attachments of a Marmot message (kind 9), which arrived in [epoch]. */
+    /** The `imeta` attachments of a Marmot message (kind 9), which arrived in [epoch] (or null when imported via history sync). */
     fun fromGroupMessage(
         messageEventId: HexKey,
         chatRoomId: String,
         tags: Array<Array<String>>,
-        epoch: Long,
+        epoch: Long?,
         sentAt: Instant,
         messageExpiresAt: Instant? = null,
     ): List<ChatAttachment> =

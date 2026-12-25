@@ -1,7 +1,10 @@
 package mobi.giza.compose.managers
 
+import androidx.room3.immediateTransaction
+import androidx.room3.useWriterConnection
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.crypto.sha2.sha256
+import com.vitorpamplona.marmot.features.accountSync.HistoryDelivery
 import com.vitorpamplona.marmot.features.deviceGroup.DeviceGroupOutbox
 import com.vitorpamplona.marmot.features.deviceGroup.DeviceGroupOutboxStore
 import com.vitorpamplona.marmot.features.deviceGroup.DeviceGroupTrust
@@ -9,6 +12,7 @@ import com.vitorpamplona.marmot.features.deviceGroup.DeviceGroupTrustStore
 import com.vitorpamplona.marmot.features.deviceGroup.DeviceGroupWork
 import com.vitorpamplona.marmot.features.deviceGroup.DeviceGroupWorkStore
 import com.vitorpamplona.marmot.features.deviceGroup.MarmotDeviceGroupConfig
+import com.vitorpamplona.marmot.features.deviceGroup.MarmotDeviceGroupManager
 import com.vitorpamplona.marmot.features.deviceGroup.PrivateKeyPackageStore
 import com.vitorpamplona.marmot.features.deviceGroup.PrivateKeyPackages
 import com.vitorpamplona.marmot.groups.MlsGroupStateStore
@@ -19,19 +23,29 @@ import com.vitorpamplona.mls.group.MlsGroupState
 import com.vitorpamplona.mls.group.OwnSenderRatchet
 import com.vitorpamplona.mls.group.RetainedEpochSecrets
 import com.vitorpamplona.mls.messages.MlsKeyPackage
+import com.vitorpamplona.quartz.marmot.mip03GroupMessages.GroupEvent
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
+import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
+import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.quartz.nip01Core.relay.normalizer.RelayUrlNormalizer
 import com.vitorpamplona.quartz.nip59Giftwrap.wraps.GiftWrapEvent
 import kotlin.coroutines.coroutineContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import mobi.giza.compose.PlatformLock
 import mobi.giza.compose.database.GENESIS_AT
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.model.MarmotDeviceGroupBlob
 import mobi.giza.compose.database.model.MarmotDeviceGroupRetainedEpoch
 import mobi.giza.compose.database.model.MarmotDeviceGroupState
 import mobi.giza.compose.extensions.toHex
+
+/** Thrown when bounded durable history queues reach capacity so callers apply backpressure instead of evicting. */
+class PendingHistoryCapacityException(message: String) : IllegalStateException(message)
 
 data class PendingLinkWelcome(
     val eventId: String,
@@ -48,6 +62,28 @@ data class PendingInboundLinkWelcome(
     val expiresAt: Long,
     val eventJson: String,
 )
+
+data class PendingHistoryDelivery(
+    val eventId: String,
+    val chatNostrGroupId: String,
+    val relays: List<String>,
+    val expiresAt: Long,
+    val eventJson: String,
+)
+
+data class PendingHistoryCapacity(
+    val count: Int,
+    val totalBytes: Long,
+)
+
+data class HistoryGroupMeta(
+    val epochs: Map<String, Long> = emptyMap(),
+    val expiries: Map<String, Long> = emptyMap(),
+    val exportTruncated: Boolean = false,
+    val metaEvicted: Boolean = false,
+) {
+    val incomplete: Boolean get() = exportTruncated || metaEvicted
+}
 
 data class PendingSiblingWelcome(
     val key: String,
@@ -107,18 +143,51 @@ class DeviceGroupStores(
 ) {
     private val logger = Logger.withTag("DeviceGroupStores")
     private val owner = ownerPublicKey.lowercase()
-    internal val ownerPublicKey: String
-        get() = owner
+    val ownerPublicKey: String get() = owner
     private val pendingWelcomeMutex = Mutex()
     private val pendingInboundWelcomeMutex = Mutex()
     private val outboxSaveMutex = Mutex()
     private val pendingSiblingWelcomeMutex = Mutex()
     private val pendingAppEventMutex = Mutex()
     private val epochLeafSlotsMutex = Mutex()
+    private val workStateLock = PlatformLock()
+    @kotlin.concurrent.Volatile
+    private var pendingFailedWorkSave: DeviceGroupWork? = null
+    @kotlin.concurrent.Volatile
+    private var lastFailedCapKept: List<DeviceGroupWork.KeptDelivery>? = null
+    @kotlin.concurrent.Volatile
+    private var lastWorkSaveFailure: Throwable? = null
+    @kotlin.concurrent.Volatile
+    private var workScrubbedUntilRelink: Boolean = false
+    @kotlin.concurrent.Volatile
+    private var unlinkScrubPhase: UnlinkScrubPhase? = null
+
+    internal enum class UnlinkScrubPhase(val code: Int) {
+        SCRUB_PENDING_LOCAL_RESET(1),
+        RESET_COMPLETE_AWAITING_RELINK(2),
+        ;
+
+        companion object {
+            fun fromCode(code: Int): UnlinkScrubPhase = when (code) {
+                SCRUB_PENDING_LOCAL_RESET.code -> SCRUB_PENDING_LOCAL_RESET
+                RESET_COMPLETE_AWAITING_RELINK.code -> RESET_COMPLETE_AWAITING_RELINK
+                else -> throw IllegalArgumentException("Unsupported work scrub fence phase: $code")
+            }
+        }
+    }
+    private val consumedOwedInProcess = linkedSetOf<DeviceGroupWork.OwedHistory>()
+    private val pendingEvictedKeptDeliveries = linkedMapOf<String, DeviceGroupWork.KeptDelivery>()
+    private val scrubbedPreUnlinkOwed = linkedSetOf<DeviceGroupWork.OwedHistory>()
+    private val scrubbedPreUnlinkKeptHashes = linkedSetOf<String>()
+    private val scrubbedPreUnlinkAttachmentKeys = linkedSetOf<Pair<String, String>>()
+    internal var maxHistoryMetaEntriesForTest: Int = MAX_HISTORY_META_ENTRIES
     internal var resolveOutboxRelaysForGroup: (suspend (String) -> List<String>)? = null
     internal var beforeTrustSaveHookForTest: (() -> Unit)? = null
+    internal var beforeHistoryMetaWriteHookForTest: (suspend () -> Unit)? = null
     internal var beforeWorkSaveHookForTest: (() -> Unit)? = null
     internal var beforeInboundWelcomeSaveHookForTest: (() -> Unit)? = null
+    internal var beforeAtomicDeliveryCommitHookForTest: (() -> Unit)? = null
+    internal var beforeCompleteRelinkHookForTest: (() -> Unit)? = null
     internal var beforeOutboxSaveHookForTest: (() -> Unit)? = null
     internal var beforePendingSiblingWelcomeSaveForTest: ((PendingSiblingWelcome) -> Unit)? = null
     @kotlin.concurrent.Volatile
@@ -127,6 +196,21 @@ class DeviceGroupStores(
     internal var beforeLoadEpochLeafSlotsForTest: (() -> Unit)? = null
 
     private fun checkActive() = check(active()) { "The profile's Marmot engine has been retired" }
+
+    private suspend fun <T> withRoomWriterSerialization(block: suspend () -> T): T =
+        database.useWriterConnection { transactor ->
+            if (transactor.inTransaction()) {
+                block()
+            } else {
+                transactor.immediateTransaction { block() }
+            }
+        }
+
+    fun clearWorkSaveFailure() {
+        lastWorkSaveFailure = null
+    }
+
+    fun consumeWorkSaveFailure(): Throwable? = lastWorkSaveFailure.also { lastWorkSaveFailure = null }
 
     private suspend fun loadBlob(name: String): ByteArray? = database.marmotDeviceGroupBlobDao().get(owner, name)?.bytes
 
@@ -229,6 +313,41 @@ class DeviceGroupStores(
             database.marmotDeviceGroupStateDao().get(owner, nostrGroupId.lowercase())?.convergenceWindow
     }
 
+    /**
+     * Atomically advances an absent, stale-compatible, or partially-merged `senderRatchet` sidecar
+     * to [ratchetBytes] only when the durable `state` row still exists, equals [expectedStateBytes],
+     * and its `senderRatchet` column still equals [expectedPreviousSidecarBytes].
+     */
+    internal suspend fun healSenderRatchetIfStateAndSidecarMatch(
+        nostrGroupId: HexKey,
+        expectedStateBytes: ByteArray,
+        expectedPreviousSidecarBytes: ByteArray?,
+        ratchetBytes: ByteArray,
+    ): Boolean {
+        checkActive()
+        if (OwnSenderRatchet.decodeTlsOrNull(ratchetBytes) == null) return false
+        val groupId = nostrGroupId.lowercase()
+        return database.withMonotonicStateAdvance {
+            val dao = database.marmotDeviceGroupStateDao()
+            val existing = dao.get(owner, groupId) ?: return@withMonotonicStateAdvance false
+            val existingState = existing.state ?: return@withMonotonicStateAdvance false
+            if (!existingState.contentEquals(expectedStateBytes)) {
+                return@withMonotonicStateAdvance false
+            }
+            val currentSidecar = existing.senderRatchet
+            val previousMatches = if (expectedPreviousSidecarBytes == null) {
+                currentSidecar == null
+            } else {
+                currentSidecar != null && currentSidecar.contentEquals(expectedPreviousSidecarBytes)
+            }
+            if (!previousMatches) {
+                return@withMonotonicStateAdvance false
+            }
+            dao.updateSenderRatchet(owner, groupId, ratchetBytes)
+            true
+        }
+    }
+
     val trust = object : DeviceGroupTrustStore {
         override suspend fun load(): DeviceGroupTrust? = loadBlob(TRUST)?.let { DeviceGroupTrust.decode(it) }
 
@@ -242,15 +361,6 @@ class DeviceGroupStores(
         override suspend fun load(): PrivateKeyPackages? = loadBlob(PRIVATE_KEY_PACKAGES)?.let { PrivateKeyPackages.decode(it) }
 
         override suspend fun save(keyPackages: PrivateKeyPackages) = saveBlob(PRIVATE_KEY_PACKAGES, keyPackages.encode())
-    }
-
-    val work = object : DeviceGroupWorkStore {
-        override suspend fun load(): DeviceGroupWork? = loadBlob(WORK)?.let { DeviceGroupWork.decode(it) }
-
-        override suspend fun save(work: DeviceGroupWork) {
-            beforeWorkSaveHookForTest?.invoke()
-            saveBlob(WORK, work.encode())
-        }
     }
 
     val outbox = object : DeviceGroupOutboxStore {
@@ -309,6 +419,922 @@ class DeviceGroupStores(
             database.withMonotonicStateAdvance(requireVerifiedScrubBeforeFinalize = true) {
                 database.marmotDeviceGroupBlobDao().deleteIgnoringOwnerCase(owner, KEY_PACKAGE_ROTATION)
             }
+        }
+    }
+
+    val work = object : DeviceGroupWorkStore {
+        override suspend fun load(): DeviceGroupWork? {
+            if (isWorkScrubbed()) return null
+            return loadBlob(WORK)?.let { DeviceGroupWork.decode(it) }
+        }
+
+        override suspend fun save(work: DeviceGroupWork) {
+            try {
+                checkActive()
+                beforeWorkSaveHookForTest?.invoke()
+                database.withMonotonicStateAdvance {
+                    persistWorkWithOverflowLocked(work)
+                }
+                workStateLock.withLock {
+                    pendingEvictedKeptDeliveries.clear()
+                }
+                pendingFailedWorkSave = null
+                lastFailedCapKept = null
+                lastWorkSaveFailure = null
+            } catch (t: Throwable) {
+                val previousPending = pendingFailedWorkSave
+                if (work.kept.size >= MarmotDeviceGroupManager.MAX_KEPT_DELIVERIES) {
+                    val incomingHashes = work.kept.mapTo(HashSet()) { it.hash.toHexKey() }
+                    workStateLock.withLock {
+                        listOfNotNull(
+                            previousPending?.kept?.takeIf { it.size >= MarmotDeviceGroupManager.MAX_KEPT_DELIVERIES },
+                            lastFailedCapKept,
+                        ).forEach { priorKept ->
+                            priorKept.forEach { entry ->
+                                val hashHex = entry.hash.toHexKey()
+                                if (hashHex !in incomingHashes && hashHex !in scrubbedPreUnlinkKeptHashes) {
+                                    pendingEvictedKeptDeliveries[hashHex] = entry
+                                }
+                            }
+                        }
+                    }
+                    lastFailedCapKept = work.kept
+                }
+                pendingFailedWorkSave = work
+                lastWorkSaveFailure = t
+                throw t
+            }
+        }
+    }
+
+    private suspend fun isWorkScrubbed(): Boolean {
+        if (workScrubbedUntilRelink) return true
+        val fenceBlob = database.marmotDeviceGroupBlobDao().get(owner, WORK_SCRUB_FENCE) ?: return false
+        val decodedPhase = decodeWorkScrubFence(fenceBlob.bytes)
+        unlinkScrubPhase = decodedPhase
+        workScrubbedUntilRelink = true
+        return true
+    }
+
+    internal suspend fun currentUnlinkScrubPhase(): UnlinkScrubPhase? {
+        val fenceBlob = database.marmotDeviceGroupBlobDao().get(owner, WORK_SCRUB_FENCE)
+        if (fenceBlob != null) {
+            val decoded = decodeWorkScrubFence(fenceBlob.bytes)
+            unlinkScrubPhase = decoded
+            workScrubbedUntilRelink = true
+            return decoded
+        }
+        return if (workScrubbedUntilRelink) {
+            unlinkScrubPhase ?: UnlinkScrubPhase.SCRUB_PENDING_LOCAL_RESET
+        } else {
+            null
+        }
+    }
+
+    internal suspend fun hasPendingRelinkCompletion(trust: DeviceGroupTrust?): Boolean {
+        if (trust == null || !trust.trustsDeviceGroup || trust.unlinked) return false
+        return currentUnlinkScrubPhase() == UnlinkScrubPhase.RESET_COMPLETE_AWAITING_RELINK
+    }
+
+    fun hasPendingWorkSaveFailure(): Boolean = pendingFailedWorkSave != null
+
+    suspend fun isWorkScrubbedUntilRelink(): Boolean = isWorkScrubbed()
+
+    internal data class OwedCommitDurableOutcome(
+        val readable: Boolean,
+        val ratchetBytes: ByteArray?,
+        val hasPendingDelivery: Boolean,
+    )
+
+    internal suspend fun inspectOwedCommitDurableOutcome(
+        deviceGroupId: String,
+        firstDeliveryEventId: String,
+    ): OwedCommitDurableOutcome = try {
+        val stateRow = database.marmotDeviceGroupStateDao().get(owner, deviceGroupId.lowercase())
+        val pendingShard = database.marmotDeviceGroupBlobDao().get(
+            owner,
+            pendingHistoryDeliveryBlobName(firstDeliveryEventId.lowercase()),
+        )
+        OwedCommitDurableOutcome(
+            readable = true,
+            ratchetBytes = stateRow?.senderRatchet,
+            hasPendingDelivery = pendingShard != null,
+        )
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Throwable) {
+        OwedCommitDurableOutcome(
+            readable = false,
+            ratchetBytes = null,
+            hasPendingDelivery = true,
+        )
+    }
+
+    internal suspend fun recordOwedConsumedInProcess(owed: DeviceGroupWork.OwedHistory) {
+        if (isWorkScrubbed()) return
+        withContext(NonCancellable) {
+            workStateLock.withLock {
+                if (!workScrubbedUntilRelink) {
+                    consumedOwedInProcess += owed
+                }
+            }
+        }
+    }
+
+    fun isOwedConsumedInProcess(owed: DeviceGroupWork.OwedHistory): Boolean =
+        workStateLock.withLock { owed in consumedOwedInProcess }
+
+    fun consumedOwedCount(): Int =
+        workStateLock.withLock { consumedOwedInProcess.size }
+
+    suspend fun loadOverflowAttachmentKey(nostrGroupId: String, ciphertextSha256: String): ByteArray? {
+        if (isWorkScrubbed()) return null
+        val blobName = overflowAttachmentKeyBlobName(nostrGroupId, ciphertextSha256)
+        return loadBlob(blobName)?.let(::decodeOverflowAttachmentKey)?.fileKey?.hexToByteArray()
+    }
+
+    suspend fun flushPendingWorkSaveIfNeeded() {
+        checkActive()
+        val failedWork = pendingFailedWorkSave ?: return
+        beforeWorkSaveHookForTest?.invoke()
+        database.withMonotonicStateAdvance {
+            persistWorkWithOverflowLocked(failedWork)
+        }
+        workStateLock.withLock {
+            pendingEvictedKeptDeliveries.clear()
+        }
+        pendingFailedWorkSave = null
+        lastFailedCapKept = null
+        lastWorkSaveFailure = null
+    }
+
+    suspend fun recordOverflowAttachmentKeys(newKeys: List<DeviceGroupWork.AttachmentKey>) {
+        if (newKeys.isEmpty() || isWorkScrubbed()) return
+        checkActive()
+        database.withMonotonicStateAdvance {
+            if (isWorkScrubbed()) return@withMonotonicStateAdvance
+            val blobDao = database.marmotDeviceGroupBlobDao()
+            newKeys.forEach { key ->
+                val normalized = DeviceGroupWork.AttachmentKey(
+                    chat = key.chat.lowercase(),
+                    ciphertextSha256 = key.ciphertextSha256.lowercase(),
+                    fileKey = key.fileKey.lowercase(),
+                )
+                blobDao.upsert(
+                    MarmotDeviceGroupBlob(
+                        ownerPublicKey = owner,
+                        name = overflowAttachmentKeyBlobName(normalized.chat, normalized.ciphertextSha256),
+                        bytes = encodeOverflowAttachmentKey(normalized),
+                    ),
+                )
+            }
+        }
+        withContext(NonCancellable) {
+            workStateLock.withLock {
+                newKeys.forEach { key ->
+                    scrubbedPreUnlinkAttachmentKeys.remove(key.chat.lowercase() to key.ciphertextSha256.lowercase())
+                }
+            }
+        }
+    }
+
+    fun estimatePendingHistoryDeliveriesBytes(deliveries: List<PendingHistoryDelivery>): Long =
+        deliveries.sumOf { entry ->
+            val normalized = entry.copy(
+                eventId = entry.eventId.lowercase(),
+                chatNostrGroupId = entry.chatNostrGroupId.lowercase(),
+            )
+            encodeSinglePendingHistoryDelivery(normalized).size.toLong()
+        }
+
+    /**
+     * Atomically commits one owed-history row's built deliveries (0..8 sharded blobs) AND removes
+     * ONLY that [owed] entry from `WORK` in a single `withMonotonicStateAdvance`
+     * SQLite transaction.
+     *
+     * On any failure, capacity breach, scrub fence, or concurrent MLS state/ratchet advance,
+     * SQLite rolls back all writes so [owed] remains durable and durable ratchets are never clobbered.
+     */
+    suspend fun commitOwedHistoryDeliveriesAtomically(
+        owed: DeviceGroupWork.OwedHistory,
+        deliveries: List<PendingHistoryDelivery>,
+        truncated: Boolean? = null,
+        deviceGroupId: String? = null,
+        senderRatchetBytes: ByteArray? = null,
+        expectedStateBytes: ByteArray? = null,
+        expectedSenderRatchetBytes: ByteArray? = null,
+        requireBaselineRatchet: Boolean = false,
+        expectedRatchetEpoch: Long? = null,
+        expectedApplicationGeneration: Int? = null,
+        expectedHandshakeGeneration: Int? = null,
+    ) {
+        checkActive()
+        val stagedRatchet = senderRatchetBytes?.let { bytes ->
+            requireNotNull(OwnSenderRatchet.decodeTlsOrNull(bytes)) {
+                "Invalid device-group sender ratchet snapshot"
+            }
+        }
+        if (deviceGroupId != null) {
+            requireNotNull(stagedRatchet) {
+                "Device-group CAS commit requires staged sender ratchet snapshot"
+            }
+        }
+        database.withMonotonicStateAdvance {
+            if (isWorkScrubbed()) {
+                throw IllegalStateException("Device-group work scrubbed until relink")
+            }
+            if (deviceGroupId != null && senderRatchetBytes != null && stagedRatchet != null) {
+                val normalizedDeviceGroupId = deviceGroupId.lowercase()
+                val stateDao = database.marmotDeviceGroupStateDao()
+                val existingState = stateDao.get(owner, normalizedDeviceGroupId)
+                    ?: throw IllegalStateException("Missing device-group state row for CAS commit ($normalizedDeviceGroupId)")
+                val existingStateBytes = existingState.state
+                    ?: throw IllegalStateException("Missing device-group MLS state bytes for CAS commit ($normalizedDeviceGroupId)")
+                val decodedExistingState = MlsGroupState.decodeTls(existingStateBytes)
+                val existingStateEpoch = decodedExistingState.groupContext.epoch
+                if (expectedStateBytes != null && !existingStateBytes.contentEquals(expectedStateBytes)) {
+                    throw IllegalStateException(
+                        "Device-group MLS state diverged before commit ($normalizedDeviceGroupId)",
+                    )
+                }
+                if (expectedRatchetEpoch != null && existingStateEpoch != expectedRatchetEpoch) {
+                    throw IllegalStateException(
+                        "Device-group state epoch changed before commit ($expectedRatchetEpoch -> $existingStateEpoch)",
+                    )
+                }
+                if (stagedRatchet.epoch != existingStateEpoch) {
+                    throw IllegalStateException(
+                        "Staged sender ratchet epoch ${stagedRatchet.epoch} != durable state epoch $existingStateEpoch",
+                    )
+                }
+                val existingRatchetBytes = existingState.senderRatchet
+                if (expectedSenderRatchetBytes != null) {
+                    if (existingRatchetBytes == null || !existingRatchetBytes.contentEquals(expectedSenderRatchetBytes)) {
+                        throw IllegalStateException("Durable sender ratchet changed before CAS commit")
+                    }
+                } else if (requireBaselineRatchet && existingRatchetBytes != null) {
+                    throw IllegalStateException("Durable sender ratchet initialized concurrently before CAS commit")
+                }
+                val existingRatchet = existingRatchetBytes?.let { bytes ->
+                    OwnSenderRatchet.decodeTlsOrNull(bytes)
+                        ?: throw IllegalStateException("Corrupt durable sender ratchet during CAS commit")
+                }
+                if (existingRatchet != null) {
+                    if (expectedRatchetEpoch != null && existingRatchet.epoch != expectedRatchetEpoch) {
+                        throw IllegalStateException(
+                            "Device-group sender ratchet epoch mismatch ($expectedRatchetEpoch != ${existingRatchet.epoch})",
+                        )
+                    }
+                    if (existingRatchet.epoch > stagedRatchet.epoch) {
+                        throw IllegalStateException(
+                            "Stale staged sender ratchet epoch (${stagedRatchet.epoch} < ${existingRatchet.epoch})",
+                        )
+                    }
+                    if (existingRatchet.epoch == stagedRatchet.epoch) {
+                        if (expectedApplicationGeneration != null && existingRatchet.applicationGeneration != expectedApplicationGeneration) {
+                            throw IllegalStateException(
+                                "Concurrent sender ratchet advance detected (expected=$expectedApplicationGeneration actual=${existingRatchet.applicationGeneration})",
+                            )
+                        }
+                        if (expectedHandshakeGeneration != null && existingRatchet.handshakeGeneration != expectedHandshakeGeneration) {
+                            throw IllegalStateException(
+                                "Concurrent handshake ratchet advance detected (expected=$expectedHandshakeGeneration actual=${existingRatchet.handshakeGeneration})",
+                            )
+                        }
+                        require(stagedRatchet.applicationGeneration > existingRatchet.applicationGeneration) {
+                            "Staged sender ratchet did not advance (${stagedRatchet.applicationGeneration} <= ${existingRatchet.applicationGeneration})"
+                        }
+                    }
+                } else if (
+                    (expectedApplicationGeneration != null && expectedApplicationGeneration != 0) ||
+                    (expectedHandshakeGeneration != null && expectedHandshakeGeneration != 0)
+                ) {
+                    throw IllegalStateException("Missing durable sender ratchet for non-zero expected generation")
+                }
+                stateDao.updateSenderRatchet(owner, normalizedDeviceGroupId, senderRatchetBytes)
+            }
+            if (deliveries.isNotEmpty()) {
+                persistPendingHistoryDeliveriesLocked(deliveries)
+            }
+            val blobDao = database.marmotDeviceGroupBlobDao()
+            val currentWork = blobDao.get(owner, WORK)?.bytes?.let { DeviceGroupWork.decode(it) }
+            if (currentWork != null) {
+                val consumed = workStateLock.withLock { consumedOwedInProcess.toSet() }
+                val updatedOwed = currentWork.owed.filterNot { it == owed || it in consumed }
+                if (updatedOwed.size != currentWork.owed.size) {
+                    blobDao.upsert(
+                        MarmotDeviceGroupBlob(
+                            owner,
+                            WORK,
+                            currentWork.copy(owed = updatedOwed).encode(),
+                        ),
+                    )
+                }
+            }
+            if (truncated != null) {
+                setHistoryExportTruncatedInTx(owed.chat, truncated)
+            }
+            // Invoked inside the transaction after writes so test-injected errors exercise real SQLite rollback.
+            beforeAtomicDeliveryCommitHookForTest?.invoke()
+        }
+        withContext(NonCancellable) {
+            workStateLock.withLock {
+                consumedOwedInProcess += owed
+            }
+        }
+    }
+
+    private suspend fun persistWorkWithOverflowLocked(work: DeviceGroupWork) {
+        val blobDao = database.marmotDeviceGroupBlobDao()
+        if (isWorkScrubbed()) {
+            blobDao.deleteIgnoringOwnerCase(owner, WORK)
+            return
+        }
+        val (consumedOwed, preUnlinkOwed, preUnlinkKept, preUnlinkAtt) = workStateLock.withLock {
+            WorkPersistenceOverlay(
+                consumedOwed = consumedOwedInProcess.toSet(),
+                preUnlinkOwed = scrubbedPreUnlinkOwed.toSet(),
+                preUnlinkKeptHashes = scrubbedPreUnlinkKeptHashes.toSet(),
+                preUnlinkAttachmentKeys = scrubbedPreUnlinkAttachmentKeys.toSet(),
+            )
+        }
+        val filteredOwed = work.owed.filterNot { it in consumedOwed || it in preUnlinkOwed }
+        val filteredKept = work.kept.filterNot { it.hash.toHexKey() in preUnlinkKept }
+        val filteredAtt = work.attachmentKeys.filterNot { key ->
+            (key.chat.lowercase() to key.ciphertextSha256.lowercase()) in preUnlinkAtt
+        }
+        val effectiveWork = work.copy(
+            owed = filteredOwed,
+            kept = filteredKept,
+            attachmentKeys = filteredAtt,
+        )
+
+        val existingWork = blobDao.get(owner, WORK)?.bytes?.let { DeviceGroupWork.decode(it) }
+        val previousKept = existingWork?.kept.orEmpty()
+        val retainedHashes = effectiveWork.kept.mapTo(HashSet()) { it.hash.toHexKey() }
+        val failedCapKept = lastFailedCapKept
+        val evictedByHash = LinkedHashMap<String, DeviceGroupWork.KeptDelivery>()
+        workStateLock.withLock {
+            pendingEvictedKeptDeliveries.forEach { (hashHex, entry) ->
+                if (hashHex !in retainedHashes && hashHex !in preUnlinkKept) {
+                    evictedByHash[hashHex] = entry
+                }
+            }
+        }
+        if (previousKept.size >= MarmotDeviceGroupManager.MAX_KEPT_DELIVERIES) {
+            if (effectiveWork.kept.size >= MarmotDeviceGroupManager.MAX_KEPT_DELIVERIES) {
+                previousKept.forEach { entry ->
+                    val hashHex = entry.hash.toHexKey()
+                    if (hashHex !in retainedHashes && hashHex !in preUnlinkKept) {
+                        evictedByHash[hashHex] = entry
+                    }
+                }
+            } else if (failedCapKept != null) {
+                val failedHashes = failedCapKept.mapTo(HashSet()) { it.hash.toHexKey() }
+                previousKept.forEach { entry ->
+                    val hashHex = entry.hash.toHexKey()
+                    if (hashHex !in failedHashes && hashHex !in retainedHashes && hashHex !in preUnlinkKept) {
+                        evictedByHash[hashHex] = entry
+                    }
+                }
+            }
+        }
+        if (failedCapKept != null && effectiveWork.kept.size >= MarmotDeviceGroupManager.MAX_KEPT_DELIVERIES) {
+            failedCapKept.forEach { entry ->
+                val hashHex = entry.hash.toHexKey()
+                if (hashHex !in retainedHashes && hashHex !in preUnlinkKept) {
+                    evictedByHash[hashHex] = entry
+                }
+            }
+        }
+        if (evictedByHash.isNotEmpty()) {
+            val existingOverflow = blobDao.getByNameRange(
+                owner,
+                KEPT_HISTORY_OVERFLOW_PREFIX,
+                KEPT_HISTORY_OVERFLOW_PREFIX_END,
+            )
+            val existingNames = existingOverflow.mapTo(HashSet()) { it.name }
+            val newEntries = evictedByHash.values.mapNotNull { entry ->
+                val name = keptHistoryOverflowBlobName(entry.hash.toHexKey())
+                if (name in existingNames) null else (name to encodeKeptHistoryOverflowEntry(entry))
+            }
+            if (existingNames.size + newEntries.size > MAX_KEPT_HISTORY_OVERFLOW) {
+                throw PendingHistoryCapacityException(
+                    "Kept history overflow reached capacity ($MAX_KEPT_HISTORY_OVERFLOW)",
+                )
+            }
+            newEntries.forEach { (name, bytes) ->
+                blobDao.upsert(MarmotDeviceGroupBlob(owner, name, bytes))
+            }
+        }
+        blobDao.upsert(MarmotDeviceGroupBlob(owner, WORK, effectiveWork.encode()))
+    }
+
+    private data class WorkPersistenceOverlay(
+        val consumedOwed: Set<DeviceGroupWork.OwedHistory>,
+        val preUnlinkOwed: Set<DeviceGroupWork.OwedHistory>,
+        val preUnlinkKeptHashes: Set<String>,
+        val preUnlinkAttachmentKeys: Set<Pair<String, String>>,
+    )
+
+    suspend fun loadKeptHistoryOverflow(): List<DeviceGroupWork.KeptDelivery> {
+        if (isWorkScrubbed()) return emptyList()
+        val blobs = database.marmotDeviceGroupBlobDao()
+            .getByNameRange(owner, KEPT_HISTORY_OVERFLOW_PREFIX, KEPT_HISTORY_OVERFLOW_PREFIX_END)
+        return blobs.map { decodeKeptHistoryOverflowEntry(it.bytes) }
+    }
+
+    suspend fun removeKeptHistoryOverflow(hashHex: String) {
+        checkActive()
+        val blobName = keptHistoryOverflowBlobName(hashHex)
+        database.withMonotonicStateAdvance(requireVerifiedScrubBeforeFinalize = true) {
+            database.marmotDeviceGroupBlobDao().deleteIgnoringOwnerCase(owner, blobName)
+        }
+    }
+
+    suspend fun loadPendingHistoryDeliveries(): List<PendingHistoryDelivery> {
+        if (isWorkScrubbed()) return emptyList()
+        val blobDao = database.marmotDeviceGroupBlobDao()
+        val shards = blobDao.getByNameRange(owner, PENDING_HISTORY_DELIVERY_PREFIX, PENDING_HISTORY_DELIVERY_PREFIX_END)
+            .map { decodeSinglePendingHistoryDelivery(it.bytes) }
+        val legacy = loadBlob(PENDING_HISTORY_DELIVERIES)?.let(::decodePendingHistoryDeliveries).orEmpty()
+        if (legacy.isEmpty()) return shards
+        val seen = shards.mapTo(HashSet()) { it.eventId }
+        return shards + legacy.filter { it.eventId !in seen }
+    }
+
+    suspend fun pendingHistoryCapacity(): PendingHistoryCapacity {
+        if (isWorkScrubbed()) return PendingHistoryCapacity(0, 0L)
+        val blobDao = database.marmotDeviceGroupBlobDao()
+        val shards = blobDao.getByNameRange(owner, PENDING_HISTORY_DELIVERY_PREFIX, PENDING_HISTORY_DELIVERY_PREFIX_END)
+        var count = shards.size
+        var totalBytes = shards.sumOf { it.bytes.size.toLong() }
+        val legacyBlob = loadBlob(PENDING_HISTORY_DELIVERIES)
+        if (legacyBlob != null) {
+            val legacyEntries = decodePendingHistoryDeliveries(legacyBlob)
+            val shardNames = shards.mapTo(HashSet()) { it.name }
+            for (entry in legacyEntries) {
+                if (pendingHistoryDeliveryBlobName(entry.eventId) !in shardNames) {
+                    count += 1
+                    totalBytes += encodeSinglePendingHistoryDelivery(entry).size.toLong()
+                }
+            }
+        }
+        return PendingHistoryCapacity(count = count, totalBytes = totalBytes)
+    }
+
+    suspend fun canAcceptPendingHistoryDeliveries(
+        additionalCount: Int,
+        additionalEstimatedBytes: Long,
+    ): Boolean {
+        val current = pendingHistoryCapacity()
+        return current.count + additionalCount <= MAX_PENDING_HISTORY_DELIVERIES &&
+            current.totalBytes + additionalEstimatedBytes <= MAX_PENDING_HISTORY_TOTAL_BYTES
+    }
+
+    suspend fun savePendingHistoryDeliveries(deliveries: List<PendingHistoryDelivery>) {
+        if (deliveries.isEmpty() || isWorkScrubbed()) return
+        checkActive()
+        database.withMonotonicStateAdvance {
+            persistPendingHistoryDeliveriesLocked(deliveries)
+        }
+    }
+
+    private suspend fun persistPendingHistoryDeliveriesLocked(deliveries: List<PendingHistoryDelivery>) {
+        if (isWorkScrubbed()) return
+        val blobDao = database.marmotDeviceGroupBlobDao()
+        val existingShards = blobDao.getByNameRange(
+            owner,
+            PENDING_HISTORY_DELIVERY_PREFIX,
+            PENDING_HISTORY_DELIVERY_PREFIX_END,
+        )
+        val existingByName = existingShards.associateBy { it.name }
+        val legacyBlob = blobDao.get(owner, PENDING_HISTORY_DELIVERIES)
+        val legacyByName = legacyBlob?.let { blob ->
+            decodePendingHistoryDeliveries(blob.bytes).associateBy { pendingHistoryDeliveryBlobName(it.eventId) }
+        }.orEmpty()
+
+        val encodedIncoming = deliveries.map { entry ->
+            val normalized = entry.copy(
+                eventId = entry.eventId.lowercase(),
+                chatNostrGroupId = entry.chatNostrGroupId.lowercase(),
+            )
+            pendingHistoryDeliveryBlobName(normalized.eventId) to encodeSinglePendingHistoryDelivery(normalized)
+        }
+        val mergedSizes = LinkedHashMap<String, Long>()
+        existingByName.forEach { (name, blob) -> mergedSizes[name] = blob.bytes.size.toLong() }
+        legacyByName.forEach { (name, entry) ->
+            if (name !in mergedSizes) {
+                mergedSizes[name] = encodeSinglePendingHistoryDelivery(entry).size.toLong()
+            }
+        }
+        encodedIncoming.forEach { (name, bytes) -> mergedSizes[name] = bytes.size.toLong() }
+
+        if (mergedSizes.size > MAX_PENDING_HISTORY_DELIVERIES) {
+            throw PendingHistoryCapacityException(
+                "Pending history deliveries would exceed max count ($MAX_PENDING_HISTORY_DELIVERIES)",
+            )
+        }
+        val totalBytes = mergedSizes.values.sum()
+        if (totalBytes > MAX_PENDING_HISTORY_TOTAL_BYTES) {
+            throw PendingHistoryCapacityException(
+                "Pending history deliveries would exceed max bytes ($MAX_PENDING_HISTORY_TOTAL_BYTES)",
+            )
+        }
+        encodedIncoming.forEach { (name, bytes) ->
+            blobDao.upsert(MarmotDeviceGroupBlob(owner, name, bytes))
+        }
+    }
+
+    suspend fun removePendingHistoryDelivery(eventId: String) {
+        checkActive()
+        val target = eventId.lowercase()
+        val shardName = pendingHistoryDeliveryBlobName(target)
+        database.withMonotonicStateAdvance(requireVerifiedScrubBeforeFinalize = true) {
+            val blobDao = database.marmotDeviceGroupBlobDao()
+            blobDao.deleteIgnoringOwnerCase(owner, shardName)
+            val legacyBlob = blobDao.get(owner, PENDING_HISTORY_DELIVERIES)
+            if (legacyBlob != null) {
+                val remaining = decodePendingHistoryDeliveries(legacyBlob.bytes)
+                    .filterNot { it.eventId.equals(target, ignoreCase = true) }
+                if (remaining.isEmpty()) {
+                    blobDao.deleteIgnoringOwnerCase(owner, PENDING_HISTORY_DELIVERIES)
+                } else {
+                    blobDao.upsert(
+                        MarmotDeviceGroupBlob(
+                            owner,
+                            PENDING_HISTORY_DELIVERIES,
+                            encodePendingHistoryDeliveries(remaining),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    suspend fun loadHistoryGroupMeta(nostrGroupId: String): HistoryGroupMeta {
+        if (isWorkScrubbed()) return HistoryGroupMeta()
+        return loadBlob(historyMetaBlobName(nostrGroupId))?.let(::decodeHistoryGroupMeta) ?: HistoryGroupMeta()
+    }
+
+    suspend fun loadIncompleteHistoryGroups(): Set<String> {
+        if (isWorkScrubbed()) return emptySet()
+        val blobs = database.marmotDeviceGroupBlobDao().getByNameRange(owner, HISTORY_META_PREFIX, HISTORY_META_PREFIX_END)
+        val result = linkedSetOf<String>()
+        for (blob in blobs) {
+            val groupId = blob.name.removePrefix(HISTORY_META_PREFIX).lowercase()
+            if (groupId.isEmpty()) continue
+            if (decodeHistoryGroupMeta(blob.bytes).incomplete) {
+                result += groupId
+            }
+        }
+        return result
+    }
+
+    suspend fun recordHistoryEventMeta(
+        nostrGroupId: String,
+        eventId: String,
+        epoch: Long? = null,
+        expiresAt: Long? = null,
+    ) {
+        if (epoch == null && expiresAt == null) return
+        if (isWorkScrubbed()) return
+        checkActive()
+        // Serialize strictly on Room's SQLite writer connection (no separate mutex) so live
+        // Room `@Transaction` callers and background history sync can never ABBA-deadlock.
+        withRoomWriterSerialization {
+            recordHistoryEventMetaInTx(
+                nostrGroupId = nostrGroupId,
+                eventId = eventId,
+                epoch = epoch,
+                expiresAt = expiresAt,
+            )
+        }
+    }
+
+    internal suspend fun recordHistoryEventMetaInTx(
+        nostrGroupId: String,
+        eventId: String,
+        epoch: Long? = null,
+        expiresAt: Long? = null,
+    ) {
+        if (epoch == null && expiresAt == null) return
+        if (isWorkScrubbed()) return
+        checkActive()
+        val normalizedGroupId = nostrGroupId.lowercase()
+        val normalizedEventId = eventId.lowercase()
+        val current = loadHistoryGroupMeta(normalizedGroupId)
+        val maxEntries = maxHistoryMetaEntriesForTest.coerceIn(1, MAX_HISTORY_META_ENTRIES)
+        var evicted = false
+        val nextEpochs = if (epoch != null) {
+            val updated = LinkedHashMap(current.epochs)
+            updated.remove(normalizedEventId)
+            updated[normalizedEventId] = epoch
+            val trimmed = trimBoundedMap(updated, maxEntries)
+            if (trimmed.second) evicted = true
+            trimmed.first
+        } else {
+            current.epochs
+        }
+        val nextExpiries = if (expiresAt != null) {
+            val updated = LinkedHashMap(current.expiries)
+            updated.remove(normalizedEventId)
+            updated[normalizedEventId] = expiresAt
+            val trimmed = trimBoundedMap(updated, maxEntries)
+            if (trimmed.second) evicted = true
+            trimmed.first
+        } else {
+            current.expiries
+        }
+        val nextMetaEvicted = current.metaEvicted || evicted
+        if (nextEpochs == current.epochs && nextExpiries == current.expiries && nextMetaEvicted == current.metaEvicted) {
+            return
+        }
+        beforeHistoryMetaWriteHookForTest?.invoke()
+        val encoded = encodeHistoryGroupMeta(
+            current.copy(epochs = nextEpochs, expiries = nextExpiries, metaEvicted = nextMetaEvicted),
+        )
+        database.marmotDeviceGroupBlobDao().upsert(
+            MarmotDeviceGroupBlob(owner, historyMetaBlobName(normalizedGroupId), encoded),
+        )
+    }
+
+    suspend fun markHistoryIncomplete(nostrGroupId: String, incomplete: Boolean) {
+        if (isWorkScrubbed()) return
+        checkActive()
+        withRoomWriterSerialization {
+            setHistoryExportTruncatedInTx(nostrGroupId, incomplete)
+        }
+    }
+
+    private suspend fun setHistoryExportTruncatedInTx(nostrGroupId: String, incomplete: Boolean) {
+        if (isWorkScrubbed()) return
+        checkActive()
+        val normalizedGroupId = nostrGroupId.lowercase()
+        val current = loadHistoryGroupMeta(normalizedGroupId)
+        if (current.exportTruncated == incomplete) return
+        val encoded = encodeHistoryGroupMeta(current.copy(exportTruncated = incomplete))
+        database.marmotDeviceGroupBlobDao().upsert(
+            MarmotDeviceGroupBlob(owner, historyMetaBlobName(normalizedGroupId), encoded),
+        )
+    }
+
+    internal suspend fun recordHistoryRetractionInTx(
+        nostrGroupId: String,
+        targetEventId: String,
+        authorPubKey: String,
+    ) {
+        if (isWorkScrubbed()) return
+        checkActive()
+        val normalizedGroupId = nostrGroupId.lowercase()
+        val normalizedTargetId = targetEventId.lowercase()
+        val normalizedAuthor = authorPubKey.lowercase()
+        database.marmotDeviceGroupBlobDao().upsert(
+            MarmotDeviceGroupBlob(
+                ownerPublicKey = owner,
+                name = historyRetractionBlobName(normalizedGroupId, normalizedTargetId, normalizedAuthor),
+                bytes = encodeHistoryRetraction(normalizedGroupId, normalizedTargetId, normalizedAuthor),
+            ),
+        )
+    }
+
+    suspend fun isHistoryRetracted(
+        nostrGroupId: String,
+        targetEventId: String,
+        authorPubKey: String,
+    ): Boolean {
+        if (isWorkScrubbed()) return false
+        val blobName = historyRetractionBlobName(nostrGroupId, targetEventId, authorPubKey)
+        return loadBlob(blobName)?.let(::decodeHistoryRetraction) != null
+    }
+
+    suspend fun loadHistoryRetractedTargetsForAuthor(
+        nostrGroupId: String,
+        authorPubKey: String,
+    ): Set<String> {
+        if (isWorkScrubbed()) return emptySet()
+        val normalizedGroupId = nostrGroupId.lowercase()
+        val normalizedAuthor = authorPubKey.lowercase()
+        val blobs = database.marmotDeviceGroupBlobDao().getByNameRange(
+            owner,
+            "$HISTORY_RETRACTION_PREFIX$normalizedGroupId:",
+            "$HISTORY_RETRACTION_PREFIX$normalizedGroupId;",
+        )
+        if (blobs.isEmpty()) return emptySet()
+        val result = HashSet<String>()
+        for (blob in blobs) {
+            val (_, targetId, author) = decodeHistoryRetraction(blob.bytes)
+            if (author == normalizedAuthor) {
+                result += targetId
+            }
+        }
+        return result
+    }
+
+    suspend fun removeHistoryEventMeta(nostrGroupId: String, eventIds: Set<String>) {
+        if (eventIds.isEmpty()) return
+        checkActive()
+        database.withMonotonicStateAdvance(
+            requireVerifiedScrubBeforeFinalize = true,
+            allowDeferredScrubInOuterTx = true,
+        ) {
+            removeHistoryEventMetaInTx(nostrGroupId, eventIds)
+        }
+    }
+
+    internal suspend fun removeHistoryEventMetaInTx(nostrGroupId: String, eventIds: Set<String>) {
+        if (eventIds.isEmpty()) return
+        checkActive()
+        val normalizedGroupId = nostrGroupId.lowercase()
+        val normalizedIds = eventIds.mapTo(HashSet()) { it.lowercase() }
+        val current = loadHistoryGroupMeta(normalizedGroupId)
+        val nextEpochs = current.epochs.filterKeys { it !in normalizedIds }
+        val nextExpiries = current.expiries.filterKeys { it !in normalizedIds }
+        if (nextEpochs.size == current.epochs.size && nextExpiries.size == current.expiries.size) {
+            return
+        }
+        beforeHistoryMetaWriteHookForTest?.invoke()
+        val blobName = historyMetaBlobName(normalizedGroupId)
+        if (nextEpochs.isEmpty() && nextExpiries.isEmpty() && !current.incomplete) {
+            database.marmotDeviceGroupBlobDao().delete(owner, blobName)
+        } else {
+            val encoded = encodeHistoryGroupMeta(current.copy(epochs = nextEpochs, expiries = nextExpiries))
+            database.marmotDeviceGroupBlobDao().upsert(MarmotDeviceGroupBlob(owner, blobName, encoded))
+        }
+    }
+
+    suspend fun deleteHistoryGroupMeta(nostrGroupId: String) {
+        checkActive()
+        val normalizedGroupId = nostrGroupId.lowercase()
+        database.withMonotonicStateAdvance(
+            requireVerifiedScrubBeforeFinalize = true,
+            allowDeferredScrubInOuterTx = true,
+        ) {
+            checkActive()
+            val blobDao = database.marmotDeviceGroupBlobDao()
+            blobDao.delete(owner, historyMetaBlobName(normalizedGroupId))
+            blobDao.getByNameRange(
+                owner,
+                "$HISTORY_RETRACTION_PREFIX$normalizedGroupId:",
+                "$HISTORY_RETRACTION_PREFIX$normalizedGroupId;",
+            ).forEach { blob ->
+                blobDao.deleteIgnoringOwnerCase(owner, blob.name)
+            }
+        }
+    }
+
+    private suspend fun sweepWorkAndHistoryBlobsInTx(
+        onDiskWork: ((DeviceGroupWork?) -> Unit)? = null,
+    ) {
+        val blobDao = database.marmotDeviceGroupBlobDao()
+        onDiskWork?.invoke(
+            blobDao.get(owner, WORK)?.bytes?.let {
+                runCatching { DeviceGroupWork.decode(it) }.getOrNull()
+            },
+        )
+        val historyBlobs = blobDao.getByNameRange(owner, HISTORY_META_PREFIX, HISTORY_META_PREFIX_END)
+        val retractionBlobs = blobDao.getByNameRange(
+            owner,
+            HISTORY_RETRACTION_PREFIX,
+            HISTORY_RETRACTION_PREFIX_END,
+        )
+        val pendingShards = blobDao.getByNameRange(
+            owner,
+            PENDING_HISTORY_DELIVERY_PREFIX,
+            PENDING_HISTORY_DELIVERY_PREFIX_END,
+        )
+        val overflowBlobs = blobDao.getByNameRange(
+            owner,
+            KEPT_HISTORY_OVERFLOW_PREFIX,
+            KEPT_HISTORY_OVERFLOW_PREFIX_END,
+        )
+        val overflowAttKeyBlobs = blobDao.getByNameRange(
+            owner,
+            OVERFLOW_ATTACHMENT_KEY_PREFIX,
+            OVERFLOW_ATTACHMENT_KEY_PREFIX_END,
+        )
+        blobDao.deleteIgnoringOwnerCase(owner, WORK)
+        blobDao.deleteIgnoringOwnerCase(owner, PENDING_HISTORY_DELIVERIES)
+        pendingShards.forEach { blob -> blobDao.deleteIgnoringOwnerCase(owner, blob.name) }
+        overflowBlobs.forEach { blob -> blobDao.deleteIgnoringOwnerCase(owner, blob.name) }
+        overflowAttKeyBlobs.forEach { blob -> blobDao.deleteIgnoringOwnerCase(owner, blob.name) }
+        historyBlobs.forEach { blob -> blobDao.deleteIgnoringOwnerCase(owner, blob.name) }
+        retractionBlobs.forEach { blob -> blobDao.deleteIgnoringOwnerCase(owner, blob.name) }
+    }
+
+    suspend fun clearWorkAndHistory() {
+        checkActive()
+        workScrubbedUntilRelink = true
+        unlinkScrubPhase = UnlinkScrubPhase.SCRUB_PENDING_LOCAL_RESET
+        // Persist durable 2-phase fence BEFORE any deletion so a crash before resetLocalCopy()
+        // stays locked in SCRUB_PENDING_LOCAL_RESET and completes reset before restart restore.
+        try {
+            database.withMonotonicStateAdvance {
+                checkActive()
+                database.marmotDeviceGroupBlobDao().upsert(
+                    MarmotDeviceGroupBlob(
+                        owner,
+                        WORK_SCRUB_FENCE,
+                        encodeWorkScrubFence(UnlinkScrubPhase.SCRUB_PENDING_LOCAL_RESET),
+                    ),
+                )
+            }
+        } catch (t: Throwable) {
+            if (loadBlob(WORK_SCRUB_FENCE) == null) {
+                workScrubbedUntilRelink = false
+                unlinkScrubPhase = null
+            }
+            throw t
+        }
+        var diskWorkBeforeScrub: DeviceGroupWork? = null
+        database.withMonotonicStateAdvance(requireVerifiedScrubBeforeFinalize = true) {
+            checkActive()
+            sweepWorkAndHistoryBlobsInTx { workBefore -> diskWorkBeforeScrub = workBefore }
+        }
+        withContext(NonCancellable) {
+            workStateLock.withLock {
+                listOfNotNull(diskWorkBeforeScrub, pendingFailedWorkSave).forEach { w ->
+                    scrubbedPreUnlinkOwed += w.owed
+                    w.kept.forEach { k -> scrubbedPreUnlinkKeptHashes += k.hash.toHexKey() }
+                    w.attachmentKeys.forEach { k ->
+                        scrubbedPreUnlinkAttachmentKeys += (k.chat.lowercase() to k.ciphertextSha256.lowercase())
+                    }
+                }
+                lastFailedCapKept.orEmpty().forEach { k ->
+                    scrubbedPreUnlinkKeptHashes += k.hash.toHexKey()
+                }
+                scrubbedPreUnlinkOwed += consumedOwedInProcess
+                consumedOwedInProcess.clear()
+                pendingEvictedKeptDeliveries.clear()
+            }
+            workScrubbedUntilRelink = true
+            pendingFailedWorkSave = null
+            lastFailedCapKept = null
+            lastWorkSaveFailure = null
+        }
+    }
+
+    internal suspend fun sweepWorkAndHistoryAfterReset() {
+        checkActive()
+        workScrubbedUntilRelink = true
+        database.withMonotonicStateAdvance(requireVerifiedScrubBeforeFinalize = true) {
+            checkActive()
+            val blobDao = database.marmotDeviceGroupBlobDao()
+            if (blobDao.get(owner, WORK_SCRUB_FENCE) == null) {
+                val targetPhase = unlinkScrubPhase ?: UnlinkScrubPhase.SCRUB_PENDING_LOCAL_RESET
+                blobDao.upsert(MarmotDeviceGroupBlob(owner, WORK_SCRUB_FENCE, encodeWorkScrubFence(targetPhase)))
+            }
+            sweepWorkAndHistoryBlobsInTx()
+        }
+    }
+
+    internal suspend fun markLocalResetCompleteInScrubFence() {
+        checkActive()
+        workScrubbedUntilRelink = true
+        database.withMonotonicStateAdvance {
+            checkActive()
+            database.marmotDeviceGroupBlobDao().upsert(
+                MarmotDeviceGroupBlob(
+                    owner,
+                    WORK_SCRUB_FENCE,
+                    encodeWorkScrubFence(UnlinkScrubPhase.RESET_COMPLETE_AWAITING_RELINK),
+                ),
+            )
+        }
+        unlinkScrubPhase = UnlinkScrubPhase.RESET_COMPLETE_AWAITING_RELINK
+    }
+
+    /**
+     * Authoritative post-relink barrier: verifies `resetLocalCopy` already completed
+     * ([UnlinkScrubPhase.RESET_COMPLETE_AWAITING_RELINK]), performs a final verified scrub of any
+     * pre-relink work or history blobs, deletes the durable unlink fence, and atomically clears all
+     * generation-scoped in-memory scrub overlays.
+     */
+    internal suspend fun completeRelinkTransition() {
+        checkActive()
+        val phase = currentUnlinkScrubPhase() ?: return
+        check(phase == UnlinkScrubPhase.RESET_COMPLETE_AWAITING_RELINK) {
+            "Refusing relink transition while local unlink reset is still pending ($phase)"
+        }
+        database.withMonotonicStateAdvance(requireVerifiedScrubBeforeFinalize = true) {
+            checkActive()
+            beforeCompleteRelinkHookForTest?.invoke()
+            sweepWorkAndHistoryBlobsInTx()
+            database.marmotDeviceGroupBlobDao().deleteIgnoringOwnerCase(owner, WORK_SCRUB_FENCE)
+        }
+        withContext(NonCancellable) {
+            workStateLock.withLock {
+                consumedOwedInProcess.clear()
+                pendingEvictedKeptDeliveries.clear()
+                scrubbedPreUnlinkOwed.clear()
+                scrubbedPreUnlinkKeptHashes.clear()
+                scrubbedPreUnlinkAttachmentKeys.clear()
+            }
+            workScrubbedUntilRelink = false
+            unlinkScrubPhase = null
+            pendingFailedWorkSave = null
+            lastFailedCapKept = null
+            lastWorkSaveFailure = null
         }
     }
 
@@ -635,6 +1661,7 @@ class DeviceGroupStores(
     data class PreflightRecoveryResult(
         val quarantinedGroupIds: Set<HexKey> = emptySet(),
         val migratedGroupIds: Set<HexKey> = emptySet(),
+        val unlinkScrubPendingLocalReset: Boolean = false,
     )
 
     /** Decode every recovery record before startup can replace it with fresh state. */
@@ -645,11 +1672,37 @@ class DeviceGroupStores(
     /** Same as [preflightRecovery], returning quarantined and migrated group IDs for engine reconciliation. */
     internal suspend fun preflightRecoveryWithResult(allowCanonicalizationWrite: Boolean = true): PreflightRecoveryResult {
         val blobDao = database.marmotDeviceGroupBlobDao()
+        val scrubFenceBlob = blobDao.get(owner, WORK_SCRUB_FENCE)
+        var scrubFencePhase: UnlinkScrubPhase? = null
+        if (scrubFenceBlob != null) {
+            scrubFencePhase = decodeWorkScrubFence(scrubFenceBlob.bytes)
+            unlinkScrubPhase = scrubFencePhase
+            workScrubbedUntilRelink = true
+            if (allowCanonicalizationWrite) {
+                val hasLeftoverScrubbedBlobs =
+                    blobDao.get(owner, WORK) != null ||
+                        blobDao.get(owner, PENDING_HISTORY_DELIVERIES) != null ||
+                        blobDao.getByNameRange(owner, HISTORY_META_PREFIX, HISTORY_META_PREFIX_END).isNotEmpty() ||
+                        blobDao.getByNameRange(owner, HISTORY_RETRACTION_PREFIX, HISTORY_RETRACTION_PREFIX_END).isNotEmpty() ||
+                        blobDao.getByNameRange(owner, PENDING_HISTORY_DELIVERY_PREFIX, PENDING_HISTORY_DELIVERY_PREFIX_END).isNotEmpty() ||
+                        blobDao.getByNameRange(owner, KEPT_HISTORY_OVERFLOW_PREFIX, KEPT_HISTORY_OVERFLOW_PREFIX_END).isNotEmpty() ||
+                        blobDao.getByNameRange(owner, OVERFLOW_ATTACHMENT_KEY_PREFIX, OVERFLOW_ATTACHMENT_KEY_PREFIX_END).isNotEmpty()
+                if (hasLeftoverScrubbedBlobs) {
+                    checkActive()
+                    database.withMonotonicStateAdvance(requireVerifiedScrubBeforeFinalize = true) {
+                        checkActive()
+                        sweepWorkAndHistoryBlobsInTx()
+                    }
+                }
+            }
+        }
         val legacyKnownBlobs = mutableListOf<MarmotDeviceGroupBlob>()
         val knownValidators: List<Pair<String, (ByteArray) -> Unit>> = listOf(
+            WORK_SCRUB_FENCE to { decodeWorkScrubFence(it) },
             KEY_PACKAGE_ROTATION to ::validateRotationSnapshot,
             PENDING_LINK_WELCOMES to { decodePendingLinkWelcomes(it) },
             PENDING_INBOUND_LINK_WELCOMES to { decodePendingInboundLinkWelcomes(it) },
+            PENDING_HISTORY_DELIVERIES to { decodePendingHistoryDeliveries(it) },
             PENDING_SIBLING_WELCOMES to { decodePendingSiblingWelcomes(it) },
             PENDING_APP_EVENTS to { decodePendingAppEvents(it) },
             EPOCH_LEAF_SLOTS to { decodeEpochLeafSlots(it) },
@@ -664,6 +1717,118 @@ class DeviceGroupStores(
             validator(blob.bytes)
             if (blob.ownerPublicKey != owner) {
                 legacyKnownBlobs += blob
+            }
+        }
+
+        val historyMetaBlobs = blobDao.getByNameRange(owner, HISTORY_META_PREFIX, HISTORY_META_PREFIX_END)
+        val seenHistoryMetaGroups = hashSetOf<String>()
+        val nonCanonicalHistoryMetaBlobs = mutableListOf<MarmotDeviceGroupBlob>()
+        for (blob in historyMetaBlobs) {
+            val suffix = blob.name.removePrefix(HISTORY_META_PREFIX)
+            require(suffix.isNotEmpty()) { "Missing group id in history metadata blob name" }
+            val normalizedGroupId = suffix.lowercase()
+            check(seenHistoryMetaGroups.add(normalizedGroupId)) {
+                "Duplicate case-variant history metadata blobs for $normalizedGroupId"
+            }
+            decodeHistoryGroupMeta(blob.bytes)
+            if (blob.ownerPublicKey != owner || suffix != normalizedGroupId) {
+                nonCanonicalHistoryMetaBlobs += blob
+            }
+        }
+
+        val pendingHistoryShardBlobs = blobDao.getByNameRange(
+            owner,
+            PENDING_HISTORY_DELIVERY_PREFIX,
+            PENDING_HISTORY_DELIVERY_PREFIX_END,
+        )
+        val seenPendingHistoryIds = hashSetOf<String>()
+        val nonCanonicalPendingHistoryShards = mutableListOf<MarmotDeviceGroupBlob>()
+        for (blob in pendingHistoryShardBlobs) {
+            val suffix = blob.name.removePrefix(PENDING_HISTORY_DELIVERY_PREFIX)
+            require(suffix.isNotEmpty()) { "Missing event id in pending history delivery blob name" }
+            val normalizedId = suffix.lowercase()
+            check(seenPendingHistoryIds.add(normalizedId)) {
+                "Duplicate case-variant pending history delivery blobs for $normalizedId"
+            }
+            val decoded = decodeSinglePendingHistoryDelivery(blob.bytes)
+            require(decoded.eventId == normalizedId) {
+                "Pending history delivery event id mismatch: blob=$normalizedId decoded=${decoded.eventId}"
+            }
+            if (blob.ownerPublicKey != owner || suffix != normalizedId) {
+                nonCanonicalPendingHistoryShards += blob
+            }
+        }
+
+        val keptOverflowBlobs = blobDao.getByNameRange(
+            owner,
+            KEPT_HISTORY_OVERFLOW_PREFIX,
+            KEPT_HISTORY_OVERFLOW_PREFIX_END,
+        )
+        val seenKeptOverflowHashes = hashSetOf<String>()
+        val nonCanonicalKeptOverflowBlobs = mutableListOf<MarmotDeviceGroupBlob>()
+        for (blob in keptOverflowBlobs) {
+            val suffix = blob.name.removePrefix(KEPT_HISTORY_OVERFLOW_PREFIX)
+            require(suffix.isNotEmpty()) { "Missing hash in kept history overflow blob name" }
+            val normalizedHash = suffix.lowercase()
+            check(seenKeptOverflowHashes.add(normalizedHash)) {
+                "Duplicate case-variant kept history overflow blobs for $normalizedHash"
+            }
+            val decoded = decodeKeptHistoryOverflowEntry(blob.bytes)
+            require(decoded.hash.toHexKey() == normalizedHash) {
+                "Kept history overflow hash mismatch: blob=$normalizedHash decoded=${decoded.hash.toHexKey()}"
+            }
+            if (blob.ownerPublicKey != owner || suffix != normalizedHash) {
+                nonCanonicalKeptOverflowBlobs += blob
+            }
+        }
+
+        val overflowAttKeyBlobs = blobDao.getByNameRange(
+            owner,
+            OVERFLOW_ATTACHMENT_KEY_PREFIX,
+            OVERFLOW_ATTACHMENT_KEY_PREFIX_END,
+        )
+        val seenOverflowAttKeys = hashSetOf<Pair<String, String>>()
+        val nonCanonicalOverflowAttachmentKeyBlobs = mutableListOf<MarmotDeviceGroupBlob>()
+        for (blob in overflowAttKeyBlobs) {
+            val suffix = blob.name.removePrefix(OVERFLOW_ATTACHMENT_KEY_PREFIX)
+            val (normalizedChat, normalizedDigest) = parseOverflowAttachmentKeySuffix(blob.name)
+            val canonicalPair = normalizedChat to normalizedDigest
+            check(seenOverflowAttKeys.add(canonicalPair)) {
+                "Duplicate case-variant overflow attachment key blobs for $normalizedChat:$normalizedDigest"
+            }
+            val decoded = decodeOverflowAttachmentKey(blob.bytes)
+            require(
+                decoded.chat == normalizedChat && decoded.ciphertextSha256 == normalizedDigest,
+            ) {
+                "Overflow attachment key mismatch: blob=$normalizedChat:$normalizedDigest decoded=${decoded.chat}:${decoded.ciphertextSha256}"
+            }
+            if (blob.ownerPublicKey != owner || suffix != "$normalizedChat:$normalizedDigest") {
+                nonCanonicalOverflowAttachmentKeyBlobs += blob
+            }
+        }
+
+        val historyRetractionBlobs = blobDao.getByNameRange(
+            owner,
+            HISTORY_RETRACTION_PREFIX,
+            HISTORY_RETRACTION_PREFIX_END,
+        )
+        val seenHistoryRetractions = hashSetOf<Triple<String, String, String>>()
+        val nonCanonicalHistoryRetractionBlobs = mutableListOf<MarmotDeviceGroupBlob>()
+        for (blob in historyRetractionBlobs) {
+            val suffix = blob.name.removePrefix(HISTORY_RETRACTION_PREFIX)
+            val parsedSuffix = parseHistoryRetractionSuffix(blob.name)
+            check(seenHistoryRetractions.add(parsedSuffix)) {
+                "Duplicate case-variant history retraction blobs for ${parsedSuffix.first}:${parsedSuffix.second}:${parsedSuffix.third}"
+            }
+            val decoded = decodeHistoryRetraction(blob.bytes)
+            require(decoded == parsedSuffix) {
+                "History retraction mismatch: blob=$parsedSuffix decoded=$decoded"
+            }
+            if (
+                blob.ownerPublicKey != owner ||
+                suffix != "${parsedSuffix.first}:${parsedSuffix.second}:${parsedSuffix.third}"
+            ) {
+                nonCanonicalHistoryRetractionBlobs += blob
             }
         }
 
@@ -783,6 +1948,11 @@ class DeviceGroupStores(
         if (
             allowCanonicalizationWrite && (
                 legacyKnownBlobs.isNotEmpty() ||
+                nonCanonicalHistoryMetaBlobs.isNotEmpty() ||
+                nonCanonicalPendingHistoryShards.isNotEmpty() ||
+                nonCanonicalKeptOverflowBlobs.isNotEmpty() ||
+                nonCanonicalOverflowAttachmentKeyBlobs.isNotEmpty() ||
+                nonCanonicalHistoryRetractionBlobs.isNotEmpty() ||
                 nonCanonicalRetainedBlobs.isNotEmpty() ||
                 nonCanonicalQuarantinedBlobs.isNotEmpty() ||
                 legacyQuarantinedBlobs.isNotEmpty() ||
@@ -884,6 +2054,43 @@ class DeviceGroupStores(
                 legacyKnownBlobs.forEach { blob ->
                     blobDao.upsert(blob.copy(ownerPublicKey = owner))
                 }
+                nonCanonicalHistoryMetaBlobs.forEach { blob ->
+                    val canonicalName = historyMetaBlobName(blob.name.removePrefix(HISTORY_META_PREFIX))
+                    if (blob.name != canonicalName) {
+                        blobDao.deleteIgnoringOwnerCase(owner, blob.name)
+                    }
+                    blobDao.upsert(MarmotDeviceGroupBlob(owner, canonicalName, blob.bytes))
+                }
+                nonCanonicalPendingHistoryShards.forEach { blob ->
+                    val canonicalName = pendingHistoryDeliveryBlobName(blob.name.removePrefix(PENDING_HISTORY_DELIVERY_PREFIX))
+                    if (blob.name != canonicalName) {
+                        blobDao.deleteIgnoringOwnerCase(owner, blob.name)
+                    }
+                    blobDao.upsert(MarmotDeviceGroupBlob(owner, canonicalName, blob.bytes))
+                }
+                nonCanonicalKeptOverflowBlobs.forEach { blob ->
+                    val canonicalName = keptHistoryOverflowBlobName(blob.name.removePrefix(KEPT_HISTORY_OVERFLOW_PREFIX))
+                    if (blob.name != canonicalName) {
+                        blobDao.deleteIgnoringOwnerCase(owner, blob.name)
+                    }
+                    blobDao.upsert(MarmotDeviceGroupBlob(owner, canonicalName, blob.bytes))
+                }
+                nonCanonicalOverflowAttachmentKeyBlobs.forEach { blob ->
+                    val (chat, digest) = parseOverflowAttachmentKeySuffix(blob.name)
+                    val canonicalName = overflowAttachmentKeyBlobName(chat, digest)
+                    if (blob.name != canonicalName) {
+                        blobDao.deleteIgnoringOwnerCase(owner, blob.name)
+                    }
+                    blobDao.upsert(MarmotDeviceGroupBlob(owner, canonicalName, blob.bytes))
+                }
+                nonCanonicalHistoryRetractionBlobs.forEach { blob ->
+                    val (groupId, targetId, authorPub) = parseHistoryRetractionSuffix(blob.name)
+                    val canonicalName = historyRetractionBlobName(groupId, targetId, authorPub)
+                    if (blob.name != canonicalName) {
+                        blobDao.deleteIgnoringOwnerCase(owner, blob.name)
+                    }
+                    blobDao.upsert(MarmotDeviceGroupBlob(owner, canonicalName, blob.bytes))
+                }
                 nonCanonicalRetainedBlobs.forEach { blob ->
                     val canonicalName = retainedEpochsBlobName(blob.name.removePrefix(RETAINED_EPOCHS_PREFIX))
                     if (blob.name != canonicalName) {
@@ -913,6 +2120,7 @@ class DeviceGroupStores(
         return PreflightRecoveryResult(
             quarantinedGroupIds = quarantinedGroupIds,
             migratedGroupIds = migratedGroupIds,
+            unlinkScrubPendingLocalReset = scrubFencePhase == UnlinkScrubPhase.SCRUB_PENDING_LOCAL_RESET,
         )
     }
 
@@ -978,6 +2186,9 @@ class DeviceGroupStores(
         private const val TRUST = "trust"
         private const val PRIVATE_KEY_PACKAGES = "private_key_packages"
         private const val WORK = "work"
+        private const val WORK_SCRUB_FENCE = "work_scrub_fence"
+        private const val WORK_SCRUB_FENCE_LEGACY_V1 = 1
+        private const val WORK_SCRUB_FENCE_VERSION = 2
         private const val KEY_PACKAGE_ROTATION = "key_package_rotation"
         private const val PENDING_LINK_WELCOMES = "pending_link_welcomes"
         private const val PENDING_INBOUND_LINK_WELCOMES = "pending_inbound_link_welcomes"
@@ -986,8 +2197,19 @@ class DeviceGroupStores(
         private const val PENDING_SIBLING_WELCOMES = "pending_sibling_welcomes"
         private const val PENDING_APP_EVENTS = "pending_app_events"
         private const val EPOCH_LEAF_SLOTS = "epoch_leaf_slots"
+        private const val PENDING_HISTORY_DELIVERIES = "pending_history_deliveries"
+        private const val PENDING_HISTORY_DELIVERY_PREFIX = "pending_history_delivery:"
+        private const val PENDING_HISTORY_DELIVERY_PREFIX_END = "pending_history_delivery;"
+        private const val KEPT_HISTORY_OVERFLOW_PREFIX = "kept_history_overflow:"
+        private const val KEPT_HISTORY_OVERFLOW_PREFIX_END = "kept_history_overflow;"
+        private const val OVERFLOW_ATTACHMENT_KEY_PREFIX = "overflow_attachment_key:"
+        private const val OVERFLOW_ATTACHMENT_KEY_PREFIX_END = "overflow_attachment_key;"
         private const val RETAINED_EPOCHS_PREFIX = "retained_epochs:"
         private const val RETAINED_EPOCHS_PREFIX_END = "retained_epochs;"
+        private const val HISTORY_META_PREFIX = "history_meta:"
+        private const val HISTORY_META_PREFIX_END = "history_meta;"
+        private const val HISTORY_RETRACTION_PREFIX = "history_retraction:"
+        private const val HISTORY_RETRACTION_PREFIX_END = "history_retraction;"
         private const val QUARANTINED_MISFILED_PREFIX = "quarantined_misfiled_room:"
         private const val QUARANTINED_MISFILED_PREFIX_END = "quarantined_misfiled_room;"
         private const val ROTATION_SNAPSHOT_VERSION = 5
@@ -1000,9 +2222,22 @@ class DeviceGroupStores(
         private const val QUARANTINED_MISFILED_VERSION = 1
         private const val LEGACY_QUARANTINED_MISFILED_V2_VERSION = 2
         private const val LEGACY_MAX_QUARANTINED_SNAPSHOTS = 16
+        private const val PENDING_HISTORY_DELIVERIES_VERSION = 1
+        private const val SINGLE_PENDING_HISTORY_DELIVERY_VERSION = 1
+        private const val KEPT_HISTORY_OVERFLOW_VERSION = 1
+        private const val OVERFLOW_ATTACHMENT_KEY_VERSION = 1
+        private const val HISTORY_META_VERSION = 1
+        private const val HISTORY_RETRACTION_VERSION = 1
+        private const val INCOMPLETE_FLAG_EXPORT_TRUNCATED = 0x01
+        private const val INCOMPLETE_FLAG_META_EVICTED = 0x02
+        private const val INCOMPLETE_FLAGS_MASK = INCOMPLETE_FLAG_EXPORT_TRUNCATED or INCOMPLETE_FLAG_META_EVICTED
         private const val MAX_PENDING_INBOUND_LINK_WELCOMES = 8
         private const val MAX_OUTBOX_RELAY_ENTRIES = 512
         private const val MAX_RELAYS_PER_OUTBOX_ENTRY = 64
+        internal const val MAX_PENDING_HISTORY_DELIVERIES = 256
+        internal const val MAX_PENDING_HISTORY_TOTAL_BYTES = 16L * 1024L * 1024L
+        internal const val MAX_KEPT_HISTORY_OVERFLOW = 2048
+        internal const val MAX_HISTORY_META_ENTRIES = 16_384
         private const val RETAINED_EPOCHS_VERSION = 1
         private const val MAX_SNAPSHOT_ITEMS = 4096
         private const val MAX_RETAINED_EPOCHS = 64
@@ -1095,6 +2330,348 @@ class DeviceGroupStores(
                     "Quarantined misfiled snapshot exceeds maximum size: ${it.size}"
                 }
             }
+        }
+
+        private fun historyMetaBlobName(groupId: String): String = "$HISTORY_META_PREFIX${groupId.lowercase()}"
+
+        private fun pendingHistoryDeliveryBlobName(eventId: String): String =
+            "$PENDING_HISTORY_DELIVERY_PREFIX${eventId.lowercase()}"
+
+        private fun keptHistoryOverflowBlobName(hashHex: String): String =
+            "$KEPT_HISTORY_OVERFLOW_PREFIX${hashHex.lowercase()}"
+
+        private fun isHex64(value: String): Boolean =
+            value.length == 64 && value.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
+
+        private fun overflowAttachmentKeyBlobName(chat: String, ciphertextSha256: String): String =
+            "$OVERFLOW_ATTACHMENT_KEY_PREFIX${chat.lowercase()}:${ciphertextSha256.lowercase()}"
+
+        private fun parseOverflowAttachmentKeySuffix(blobName: String): Pair<String, String> {
+            val suffix = blobName.removePrefix(OVERFLOW_ATTACHMENT_KEY_PREFIX)
+            val colonIdx = suffix.lastIndexOf(':')
+            require(colonIdx > 0 && colonIdx < suffix.lastIndex) {
+                "Invalid overflow attachment key blob name: $blobName"
+            }
+            val chat = suffix.substring(0, colonIdx).lowercase()
+            val digest = suffix.substring(colonIdx + 1).lowercase()
+            require(chat.isNotEmpty() && isHex64(digest)) {
+                "Invalid overflow attachment key suffix in blob name: $blobName"
+            }
+            return chat to digest
+        }
+
+        private fun encodeOverflowAttachmentKey(key: DeviceGroupWork.AttachmentKey): ByteArray {
+            val chat = key.chat.lowercase()
+            val digest = key.ciphertextSha256.lowercase()
+            val fileKey = key.fileKey.lowercase()
+            require(chat.isNotEmpty()) { "Overflow attachment key chat is empty" }
+            require(isHex64(digest)) { "Invalid overflow attachment ciphertextSha256" }
+            require(isHex64(fileKey)) { "Invalid overflow attachment fileKey" }
+            val writer = TlsWriter()
+            writer.putUint16(OVERFLOW_ATTACHMENT_KEY_VERSION)
+            writer.putOpaque2(chat.encodeToByteArray())
+            writer.putOpaque2(digest.encodeToByteArray())
+            writer.putOpaque2(fileKey.encodeToByteArray())
+            return writer.toByteArray().also {
+                require(it.size <= MAX_SNAPSHOT_BYTES) {
+                    "Overflow attachment key exceeds maximum size: ${it.size}"
+                }
+            }
+        }
+
+        private fun decodeOverflowAttachmentKey(bytes: ByteArray): DeviceGroupWork.AttachmentKey {
+            require(bytes.size <= MAX_SNAPSHOT_BYTES) {
+                "Overflow attachment key exceeds maximum size: ${bytes.size}"
+            }
+            val reader = TlsReader(bytes)
+            require(reader.readUint16() == OVERFLOW_ATTACHMENT_KEY_VERSION) {
+                "Unsupported overflow attachment key snapshot"
+            }
+            val chat = reader.readOpaque2().decodeToString().lowercase()
+            val digest = reader.readOpaque2().decodeToString().lowercase()
+            val fileKey = reader.readOpaque2().decodeToString().lowercase()
+            require(!reader.hasRemaining) { "Trailing data in overflow attachment key snapshot" }
+            require(chat.isNotEmpty() && isHex64(digest) && isHex64(fileKey)) {
+                "Invalid overflow attachment key fields"
+            }
+            return DeviceGroupWork.AttachmentKey(
+                chat = chat,
+                ciphertextSha256 = digest,
+                fileKey = fileKey,
+            )
+        }
+
+        private fun historyRetractionBlobName(
+            groupId: String,
+            targetEventId: String,
+            authorPubKey: String,
+        ): String = "$HISTORY_RETRACTION_PREFIX${groupId.lowercase()}:${targetEventId.lowercase()}:${authorPubKey.lowercase()}"
+
+        private fun parseHistoryRetractionSuffix(blobName: String): Triple<String, String, String> {
+            val suffix = blobName.removePrefix(HISTORY_RETRACTION_PREFIX)
+            val parts = suffix.split(':')
+            require(parts.size == 3) { "Invalid history retraction blob name: $blobName" }
+            val groupId = parts[0].lowercase()
+            val targetId = parts[1].lowercase()
+            val authorPubKey = parts[2].lowercase()
+            require(groupId.isNotEmpty() && isHex64(targetId) && isHex64(authorPubKey)) {
+                "Invalid history retraction fields in blob name: $blobName"
+            }
+            return Triple(groupId, targetId, authorPubKey)
+        }
+
+        private fun encodeHistoryRetraction(
+            groupId: String,
+            targetEventId: String,
+            authorPubKey: String,
+        ): ByteArray {
+            val normalizedGroupId = groupId.lowercase()
+            val normalizedTargetId = targetEventId.lowercase()
+            val normalizedAuthor = authorPubKey.lowercase()
+            require(normalizedGroupId.isNotEmpty()) { "History retraction groupId is empty" }
+            require(isHex64(normalizedTargetId)) { "Invalid history retraction targetEventId" }
+            require(isHex64(normalizedAuthor)) { "Invalid history retraction authorPubKey" }
+            val writer = TlsWriter()
+            writer.putUint16(HISTORY_RETRACTION_VERSION)
+            writer.putOpaque2(normalizedGroupId.encodeToByteArray())
+            writer.putOpaque2(normalizedTargetId.encodeToByteArray())
+            writer.putOpaque2(normalizedAuthor.encodeToByteArray())
+            return writer.toByteArray().also {
+                require(it.size <= MAX_SNAPSHOT_BYTES) {
+                    "History retraction exceeds maximum size: ${it.size}"
+                }
+            }
+        }
+
+        private fun decodeHistoryRetraction(bytes: ByteArray): Triple<String, String, String> {
+            require(bytes.size <= MAX_SNAPSHOT_BYTES) {
+                "History retraction exceeds maximum size: ${bytes.size}"
+            }
+            val reader = TlsReader(bytes)
+            require(reader.readUint16() == HISTORY_RETRACTION_VERSION) {
+                "Unsupported history retraction snapshot"
+            }
+            val groupId = reader.readOpaque2().decodeToString().lowercase()
+            val targetId = reader.readOpaque2().decodeToString().lowercase()
+            val authorPubKey = reader.readOpaque2().decodeToString().lowercase()
+            require(!reader.hasRemaining) { "Trailing data in history retraction snapshot" }
+            require(groupId.isNotEmpty() && isHex64(targetId) && isHex64(authorPubKey)) {
+                "Invalid history retraction fields"
+            }
+            return Triple(groupId, targetId, authorPubKey)
+        }
+
+        private fun trimBoundedMap(
+            map: LinkedHashMap<String, Long>,
+            maxSize: Int,
+        ): Pair<Map<String, Long>, Boolean> {
+            var evicted = false
+            while (map.size > maxSize) {
+                val oldest = map.keys.firstOrNull() ?: break
+                map.remove(oldest)
+                evicted = true
+            }
+            return map to evicted
+        }
+
+        private fun encodeSinglePendingHistoryDelivery(entry: PendingHistoryDelivery): ByteArray {
+            val writer = TlsWriter()
+            writer.putUint16(SINGLE_PENDING_HISTORY_DELIVERY_VERSION)
+            writer.putOpaque2(entry.eventId.lowercase().encodeToByteArray())
+            writer.putOpaque2(entry.chatNostrGroupId.lowercase().encodeToByteArray())
+            require(entry.relays.size <= MAX_SNAPSHOT_ITEMS) { "Too many history delivery relays: ${entry.relays.size}" }
+            writer.putUint32(entry.relays.size.toLong())
+            entry.relays.forEach { relay -> writer.putOpaque2(relay.encodeToByteArray()) }
+            writer.putUint64(entry.expiresAt)
+            writer.putOpaque4(entry.eventJson.encodeToByteArray())
+            return writer.toByteArray().also {
+                require(it.size <= MAX_SNAPSHOT_BYTES) {
+                    "Pending history delivery exceeds maximum size: ${it.size}"
+                }
+            }
+        }
+
+        private fun decodeSinglePendingHistoryDelivery(bytes: ByteArray): PendingHistoryDelivery {
+            require(bytes.size <= MAX_SNAPSHOT_BYTES) {
+                "Pending history delivery exceeds maximum size: ${bytes.size}"
+            }
+            val reader = TlsReader(bytes)
+            require(reader.readUint16() == SINGLE_PENDING_HISTORY_DELIVERY_VERSION) {
+                "Unsupported pending history delivery snapshot"
+            }
+            val eventId = reader.readOpaque2().decodeToString().lowercase()
+            val chatNostrGroupId = reader.readOpaque2().decodeToString().lowercase()
+            val relayCount = reader.readUint32().toInt()
+            require(relayCount in 0..MAX_SNAPSHOT_ITEMS) { "Invalid history delivery relay count: $relayCount" }
+            val relays = List(relayCount) { reader.readOpaque2().decodeToString() }
+            val expiresAt = reader.readUint64()
+            val eventJson = reader.readOpaque4().decodeToString()
+            require(Event.fromJson(eventJson) is GroupEvent) {
+                "Pending history delivery is not a GroupEvent"
+            }
+            require(!reader.hasRemaining) { "Trailing data in pending history delivery snapshot" }
+            return PendingHistoryDelivery(
+                eventId = eventId,
+                chatNostrGroupId = chatNostrGroupId,
+                relays = relays,
+                expiresAt = expiresAt,
+                eventJson = eventJson,
+            )
+        }
+
+        private fun encodeKeptHistoryOverflowEntry(entry: DeviceGroupWork.KeptDelivery): ByteArray {
+            require(entry.key.size == 32 && entry.hash.size == 32) {
+                "Invalid kept history overflow key or hash length"
+            }
+            require(HistoryDelivery.parse(entry.content) != null) {
+                "Invalid HistoryDelivery content in kept history overflow"
+            }
+            val writer = TlsWriter()
+            writer.putUint16(KEPT_HISTORY_OVERFLOW_VERSION)
+            writer.putOpaque4(entry.content.encodeToByteArray())
+            writer.putBytes(entry.key)
+            writer.putBytes(entry.hash)
+            writer.putUint64(entry.readAt)
+            return writer.toByteArray().also {
+                require(it.size <= MAX_SNAPSHOT_BYTES) {
+                    "Kept history overflow entry exceeds maximum size: ${it.size}"
+                }
+            }
+        }
+
+        private fun decodeKeptHistoryOverflowEntry(bytes: ByteArray): DeviceGroupWork.KeptDelivery {
+            require(bytes.size <= MAX_SNAPSHOT_BYTES) {
+                "Kept history overflow entry exceeds maximum size: ${bytes.size}"
+            }
+            val reader = TlsReader(bytes)
+            require(reader.readUint16() == KEPT_HISTORY_OVERFLOW_VERSION) {
+                "Unsupported kept history overflow snapshot"
+            }
+            val content = reader.readOpaque4().decodeToString()
+            val key = reader.readBytes(32)
+            val hash = reader.readBytes(32)
+            val readAt = reader.readUint64()
+            require(!reader.hasRemaining) { "Trailing data in kept history overflow snapshot" }
+            require(HistoryDelivery.parse(content) != null) {
+                "Invalid HistoryDelivery content in kept history overflow"
+            }
+            return DeviceGroupWork.KeptDelivery(content = content, key = key, hash = hash, readAt = readAt)
+        }
+
+        private fun encodePendingHistoryDeliveries(entries: List<PendingHistoryDelivery>): ByteArray {
+            require(entries.size <= MAX_PENDING_HISTORY_DELIVERIES) {
+                "Too many pending history deliveries: ${entries.size}"
+            }
+            val writer = TlsWriter()
+            writer.putUint16(PENDING_HISTORY_DELIVERIES_VERSION)
+            writer.putUint32(entries.size.toLong())
+            entries.forEach { entry ->
+                writer.putOpaque2(entry.eventId.lowercase().encodeToByteArray())
+                writer.putOpaque2(entry.chatNostrGroupId.lowercase().encodeToByteArray())
+                require(entry.relays.size <= MAX_SNAPSHOT_ITEMS) { "Too many history delivery relays: ${entry.relays.size}" }
+                writer.putUint32(entry.relays.size.toLong())
+                entry.relays.forEach { relay -> writer.putOpaque2(relay.encodeToByteArray()) }
+                writer.putUint64(entry.expiresAt)
+                writer.putOpaque4(entry.eventJson.encodeToByteArray())
+            }
+            return writer.toByteArray().also {
+                require(it.size <= MAX_SNAPSHOT_BYTES) {
+                    "Pending history deliveries snapshot exceeds maximum size: ${it.size}"
+                }
+            }
+        }
+
+        private fun decodePendingHistoryDeliveries(bytes: ByteArray): List<PendingHistoryDelivery> {
+            require(bytes.size <= MAX_SNAPSHOT_BYTES) {
+                "Pending history deliveries snapshot exceeds maximum size: ${bytes.size}"
+            }
+            val reader = TlsReader(bytes)
+            require(reader.readUint16() == PENDING_HISTORY_DELIVERIES_VERSION) {
+                "Unsupported pending history deliveries snapshot"
+            }
+            val count = reader.readUint32().toInt()
+            require(count in 0..MAX_PENDING_HISTORY_DELIVERIES) {
+                "Invalid pending history deliveries count: $count"
+            }
+            val entries = List(count) {
+                val eventId = reader.readOpaque2().decodeToString().lowercase()
+                val chatNostrGroupId = reader.readOpaque2().decodeToString().lowercase()
+                val relayCount = reader.readUint32().toInt()
+                require(relayCount in 0..MAX_SNAPSHOT_ITEMS) { "Invalid history delivery relay count: $relayCount" }
+                val relays = List(relayCount) { reader.readOpaque2().decodeToString() }
+                val expiresAt = reader.readUint64()
+                val eventJson = reader.readOpaque4().decodeToString()
+                require(Event.fromJson(eventJson) is GroupEvent) {
+                    "Pending history delivery is not a GroupEvent"
+                }
+                PendingHistoryDelivery(
+                    eventId = eventId,
+                    chatNostrGroupId = chatNostrGroupId,
+                    relays = relays,
+                    expiresAt = expiresAt,
+                    eventJson = eventJson,
+                )
+            }
+            require(!reader.hasRemaining) { "Trailing data in pending history deliveries snapshot" }
+            return entries
+        }
+
+        private fun encodeHistoryGroupMeta(meta: HistoryGroupMeta): ByteArray {
+            require(meta.epochs.size <= MAX_HISTORY_META_ENTRIES) { "Too many history epoch entries: ${meta.epochs.size}" }
+            require(meta.expiries.size <= MAX_HISTORY_META_ENTRIES) { "Too many history expiry entries: ${meta.expiries.size}" }
+            val writer = TlsWriter()
+            writer.putUint16(HISTORY_META_VERSION)
+            val incompleteFlags = (if (meta.exportTruncated) INCOMPLETE_FLAG_EXPORT_TRUNCATED else 0) or
+                (if (meta.metaEvicted) INCOMPLETE_FLAG_META_EVICTED else 0)
+            writer.putUint8(incompleteFlags)
+            writer.putUint32(meta.epochs.size.toLong())
+            meta.epochs.forEach { (id, epoch) ->
+                writer.putOpaque2(id.lowercase().encodeToByteArray())
+                writer.putUint64(epoch)
+            }
+            writer.putUint32(meta.expiries.size.toLong())
+            meta.expiries.forEach { (id, expiresAt) ->
+                writer.putOpaque2(id.lowercase().encodeToByteArray())
+                writer.putUint64(expiresAt)
+            }
+            return writer.toByteArray().also {
+                require(it.size <= MAX_SNAPSHOT_BYTES) {
+                    "History metadata snapshot exceeds maximum size: ${it.size}"
+                }
+            }
+        }
+
+        private fun decodeHistoryGroupMeta(bytes: ByteArray): HistoryGroupMeta {
+            require(bytes.size <= MAX_SNAPSHOT_BYTES) {
+                "History metadata snapshot exceeds maximum size: ${bytes.size}"
+            }
+            val reader = TlsReader(bytes)
+            require(reader.readUint16() == HISTORY_META_VERSION) { "Unsupported history metadata snapshot" }
+            val incompleteFlag = reader.readUint8()
+            require(incompleteFlag in 0..INCOMPLETE_FLAGS_MASK) { "Invalid history incomplete flag: $incompleteFlag" }
+            val epochCount = reader.readUint32().toInt()
+            require(epochCount in 0..MAX_HISTORY_META_ENTRIES) { "Invalid history epoch count: $epochCount" }
+            val epochs = LinkedHashMap<String, Long>(epochCount)
+            repeat(epochCount) {
+                val id = reader.readOpaque2().decodeToString().lowercase()
+                val epoch = reader.readUint64()
+                epochs[id] = epoch
+            }
+            val expiryCount = reader.readUint32().toInt()
+            require(expiryCount in 0..MAX_HISTORY_META_ENTRIES) { "Invalid history expiry count: $expiryCount" }
+            val expiries = LinkedHashMap<String, Long>(expiryCount)
+            repeat(expiryCount) {
+                val id = reader.readOpaque2().decodeToString().lowercase()
+                val expiresAt = reader.readUint64()
+                expiries[id] = expiresAt
+            }
+            require(!reader.hasRemaining) { "Trailing data in history metadata snapshot" }
+            return HistoryGroupMeta(
+                epochs = epochs,
+                expiries = expiries,
+                exportTruncated = (incompleteFlag and INCOMPLETE_FLAG_EXPORT_TRUNCATED) != 0,
+                metaEvicted = (incompleteFlag and INCOMPLETE_FLAG_META_EVICTED) != 0,
+            )
         }
 
         private fun encodeQuarantinedMisfiledSnapshot(
@@ -1748,6 +3325,23 @@ class DeviceGroupStores(
                 }
             }
             require(!reader.hasRemaining) { "Trailing data in KeyPackage snapshot" }
+        }
+
+        private fun encodeWorkScrubFence(phase: UnlinkScrubPhase): ByteArray = TlsWriter().apply {
+            putUint16(WORK_SCRUB_FENCE_VERSION)
+            putUint8(phase.code)
+        }.toByteArray()
+
+        private fun decodeWorkScrubFence(bytes: ByteArray): UnlinkScrubPhase {
+            val reader = TlsReader(bytes)
+            val version = reader.readUint16()
+            val phase = when (version) {
+                WORK_SCRUB_FENCE_LEGACY_V1 -> UnlinkScrubPhase.SCRUB_PENDING_LOCAL_RESET
+                WORK_SCRUB_FENCE_VERSION -> UnlinkScrubPhase.fromCode(reader.readUint8())
+                else -> throw IllegalArgumentException("Unsupported work scrub fence snapshot: $version")
+            }
+            require(!reader.hasRemaining) { "Trailing data in work scrub fence snapshot" }
+            return phase
         }
     }
 }

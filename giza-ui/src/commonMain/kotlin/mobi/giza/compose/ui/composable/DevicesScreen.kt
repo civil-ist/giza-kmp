@@ -46,12 +46,15 @@ import androidx.compose.ui.platform.testTag
 import com.vitorpamplona.marmot.appComponents.DeviceRosterV1
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.utils.TimeUtils
+import mobi.giza.compose.managers.DeviceChatSyncSummary
+import mobi.giza.compose.managers.DeviceGroupHistoryStatus
 import mobi.giza.compose.managers.DeviceLinkEndReason
 import mobi.giza.compose.managers.DeviceRosterStatus
 import mobi.giza.compose.managers.IncomingLinkRequestItem
 import mobi.giza.compose.managers.IncomingLinkRequestState
 import mobi.giza.compose.managers.LinkedDeviceItem
 import mobi.giza.compose.managers.NewDevicePairingPhase
+import mobi.giza.compose.managers.UnsyncedChatReason
 import mobi.giza.compose.resources.Res
 import mobi.giza.compose.resources.device_action_failed
 import mobi.giza.compose.resources.device_auth_cancelled
@@ -60,6 +63,19 @@ import mobi.giza.compose.resources.device_auth_failed
 import mobi.giza.compose.resources.device_auth_remove_subtitle
 import mobi.giza.compose.resources.device_auth_remove_title
 import mobi.giza.compose.resources.device_auth_unavailable
+import mobi.giza.compose.resources.device_chat_sync_reason_closed
+import mobi.giza.compose.resources.device_chat_sync_reason_legacy
+import mobi.giza.compose.resources.device_chat_sync_reason_nip17
+import mobi.giza.compose.resources.device_chat_sync_reason_not_enabled
+import mobi.giza.compose.resources.device_chat_sync_remaining_many
+import mobi.giza.compose.resources.device_chat_sync_remaining_one
+import mobi.giza.compose.resources.device_chat_sync_synced_many
+import mobi.giza.compose.resources.device_chat_sync_synced_one
+import mobi.giza.compose.resources.device_chat_sync_synced_zero
+import mobi.giza.compose.resources.device_chat_sync_title
+import mobi.giza.compose.resources.device_chat_sync_unsynced_header
+import mobi.giza.compose.resources.device_group_bring_history
+import mobi.giza.compose.resources.device_group_bring_history_supporting
 import mobi.giza.compose.resources.device_group_cancel
 import mobi.giza.compose.resources.device_group_client_platform
 import mobi.giza.compose.resources.device_group_close
@@ -104,7 +120,21 @@ import mobi.giza.compose.resources.device_groups_ineligible_body
 import mobi.giza.compose.resources.device_groups_opt_in_disabled_body
 import mobi.giza.compose.resources.device_groups_opt_in_title
 import mobi.giza.compose.resources.device_groups_opt_in_supporting
+import mobi.giza.compose.resources.device_history_sync_idle
+import mobi.giza.compose.resources.device_history_sync_in_progress
+import mobi.giza.compose.resources.device_history_sync_incomplete_many
+import mobi.giza.compose.resources.device_history_sync_incomplete_one
+import mobi.giza.compose.resources.device_history_sync_incomplete_supporting
+import mobi.giza.compose.resources.device_history_sync_kept_many
+import mobi.giza.compose.resources.device_history_sync_kept_one
+import mobi.giza.compose.resources.device_history_sync_outbound_many
+import mobi.giza.compose.resources.device_history_sync_outbound_one
+import mobi.giza.compose.resources.device_history_sync_owed_many
+import mobi.giza.compose.resources.device_history_sync_owed_one
+import mobi.giza.compose.resources.device_history_sync_recovery_error
+import mobi.giza.compose.resources.device_history_sync_title
 import mobi.giza.compose.resources.link_device_phase_competing_requests
+import mobi.giza.compose.resources.notes_to_self
 import mobi.giza.compose.resources.link_device_phase_finishing_commit
 import mobi.giza.compose.resources.link_device_phase_linked
 import mobi.giza.compose.resources.link_device_phase_preparing
@@ -149,6 +179,7 @@ fun DevicesScreen(
         onSelectDevice = { slot -> viewModel.selectDevice(slot) },
         onRenameDevice = { slot, label -> viewModel.launchRenameDevice(slot, label) },
         onSetKeepWhileInactive = { slot, keep -> viewModel.launchSetKeepWhileInactive(slot, keep) },
+        onSetBringHistory = { slot, bring -> viewModel.launchSetBringHistory(slot, bring) },
         onRemoveDevice = { slot, title, subtitle ->
             viewModel.launchRemoveDevice(slot, authorizer, title, subtitle)
         },
@@ -171,6 +202,7 @@ fun DevicesScreenContent(
     onSelectDevice: (HexKey?) -> Unit,
     onRenameDevice: (HexKey, String) -> Unit,
     onSetKeepWhileInactive: (HexKey, Boolean) -> Unit,
+    onSetBringHistory: (HexKey, Boolean) -> Unit = { _, _ -> },
     onRemoveDevice: (slot: HexKey, authTitle: String, authSubtitle: String) -> Unit,
     onCompleteLocalUnlink: () -> Unit,
     onClearFeedback: () -> Unit,
@@ -358,6 +390,26 @@ fun DevicesScreenContent(
                     }
                 }
 
+                if (snapshot != null && snapshot.isLinked) {
+                    item(key = "chat-sync-summary") {
+                        ChatSyncSummaryCard(summary = snapshot.chatSyncSummary)
+                    }
+                }
+
+                if (
+                    snapshot != null &&
+                    !snapshot.isUnlinked &&
+                    (snapshot.isLinked || snapshot.historyStatus.hasPendingWork || snapshot.historyStatus.hasIncompleteHistory)
+                ) {
+                    item(key = "history-sync-status") {
+                        HistorySyncStatusCard(
+                            historyStatus = snapshot.historyStatus,
+                            enabled = !uiState.actionInProgress,
+                            onRetry = onRetryRefresh,
+                        )
+                    }
+                }
+
                 val hasRosterItems = snapshot != null &&
                     (snapshot.thisDevice != null || snapshot.otherDevices.isNotEmpty() || snapshot.beingRemovedDevices.isNotEmpty())
                 if ((snapshot == null || !snapshot.hasLoadedSuccessfully) && snapshot?.readError == null) {
@@ -386,6 +438,7 @@ fun DevicesScreenContent(
             nowSeconds = nowSeconds(),
             onRename = { newLabel -> onRenameDevice(selectedDevice.slot, newLabel) },
             onToggleKeepWhileInactive = { keep -> onSetKeepWhileInactive(selectedDevice.slot, keep) },
+            onToggleBringHistory = { bring -> onSetBringHistory(selectedDevice.slot, bring) },
             onRemoveConfirmed = { authTitle, authSubtitle ->
                 onRemoveDevice(selectedDevice.slot, authTitle, authSubtitle)
             },
@@ -752,6 +805,7 @@ private fun DeviceDetailBottomSheet(
     nowSeconds: Long,
     onRename: (String) -> Unit,
     onToggleKeepWhileInactive: (Boolean) -> Unit,
+    onToggleBringHistory: (Boolean) -> Unit = {},
     onRemoveConfirmed: (authTitle: String, authSubtitle: String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -824,6 +878,18 @@ private fun DeviceDetailBottomSheet(
                 )
             }
 
+            Box(modifier = Modifier.testTag(UiTestTags.DEVICE_BRING_HISTORY_SWITCH)) {
+                SwitchRow(
+                    headline = stringResource(Res.string.device_group_bring_history),
+                    supporting = stringResource(Res.string.device_group_bring_history_supporting),
+                    checked = device.bringHistory,
+                    enabled = !actionInProgress &&
+                        device.status != DeviceRosterStatus.BEING_REMOVED &&
+                        device.status != DeviceRosterStatus.FINISHING_LINK,
+                    onCheckedChange = onToggleBringHistory,
+                )
+            }
+
             if (device.canRemove) {
                 OutlinedButton(
                     onClick = { showRemoveConfirmation = true },
@@ -875,6 +941,217 @@ private fun DeviceDetailBottomSheet(
                 }
             },
         )
+    }
+}
+
+@Composable
+private fun ChatSyncSummaryCard(
+    summary: DeviceChatSyncSummary,
+) {
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(UiTestTags.DEVICE_CHAT_SYNC_CARD),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(MaterialTheme.spacing.containerPadding),
+            verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.relatedGap),
+        ) {
+            Text(
+                text = stringResource(Res.string.device_chat_sync_title),
+                style = MaterialTheme.typography.titleMedium,
+            )
+            val syncedText = when (summary.syncedChatCount) {
+                0 -> stringResource(Res.string.device_chat_sync_synced_zero)
+                1 -> stringResource(Res.string.device_chat_sync_synced_one)
+                else -> stringResource(Res.string.device_chat_sync_synced_many, summary.syncedChatCount)
+            }
+            Text(
+                text = syncedText,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            val remaining = summary.remainingExpectedChats
+            if (remaining != null && remaining > 0L) {
+                val remainingText = if (remaining == 1L) {
+                    stringResource(Res.string.device_chat_sync_remaining_one)
+                } else {
+                    stringResource(
+                        Res.string.device_chat_sync_remaining_many,
+                        remaining.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+                    )
+                }
+                Text(
+                    text = remainingText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (summary.unsyncedChats.isNotEmpty()) {
+                Text(
+                    text = stringResource(Res.string.device_chat_sync_unsynced_header),
+                    style = MaterialTheme.typography.labelLarge,
+                )
+                summary.unsyncedChats.forEach { item ->
+                    val displayName = if (item.isNotesToSelf && item.name.isBlank()) {
+                        stringResource(Res.string.notes_to_self)
+                    } else {
+                        item.name
+                    }
+                    val reasonText = when (item.reason) {
+                        UnsyncedChatReason.LEGACY_PROFILE ->
+                            stringResource(Res.string.device_chat_sync_reason_legacy, displayName)
+                        UnsyncedChatReason.ACCOUNT_DEVICES_NOT_ENABLED ->
+                            stringResource(Res.string.device_chat_sync_reason_not_enabled, displayName)
+                        UnsyncedChatReason.CLOSED_OR_LEFT ->
+                            stringResource(Res.string.device_chat_sync_reason_closed, displayName)
+                        UnsyncedChatReason.NON_MLS_NIP17 ->
+                            stringResource(Res.string.device_chat_sync_reason_nip17, displayName)
+                    }
+                    Text(
+                        text = reasonText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HistorySyncStatusCard(
+    historyStatus: DeviceGroupHistoryStatus,
+    enabled: Boolean,
+    onRetry: () -> Unit,
+) {
+    val containerColor = if (historyStatus.hasRecoveryError) {
+        MaterialTheme.colorScheme.errorContainer
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerLow
+    }
+    val titleColor = if (historyStatus.hasRecoveryError) {
+        MaterialTheme.colorScheme.onErrorContainer
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
+    val bodyColor = if (historyStatus.hasRecoveryError) {
+        MaterialTheme.colorScheme.onErrorContainer
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = containerColor),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(UiTestTags.DEVICE_HISTORY_SYNC_CARD),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(MaterialTheme.spacing.containerPadding),
+            verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.relatedGap),
+        ) {
+            Text(
+                text = stringResource(Res.string.device_history_sync_title),
+                style = MaterialTheme.typography.titleMedium,
+                color = titleColor,
+            )
+
+            if (historyStatus.hasRecoveryError) {
+                Text(
+                    text = stringResource(Res.string.device_history_sync_recovery_error),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = bodyColor,
+                )
+                TextButton(
+                    onClick = onRetry,
+                    enabled = enabled,
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                    ),
+                    modifier = Modifier.testTag(UiTestTags.DEVICE_HISTORY_SYNC_RETRY_BUTTON),
+                ) {
+                    Text(stringResource(Res.string.device_group_retry))
+                }
+            }
+
+            if (historyStatus.isSyncing) {
+                Text(
+                    text = stringResource(Res.string.device_history_sync_in_progress),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = bodyColor,
+                )
+                if (historyStatus.owedHistoryCount > 0) {
+                    val owedText = if (historyStatus.owedHistoryCount == 1) {
+                        stringResource(Res.string.device_history_sync_owed_one)
+                    } else {
+                        stringResource(Res.string.device_history_sync_owed_many, historyStatus.owedHistoryCount)
+                    }
+                    Text(
+                        text = owedText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = bodyColor,
+                    )
+                }
+                if (historyStatus.pendingOutboundDeliveryCount > 0) {
+                    val outboundText = if (historyStatus.pendingOutboundDeliveryCount == 1) {
+                        stringResource(Res.string.device_history_sync_outbound_one)
+                    } else {
+                        stringResource(
+                            Res.string.device_history_sync_outbound_many,
+                            historyStatus.pendingOutboundDeliveryCount,
+                        )
+                    }
+                    Text(
+                        text = outboundText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = bodyColor,
+                    )
+                }
+                if (historyStatus.keptDeliveryCount > 0) {
+                    val keptText = if (historyStatus.keptDeliveryCount == 1) {
+                        stringResource(Res.string.device_history_sync_kept_one)
+                    } else {
+                        stringResource(Res.string.device_history_sync_kept_many, historyStatus.keptDeliveryCount)
+                    }
+                    Text(
+                        text = keptText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = bodyColor,
+                    )
+                }
+            }
+
+            if (historyStatus.hasIncompleteHistory) {
+                val incompleteCount = historyStatus.incompleteHistoryChatIds.size
+                val incompleteText = if (incompleteCount == 1) {
+                    stringResource(Res.string.device_history_sync_incomplete_one)
+                } else {
+                    stringResource(Res.string.device_history_sync_incomplete_many, incompleteCount)
+                }
+                Text(
+                    text = incompleteText,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = bodyColor,
+                )
+                Text(
+                    text = stringResource(Res.string.device_history_sync_incomplete_supporting),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = bodyColor,
+                )
+            }
+
+            if (!historyStatus.isSyncing && !historyStatus.hasIncompleteHistory && !historyStatus.hasRecoveryError) {
+                Text(
+                    text = stringResource(Res.string.device_history_sync_idle),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = bodyColor,
+                )
+            }
+        }
     }
 }
 

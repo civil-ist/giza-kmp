@@ -2094,10 +2094,11 @@ abstract class NostrDao(
             ?.let { mobi.giza.compose.extensions.parseEventQuietlyOrNull(it.innerEventJson) }
         val applicationEpoch = (groupEventResult as? GroupEventResult.ApplicationMessage)?.epoch
 
-        // Record attachments, MarmotInnerEvent, ChatMessage, and receipt obligation atomically
-        // with attachments written first so neither auto-replay (whose sweep catches per-event
+        // Record attachments, MarmotInnerEvent, ChatMessage, receipt obligation, and history_meta
+        // atomically with attachments written first so neither auto-replay (whose sweep catches per-event
         // exceptions) nor non-transactional manual reindex can commit a resolved message missing
-        // some or all of its attachment rows.
+        // some or all of its attachment rows or history metadata.
+        val deviceStores = database.marmotEngine.deviceStores
         val chatMessage = database.withWriteTransaction {
             if (applicationInnerEvent != null && applicationEpoch != null) {
                 recordGroupAttachments(
@@ -2107,7 +2108,7 @@ abstract class NostrDao(
                     groupEvent.expiration()?.let { kotlin.time.Instant.fromEpochSeconds(it) },
                 )
             }
-            ChatMessage.fromGroupEventResult(
+            val chatMessage = ChatMessage.fromGroupEventResult(
                 database = database,
                 activeKeyPair = activeKeyPair,
                 groupEvent = groupEvent,
@@ -2120,6 +2121,27 @@ abstract class NostrDao(
                 persistMarmotChatMessage(msg)
                 oweMarmotReceipt(msg, activeKeyPair)
             }
+            if (
+                applicationInnerEvent != null &&
+                applicationEpoch != null &&
+                senderIdentity != null &&
+                pendingDirectMessage == null &&
+                deviceStores != null &&
+                deviceStores.ownerPublicKey.equals(localChatRoom.chatRoom.userPublicKey, ignoreCase = true) &&
+                mobi.giza.compose.managers.DeviceGroupHistoryPolicy.isExportableEventContent(
+                    kind = applicationInnerEvent.kind,
+                    tags = applicationInnerEvent.tags,
+                    content = applicationInnerEvent.content,
+                )
+            ) {
+                deviceStores.recordHistoryEventMetaInTx(
+                    nostrGroupId = localChatRoom.routingId,
+                    eventId = applicationInnerEvent.id,
+                    epoch = applicationEpoch,
+                    expiresAt = groupEvent.expiration(),
+                )
+            }
+            chatMessage
         }
 
         // A member's message citing one of ours shows they have it (docs/delivery-receipts.md,

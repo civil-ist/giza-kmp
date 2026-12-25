@@ -82,6 +82,8 @@ object NotificationPolicy {
                 drop(NotificationDecision.Reason.RoomGone)
             room.notifications == ChatRoom.NOTIFICATIONS_MUTED -> drop(NotificationDecision.Reason.Muted)
             appVisible && visibleChatRoomId == room.id -> drop(NotificationDecision.Reason.OnScreen)
+            // Imported history is marked read before storage so crash recovery never resurrects it.
+            line.viewedAt != null -> drop(NotificationDecision.Reason.AlreadyRead)
             // An approval waiting on you is not answered by having scrolled past it.
             category != NotificationCategory.NeedsYou && room.lastReadMessageId != null &&
                 line.id <= room.lastReadMessageId -> drop(NotificationDecision.Reason.AlreadyRead)

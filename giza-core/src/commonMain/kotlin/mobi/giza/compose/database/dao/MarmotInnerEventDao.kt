@@ -37,7 +37,7 @@ interface MarmotInnerEventDao {
      */
     @Query(
         "SELECT * FROM MarmotInnerEvent WHERE publicKey = :publicKey AND marmotGroupEventId IS NULL " +
-            "AND deletedAt IS NULL ORDER BY createdAt ASC, id ASC"
+            "AND deletedAt IS NULL AND viewedAt IS NULL ORDER BY createdAt ASC, id ASC"
     )
     fun observeUnprocessedMarmotInnerEvents(publicKey: String): Flow<List<MarmotInnerEvent>>
 
@@ -74,6 +74,18 @@ interface MarmotInnerEventDao {
      */
     @Query("SELECT * FROM MarmotInnerEvent WHERE chatRoomId = :chatRoomId AND kind IN (:kinds) ORDER BY createdAt ASC")
     suspend fun getByChatRoomAndKinds(chatRoomId: String, kinds: List<Int>): List<MarmotInnerEvent>
+
+    @Query(
+        "SELECT * FROM MarmotInnerEvent WHERE chatRoomId = :chatRoomId AND kind IN (:kinds) " +
+            "AND deletedAt IS NULL AND directMessageRecipientPublicKey IS NULL ORDER BY createdAt ASC, id ASC"
+    )
+    suspend fun getExportableByChatRoomAndKinds(chatRoomId: String, kinds: List<Int>): List<MarmotInnerEvent>
+
+    @Query(
+        "SELECT MAX(createdAt) FROM MarmotInnerEvent WHERE chatRoomId = :chatRoomId AND kind IN (:kinds) " +
+            "AND deletedAt IS NULL AND directMessageRecipientPublicKey IS NULL"
+    )
+    suspend fun newestCreatedAtByChatRoomAndKinds(chatRoomId: String, kinds: List<Int>): Instant?
 
     /**
      * How many of a room's inner events are of the given kinds, as it changes: what the group's Lightning
@@ -173,13 +185,13 @@ interface MarmotInnerEventDao {
 
     @Query(
         "SELECT * FROM MarmotInnerEvent WHERE publicKey = :publicKey AND marmotGroupEventId IS NULL " +
-            "AND deletedAt IS NULL ORDER BY createdAt ASC, id ASC"
+            "AND deletedAt IS NULL AND viewedAt IS NULL ORDER BY createdAt ASC, id ASC"
     )
     suspend fun getUnprocessedByPublicKey(publicKey: String): List<MarmotInnerEvent>
 
     @Query(
         "DELETE FROM MarmotInnerEvent WHERE id = :id " +
-            "AND marmotGroupEventId IS NULL"
+            "AND marmotGroupEventId IS NULL AND viewedAt IS NULL"
     )
     suspend fun deleteUnpublishedById(id: String): Int
 

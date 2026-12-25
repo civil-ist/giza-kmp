@@ -2004,7 +2004,7 @@ abstract class MarmotOutboundDao(
 
         logger.d("plainTextBytes: ${plainTextBytes.size}B")
 
-        val groupEvent: GroupEvent = if (isCurrentProfileRoom) {
+        val (groupEvent: GroupEvent, sentEpoch: Long?) = if (isCurrentProfileRoom) {
             // The library's outbound processor over the engine's live group: MLS
             // encrypt, the outer layer, the template with its expiration, the
             // ephemeral signer -- and the manager persists the ratchet it advanced,
@@ -2013,7 +2013,7 @@ abstract class MarmotOutboundDao(
             // encrypt: two instances of one ratchet is how a message gets a key the
             // other side has already moved past.
             val engine = database.marmotEngine
-            engine.groupFor(localChatRoom.routingId)
+            val liveGroup = engine.groupFor(localChatRoom.routingId)
                 ?: throw MarmotMissingChatGroupException("No live group for ${localChatRoom.chatRoom.id}")
             // Not while a fork is being settled: a message keyed under the branch
             // that loses is one no peer can read. The row stays queued if the
@@ -2021,12 +2021,13 @@ abstract class MarmotOutboundDao(
             engine.awaitSettled(localChatRoom.routingId)
             // The epoch is checked under the lock the manager encrypts and applies commits under,
             // so no commit lands between the check and the encryption.
-            try {
-                engine.outbound.buildGroupEventFromBytes(localChatRoom.routingId, plainTextBytes, expectedEpoch = pinnedEpoch).signedEvent
+            val built = try {
+                engine.outbound.buildGroupEventFromBytes(localChatRoom.routingId, plainTextBytes, expectedEpoch = pinnedEpoch)
             } catch (e: MarmotEpochMovedException) {
                 AttachmentEpochs.report(effectiveInnerEvent.id)
                 throw AttachmentEpochMovedException(effectiveInnerEvent.id, e.expected, e.current)
             }
+            built.signedEvent to (built.epoch ?: liveGroup.epoch)
         } else {
             // This is the group that encrypts, so its epoch is the one the message goes out in.
             if (pinnedEpoch != null && mlsGroup.epoch != pinnedEpoch) {
@@ -2073,7 +2074,7 @@ abstract class MarmotOutboundDao(
                 )
             )
 
-            signed
+            signed to mlsGroup.epoch
         }
         logger.d("groupEvent: id=${groupEvent.id.take(8)}… kind=${groupEvent.kind}")
 
@@ -2124,21 +2125,41 @@ abstract class MarmotOutboundDao(
             )
             if (!shouldBroadcast) return groupEvent
         } else {
-            database.nostrEventDao().upsert(outerEvent)
-            database.marmotGroupEventDao().upsert(outerGroupEvent)
-            database.marmotInnerEventDao().upsert(
-                effectiveInnerEvent.copy(
-                    marmotGroupEventId = groupEvent.id,
-                    // A direct message's plaintext is already on its ChatMessage row, which is
-                    // the sender's only copy of it. A second one here would be cleartext left
-                    // in a table that otherwise holds nothing but wire events.
-                    content = if (effectiveInnerEvent.directMessageRecipientPublicKey != null) {
-                        ""
-                    } else {
-                        effectiveInnerEvent.content
-                    }
+            val deviceStores = database.marmotEngine.deviceStores
+            database.withWriteTransaction {
+                database.nostrEventDao().upsert(outerEvent)
+                database.marmotGroupEventDao().upsert(outerGroupEvent)
+                database.marmotInnerEventDao().upsert(
+                    effectiveInnerEvent.copy(
+                        marmotGroupEventId = groupEvent.id,
+                        // A direct message's plaintext is already on its ChatMessage row, which is
+                        // the sender's only copy of it. A second one here would be cleartext left
+                        // in a table that otherwise holds nothing but wire events.
+                        content = if (effectiveInnerEvent.directMessageRecipientPublicKey != null) {
+                            ""
+                        } else {
+                            effectiveInnerEvent.content
+                        },
+                    ),
                 )
-            )
+                if (
+                    deviceStores != null &&
+                    effectiveInnerEvent.directMessageRecipientPublicKey == null &&
+                    deviceStores.ownerPublicKey.equals(localChatRoom.chatRoom.userPublicKey, ignoreCase = true) &&
+                    mobi.giza.compose.managers.DeviceGroupHistoryPolicy.isExportableEventContent(
+                        kind = effectiveInnerEvent.kind,
+                        tags = effectiveInnerEvent.tags,
+                        content = effectiveInnerEvent.content,
+                    )
+                ) {
+                    deviceStores.recordHistoryEventMetaInTx(
+                        nostrGroupId = localChatRoom.routingId,
+                        eventId = effectiveInnerEvent.id,
+                        epoch = sentEpoch,
+                        expiresAt = groupEvent.expiration(),
+                    )
+                }
+            }
         }
 
         // Keyed on the queued row, not on `innerEvent.id`. For a direct message those

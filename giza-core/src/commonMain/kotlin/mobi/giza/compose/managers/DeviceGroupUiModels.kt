@@ -76,6 +76,7 @@ data class LinkedDeviceItem(
     val keepWhileInactive: Boolean,
     val isThisDevice: Boolean,
     val canRemove: Boolean,
+    val bringHistory: Boolean = true,
 )
 
 /** Observable phase of this device acting as the new device being linked. */
@@ -157,6 +158,53 @@ enum class DeviceGroupReadError {
     ENGINE_RETIRED,
 }
 
+/** Why an existing room cannot synchronize across linked devices. */
+enum class UnsyncedChatReason {
+    LEGACY_PROFILE,
+    ACCOUNT_DEVICES_NOT_ENABLED,
+    CLOSED_OR_LEFT,
+    NON_MLS_NIP17,
+}
+
+/** One unsynchronized room with an explicit user-facing explanation. */
+data class UnsyncedChatSyncItem(
+    val chatRoomId: String,
+    val name: String,
+    val reason: UnsyncedChatReason,
+    val isNotesToSelf: Boolean = false,
+)
+
+/**
+ * Truthful summary of ordinary chat synchronization for the active profile's device group.
+ *
+ * [syncedChatCount] counts active local current-profile MLS chats that have `AccountDevicesV1`
+ * enabled (multi-device sync capability), not confirmed sibling admission for every device.
+ * [remainingExpectedChats] tracks compatible chats still awaited from sibling devices.
+ */
+data class DeviceChatSyncSummary(
+    val syncedChatCount: Int = 0,
+    val remainingExpectedChats: Long? = null,
+    val unsyncedChats: List<UnsyncedChatSyncItem> = emptyList(),
+)
+
+/** Honest snapshot of device-group canonical history sync state for one profile. */
+data class DeviceGroupHistoryStatus(
+    val owedHistoryCount: Int = 0,
+    val keptDeliveryCount: Int = 0,
+    val pendingOutboundDeliveryCount: Int = 0,
+    val incompleteHistoryChatIds: Set<HexKey> = emptySet(),
+    val hasRecoveryError: Boolean = false,
+) {
+    val hasIncompleteHistory: Boolean
+        get() = incompleteHistoryChatIds.isNotEmpty()
+
+    val isSyncing: Boolean
+        get() = owedHistoryCount > 0 || keptDeliveryCount > 0 || pendingOutboundDeliveryCount > 0
+
+    val hasPendingWork: Boolean
+        get() = hasRecoveryError || isSyncing
+}
+
 /** Immutable snapshot of device-group pairing and roster state for one profile. */
 data class DeviceGroupSnapshot(
     val ownerPublicKey: HexKey,
@@ -172,6 +220,8 @@ data class DeviceGroupSnapshot(
     val competingRequests: Boolean = false,
     val hasLoadedSuccessfully: Boolean = false,
     val readError: DeviceGroupReadError? = null,
+    val historyStatus: DeviceGroupHistoryStatus = DeviceGroupHistoryStatus(),
+    val chatSyncSummary: DeviceChatSyncSummary = DeviceChatSyncSummary(),
 ) {
     val pendingIncomingRequestCount: Int
         get() = incomingRequests.count { it.isLive }

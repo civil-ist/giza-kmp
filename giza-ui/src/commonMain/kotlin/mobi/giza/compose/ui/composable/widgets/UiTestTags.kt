@@ -52,6 +52,10 @@ object UiTestTags {
     const val DEVICE_RENAME_INPUT = "device-rename-input"
     const val DEVICE_RENAME_SAVE_BUTTON = "device-rename-save-button"
     const val DEVICE_KEEP_INACTIVE_SWITCH = "device-keep-inactive-switch"
+    const val DEVICE_BRING_HISTORY_SWITCH = "device-bring-history-switch"
+    const val DEVICE_CHAT_SYNC_CARD = "device-chat-sync-card"
+    const val DEVICE_HISTORY_SYNC_CARD = "device-history-sync-card"
+    const val DEVICE_HISTORY_SYNC_RETRY_BUTTON = "device-history-sync-retry-button"
     const val DEVICE_REMOVE_BUTTON = "device-remove-button"
     const val DEVICE_REMOVE_CONFIRM_BUTTON = "device-remove-confirm-button"
 }

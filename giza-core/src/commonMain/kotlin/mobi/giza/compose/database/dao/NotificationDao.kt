@@ -49,7 +49,8 @@ abstract class NotificationDao {
     @Query(
         "SELECT COUNT(*) FROM ChatMessage JOIN ChatRoom ON ChatRoom.id = ChatMessage.chatRoomId " +
             "WHERE ChatMessage.chatRoomId = :chatRoomId AND ChatMessage.isUserMessage = 0 " +
-            "AND ChatMessage.deletedAt IS NULL AND ChatMessage.messageType IN (:kinds) " +
+            "AND ChatMessage.deletedAt IS NULL AND ChatMessage.viewedAt IS NULL " +
+            "AND ChatMessage.messageType IN (:kinds) " +
             "AND ChatMessage.id > COALESCE(ChatRoom.lastReadMessageId, 0)"
     )
     abstract suspend fun unreadCount(chatRoomId: String, kinds: List<String> = UNREAD_KINDS): Int
@@ -61,7 +62,8 @@ abstract class NotificationDao {
             "JOIN ChatRoom ON ChatRoom.id = ChatMessage.chatRoomId " +
             "WHERE ChatRoom.userPublicKey = :userPublicKey AND ChatRoom.deletedAt IS NULL " +
             "AND ChatRoom.leftGroupAt IS NULL AND ChatMessage.isUserMessage = 0 " +
-            "AND ChatMessage.deletedAt IS NULL AND ChatMessage.messageType IN (:kinds) " +
+            "AND ChatMessage.deletedAt IS NULL AND ChatMessage.viewedAt IS NULL " +
+            "AND ChatMessage.messageType IN (:kinds) " +
             "AND ChatMessage.id > COALESCE(ChatRoom.lastReadMessageId, 0) " +
             "GROUP BY ChatMessage.chatRoomId"
     )
@@ -125,14 +127,16 @@ abstract class NotificationDao {
      */
     @Query(
         "SELECT ChatMessage.* FROM ChatMessage JOIN ChatRoom ON ChatRoom.id = ChatMessage.chatRoomId " +
-            "WHERE ChatRoom.userPublicKey = :userPublicKey AND ChatMessage.id > :cursor " +
+            "WHERE ChatRoom.userPublicKey = :userPublicKey AND ChatMessage.viewedAt IS NULL " +
+            "AND ChatMessage.id > :cursor " +
             "ORDER BY ChatMessage.id ASC LIMIT :limit"
     )
     abstract fun observeAfter(userPublicKey: HexKey, cursor: Long, limit: Int = 200): Flow<List<ChatMessage>>
 
     @Query(
         "SELECT ChatMessage.* FROM ChatMessage JOIN ChatRoom ON ChatRoom.id = ChatMessage.chatRoomId " +
-            "WHERE ChatRoom.userPublicKey = :userPublicKey AND ChatMessage.id > :cursor " +
+            "WHERE ChatRoom.userPublicKey = :userPublicKey AND ChatMessage.viewedAt IS NULL " +
+            "AND ChatMessage.id > :cursor " +
             "ORDER BY ChatMessage.id ASC LIMIT :limit"
     )
     abstract suspend fun getAfter(userPublicKey: HexKey, cursor: Long, limit: Int = 200): List<ChatMessage>

@@ -6,6 +6,7 @@ import mobi.giza.compose.managers.DeviceGroupMarmotPublisher
 import mobi.giza.compose.managers.DeviceGroupOptInStore
 import mobi.giza.compose.managers.DeviceGroupRouter
 import mobi.giza.compose.managers.DeviceGroupStores
+import mobi.giza.compose.managers.GizaHistoryMessageStore
 import mobi.giza.compose.managers.DisappearingMessageSweeper
 import mobi.giza.compose.managers.MarmotEngine
 import mobi.giza.compose.managers.ProtocolRetention
@@ -138,7 +139,11 @@ class GizaRuntime(
                     MarmotManager(
                         signer = signer,
                         store = store,
-                        messageStore = null,
+                        messageStore = GizaHistoryMessageStore(
+                            database = database,
+                            ownerPublicKey = owner,
+                            stores = stores,
+                        ),
                         keyPackageStore = stores.keyPackageRotation,
                         publisher = DeviceGroupMarmotPublisher(synchronization.relaysSocketManager),
                         publishObligationStore = obligations,

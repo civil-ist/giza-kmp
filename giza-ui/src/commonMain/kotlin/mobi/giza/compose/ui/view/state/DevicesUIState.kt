@@ -46,6 +46,7 @@ interface DeviceGroupOperations {
     suspend fun dismissIncomingPrompt(sessionId: HexKey)
     suspend fun renameDevice(slot: HexKey, newLabel: String): Boolean
     suspend fun setKeepWhileInactive(slot: HexKey, keepWhileInactive: Boolean): Boolean
+    suspend fun setBringHistory(slot: HexKey, bringHistory: Boolean): Boolean
     suspend fun removeDevice(slot: HexKey): Boolean
     suspend fun completeLocalUnlink(): Boolean
 }
@@ -74,6 +75,8 @@ class RouterDeviceGroupOperations(
     override suspend fun renameDevice(slot: HexKey, newLabel: String): Boolean = router.renameDevice(slot, newLabel)
     override suspend fun setKeepWhileInactive(slot: HexKey, keepWhileInactive: Boolean): Boolean =
         router.setKeepWhileInactive(slot, keepWhileInactive)
+    override suspend fun setBringHistory(slot: HexKey, bringHistory: Boolean): Boolean =
+        router.setBringHistory(slot, bringHistory)
     override suspend fun removeDevice(slot: HexKey): Boolean = router.removeDevice(slot)
     override suspend fun completeLocalUnlink(): Boolean = router.completeLocalUnlink()
 }

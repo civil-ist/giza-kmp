@@ -13,6 +13,7 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -32,10 +33,15 @@ import mobi.giza.compose.identity.Identity
 import mobi.giza.compose.identity.IdentityKind
 import mobi.giza.compose.identity.remote.RemoteSignerConfig
 import mobi.giza.compose.identity.toWalletId
+import mobi.giza.compose.managers.DeviceChatSyncSummary
+import mobi.giza.compose.managers.DeviceGroupHistoryStatus
 import mobi.giza.compose.managers.DeviceGroupReadError
 import mobi.giza.compose.managers.DeviceGroupSnapshot
 import mobi.giza.compose.managers.DeviceRosterStatus
 import mobi.giza.compose.managers.LinkedDeviceItem
+import mobi.giza.compose.managers.UnsyncedChatReason
+import mobi.giza.compose.managers.UnsyncedChatSyncItem
+import mobi.giza.compose.security.DatabaseStateRollbackException
 import mobi.giza.compose.security.LocalAuthorizationAction
 import mobi.giza.compose.security.LocalAuthorizationRequest
 import mobi.giza.compose.security.LocalAuthorizationResult
@@ -73,11 +79,17 @@ class DevicesViewModelJvmTest {
         var unlinkCalls = 0
         var refreshCalls = 0
         var nextRefreshResult = true
+        var nextRefreshError: Throwable? = null
+        val bringHistoryCalls = mutableListOf<Pair<HexKey, Boolean>>()
+        var nextBringHistoryResult = true
+        var nextBringHistoryError: Throwable? = null
+        var bringHistoryGate: CompletableDeferred<Unit>? = null
         var lastApproveLabel: String? = null
         var startGate: CompletableDeferred<Unit>? = null
 
         override suspend fun refresh(): Boolean {
             refreshCalls++
+            nextRefreshError?.let { throw it }
             if (nextRefreshResult) {
                 state.value = state.value.copy(readError = null, hasLoadedSuccessfully = true)
             } else {
@@ -106,6 +118,12 @@ class DevicesViewModelJvmTest {
         override suspend fun dismissIncomingPrompt(sessionId: HexKey) = Unit
         override suspend fun renameDevice(slot: HexKey, newLabel: String) = true
         override suspend fun setKeepWhileInactive(slot: HexKey, keepWhileInactive: Boolean) = true
+        override suspend fun setBringHistory(slot: HexKey, bringHistory: Boolean): Boolean {
+            bringHistoryCalls += slot to bringHistory
+            bringHistoryGate?.await()
+            nextBringHistoryError?.let { throw it }
+            return nextBringHistoryResult
+        }
         override suspend fun removeDevice(slot: HexKey): Boolean {
             removeCalls++
             return true
@@ -364,5 +382,154 @@ class DevicesViewModelJvmTest {
         assertNull(vm.uiState.value.snapshot)
         assertFalse(vm.startLinking(okAuth, "Title", "Sub"))
         assertEquals(1, ops.startCalls)
+    }
+
+    @Test
+    fun setBringHistoryPropagatesToggleFailureSingleFlightAndOptInGate() = runBlocking<Unit> {
+        val idA = signingIdentity()
+        val idB = signingIdentity()
+        val ops = FakeOperations(
+            ownerPublicKey = idA.nostrPublicKey,
+            initialSnapshot = DeviceGroupSnapshot(
+                ownerPublicKey = idA.nostrPublicKey,
+                isLinked = true,
+                hasLoadedSuccessfully = true,
+            ),
+        )
+        val gateway = FakeGateway(idA)
+        gateway.activeOperations.value = ops
+
+        val vm = DevicesViewModel(idA.nostrPublicKey, gateway, tickIntervalMs = 0L)
+        // Not opted in -> rejected without calling ops
+        assertFalse(vm.setBringHistory("slot-1", false))
+        assertTrue(ops.bringHistoryCalls.isEmpty())
+
+        assertTrue(vm.setOptIn(true))
+        assertTrue(vm.setBringHistory("slot-1", false))
+        assertEquals(listOf("slot-1" to false), ops.bringHistoryCalls)
+        assertNull(vm.uiState.value.feedback)
+
+        // Single-flight double-tap guard
+        val gate = CompletableDeferred<Unit>()
+        ops.bringHistoryGate = gate
+        coroutineScope {
+            val first = async { vm.setBringHistory("slot-1", true) }
+            while (ops.bringHistoryCalls.size < 2) delay(10)
+            val second = vm.setBringHistory("slot-1", false)
+            assertFalse(second)
+            gate.complete(Unit)
+            assertTrue(first.await())
+        }
+        ops.bringHistoryGate = null
+        assertEquals(2, ops.bringHistoryCalls.size)
+
+        // Failure sets ACTION_FAILED feedback
+        ops.nextBringHistoryResult = false
+        assertFalse(vm.setBringHistory("slot-1", true))
+        assertEquals(DeviceActionFeedback.ACTION_FAILED, vm.uiState.value.feedback)
+
+        // Profile switch rejects operational calls for old VM
+        gateway.activeIdentity.value = idB
+        delay(20)
+        assertFalse(vm.setBringHistory("slot-1", false))
+        assertEquals(3, ops.bringHistoryCalls.size)
+    }
+
+    @Test
+    fun historyStatusAndChatSyncSummaryPropagateAndClearOnOptOutOrSwitch() = runBlocking<Unit> {
+        val idA = signingIdentity()
+        val idB = signingIdentity()
+        val initialHistoryStatus = DeviceGroupHistoryStatus(
+            owedHistoryCount = 2,
+            keptDeliveryCount = 1,
+            pendingOutboundDeliveryCount = 3,
+            incompleteHistoryChatIds = setOf("chat-1"),
+            hasRecoveryError = false,
+        )
+        val initialChatSyncSummary = DeviceChatSyncSummary(
+            syncedChatCount = 4,
+            remainingExpectedChats = 1L,
+            unsyncedChats = listOf(
+                UnsyncedChatSyncItem("chat-2", "Legacy", UnsyncedChatReason.LEGACY_PROFILE),
+            ),
+        )
+        val ops = FakeOperations(
+            ownerPublicKey = idA.nostrPublicKey,
+            initialSnapshot = DeviceGroupSnapshot(
+                ownerPublicKey = idA.nostrPublicKey,
+                isLinked = true,
+                hasLoadedSuccessfully = true,
+                historyStatus = initialHistoryStatus,
+                chatSyncSummary = initialChatSyncSummary,
+            ),
+        )
+        val gateway = FakeGateway(idA)
+        gateway.setDeviceGroupOptIn(idA.nostrPublicKey, true)
+        gateway.activeOperations.value = ops
+
+        val vm = DevicesViewModel(idA.nostrPublicKey, gateway, tickIntervalMs = 0L)
+        assertEquals(initialHistoryStatus, vm.uiState.value.snapshot?.historyStatus)
+        assertEquals(initialChatSyncSummary, vm.uiState.value.snapshot?.chatSyncSummary)
+
+        val updatedHistory = DeviceGroupHistoryStatus(hasRecoveryError = true)
+        ops.state.value = ops.state.value.copy(historyStatus = updatedHistory)
+        delay(20)
+        assertEquals(updatedHistory, vm.uiState.value.snapshot?.historyStatus)
+
+        // Opt-out clears snapshot
+        assertTrue(vm.setOptIn(false))
+        delay(20)
+        assertNull(vm.uiState.value.snapshot)
+
+        // Re-opt-in restores snapshot, switching identity clears it
+        assertTrue(vm.setOptIn(true))
+        delay(20)
+        assertNotNull(vm.uiState.value.snapshot)
+        gateway.activeIdentity.value = idB
+        delay(20)
+        assertNull(vm.uiState.value.snapshot)
+    }
+
+    @Test
+    fun databaseStateRollbackExceptionPropagatesFromSingleFlightWhileRegularErrorsSetFeedback() = runBlocking<Unit> {
+        val id = signingIdentity()
+        val ops = FakeOperations(
+            ownerPublicKey = id.nostrPublicKey,
+            initialSnapshot = DeviceGroupSnapshot(
+                ownerPublicKey = id.nostrPublicKey,
+                isLinked = true,
+                hasLoadedSuccessfully = true,
+            ),
+        )
+        val gateway = FakeGateway(id)
+        gateway.setDeviceGroupOptIn(id.nostrPublicKey, true)
+        gateway.activeOperations.value = ops
+
+        val vm = DevicesViewModel(id.nostrPublicKey, gateway, tickIntervalMs = 0L)
+        assertNull(vm.uiState.value.feedback)
+
+        // DatabaseStateRollbackException must propagate out of retryRefresh() without ACTION_FAILED.
+        ops.nextRefreshError = DatabaseStateRollbackException("rollback on refresh")
+        assertFailsWith<DatabaseStateRollbackException> {
+            vm.retryRefresh()
+        }
+        assertFalse(vm.uiState.value.actionInProgress)
+        assertNull(vm.uiState.value.feedback)
+
+        // DatabaseStateRollbackException must propagate out of setBringHistory() without ACTION_FAILED.
+        ops.nextRefreshError = null
+        ops.nextBringHistoryError = DatabaseStateRollbackException("rollback on action")
+        assertFailsWith<DatabaseStateRollbackException> {
+            vm.setBringHistory("slot-1", false)
+        }
+        assertFalse(vm.uiState.value.actionInProgress)
+        assertNull(vm.uiState.value.feedback)
+
+        // Non-rollback exceptions still convert to ACTION_FAILED feedback cleanly.
+        ops.nextBringHistoryError = null
+        ops.nextRefreshError = IllegalStateException("transient failure")
+        assertFalse(vm.retryRefresh())
+        assertFalse(vm.uiState.value.actionInProgress)
+        assertEquals(DeviceActionFeedback.ACTION_FAILED, vm.uiState.value.feedback)
     }
 }

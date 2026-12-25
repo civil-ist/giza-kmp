@@ -20,11 +20,15 @@ import mobi.giza.compose.database.model.ChatAttachment
 /** How to open an attachment once its ciphertext is here. */
 sealed interface AttachmentKeys {
     /**
-     * A Marmot attachment: the media secrets to try, the message's epoch first. A commit between
-     * a sender encrypting a file and sending its message moves the epoch, so the one before is
-     * worth a try; the AEAD makes a wrong guess harmless.
+     * A Marmot attachment: the media secrets to try, the message's epoch first, plus any per-object
+     * `file_key`s brought by device-group history sync when the historical epoch secret is absent.
+     * A commit between a sender encrypting a file and sending its message moves the epoch, so the
+     * one before is worth a try; the AEAD makes a wrong guess harmless.
      */
-    class Group(val mediaSecrets: List<ByteArray>) : AttachmentKeys
+    class Group(
+        val mediaSecrets: List<ByteArray>,
+        val fileKeys: List<ByteArray> = emptyList(),
+    ) : AttachmentKeys
 
     /** A NIP-17 attachment: the key and nonce its kind-15 message carried. */
     class Nip17(val key: ByteArray, val nonce: ByteArray) : AttachmentKeys
@@ -201,10 +205,16 @@ class AttachmentFetcher(
         val plaintextSha256 = Torrents.hexToBytes(attachment.plaintextSha256) ?: return null
         val nonce = Torrents.hexToBytes(attachment.nonceHex) ?: return null
         return when (keys) {
-            is AttachmentKeys.Group -> keys.mediaSecrets.firstNotNullOfOrNull { secret ->
-                runCatching {
-                    EncryptedMediaV2.decrypt(ciphertext, secret, nonce, plaintextSha256, attachment.mediaType, attachment.filename)
-                }.getOrNull()
+            is AttachmentKeys.Group -> {
+                keys.mediaSecrets.firstNotNullOfOrNull { secret ->
+                    runCatching {
+                        EncryptedMediaV2.decrypt(ciphertext, secret, nonce, plaintextSha256, attachment.mediaType, attachment.filename)
+                    }.getOrNull()
+                } ?: keys.fileKeys.firstNotNullOfOrNull { fileKey ->
+                    runCatching {
+                        EncryptedMediaV2.decryptWithFileKey(ciphertext, fileKey, nonce, plaintextSha256, attachment.mediaType, attachment.filename)
+                    }.getOrNull()
+                }
             }
             is AttachmentKeys.Nip17 -> runCatching {
                 AttachmentCrypto.decryptForNip17(ciphertext, keys.key, keys.nonce, plaintextSha256)
