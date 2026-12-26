@@ -3415,7 +3415,17 @@ abstract class NostrDao(
         nostrEventId: String,
         relayURL: String
     ): LocalChatRoom? {
-        database.chatRoomDao().findChatRoomById(decryptedGiftWrapPayload.chatRoomId)?.let { return it }
+        database.chatRoomDao().findChatRoomById(decryptedGiftWrapPayload.chatRoomId)?.let { existing ->
+            // Only the ritual's proposal carries the group's name, and a member catching up reads the
+            // backlog newest first -- so the room is usually made from somebody's round message and
+            // starts out nameless (Curare's fix: three of its desktop run's seven stayed so). Named
+            // by whichever message carries one, and only while it has none.
+            val subject = decryptedGiftWrapPayload.parseSubject()
+            if (existing.chatRoom.subject != null || subject == null) return existing
+
+            database.chatRoomDao().nameIfUnnamed(existing.chatRoom.id, subject)
+            return database.chatRoomDao().findChatRoomById(existing.chatRoom.id)
+        }
 
         val participants = decryptedGiftWrapPayload.participantPTags(
             NormalizedRelayUrl(relayURL) // TODO: Get relayURL for publicKey profile...
