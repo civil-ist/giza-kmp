@@ -129,6 +129,7 @@ class MarmotEngine(
     internal var historyRecoveryBaseDelayMsForTest: Long = HISTORY_RECOVERY_BASE_DELAY_MS
     private var deviceGroupRoomSyncJob: Job? = null
     private var deviceGroupRoomSyncRescheduleRequested = false
+    private val knownOrdinaryRoomIds = hashSetOf<HexKey>()
     internal var deviceGroupRoomSyncBaseDelayMsForTest: Long = DEVICE_GROUP_ROOM_SYNC_BASE_DELAY_MS
     private var pendingDeviceGroupContinuationJob: Job? = null
     private var pendingDeviceGroupContinuationRearm = false
@@ -174,7 +175,9 @@ class MarmotEngine(
             onMigrateMisfiledRoom = { routingId, stateBytes ->
                 it.migrateMisfiledOrdinaryGroup(routingId, stateBytes)
             },
-        )
+        ).also { routed ->
+            routed.onOrdinaryRoomStateSaved = ::onOrdinaryRoomStateSaved
+        }
     } ?: roomStore
     private val obligationStore = RoomPublishObligationStore(database) { active }
     // The factory receives these exact stores, so an injected manager cannot write through another pair.
@@ -893,6 +896,7 @@ class MarmotEngine(
             deviceGroupRoomSyncRescheduleRequested = false
             deviceGroupRoomSyncJob?.cancel()
             deviceGroupRoomSyncJob = null
+            knownOrdinaryRoomIds.clear()
             pendingDeviceGroupContinuationRearm = false
             convergenceSettlerRearm = false
             disbandRecoveryRetryRearm = false
@@ -922,6 +926,7 @@ class MarmotEngine(
             deviceGroupRoomSyncRescheduleRequested = false
             deviceGroupRoomSyncJob?.cancel()
             deviceGroupRoomSyncJob = null
+            knownOrdinaryRoomIds.clear()
             pendingDeviceGroupContinuationRearm = false
             convergenceSettlerRearm = false
             disbandRecoveryRetryRearm = false
@@ -1139,11 +1144,25 @@ class MarmotEngine(
                         logger.w("Post-restore history recovery failed; scheduling background retry: ${t.message}", t)
                         scheduleHistoryPump = true
                     }
+                    val restoredActiveIds = groupManager.activeGroupIds()
+                    lifecycleLock.withLock {
+                        knownOrdinaryRoomIds.addAll(restoredActiveIds.map { it.lowercase() })
+                    }
+                    val scheduleRoomSyncPump = try {
+                        deviceGroupRouter?.hasTrustedDeviceGroup() == true
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
+                        throw e
+                    } catch (t: Throwable) {
+                        logger.w("Post-restore device-group check failed; scheduling background retry: ${t.message}", t)
+                        true
+                    }
                     postRestoreComplete = true
                     if (scheduleHistoryPump) {
                         scheduleHistoryRecoveryPump()
                     }
-                    if (deviceGroupRouter?.hasTrustedDeviceGroup() == true) {
+                    if (scheduleRoomSyncPump) {
                         scheduleDeviceGroupRoomSyncPump()
                     }
                 }
@@ -1265,6 +1284,16 @@ class MarmotEngine(
      *
      * Runs inside [scope] so [awaitDrained] and [cancelForWipe] cleanly cancel and join it.
      */
+    private fun onOrdinaryRoomStateSaved(routingId: HexKey) {
+        val shouldArm = lifecycleLock.withLock {
+            val isNew = knownOrdinaryRoomIds.add(routingId.lowercase())
+            isNew && postRestoreComplete && active && (initializedRouter != null || deviceGroupRouter != null)
+        }
+        if (shouldArm) {
+            scheduleDeviceGroupRoomSyncPump()
+        }
+    }
+
     internal fun scheduleDeviceGroupRoomSyncPump(
         targetRouter: DeviceGroupRouter? = null,
         callerJob: Job? = null,

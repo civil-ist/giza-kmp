@@ -25,6 +25,9 @@ class RoutedMlsGroupStateStore(
     private val onMaterializeJoinedRoom: (suspend (routingId: String, stateBytes: ByteArray) -> Boolean)? = null,
     private val onMigrateMisfiledRoom: (suspend (routingId: String, stateBytes: ByteArray) -> Boolean)? = null,
 ) : EngineMlsGroupStateStore {
+    @kotlin.concurrent.Volatile
+    internal var onOrdinaryRoomStateSaved: ((String) -> Unit)? = null
+
     internal class WelcomeMaterializationContext : AbstractCoroutineContextElement(Key) {
         private val lock = PlatformLock()
         private val snapshots = linkedMapOf<String, PreWelcomeRoomSnapshot>()
@@ -282,6 +285,7 @@ class RoutedMlsGroupStateStore(
                 error("Refusing to leave ordinary room $nostrGroupId in hidden device storage")
             }
             clearRejectedMaterialization(nostrGroupId)
+            onOrdinaryRoomStateSaved?.invoke(nostrGroupId)
             return
         }
         check(!(activeRoom && device)) { "Group $nostrGroupId has both room and hidden device state" }
@@ -294,6 +298,7 @@ class RoutedMlsGroupStateStore(
             activeRoom -> {
                 rooms.save(nostrGroupId, state, advanceRollbackEpoch)
                 clearRejectedMaterialization(nostrGroupId)
+                onOrdinaryRoomStateSaved?.invoke(nostrGroupId)
             }
             isDeviceState -> {
                 (devices as? EngineMlsGroupStateStore)?.save(nostrGroupId, state, advanceRollbackEpoch)
@@ -317,6 +322,7 @@ class RoutedMlsGroupStateStore(
                     error("Refusing to persist joined room $nostrGroupId without an ordinary ChatRoom row")
                 }
                 clearRejectedMaterialization(nostrGroupId)
+                onOrdinaryRoomStateSaved?.invoke(nostrGroupId)
             }
         }
     }

@@ -24,6 +24,7 @@ import mobi.giza.compose.database.model.BroadcastNostrEventRequest
 import mobi.giza.compose.database.model.ChatMessage
 import mobi.giza.compose.database.model.GovernanceProposal
 import mobi.giza.compose.database.model.GovernanceProposalStage
+import com.vitorpamplona.marmot.protocolCore.MarmotPublishObligation
 import mobi.giza.compose.database.model.MarmotCommitResult
 import mobi.giza.compose.database.model.MarmotGroupEvent
 import mobi.giza.compose.database.model.NostrEvent
@@ -579,6 +580,7 @@ object GovernanceManager {
         relays: List<String>,
         allowExemptSelfUpdate: Boolean = false,
         onConfirmed: (suspend () -> Unit)? = null,
+        persistExtraInTransaction: (suspend (GroupEvent, MarmotPublishObligation, CommitResult) -> Unit)? = null,
         mutate: (MlsGroup) -> Unit,
     ): PreparedOwnDeviceCommit? {
         if (relays.isEmpty()) return null
@@ -681,6 +683,7 @@ object GovernanceManager {
                             createdAt = Instant.fromEpochSeconds(carrier.createdAt),
                         ),
                     )
+                    persistExtraInTransaction?.invoke(carrier, obligation, prepared.staged.result)
                     database.broadcastNostrEventRequestDao().insert(
                         relays.map { BroadcastNostrEventRequest(nostrEventId = carrier.id, relayURL = it) },
                     )

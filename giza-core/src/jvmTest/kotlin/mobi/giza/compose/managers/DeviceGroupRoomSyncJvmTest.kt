@@ -30,6 +30,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlin.time.Instant
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -704,5 +705,272 @@ class DeviceGroupRoomSyncJvmTest {
         assertEquals(0, otherDevice.engine.groupFor(otherRoutingId)!!.members().count { (_, leaf) ->
             (leaf.credential as? Credential.Basic)?.identity?.toHexKey()?.equals(a1.owner, true) == true
         })
+    }
+
+    @Test
+    fun unackedGovernedPublishReservesDistinctKeyPackagesAcrossTwoRooms() = runBlocking<Unit> {
+        val account = KeyPair()
+        val a = Device(account)
+        val b = Device(account)
+        a.engine.ensureRestored()
+        b.engine.ensureRestored()
+        pairDevicesOverSas(a, b, label = "Phone")
+        b.groups.topUpSiblings(b.now).forEach { ev -> a.router.onGroupEvent(ev.signedEvent) }
+
+        val dana1 = MarmotStandIn()
+        val dana2 = MarmotStandIn()
+        val (_, routingId1) = createGovernedRoomForDevice(a, dana1, accountDevices = true)
+        a.db.unsignedNostrEventDao().deleteAllForPublicKey(a.owner)
+        val (_, routingId2) = createGovernedRoomForDevice(a, dana2, accountDevices = true)
+
+        val heldBefore = a.stores.privateKeyPackages.load()!!.held.map { it.ref }.toSet()
+        assertTrue(heldBefore.size >= 2, "Expected at least 2 held sibling KPs")
+
+        // Fail publish on BOTH rooms during pass 1 so obligations stay pending.
+        a.publishInterceptor = { event ->
+            val gid = (event as? GroupEvent)?.groupId()?.lowercase()
+            if (gid == routingId1.lowercase() || gid == routingId2.lowercase()) false else true
+        }
+        val pass1 = a.router.syncRooms()
+        assertTrue(pass1.needsMoreWork)
+
+        val pendingAdds = a.stores.loadPendingSiblingAdds()
+        assertEquals(2, pendingAdds.size, "Both governed sibling adds must persist durably")
+        val reservedRefs = pendingAdds.map { it.keyPackageRef }.toSet()
+        assertEquals(2, reservedRefs.size, "Room 1 and Room 2 must reserve distinct KeyPackages")
+        val heldAfter = a.stores.privateKeyPackages.load()!!.held.map { it.ref }.toSet()
+        assertTrue(reservedRefs.none { it in heldAfter }, "Reserved KPs must be removed from held immediately")
+
+        // Confirm both delayed commits and reconcile -> sibling joins BOTH rooms!
+        a.publishInterceptor = null
+        val cursor = a.acked.size
+        for (pending in pendingAdds) {
+            val outcome = a.engine.confirmPublished(pending.obligationId, pending.carrierId)
+            assertEquals(MarmotEngine.CommitApplyOutcome.APPLIED, outcome)
+        }
+        a.router.syncRooms()
+        drainDeviceGroupEventsBetween(a, cursor, b)
+        assertTrue(b.engine.groupManager.getGroup(routingId1)?.isLocalMember() == true, "Sibling must join room 1")
+        assertTrue(b.engine.groupManager.getGroup(routingId2)?.isLocalMember() == true, "Sibling must join room 2")
+        assertTrue(a.stores.loadPendingSiblingAdds().isEmpty())
+    }
+
+    @Test
+    fun governedSiblingAddFollowThroughSurvivesColdRestartBeforeConfirm() = runBlocking<Unit> {
+        val account = KeyPair()
+        val a = Device(account)
+        val b = Device(account)
+        a.engine.ensureRestored()
+        b.engine.ensureRestored()
+        pairDevicesOverSas(a, b, label = "Tablet")
+        b.groups.topUpSiblings(b.now).forEach { ev -> a.router.onGroupEvent(ev.signedEvent) }
+
+        val dana = MarmotStandIn()
+        val (_, routingId) = createGovernedRoomForDevice(a, dana, accountDevices = true)
+
+        // Stage governed add while publish fails -> durable obligation + PendingSiblingAdd survive.
+        a.publishInterceptor = { event ->
+            (event as? GroupEvent)?.groupId()?.equals(routingId, ignoreCase = true) != true
+        }
+        a.router.syncRooms()
+        val pendingBeforeRestart = a.stores.loadPendingSiblingAdds()
+        assertEquals(1, pendingBeforeRestart.size)
+        val pending = pendingBeforeRestart.single()
+        assertTrue(a.db.marmotPublishObligationDao().getAll().any { it.obligationId.equals(pending.obligationId, true) })
+
+        // Cold restart A over the exact same database (wiping all in-memory maps/follow-ups).
+        a.engine.awaitDrained()
+        val aRestarted = Device(account, database = a.db, now = a.now)
+        aRestarted.engine.ensureRestored()
+        val cursor = aRestarted.acked.size
+
+        // Delayed broadcast confirms the commit AFTER restart (no in-memory follow-up exists).
+        val outcome = aRestarted.engine.confirmPublished(pending.obligationId, pending.carrierId)
+        assertEquals(MarmotEngine.CommitApplyOutcome.APPLIED, outcome)
+
+        // syncRooms reconciles the durable PendingSiblingAdd -> emits kind:461 + Repair + OwedHistory!
+        aRestarted.router.syncRooms()
+        drainDeviceGroupEventsBetween(aRestarted, cursor, b)
+        assertTrue(aRestarted.stores.loadPendingSiblingAdds().isEmpty())
+        assertTrue(aRestarted.stores.privateKeyPackages.load()!!.repairs.any {
+            it.chat.equals(routingId, ignoreCase = true) && it.ref.equals(pending.keyPackageRef, ignoreCase = true)
+        })
+        assertTrue(b.engine.groupManager.getGroup(routingId)?.isLocalMember() == true)
+    }
+
+    @Test
+    fun ungovernedSiblingAddAndRetagPersistCommitRowsAndRecoverAfterUnackedPublish() = runBlocking<Unit> {
+        val account = KeyPair()
+        val peer = KeyPair()
+        val a = Device(account)
+        val b = Device(account)
+        a.engine.ensureRestored()
+        b.engine.ensureRestored()
+        pairDevicesOverSas(a, b, label = "Laptop")
+        b.groups.topUpSiblings(b.now).forEach { ev -> a.router.onGroupEvent(ev.signedEvent) }
+
+        val peerKp = seedPeerProfileAndCurrentKeyPackage(a.db, peer, "PeerU")
+        val roomId = a.db.marmotOutboundDao().createMlsDirectMessageChatRoom(
+            name = "Ungoverned Recovery",
+            creator = account,
+            peerPublicKey = peer.pubKey.toHexKey(),
+            peerKeyPackage = peerKp,
+        )
+        val routingId = a.db.chatRoomDao().findChatRoomById(roomId)!!.routingId
+
+        // Fail commit publish -> must persist MarmotCommitResult + BroadcastNostrEventRequest + PendingSiblingAdd.
+        a.publishInterceptor = { event ->
+            (event as? GroupEvent)?.groupId()?.equals(routingId, ignoreCase = true) != true
+        }
+        val pass1 = a.router.syncRooms()
+        assertTrue(pass1.needsMoreWork)
+        assertFalse(a.engine.canPrepareLocalCommit(routingId))
+        val pending = a.stores.loadPendingSiblingAdds().single()
+        assertNotNull(a.db.marmotCommitResultDao().getMarmotCommitRequestById(pending.carrierId))
+        assertTrue(a.db.broadcastNostrEventRequestDao().getAllBroadcastNostrEventRequests().any { it.nostrEventId.equals(pending.carrierId, true) })
+
+        // Cold restart + delayed confirm -> resolves obligation, delivers Welcome, sibling joins!
+        a.engine.awaitDrained()
+        val aRestarted = Device(account, database = a.db, now = a.now)
+        aRestarted.engine.ensureRestored()
+        val cursor = aRestarted.acked.size
+        assertEquals(
+            MarmotEngine.CommitApplyOutcome.APPLIED,
+            aRestarted.engine.confirmPublished(pending.obligationId, pending.carrierId),
+        )
+        assertTrue(aRestarted.engine.canPrepareLocalCommit(routingId))
+        aRestarted.router.syncRooms()
+        drainDeviceGroupEventsBetween(aRestarted, cursor, b)
+        assertTrue(b.engine.groupManager.getGroup(routingId)?.isLocalMember() == true)
+        assertTrue(aRestarted.stores.loadPendingSiblingAdds().isEmpty())
+    }
+
+    @Test
+    fun offlineSyncRoomsDeduplicatesAppEventsAndDoesNotAdvanceSenderRatchet() = runBlocking<Unit> {
+        val account = KeyPair()
+        val a = Device(account)
+        val b = Device(account)
+        a.engine.ensureRestored()
+        b.engine.ensureRestored()
+        pairDevicesOverSas(a, b, label = "Offline Phone")
+
+        val dgId = assertNotNull(a.groups.deviceGroupNostrId())
+        val dgRoomId = a.db.marmotRoutingDao().chatRoomIdFor(dgId)
+        a.allowAck = false
+        // Advance clock far enough that heartbeat / periodic sends are due.
+        a.now += 7 * 24 * 3600L
+
+        val pass1 = a.router.syncRooms()
+        assertFalse(pass1.madeProgress, "Offline pass with zero acks must not report madeProgress")
+        assertTrue(pass1.needsMoreWork)
+        val ratchetAfterPass1 = a.db.marmotSenderRatchetDao().forChatRoomId(dgRoomId)?.applicationGeneration ?: 0
+        val attemptsAfterPass1 = a.attempts.size
+
+        repeat(4) {
+            val pass = a.router.syncRooms()
+            assertFalse(pass.madeProgress, "Repeated offline pass must not reset backoff via madeProgress")
+            assertTrue(pass.needsMoreWork)
+        }
+        val ratchetAfterPass5 = a.db.marmotSenderRatchetDao().forChatRoomId(dgRoomId)?.applicationGeneration ?: 0
+        assertEquals(
+            ratchetAfterPass1,
+            ratchetAfterPass5,
+            "Repeated offline syncRooms passes must not advance the device-group MLS sender ratchet",
+        )
+        assertTrue(
+            a.attempts.size <= attemptsAfterPass1 * 5,
+            "Offline retries must reuse deduped pending events without unbounded growth",
+        )
+    }
+
+    @Test
+    fun creatingRoomAfterPumpBecomesIdleRearmsPumpAndSyncsAutomatically() = runBlocking<Unit> {
+        val account = KeyPair()
+        val peer = KeyPair()
+        val a = Device(account)
+        val b = Device(account)
+        a.engine.deviceGroupRoomSyncBaseDelayMsForTest = 20L
+        a.engine.ensureRestored()
+        b.engine.ensureRestored()
+
+        pairDevicesOverSas(a, b, label = "Rearm Phone")
+        b.groups.topUpSiblings(b.now).forEach { ev -> a.router.onGroupEvent(ev.signedEvent) }
+
+        // Let the initial room sync pump run and go idle with zero rooms.
+        delay(200L)
+        val cursor = a.acked.size
+        val peerKp = seedPeerProfileAndCurrentKeyPackage(a.db, peer, "PeerIdle")
+
+        // Create a brand new room WITHOUT calling syncRooms() or scheduleDeviceGroupRoomSyncPump().
+        val roomId = a.db.marmotOutboundDao().createMlsDirectMessageChatRoom(
+            name = "Rearm Room",
+            creator = account,
+            peerPublicKey = peer.pubKey.toHexKey(),
+            peerKeyPackage = peerKp,
+        )
+        val routingId = a.db.chatRoomDao().findChatRoomById(roomId)!!.routingId
+
+        var drainCursor = cursor
+        withTimeout(5_000L) {
+            while (b.engine.groupManager.getGroup(routingId)?.isLocalMember() != true) {
+                drainCursor = drainDeviceGroupEventsBetween(a, drainCursor, b)
+                delay(20L)
+            }
+        }
+        assertTrue(b.engine.groupManager.getGroup(routingId)?.isLocalMember() == true)
+    }
+
+    @Test
+    fun outboundAppEventOutboxSurvivesRestartAndDeprioritizesFailingHeadEvent() = runBlocking<Unit> {
+        val account = KeyPair()
+        val a = Device(account)
+        val b = Device(account)
+        a.engine.ensureRestored()
+        b.engine.ensureRestored()
+        pairDevicesOverSas(a, b, label = "Persist Phone")
+        val dgId = assertNotNull(a.groups.deviceGroupNostrId())
+
+        // Create two real GroupEvents (bad head event that always times out / fails, plus healthy event).
+        val badRumor = RumorAssembler.assembleRumor<Event>(
+            pubKey = a.owner,
+            ev = eventTemplate<Event>(kind = 463, description = "bad", createdAt = a.now) {},
+        )
+        val goodRumor = RumorAssembler.assembleRumor<Event>(
+            pubKey = a.owner,
+            ev = eventTemplate<Event>(kind = 463, description = "good", createdAt = a.now + 1) {},
+        )
+        val badEvent = a.manager.buildGroupMessage(dgId, badRumor).signedEvent
+        val goodEvent = a.manager.buildGroupMessage(dgId, goodRumor).signedEvent
+        a.stores.savePendingOutboundAppEvents(
+            listOf(
+                PersistedOutboundAppEvent(logicalKey = "test-bad", eventJson = badEvent.toJson()),
+                PersistedOutboundAppEvent(logicalKey = "test-good", eventJson = goodEvent.toJson()),
+            ),
+        )
+
+        // Cold restart A over same DB -> persisted app events reload, failing head event rotates behind healthy event!
+        a.engine.awaitDrained()
+        val aRestarted = Device(account, database = a.db, now = a.now)
+        val restartedRouter = assertNotNull(aRestarted.engine.deviceGroupRouter)
+        aRestarted.engine.deviceGroupRoomSyncBaseDelayMsForTest = 60_000L
+        restartedRouter.outboxFlushBudgetMs = 150L
+        restartedRouter.outboxRetryInitialDelayMs = 60_000L
+        aRestarted.publishInterceptor = { event ->
+            when (event.id) {
+                badEvent.id -> CompletableDeferred<Boolean>().await()
+                goodEvent.id -> true
+                else -> true
+            }
+        }
+        // ensureRestored() triggers Flush 1 automatically: badEvent is at head, hangs past budget, and gets deprioritized.
+        aRestarted.engine.ensureRestored()
+        assertFalse(aRestarted.acked.any { it.id == badEvent.id })
+        assertFalse(aRestarted.acked.any { it.id == goodEvent.id })
+
+        // Flush 2: goodEvent is now ahead of deprioritized badEvent and gets ACKed and removed from durable store!
+        restartedRouter.flushDeviceGroupOutbox()
+        assertTrue(aRestarted.acked.any { it.id == goodEvent.id }, "Healthy event must not be starved by timing-out head event")
+        val remaining = aRestarted.stores.loadPendingOutboundAppEvents()
+        assertEquals(listOf("test-bad"), remaining.map { it.logicalKey })
     }
 }

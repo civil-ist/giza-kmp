@@ -105,6 +105,56 @@ internal data class PendingDeviceGroupAppEvent(
     val createdAt: Long,
 )
 
+internal data class PersistedOutboundAppEvent(
+    val logicalKey: String,
+    val eventJson: String,
+    val ackKind: Int = DeviceGroupStores.OUTBOUND_APP_ACK_NONE,
+    val ackSlot: HexKey = "",
+    val ackTimestamp: Long = 0L,
+)
+
+internal data class PendingSiblingAdd(
+    val obligationId: HexKey,
+    val carrierId: HexKey,
+    val routingId: HexKey,
+    val mlsGroupIdHex: HexKey,
+    val slot: HexKey,
+    val keyPackageRef: HexKey,
+    val keyPackageNotAfter: Long,
+    val welcomeBytes: ByteArray,
+    val relayUrls: List<String>,
+    val createdAt: Long,
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is PendingSiblingAdd) return false
+        return obligationId == other.obligationId &&
+            carrierId == other.carrierId &&
+            routingId == other.routingId &&
+            mlsGroupIdHex == other.mlsGroupIdHex &&
+            slot == other.slot &&
+            keyPackageRef == other.keyPackageRef &&
+            keyPackageNotAfter == other.keyPackageNotAfter &&
+            welcomeBytes.contentEquals(other.welcomeBytes) &&
+            relayUrls == other.relayUrls &&
+            createdAt == other.createdAt
+    }
+
+    override fun hashCode(): Int {
+        var result = obligationId.hashCode()
+        result = 31 * result + carrierId.hashCode()
+        result = 31 * result + routingId.hashCode()
+        result = 31 * result + mlsGroupIdHex.hashCode()
+        result = 31 * result + slot.hashCode()
+        result = 31 * result + keyPackageRef.hashCode()
+        result = 31 * result + keyPackageNotAfter.hashCode()
+        result = 31 * result + welcomeBytes.contentHashCode()
+        result = 31 * result + relayUrls.hashCode()
+        result = 31 * result + createdAt.hashCode()
+        return result
+    }
+}
+
 internal class QuarantinedMisfiledSnapshot(
     val routingId: HexKey,
     val digest: HexKey,
@@ -149,6 +199,10 @@ class DeviceGroupStores(
     private val outboxSaveMutex = Mutex()
     private val pendingSiblingWelcomeMutex = Mutex()
     private val pendingAppEventMutex = Mutex()
+    private val pendingSiblingAddsMutex = Mutex()
+    private val pendingOutboundAppEventsMutex = Mutex()
+    private val inventoryRevisionsMutex = Mutex()
+    private val workWriteMutex = Mutex()
     private val epochLeafSlotsMutex = Mutex()
     private val workStateLock = PlatformLock()
     @kotlin.concurrent.Volatile
@@ -430,40 +484,42 @@ class DeviceGroupStores(
         }
 
         override suspend fun save(work: DeviceGroupWork) {
-            try {
-                checkActive()
-                beforeWorkSaveHookForTest?.invoke()
-                database.withMonotonicStateAdvance {
-                    persistWorkWithOverflowLocked(work)
-                }
-                workStateLock.withLock {
-                    pendingEvictedKeptDeliveries.clear()
-                }
-                pendingFailedWorkSave = null
-                lastFailedCapKept = null
-                lastWorkSaveFailure = null
-            } catch (t: Throwable) {
-                val previousPending = pendingFailedWorkSave
-                if (work.kept.size >= MarmotDeviceGroupManager.MAX_KEPT_DELIVERIES) {
-                    val incomingHashes = work.kept.mapTo(HashSet()) { it.hash.toHexKey() }
+            workWriteMutex.withLock {
+                try {
+                    checkActive()
+                    beforeWorkSaveHookForTest?.invoke()
+                    database.withMonotonicStateAdvance {
+                        persistWorkWithOverflowLocked(work)
+                    }
                     workStateLock.withLock {
-                        listOfNotNull(
-                            previousPending?.kept?.takeIf { it.size >= MarmotDeviceGroupManager.MAX_KEPT_DELIVERIES },
-                            lastFailedCapKept,
-                        ).forEach { priorKept ->
-                            priorKept.forEach { entry ->
-                                val hashHex = entry.hash.toHexKey()
-                                if (hashHex !in incomingHashes && hashHex !in scrubbedPreUnlinkKeptHashes) {
-                                    pendingEvictedKeptDeliveries[hashHex] = entry
+                        pendingEvictedKeptDeliveries.clear()
+                    }
+                    pendingFailedWorkSave = null
+                    lastFailedCapKept = null
+                    lastWorkSaveFailure = null
+                } catch (t: Throwable) {
+                    val previousPending = pendingFailedWorkSave
+                    if (work.kept.size >= MarmotDeviceGroupManager.MAX_KEPT_DELIVERIES) {
+                        val incomingHashes = work.kept.mapTo(HashSet()) { it.hash.toHexKey() }
+                        workStateLock.withLock {
+                            listOfNotNull(
+                                previousPending?.kept?.takeIf { it.size >= MarmotDeviceGroupManager.MAX_KEPT_DELIVERIES },
+                                lastFailedCapKept,
+                            ).forEach { priorKept ->
+                                priorKept.forEach { entry ->
+                                    val hashHex = entry.hash.toHexKey()
+                                    if (hashHex !in incomingHashes && hashHex !in scrubbedPreUnlinkKeptHashes) {
+                                        pendingEvictedKeptDeliveries[hashHex] = entry
+                                    }
                                 }
                             }
                         }
+                        lastFailedCapKept = work.kept
                     }
-                    lastFailedCapKept = work.kept
+                    pendingFailedWorkSave = work
+                    lastWorkSaveFailure = t
+                    throw t
                 }
-                pendingFailedWorkSave = work
-                lastWorkSaveFailure = t
-                throw t
             }
         }
     }
@@ -547,38 +603,58 @@ class DeviceGroupStores(
     }
 
     internal suspend fun recordOwedHistory(owed: DeviceGroupWork.OwedHistory) {
-        checkActive()
-        val normalized = owed.copy(
-            slot = owed.slot.lowercase(),
-            chat = owed.chat.lowercase(),
-        )
-        database.withMonotonicStateAdvance {
+        workWriteMutex.withLock {
             checkActive()
-            if (isWorkScrubbed()) {
-                throw IllegalStateException("Device-group work scrubbed until relink")
-            }
-            val current = loadBlob(WORK)?.let { DeviceGroupWork.decode(it) } ?: DeviceGroupWork()
-            val updatedOwed = current.owed.filterNot {
-                it.slot.equals(normalized.slot, ignoreCase = true) &&
-                    it.chat.equals(normalized.chat, ignoreCase = true)
-            } + normalized
-            persistWorkWithOverflowLocked(
-                current.copy(owed = updatedOwed),
-                includeOwed = normalized,
+            val normalized = owed.copy(
+                slot = owed.slot.lowercase(),
+                chat = owed.chat.lowercase(),
             )
-        }
-        withContext(NonCancellable) {
-            workStateLock.withLock {
-                consumedOwedInProcess.removeAll {
-                    it.slot.equals(normalized.slot, ignoreCase = true) &&
-                        it.chat.equals(normalized.chat, ignoreCase = true)
+            suspend fun updateInProcessOwed() {
+                withContext(NonCancellable) {
+                    workStateLock.withLock {
+                        consumedOwedInProcess.removeAll {
+                            it.slot.equals(normalized.slot, ignoreCase = true) &&
+                                it.chat.equals(normalized.chat, ignoreCase = true)
+                        }
+                        extraOwedInProcess.removeAll {
+                            it.slot.equals(normalized.slot, ignoreCase = true) &&
+                                it.chat.equals(normalized.chat, ignoreCase = true)
+                        }
+                        extraOwedInProcess += normalized
+                    }
                 }
-                extraOwedInProcess.removeAll {
-                    it.slot.equals(normalized.slot, ignoreCase = true) &&
-                        it.chat.equals(normalized.chat, ignoreCase = true)
-                }
-                extraOwedInProcess += normalized
             }
+            try {
+                database.withMonotonicStateAdvance {
+                    checkActive()
+                    if (isWorkScrubbed()) {
+                        throw IllegalStateException("Device-group work scrubbed until relink")
+                    }
+                    val current = loadBlob(WORK)?.let { DeviceGroupWork.decode(it) } ?: DeviceGroupWork()
+                    val updatedOwed = current.owed.filterNot {
+                        it.slot.equals(normalized.slot, ignoreCase = true) &&
+                            it.chat.equals(normalized.chat, ignoreCase = true)
+                    } + normalized
+                    persistWorkWithOverflowLocked(
+                        current.copy(owed = updatedOwed),
+                        includeOwed = normalized,
+                    )
+                }
+            } catch (t: Throwable) {
+                val committed = withContext(NonCancellable) {
+                    runCatching {
+                        loadBlob(WORK)?.let { DeviceGroupWork.decode(it) }?.owed?.any {
+                            it.slot.equals(normalized.slot, ignoreCase = true) &&
+                                it.chat.equals(normalized.chat, ignoreCase = true)
+                        } == true
+                    }.getOrDefault(false)
+                }
+                if (committed) {
+                    updateInProcessOwed()
+                }
+                throw t
+            }
+            updateInProcessOwed()
         }
     }
 
@@ -1285,6 +1361,9 @@ class DeviceGroupStores(
         )
         blobDao.deleteIgnoringOwnerCase(owner, WORK)
         blobDao.deleteIgnoringOwnerCase(owner, PENDING_HISTORY_DELIVERIES)
+        blobDao.deleteIgnoringOwnerCase(owner, PENDING_SIBLING_ADDS)
+        blobDao.deleteIgnoringOwnerCase(owner, PENDING_OUTBOUND_APP_EVENTS)
+        blobDao.deleteIgnoringOwnerCase(owner, INVENTORY_REVISIONS)
         pendingShards.forEach { blob -> blobDao.deleteIgnoringOwnerCase(owner, blob.name) }
         overflowBlobs.forEach { blob -> blobDao.deleteIgnoringOwnerCase(owner, blob.name) }
         overflowAttKeyBlobs.forEach { blob -> blobDao.deleteIgnoringOwnerCase(owner, blob.name) }
@@ -1640,6 +1719,192 @@ class DeviceGroupStores(
         }
     }
 
+    internal suspend fun loadPendingSiblingAdds(): List<PendingSiblingAdd> =
+        loadBlob(PENDING_SIBLING_ADDS)?.let(::decodePendingSiblingAdds).orEmpty()
+
+    /**
+     * Atomically reserves [entry.keyPackageRef] out of `PRIVATE_KEY_PACKAGES.held` into `used`
+     * and records [entry] in `PENDING_SIBLING_ADDS`. Must be called inside the caller's existing
+     * `database.withMonotonicStateAdvance` transaction so the reservation, pending follow-through,
+     * publish obligation, and broadcast request commit or roll back together.
+     */
+    internal suspend fun reserveKeyPackageAndSavePendingSiblingAddInTx(
+        entry: PendingSiblingAdd,
+        now: Long,
+    ) {
+        checkActive()
+        val blobDao = database.marmotDeviceGroupBlobDao()
+        val normalized = entry.copy(
+            obligationId = entry.obligationId.lowercase(),
+            carrierId = entry.carrierId.lowercase(),
+            routingId = entry.routingId.lowercase(),
+            mlsGroupIdHex = entry.mlsGroupIdHex.lowercase(),
+            slot = entry.slot.lowercase(),
+            keyPackageRef = entry.keyPackageRef.lowercase(),
+        )
+        pendingSiblingAddsMutex.withLock {
+            checkActive()
+            val kpBytes = blobDao.get(owner, PRIVATE_KEY_PACKAGES)?.bytes
+                ?: throw IllegalStateException("No private KeyPackages stored for sibling add")
+            val kps = PrivateKeyPackages.decode(kpBytes)
+            val heldMatch = kps.held.firstOrNull {
+                it.ref.equals(normalized.keyPackageRef, ignoreCase = true)
+            } ?: throw IllegalStateException(
+                "Held private KeyPackage ${normalized.keyPackageRef.take(8)}… is no longer available",
+            )
+            val updatedHeld = kps.held.filterNot {
+                it.ref.equals(normalized.keyPackageRef, ignoreCase = true)
+            }
+            val alreadyUsed = kps.used.any {
+                it.ref.equals(normalized.keyPackageRef, ignoreCase = true)
+            }
+            val updatedUsed = if (alreadyUsed) {
+                kps.used.filter { now < it.notAfter }
+            } else {
+                kps.used.filter { now < it.notAfter } +
+                    PrivateKeyPackages.Ref(heldMatch.ref, heldMatch.notAfter)
+            }
+            blobDao.upsert(
+                MarmotDeviceGroupBlob(
+                    owner,
+                    PRIVATE_KEY_PACKAGES,
+                    kps.copy(held = updatedHeld, used = updatedUsed).encode(),
+                ),
+            )
+            val existing = blobDao.get(owner, PENDING_SIBLING_ADDS)?.bytes
+                ?.let(::decodePendingSiblingAdds)
+                .orEmpty()
+            val updated = existing.filterNot {
+                it.obligationId.equals(normalized.obligationId, ignoreCase = true)
+            } + normalized
+            require(updated.size <= MAX_SNAPSHOT_ITEMS) {
+                "Too many pending sibling adds: ${updated.size}"
+            }
+            blobDao.upsert(
+                MarmotDeviceGroupBlob(owner, PENDING_SIBLING_ADDS, encodePendingSiblingAdds(updated)),
+            )
+        }
+    }
+
+    internal suspend fun removePendingSiblingAdd(obligationId: HexKey) {
+        checkActive()
+        val target = obligationId.lowercase()
+        database.withMonotonicStateAdvance(
+            shouldAdvance = { it },
+        ) {
+            pendingSiblingAddsMutex.withLock {
+                checkActive()
+                val current = loadPendingSiblingAdds()
+                val remaining = current.filterNot { it.obligationId.equals(target, ignoreCase = true) }
+                if (remaining.size == current.size) return@withLock false
+                val blobDao = database.marmotDeviceGroupBlobDao()
+                if (remaining.isEmpty()) {
+                    blobDao.deleteIgnoringOwnerCase(owner, PENDING_SIBLING_ADDS)
+                } else {
+                    blobDao.upsert(
+                        MarmotDeviceGroupBlob(owner, PENDING_SIBLING_ADDS, encodePendingSiblingAdds(remaining)),
+                    )
+                }
+                true
+            }
+        }
+    }
+
+    internal suspend fun clearPendingSiblingAdds() {
+        checkActive()
+        database.withMonotonicStateAdvance(
+            shouldAdvance = { it },
+            requireVerifiedScrubBeforeFinalize = true,
+        ) {
+            pendingSiblingAddsMutex.withLock {
+                checkActive()
+                if (loadBlob(PENDING_SIBLING_ADDS) == null) return@withLock false
+                database.marmotDeviceGroupBlobDao().deleteIgnoringOwnerCase(owner, PENDING_SIBLING_ADDS)
+                true
+            }
+        }
+    }
+
+    internal suspend fun loadPendingOutboundAppEvents(): List<PersistedOutboundAppEvent> =
+        loadBlob(PENDING_OUTBOUND_APP_EVENTS)?.let(::decodePendingOutboundAppEvents).orEmpty()
+
+    internal suspend fun savePendingOutboundAppEvents(entries: List<PersistedOutboundAppEvent>) {
+        checkActive()
+        database.withMonotonicStateAdvance(
+            shouldAdvance = { it },
+        ) {
+            pendingOutboundAppEventsMutex.withLock {
+                checkActive()
+                val blobDao = database.marmotDeviceGroupBlobDao()
+                if (entries.isEmpty()) {
+                    if (loadBlob(PENDING_OUTBOUND_APP_EVENTS) == null) return@withLock false
+                    blobDao.deleteIgnoringOwnerCase(owner, PENDING_OUTBOUND_APP_EVENTS)
+                    true
+                } else {
+                    blobDao.upsert(
+                        MarmotDeviceGroupBlob(
+                            owner,
+                            PENDING_OUTBOUND_APP_EVENTS,
+                            encodePendingOutboundAppEvents(entries),
+                        ),
+                    )
+                    true
+                }
+            }
+        }
+    }
+
+    internal suspend fun clearPendingOutboundAppEvents() {
+        checkActive()
+        database.withMonotonicStateAdvance(
+            shouldAdvance = { it },
+            requireVerifiedScrubBeforeFinalize = true,
+        ) {
+            pendingOutboundAppEventsMutex.withLock {
+                checkActive()
+                if (loadBlob(PENDING_OUTBOUND_APP_EVENTS) == null) return@withLock false
+                database.marmotDeviceGroupBlobDao().deleteIgnoringOwnerCase(owner, PENDING_OUTBOUND_APP_EVENTS)
+                true
+            }
+        }
+    }
+
+    internal suspend fun loadInventoryRevisions(): Map<HexKey, Long> =
+        loadBlob(INVENTORY_REVISIONS)?.let(::decodeInventoryRevisions).orEmpty()
+
+    internal suspend fun saveInventoryRevision(slot: HexKey, revision: Long) {
+        checkActive()
+        val normalizedSlot = slot.lowercase()
+        database.withMonotonicStateAdvance {
+            inventoryRevisionsMutex.withLock {
+                checkActive()
+                val updated = loadInventoryRevisions().toMutableMap()
+                val current = updated[normalizedSlot] ?: 0L
+                if (revision > current) {
+                    updated[normalizedSlot] = revision
+                    database.marmotDeviceGroupBlobDao().upsert(
+                        MarmotDeviceGroupBlob(owner, INVENTORY_REVISIONS, encodeInventoryRevisions(updated)),
+                    )
+                }
+            }
+        }
+    }
+
+    internal suspend fun clearInventoryRevisions() {
+        checkActive()
+        database.withMonotonicStateAdvance(
+            shouldAdvance = { it },
+            requireVerifiedScrubBeforeFinalize = true,
+        ) {
+            inventoryRevisionsMutex.withLock {
+                checkActive()
+                if (loadBlob(INVENTORY_REVISIONS) == null) return@withLock false
+                database.marmotDeviceGroupBlobDao().deleteIgnoringOwnerCase(owner, INVENTORY_REVISIONS)
+                true
+            }
+        }
+    }
+
     suspend fun loadEpochLeafSlots(): Pair<HexKey, Map<Long, Map<Int, HexKey>>>? {
         beforeLoadEpochLeafSlotsForTest?.invoke()
         return loadBlob(EPOCH_LEAF_SLOTS)?.let(::decodeEpochLeafSlots)
@@ -1778,6 +2043,9 @@ class DeviceGroupStores(
             PENDING_HISTORY_DELIVERIES to { decodePendingHistoryDeliveries(it) },
             PENDING_SIBLING_WELCOMES to { decodePendingSiblingWelcomes(it) },
             PENDING_APP_EVENTS to { decodePendingAppEvents(it) },
+            PENDING_SIBLING_ADDS to { decodePendingSiblingAdds(it) },
+            PENDING_OUTBOUND_APP_EVENTS to { decodePendingOutboundAppEvents(it) },
+            INVENTORY_REVISIONS to { decodeInventoryRevisions(it) },
             EPOCH_LEAF_SLOTS to { decodeEpochLeafSlots(it) },
             TRUST to { DeviceGroupTrust.decode(it) },
             PRIVATE_KEY_PACKAGES to { PrivateKeyPackages.decode(it) },
@@ -2268,7 +2536,13 @@ class DeviceGroupStores(
         private const val OUTBOX = "outbox"
         private const val OUTBOX_RELAYS = "outbox_relays"
         private const val PENDING_SIBLING_WELCOMES = "pending_sibling_welcomes"
+        internal const val OUTBOUND_APP_ACK_NONE = 0
+        internal const val OUTBOUND_APP_ACK_HEARTBEAT = 1
+        internal const val OUTBOUND_APP_ACK_PQ_SEED = 2
         private const val PENDING_APP_EVENTS = "pending_app_events"
+        private const val PENDING_SIBLING_ADDS = "pending_sibling_adds"
+        private const val PENDING_OUTBOUND_APP_EVENTS = "pending_outbound_app_events"
+        private const val INVENTORY_REVISIONS = "inventory_revisions"
         private const val EPOCH_LEAF_SLOTS = "epoch_leaf_slots"
         private const val PENDING_HISTORY_DELIVERIES = "pending_history_deliveries"
         private const val PENDING_HISTORY_DELIVERY_PREFIX = "pending_history_delivery:"
@@ -2291,6 +2565,9 @@ class DeviceGroupStores(
         private const val OUTBOX_RELAYS_VERSION = 1
         private const val PENDING_SIBLING_WELCOMES_VERSION = 2
         private const val PENDING_APP_EVENTS_VERSION = 2
+        private const val PENDING_SIBLING_ADDS_VERSION = 1
+        private const val PENDING_OUTBOUND_APP_EVENTS_VERSION = 1
+        private const val INVENTORY_REVISIONS_VERSION = 1
         private const val EPOCH_LEAF_SLOTS_VERSION = 1
         private const val QUARANTINED_MISFILED_VERSION = 1
         private const val LEGACY_QUARANTINED_MISFILED_V2_VERSION = 2
@@ -3415,6 +3692,201 @@ class DeviceGroupStores(
             }
             require(!reader.hasRemaining) { "Trailing data in work scrub fence snapshot" }
             return phase
+        }
+
+        private fun encodePendingSiblingAdds(entries: List<PendingSiblingAdd>): ByteArray {
+            require(entries.size <= MAX_SNAPSHOT_ITEMS) {
+                "Too many pending sibling adds: ${entries.size}"
+            }
+            val writer = TlsWriter()
+            writer.putUint16(PENDING_SIBLING_ADDS_VERSION)
+            writer.putUint32(entries.size.toLong())
+            entries.forEach { entry ->
+                require(entry.obligationId.isNotEmpty()) { "Pending sibling add obligationId is empty" }
+                require(entry.carrierId.isNotEmpty()) { "Pending sibling add carrierId is empty" }
+                require(entry.routingId.isNotEmpty()) { "Pending sibling add routingId is empty" }
+                require(entry.mlsGroupIdHex.isNotEmpty()) { "Pending sibling add mlsGroupIdHex is empty" }
+                require(entry.slot.isNotEmpty()) { "Pending sibling add slot is empty" }
+                require(entry.keyPackageRef.isNotEmpty()) { "Pending sibling add keyPackageRef is empty" }
+                require(entry.welcomeBytes.isNotEmpty()) { "Pending sibling add welcomeBytes is empty" }
+                writer.putOpaque2(entry.obligationId.lowercase().encodeToByteArray())
+                writer.putOpaque2(entry.carrierId.lowercase().encodeToByteArray())
+                writer.putOpaque2(entry.routingId.lowercase().encodeToByteArray())
+                writer.putOpaque2(entry.mlsGroupIdHex.lowercase().encodeToByteArray())
+                writer.putOpaque2(entry.slot.lowercase().encodeToByteArray())
+                writer.putOpaque2(entry.keyPackageRef.lowercase().encodeToByteArray())
+                writer.putUint64(entry.keyPackageNotAfter)
+                writer.putOpaque4(entry.welcomeBytes)
+                writer.putUint32(entry.relayUrls.size.toLong())
+                entry.relayUrls.forEach { relay ->
+                    writer.putOpaque2(relay.encodeToByteArray())
+                }
+                writer.putUint64(entry.createdAt)
+            }
+            return writer.toByteArray().also {
+                require(it.size <= MAX_SNAPSHOT_BYTES) {
+                    "Pending sibling add snapshot exceeds maximum size: ${it.size}"
+                }
+            }
+        }
+
+        private fun decodePendingSiblingAdds(bytes: ByteArray): List<PendingSiblingAdd> {
+            require(bytes.size <= MAX_SNAPSHOT_BYTES) {
+                "Pending sibling add snapshot exceeds maximum size: ${bytes.size}"
+            }
+            val reader = TlsReader(bytes)
+            val version = reader.readUint16()
+            require(version == PENDING_SIBLING_ADDS_VERSION) {
+                "Unsupported pending sibling add snapshot: $version"
+            }
+            val count = reader.readUint32().toInt()
+            require(count in 0..MAX_SNAPSHOT_ITEMS) {
+                "Invalid pending sibling add count: $count"
+            }
+            val entries = List(count) {
+                val obligationId = reader.readOpaque2().decodeToString().lowercase()
+                val carrierId = reader.readOpaque2().decodeToString().lowercase()
+                val routingId = reader.readOpaque2().decodeToString().lowercase()
+                val mlsGroupIdHex = reader.readOpaque2().decodeToString().lowercase()
+                val slot = reader.readOpaque2().decodeToString().lowercase()
+                val keyPackageRef = reader.readOpaque2().decodeToString().lowercase()
+                val keyPackageNotAfter = reader.readUint64()
+                val welcomeBytes = reader.readOpaque4()
+                val relayCount = reader.readUint32().toInt()
+                require(relayCount in 0..MAX_SNAPSHOT_ITEMS) {
+                    "Invalid pending sibling add relay count: $relayCount"
+                }
+                val relayUrls = List(relayCount) { reader.readOpaque2().decodeToString() }
+                val createdAt = reader.readUint64()
+                require(obligationId.isNotEmpty() && carrierId.isNotEmpty() && routingId.isNotEmpty()) {
+                    "Pending sibling add missing required IDs"
+                }
+                require(mlsGroupIdHex.isNotEmpty() && slot.isNotEmpty() && keyPackageRef.isNotEmpty()) {
+                    "Pending sibling add missing required identifiers"
+                }
+                require(welcomeBytes.isNotEmpty()) { "Pending sibling add welcomeBytes is empty" }
+                PendingSiblingAdd(
+                    obligationId = obligationId,
+                    carrierId = carrierId,
+                    routingId = routingId,
+                    mlsGroupIdHex = mlsGroupIdHex,
+                    slot = slot,
+                    keyPackageRef = keyPackageRef,
+                    keyPackageNotAfter = keyPackageNotAfter,
+                    welcomeBytes = welcomeBytes,
+                    relayUrls = relayUrls,
+                    createdAt = createdAt,
+                )
+            }
+            require(!reader.hasRemaining) { "Trailing data in pending sibling add snapshot" }
+            return entries
+        }
+
+        private fun encodePendingOutboundAppEvents(entries: List<PersistedOutboundAppEvent>): ByteArray {
+            require(entries.size <= MAX_SNAPSHOT_ITEMS) {
+                "Too many pending outbound app events: ${entries.size}"
+            }
+            val writer = TlsWriter()
+            writer.putUint16(PENDING_OUTBOUND_APP_EVENTS_VERSION)
+            writer.putUint32(entries.size.toLong())
+            entries.forEach { entry ->
+                require(entry.logicalKey.isNotEmpty()) { "Pending outbound app event key is empty" }
+                require(Event.fromJsonOrNull(entry.eventJson) != null) {
+                    "Pending outbound app event is not valid Event JSON"
+                }
+                writer.putOpaque2(entry.logicalKey.encodeToByteArray())
+                writer.putOpaque4(entry.eventJson.encodeToByteArray())
+                writer.putUint8(entry.ackKind)
+                writer.putOpaque2(entry.ackSlot.lowercase().encodeToByteArray())
+                writer.putUint64(entry.ackTimestamp)
+            }
+            return writer.toByteArray().also {
+                require(it.size <= MAX_SNAPSHOT_BYTES) {
+                    "Pending outbound app event snapshot exceeds maximum size: ${it.size}"
+                }
+            }
+        }
+
+        private fun decodePendingOutboundAppEvents(bytes: ByteArray): List<PersistedOutboundAppEvent> {
+            require(bytes.size <= MAX_SNAPSHOT_BYTES) {
+                "Pending outbound app event snapshot exceeds maximum size: ${bytes.size}"
+            }
+            val reader = TlsReader(bytes)
+            val version = reader.readUint16()
+            require(version == PENDING_OUTBOUND_APP_EVENTS_VERSION) {
+                "Unsupported pending outbound app event snapshot: $version"
+            }
+            val count = reader.readUint32().toInt()
+            require(count in 0..MAX_SNAPSHOT_ITEMS) {
+                "Invalid pending outbound app event count: $count"
+            }
+            val entries = List(count) {
+                val logicalKey = reader.readOpaque2().decodeToString()
+                val eventJson = reader.readOpaque4().decodeToString()
+                val ackKind = reader.readUint8()
+                val ackSlot = reader.readOpaque2().decodeToString().lowercase()
+                val ackTimestamp = reader.readUint64()
+                require(logicalKey.isNotEmpty()) { "Pending outbound app event key is empty" }
+                require(Event.fromJsonOrNull(eventJson) != null) {
+                    "Pending outbound app event is not valid Event JSON"
+                }
+                require(ackKind in OUTBOUND_APP_ACK_NONE..OUTBOUND_APP_ACK_PQ_SEED) {
+                    "Invalid pending outbound app event ackKind: $ackKind"
+                }
+                PersistedOutboundAppEvent(
+                    logicalKey = logicalKey,
+                    eventJson = eventJson,
+                    ackKind = ackKind,
+                    ackSlot = ackSlot,
+                    ackTimestamp = ackTimestamp,
+                )
+            }
+            require(!reader.hasRemaining) { "Trailing data in pending outbound app event snapshot" }
+            return entries
+        }
+
+        private fun encodeInventoryRevisions(revisions: Map<HexKey, Long>): ByteArray {
+            require(revisions.size <= MAX_SNAPSHOT_ITEMS) {
+                "Too many inventory revision entries: ${revisions.size}"
+            }
+            val writer = TlsWriter()
+            writer.putUint16(INVENTORY_REVISIONS_VERSION)
+            writer.putUint32(revisions.size.toLong())
+            revisions.entries.sortedBy { it.key.lowercase() }.forEach { (slot, revision) ->
+                require(slot.isNotEmpty()) { "Inventory revision slot is empty" }
+                require(revision >= 0L) { "Inventory revision must be non-negative: $revision" }
+                writer.putOpaque2(slot.lowercase().encodeToByteArray())
+                writer.putUint64(revision)
+            }
+            return writer.toByteArray().also {
+                require(it.size <= MAX_SNAPSHOT_BYTES) {
+                    "Inventory revision snapshot exceeds maximum size: ${it.size}"
+                }
+            }
+        }
+
+        private fun decodeInventoryRevisions(bytes: ByteArray): Map<HexKey, Long> {
+            require(bytes.size <= MAX_SNAPSHOT_BYTES) {
+                "Inventory revision snapshot exceeds maximum size: ${bytes.size}"
+            }
+            val reader = TlsReader(bytes)
+            val version = reader.readUint16()
+            require(version == INVENTORY_REVISIONS_VERSION) {
+                "Unsupported inventory revision snapshot: $version"
+            }
+            val count = reader.readUint32().toInt()
+            require(count in 0..MAX_SNAPSHOT_ITEMS) {
+                "Invalid inventory revision count: $count"
+            }
+            val result = linkedMapOf<HexKey, Long>()
+            repeat(count) {
+                val slot = reader.readOpaque2().decodeToString().lowercase()
+                val revision = reader.readUint64()
+                require(slot.isNotEmpty()) { "Inventory revision slot is empty" }
+                result[slot] = maxOf(result[slot] ?: 0L, revision)
+            }
+            require(!reader.hasRemaining) { "Trailing data in inventory revision snapshot" }
+            return result
         }
     }
 }
