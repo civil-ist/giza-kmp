@@ -31,13 +31,19 @@ class GroupBackfillWatermarkJvmTest {
     private val groupB = "b".repeat(64)
     private var next = 0
 
-    private suspend fun store(group: String, createdAt: Long, savedAt: Long, kind: Int = GroupEvent.KIND) {
+    private suspend fun store(
+        group: String,
+        createdAt: Long,
+        savedAt: Long,
+        kind: Int = GroupEvent.KIND,
+        tags: Array<Array<String>> = arrayOf(arrayOf("h", group)),
+    ) {
         db.nostrEventDao().upsert(
             NostrEvent(
                 id = (next++).toString().padStart(64, '0'),
                 pubKey = "f".repeat(64),
                 kind = kind,
-                tags = arrayOf(arrayOf("h", group)),
+                tags = tags,
                 content = "",
                 sig = "0".repeat(128),
                 createdAt = Instant.fromEpochSeconds(createdAt),
@@ -85,5 +91,19 @@ class GroupBackfillWatermarkJvmTest {
 
         store(groupA, createdAt = 1_300, savedAt = 1_310)
         assertEquals(2, count.first())
+    }
+
+    /**
+     * Another group's event that names this one -- an `e` tag pointing at its id, say -- is not
+     * this group's. Matched against the tags as text it was, and it moved the watermark above the
+     * history it was meant to find, and counted in a resync of a room it does not belong to.
+     */
+    @Test
+    fun `another group's event that names this one in another tag is not this group's`() = runBlocking {
+        store(groupA, createdAt = 1_000, savedAt = 1_010)
+        store(groupB, createdAt = 1_500, savedAt = 1_510, tags = arrayOf(arrayOf("h", groupB), arrayOf("e", groupA)))
+
+        assertEquals(Instant.fromEpochSeconds(1_000), db.nostrEventDao().newestGroupEventCreatedAt(groupA, cameBack))
+        assertEquals(1, db.nostrEventDao().observeGroupEventCount(groupA).first())
     }
 }
