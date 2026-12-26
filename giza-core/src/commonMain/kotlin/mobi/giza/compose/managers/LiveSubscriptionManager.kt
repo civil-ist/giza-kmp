@@ -583,7 +583,8 @@ class LiveSubscriptionManager(
 
     /**
      * Keeps `live-peer-signal` open on every DM relay, beside `live-giftwrap`: the ephemeral wraps
-     * carrying WebRTC offers and answers for files in chat (docs/p2p-media-webtorrent.md, D4).
+     * carrying WebRTC offers and answers for files in chat (docs/p2p-media-webtorrent.md, D4), and
+     * NIP-AC's call events (docs/p2p-voice-calls.md, D1), which go to `CallSignalInbox`.
      * They go to [mobi.giza.compose.nostr.media.PeerSignalInbox], never to the `NostrEvent` table:
      * a relay stores none, and an offer is worth nothing once its connection is made.
      */
@@ -607,7 +608,11 @@ class LiveSubscriptionManager(
                                 filters = { listOf(mobi.giza.compose.nostr.media.PeerSignals.liveFilter(publicKey, since)) },
                                 keyPair = keyPair,
                                 onEvent = { nostrEvent, _ ->
-                                    mobi.giza.compose.nostr.media.PeerSignalInbox.offerWrap(nostrEvent.toEvent())
+                                    // One kind carries a file's signals and a call's; only opening
+                                    // tells them apart, so each inbox gets every wrap and keeps its own.
+                                    val wrap = nostrEvent.toEvent()
+                                    mobi.giza.compose.nostr.media.PeerSignalInbox.offerWrap(wrap)
+                                    mobi.giza.compose.nostr.call.CallSignalInbox.offerWrap(wrap)
                                 },
                             )
                         }
