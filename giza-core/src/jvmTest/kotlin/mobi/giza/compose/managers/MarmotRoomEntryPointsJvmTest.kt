@@ -32,8 +32,8 @@ import kotlin.test.assertEquals
  */
 class MarmotRoomEntryPointsJvmTest {
 
-    /** Every module's common sources (SourceTree): the entry points are view models, in giza-ui. */
-    private val sources: Sequence<File> = SourceTree.kotlinFiles(listOf("commonMain")).asSequence()
+    /** Every module's main sources (SourceTree): the entry points are view models, in giza-ui. */
+    private val sources: Sequence<File> = SourceTree.kotlinFiles().asSequence()
 
     private fun callersOf(call: String): Set<String> =
         sources

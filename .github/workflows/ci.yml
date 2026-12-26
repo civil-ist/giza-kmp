@@ -45,6 +45,7 @@ jobs:
         run: |
           ./gradlew \
             :giza-agent-bridge:test \
+            :giza-core:assembleDebugAndroidTest \
             :composeApp:assembleDebugAndroidTest \
             :composeApp:m3Audit :composeApp:brandAudit :composeApp:walletAudit :composeApp:layerAudit :composeApp:magpieLockAudit \
             :giza-marmot-core:checkKotlinAbi :giza-core:checkKotlinAbi :giza-ui:checkKotlinAbi \

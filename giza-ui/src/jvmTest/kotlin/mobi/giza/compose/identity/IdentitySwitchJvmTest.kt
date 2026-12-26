@@ -23,6 +23,7 @@ import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -249,20 +250,46 @@ class IdentitySwitchJvmTest {
         val storedB = assertIs<StoredIdentity.NostrSecret>(viewModel.availableIdentities.value[idB])
         val prefs = viewModel.getGlobalPrefs()
 
-        repeat(5) {
-            viewModel.setActiveIdentity(activated(storedA))
-            viewModel.setActiveIdentity(activated(storedB))
-            viewModel.setActiveIdentity(activated(storedA))
-            viewModel.setActiveIdentity(activated(storedB))
-            withTimeout(5_000) { prefs.getDefaultWallet.first { it == idB } }
-            delay(200)
-            assertEquals(idB, prefs.getDefaultWallet.first(), "earlier idA write must not overwrite later idB write")
+        try {
+            repeat(5) {
+                val firstEntered = CompletableDeferred<Unit>()
+                val releaseFirst = CompletableDeferred<Unit>()
+                var gated = true
+                viewModel.beforeDefaultWalletWriteForTest = {
+                    if (gated) {
+                        gated = false
+                        firstEntered.complete(Unit)
+                        releaseFirst.await()
+                    }
+                }
+                viewModel.setActiveIdentity(activated(storedA))
+                withTimeout(5_000) { firstEntered.await() }
+                viewModel.setActiveIdentity(activated(storedB))
+                viewModel.setActiveIdentity(activated(storedA))
+                viewModel.setActiveIdentity(activated(storedB))
+                releaseFirst.complete(Unit)
+                withTimeout(5_000) { viewModel.awaitDefaultWalletWritesForTest() }
+                assertEquals(idB, prefs.getDefaultWallet.first(), "earlier idA write must not overwrite later idB write")
 
-            viewModel.setActiveIdentity(activated(storedA))
-            viewModel.forgetDefaultIdentity()
-            withTimeout(5_000) { prefs.getDefaultWallet.first { it == EmptyWalletId } }
-            delay(200)
-            assertEquals(EmptyWalletId, prefs.getDefaultWallet.first(), "earlier idA write must not overwrite forgetDefaultIdentity")
+                val forgetGateEntered = CompletableDeferred<Unit>()
+                val releaseForgetGate = CompletableDeferred<Unit>()
+                var forgetGated = true
+                viewModel.beforeDefaultWalletWriteForTest = {
+                    if (forgetGated) {
+                        forgetGated = false
+                        forgetGateEntered.complete(Unit)
+                        releaseForgetGate.await()
+                    }
+                }
+                viewModel.setActiveIdentity(activated(storedA))
+                withTimeout(5_000) { forgetGateEntered.await() }
+                viewModel.forgetDefaultIdentity()
+                releaseForgetGate.complete(Unit)
+                withTimeout(5_000) { viewModel.awaitDefaultWalletWritesForTest() }
+                assertEquals(EmptyWalletId, prefs.getDefaultWallet.first(), "earlier idA write must not overwrite forgetDefaultIdentity")
+            }
+        } finally {
+            viewModel.beforeDefaultWalletWriteForTest = null
         }
     }
 }

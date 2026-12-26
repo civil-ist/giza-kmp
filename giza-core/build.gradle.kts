@@ -220,6 +220,12 @@ tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
         .orElse(defaultParallelForks)
         .get()
         .coerceAtLeast(1)
+    // P2pDeviceDriverJvmTest runs against the devices these name (docs/p2p-media-webtorrent.md,
+    // Phase 9). Declared as inputs, so a run against other devices is not taken for an earlier one.
+    if (name == "jvmTest") {
+        inputs.property("gizaP2pDevices", providers.environmentVariable("GIZA_P2P_DEVICES").orElse(""))
+        inputs.property("gizaP2pTestPackage", providers.environmentVariable("GIZA_P2P_TEST_PACKAGE").orElse(""))
+    }
 }
 
 /**

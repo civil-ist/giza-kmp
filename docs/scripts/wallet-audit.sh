@@ -38,6 +38,12 @@ for module in composeApp giza-core giza-ui; do
         MAIN+=("$module/src/$set")
     done
 done
+for p in "${MAIN[@]}" giza-ui/src/commonMain/composeResources; do
+    if [[ ! -d "$p" ]]; then
+        echo "wallet-audit: missing expected source directory: $p" >&2
+        exit 1
+    fi
+done
 
 kinds=$(
     git grep -nE '\b303(3[1-7]|5[0-9]|6[0-6])\b' -- "${MAIN[@]}" \

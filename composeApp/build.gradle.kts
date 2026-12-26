@@ -630,15 +630,6 @@ tasks.register<JavaExec>("runUiDriver") {
     }
 }
 
-// P2pDeviceDriverJvmTest runs against the devices these name (docs/p2p-media-webtorrent.md,
-// Phase 9). Declared as inputs, so a run against other devices is not taken for an earlier one.
-tasks.withType<Test>().configureEach {
-    if (name == "jvmTest") {
-        inputs.property("gizaP2pDevices", providers.environmentVariable("GIZA_P2P_DEVICES").orElse(""))
-        inputs.property("gizaP2pTestPackage", providers.environmentVariable("GIZA_P2P_TEST_PACKAGE").orElse(""))
-    }
-}
-
 /**
  * giza-core's internals, for these tests only (docs/giza-library.md, Phase 4). The tests that drive
  * a view model against a real engine reach for the engine's `...ForTest` hooks, which are `internal`

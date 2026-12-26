@@ -44,7 +44,7 @@ DESK_RADIUS, DESK_ART = 123, 0.80
 
 IOS_DIR = os.path.join('iosApp', 'iosApp', 'Assets.xcassets', 'AppIcon.appiconset')
 DESK_DIR = os.path.join('composeApp', 'desktop-icons')
-XML_PATH = os.path.join('composeApp', 'src', 'commonMain', 'composeResources', 'drawable',
+XML_PATH = os.path.join('giza-ui', 'src', 'commonMain', 'composeResources', 'drawable',
                         'compose-multiplatform.xml')
 
 ICO_SIZES = [256, 64, 48, 40, 32, 24, 20, 16]

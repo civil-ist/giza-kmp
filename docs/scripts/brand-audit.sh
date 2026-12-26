@@ -32,6 +32,25 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.." || exit 1
 CHECK=0
 [[ "${1:-}" == "--check" ]] && CHECK=1
 
+REPO_DIRS=(composeApp giza-core giza-ui iosApp)
+REPO_FILES=(settings.gradle.kts build.gradle.kts giza-ui/src/commonMain/composeResources/values/strings.xml)
+LIBRARY_ROOTS=(
+    giza-core/src/commonMain giza-core/src/androidMain giza-core/src/jvmMain giza-core/src/iosMain
+    giza-ui/src/commonMain giza-ui/src/androidMain giza-ui/src/jvmMain giza-ui/src/iosMain
+)
+for p in "${REPO_DIRS[@]}" "${LIBRARY_ROOTS[@]}"; do
+    if [[ ! -d "$p" ]]; then
+        echo "brand-audit: missing expected path: $p" >&2
+        exit 1
+    fi
+done
+for p in "${REPO_FILES[@]}"; do
+    if [[ ! -f "$p" ]]; then
+        echo "brand-audit: missing expected path: $p" >&2
+        exit 1
+    fi
+done
+
 violations=$(
     git grep -niI 'bennu' -- \
         composeApp giza-core giza-ui iosApp settings.gradle.kts build.gradle.kts \
@@ -69,9 +88,7 @@ fi
 # that must stay byte-identical across every host.
 giza=$(
     {
-        grep -rnP '"[^"]*\bGiza\b[^"]*"' --include='*.kt' \
-            giza-core/src/commonMain giza-core/src/androidMain giza-core/src/jvmMain giza-core/src/iosMain \
-            giza-ui/src/commonMain giza-ui/src/androidMain giza-ui/src/jvmMain giza-ui/src/iosMain 2>/dev/null \
+        grep -rnP '"[^"]*\bGiza\b[^"]*"' --include='*.kt' "${LIBRARY_ROOTS[@]}" \
             | grep -v 'brand-exempt' \
             | awk '{ text = $0; sub(/^[^:]*:[^:]*:/, "", text); sub(/^[ \t]+/, "", text);
                      if (text ~ /^\/\// || text ~ /^\/\*/ || text ~ /^\*/) next; print }'

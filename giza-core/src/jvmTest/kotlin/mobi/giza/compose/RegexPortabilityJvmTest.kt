@@ -1,6 +1,5 @@
 package mobi.giza.compose
 
-import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -71,10 +70,6 @@ class RegexPortabilityJvmTest {
         val QUOTED_LITERAL = Regex("Regex\\(\\s*\"(?!\"\")((?:[^\"\\\\\\n]|\\\\.)*)\"")
         val QUOTED_TO_REGEX = Regex("\"((?:[^\"\\\\\\n]|\\\\.)*)\"\\.toRegex\\(")
         val QUANTIFIER = Regex("\\{\\d+(,\\d*)?\\}")
-
-        /** Gradle runs tests from the module directory; an IDE may run them from the root. */
-        fun sourceRoot(): File =
-            File("src").takeIf { it.resolve("commonMain").isDirectory } ?: File("giza-core/src")
 
         /** The patterns as the regex engine sees them, Kotlin's own escapes undone. */
         fun patternLiterals(source: String): List<String> =

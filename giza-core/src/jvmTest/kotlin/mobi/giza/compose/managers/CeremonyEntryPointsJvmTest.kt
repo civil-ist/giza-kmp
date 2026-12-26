@@ -27,8 +27,8 @@ import kotlin.test.assertEquals
  */
 class CeremonyEntryPointsJvmTest {
 
-    /** Every module's common sources (SourceTree): the entry points are view models, in giza-ui. */
-    private val sources: Sequence<File> = SourceTree.kotlinFiles(listOf("commonMain")).asSequence()
+    /** Every module's main sources (SourceTree): the entry points are view models, in giza-ui. */
+    private val sources: Sequence<File> = SourceTree.kotlinFiles().asSequence()
 
     @Test
     fun `a ceremony is opened from three screens and no others`() {

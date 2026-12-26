@@ -33,6 +33,7 @@ import fr.acinq.phoenix.managers.nostrPrivateKey
 import fr.acinq.phoenix.utils.preferences.GlobalPrefs
 import fr.acinq.phoenix.utils.preferences.UserWalletMetadata
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
@@ -96,7 +97,13 @@ class SovereignWalletViewModel(
     private val _desiredWalletId = MutableStateFlow<WalletId?>(null)
     val desiredWalletId = _desiredWalletId.asStateFlow()
     val startWalletImmediately = MutableStateFlow(true)
-    private val defaultWalletWrites = Channel<suspend GlobalPrefs.() -> Unit>(Channel.UNLIMITED)
+    private sealed interface DefaultWalletWriteOp {
+        data class Write(val block: suspend GlobalPrefs.() -> Unit) : DefaultWalletWriteOp
+        data class Fence(val done: CompletableDeferred<Unit>) : DefaultWalletWriteOp
+    }
+
+    private val defaultWalletWrites = Channel<DefaultWalletWriteOp>(Channel.UNLIMITED)
+    internal var beforeDefaultWalletWriteForTest: (suspend () -> Unit)? = null
 
     /**
      * The identity the app is running as, or null while nothing has been started.
@@ -138,13 +145,18 @@ class SovereignWalletViewModel(
         // and skip the startup that decides it. Null first is what every start did before.
         transitionActiveIdentity(null)
         viewModelScope.launch(Dispatchers.IO) {
-            for (write in defaultWalletWrites) {
-                try {
-                    getGlobalPrefs().write()
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Throwable) {
-                    log.e("could not record which profile is open", e)
+            for (op in defaultWalletWrites) {
+                when (op) {
+                    is DefaultWalletWriteOp.Write -> try {
+                        beforeDefaultWalletWriteForTest?.invoke()
+                        val block = op.block
+                        getGlobalPrefs().block()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        log.e("could not record which profile is open", e)
+                    }
+                    is DefaultWalletWriteOp.Fence -> op.done.complete(Unit)
                 }
             }
         }
@@ -239,7 +251,13 @@ class SovereignWalletViewModel(
 
     /** A default that could not be written is a selector on the next boot, not a crash now. */
     private fun rememberDefault(write: suspend GlobalPrefs.() -> Unit) {
-        defaultWalletWrites.trySend(write)
+        defaultWalletWrites.trySend(DefaultWalletWriteOp.Write(write))
+    }
+
+    internal suspend fun awaitDefaultWalletWritesForTest() {
+        val done = CompletableDeferred<Unit>()
+        check(defaultWalletWrites.trySend(DefaultWalletWriteOp.Fence(done)).isSuccess)
+        done.await()
     }
 
     /**
