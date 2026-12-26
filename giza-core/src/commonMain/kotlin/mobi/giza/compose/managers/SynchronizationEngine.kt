@@ -288,6 +288,9 @@ class SynchronizationEngine(
                     if (!hasRequeuedStaleSyncRequests) {
                         val syncSucceeded = try {
                             nostrRepository.requeueStaleSentSynchronizeNostrEventRequests()
+                            // A crowded second's reconciliation cut off by the last run: the only
+                            // record of what is past the relay's cap in that second (NegentropySettlement).
+                            nostrRepository.requeueStaleSentNegentropySynchronizeRequests(GroupBackfill.SAME_SECOND_PURPOSE)
                             true
                         } catch (e: CancellationException) {
                             throw e
@@ -701,6 +704,9 @@ class SynchronizationEngine(
                             val sendIds = LinkedHashSet<String>()
                             var rounds = 0
                             var reconciliationOver = false
+                            // How the exchange ended, for the requests that are settled by it
+                            // (NegentropySettlement). Anything not set below was cut off.
+                            var outcome = NegentropySettlement.Outcome.INTERRUPTED
 
                             try {
                                 withTimeout(SUBSCRIPTION_TIMEOUT) {
@@ -753,6 +759,7 @@ class SynchronizationEngine(
                                             logger.d("Negentropy Error (need to synchronize like normal): ${nostrIncomingMessage.negentropyReason}")
 
                                             // TODO: Don't schedule a sync when on mobile internet.
+                                            outcome = NegentropySettlement.Outcome.REFUSED
                                             fallBackToReq(negentropySynchronizeRequest)
                                             return@collect
                                         }
@@ -775,7 +782,9 @@ class SynchronizationEngine(
                                             // ranges forever; reconciliation halves the search
                                             // space each round, so a healthy one is far shorter.
                                             if (nextMessage == null || rounds >= MAX_NEGENTROPY_ROUNDS) {
-                                                if (nextMessage != null) {
+                                                if (nextMessage == null) {
+                                                    outcome = NegentropySettlement.Outcome.SETTLED
+                                                } else {
                                                     logger.w("Negentropy with ${negentropySynchronizeRequest.relayURL} did not settle in $MAX_NEGENTROPY_ROUNDS rounds; using what reconciled so far")
                                                 }
                                                 reconciliationOver = true
@@ -807,6 +816,7 @@ class SynchronizationEngine(
                                             if (isRelayBackPressure(nostrIncomingMessage.message)) {
                                                 logger.w("Relay ${negentropySynchronizeRequest.relayURL} is rate limiting; not retrying this request")
                                             } else {
+                                                outcome = NegentropySettlement.Outcome.REFUSED
                                                 fallBackToReq(negentropySynchronizeRequest)
                                             }
                                             return@collect
@@ -821,6 +831,7 @@ class SynchronizationEngine(
                                             // collector on this socket — a loose match would fan
                                             // one notice out into a REQ fallback per collector.
                                             if (nostrIncomingMessage.message?.contains("negentropy disabled", ignoreCase = true) == true) {
+                                                outcome = NegentropySettlement.Outcome.REFUSED
                                                 fallBackToReq(negentropySynchronizeRequest)
                                             }
                                         }
@@ -852,14 +863,19 @@ class SynchronizationEngine(
                             // was cancelled mid-exchange still acts on what it did reconcile
                             // instead of throwing the rounds it paid for away.
                             withContext(NonCancellable) {
-                                runCatching {
+                                val followUpsQueued = runCatching {
                                     applyReconciliation(
                                         negentropySynchronizeRequest = negentropySynchronizeRequest,
                                         needIds = needIds,
                                         sendIds = sendIds,
                                         localEventIds = localEventIds,
                                     )
-                                }.onFailure { logger.e("Failed to schedule reconciliation follow-ups", it) }
+                                }.onFailure { logger.e("Failed to schedule reconciliation follow-ups", it) }.isSuccess
+                                // After the follow-ups, so a request is not settled with its fetches
+                                // unqueued. A failure here leaves it `sent`, which the next run retries.
+                                runCatching {
+                                    NegentropySettlement.settle(nostrRepository, negentropySynchronizeRequest, outcome, followUpsQueued)
+                                }.onFailure { logger.e("Failed to settle negentropy request ${negentropySynchronizeRequest.id}", it) }
                             }
                           }
                         }
@@ -921,11 +937,12 @@ class SynchronizationEngine(
         if (negentropySynchronizeRequest.purpose == GroupBackfill.SAME_SECOND_PURPOSE) {
             // One second's group events, more than a REQ returns at once. A REQ for that second hands
             // back the same capped set the page that queued this already had, and the history under
-            // it is paged regardless, so there is nothing to fall back to.
+            // it is paged regardless, so there is nothing to fall back to. The request is kept as
+            // unresolved (NegentropySettlement), which says so.
             logger.w(
                 "Relay ${negentropySynchronizeRequest.relayURL} will not reconcile the second at " +
                     "${negentropySynchronizeRequest.synchronizationFilter.until}; group events of that " +
-                    "second past what one REQ returns stay unfetched from it"
+                    "second past what one REQ returns stay unfetched from it, kept as unresolved"
             )
             return
         }
@@ -953,7 +970,8 @@ class SynchronizationEngine(
             negentropySynchronizeRequest.toSynchronizeNostrEventRequest()
         }
 
-        nostrRepository.queueSynchronizeNostrEvent(listOf(fallback))
+        // If absent: a group fallback's first page is keyed on this request, and one exchange can fall back twice.
+        nostrRepository.queueSynchronizeNostrEventIfAbsent(listOf(fallback))
     }
 
     /**
@@ -1068,7 +1086,7 @@ class SynchronizationEngine(
             // unpublished (its F8). Re-subscribing re-reads the heads.
             nostrRepository.observePendingBroadcastHeadPerRelay()
                 .retryWhen { cause, attempt ->
-                    if (cause is CancellationException) return@retryWhen false
+                    if (cause is CancellationException || cause is mobi.giza.compose.security.DatabaseStateRollbackException) return@retryWhen false
                     logger.e("Broadcast queue read failed (attempt ${attempt + 1}); reading it again", cause)
                     delay(BROADCAST_QUEUE_RETRY_DELAY)
                     true

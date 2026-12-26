@@ -3,6 +3,7 @@ package mobi.giza.compose.database.dao
 import androidx.room3.Dao
 import androidx.room3.Query
 import androidx.room3.Upsert
+import kotlin.time.Instant
 import mobi.giza.compose.database.model.NegentropySynchronizeRequest
 import kotlinx.coroutines.flow.Flow
 
@@ -40,4 +41,11 @@ interface NegentropySynchronizeRequestDao {
 
     @Query("SELECT * FROM NegentropySynchronizeRequest")
     suspend fun getAll(): List<NegentropySynchronizeRequest>
+
+    /** Puts [purpose]'s requests a previous run left `sent` back to pending. */
+    @Query("UPDATE NegentropySynchronizeRequest SET status = 'pending', updatedAt = :updatedAt WHERE status = 'sent' AND purpose = :purpose")
+    suspend fun requeueStaleSent(purpose: String, updatedAt: Instant): Int
+
+    @Query("UPDATE NegentropySynchronizeRequest SET status = :status, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun setStatus(id: String, status: String, updatedAt: Instant)
 }

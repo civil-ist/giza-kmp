@@ -73,6 +73,34 @@ class GroupBackfillPagingJvmTest {
         assertEquals(1, dao.observeSynchronizeNostrEventRequestByPurposeAndStatusCount(GroupBackfill.PURPOSE, listOf("pending")).first())
     }
 
+    private fun reconciliation(id: String) = mobi.giza.compose.database.model.NegentropySynchronizeRequest(
+        id = id,
+        purpose = GroupBackfill.RECONCILE_PURPOSE,
+        relayURL = "wss://relay.example",
+        level = 0,
+        synchronizationFilter = SynchronizationFilter(kinds = arrayOf(GroupEvent.KIND), tags = mapOf("h" to listOf("a".repeat(64)))),
+    )
+
+    /**
+     * One exchange can fall back twice: a NOTICE saying negentropy is disabled, then the CLOSED that
+     * follows it. Each started a chain of its own, paging the same history twice over.
+     */
+    @Test
+    fun `a reconciliation that falls back twice starts one chain`() = runBlocking {
+        val watermark = Instant.fromEpochSeconds(1_700_000_000)
+        val first = GroupBackfill.firstPage(reconciliation("neg-1"), watermark)
+        val again = GroupBackfill.firstPage(reconciliation("neg-1"), watermark)
+        val other = GroupBackfill.firstPage(reconciliation("neg-2"), watermark)
+
+        assertEquals(first.id, again.id)
+        assertNotEquals(first.id, other.id)
+
+        val dao = db.synchronizeNostrEventRequestDao()
+        dao.insertIfAbsent(listOf(first))
+        dao.insertIfAbsent(listOf(again))
+        assertEquals(1, dao.observeSynchronizeNostrEventRequestByPurposeAndStatusCount(GroupBackfill.PURPOSE, listOf("pending")).first())
+    }
+
     // ---- A relay that caps what one REQ returns -------------------------------------
 
     private data class Stored(val id: String, val createdAt: Long)

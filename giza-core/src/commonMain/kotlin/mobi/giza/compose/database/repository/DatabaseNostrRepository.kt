@@ -1692,6 +1692,20 @@ class DatabaseNostrRepository(
         )
     }
 
+    override suspend fun requeueStaleSentNegentropySynchronizeRequests(purpose: String): Int =
+        database.negentropySynchronizeRequestDao().requeueStaleSent(purpose = purpose, updatedAt = Clock.System.now())
+
+    override suspend fun negentropySynchronizeRequestSettled(
+        negentropySynchronizeRequest: mobi.giza.compose.database.model.NegentropySynchronizeRequest,
+        status: String,
+    ) {
+        database.negentropySynchronizeRequestDao().setStatus(
+            id = negentropySynchronizeRequest.id,
+            status = status,
+            updatedAt = Clock.System.now(),
+        )
+    }
+
     override suspend fun saveBroadcastReceipt(broadcastNostrEventReceipt: mobi.giza.compose.database.model.BroadcastNostrEventReceipt) {
         database.broadcastNostrEventReceiptDao().upsert(
             broadcastNostrEventReceipt

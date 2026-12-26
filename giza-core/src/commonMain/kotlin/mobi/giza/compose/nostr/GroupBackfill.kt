@@ -125,21 +125,25 @@ object GroupBackfill {
      * The first page of the REQ that stands in for [request], reaching back to
      * [watermark]. A resync's keeps its purpose, so its pages count as its own.
      */
-    fun firstPage(request: NegentropySynchronizeRequest, watermark: Instant?): SynchronizeNostrEventRequest =
-        SynchronizeNostrEventRequest(
+    fun firstPage(request: NegentropySynchronizeRequest, watermark: Instant?): SynchronizeNostrEventRequest {
+        val filter = SynchronizationFilter(
+            kinds = request.synchronizationFilter.kinds,
+            tags = request.synchronizationFilter.tags,
+            since = watermark?.let { it - CLOCK_SLACK },
+            limit = PAGE_LIMIT,
+        )
+        return SynchronizeNostrEventRequest(
+            // Keyed on the reconciliation it stands in for, as a next page is on its page: one
+            // exchange can fall back twice -- a NOTICE, then the CLOSED after it -- and the second
+            // is then the same first page rather than a second chain over the same history.
+            id = nextPageId(request.id, filter),
             purpose = if (request.purpose == RESYNC_PURPOSE) RESYNC_PURPOSE else PURPOSE,
             relayURL = request.relayURL,
             level = request.level,
             ownerPublicKey = request.ownerPublicKey,
-            synchronizationFilters = arrayOf(
-                SynchronizationFilter(
-                    kinds = request.synchronizationFilter.kinds,
-                    tags = request.synchronizationFilter.tags,
-                    since = watermark?.let { it - CLOCK_SLACK },
-                    limit = PAGE_LIMIT,
-                )
-            ),
+            synchronizationFilters = arrayOf(filter),
         )
+    }
 
     /**
      * The page after [page], given the `created_at` of every event it returned, or

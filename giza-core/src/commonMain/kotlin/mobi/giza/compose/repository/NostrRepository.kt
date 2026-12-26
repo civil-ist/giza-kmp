@@ -219,6 +219,20 @@ interface NostrRepository {
 
     suspend fun negentropySynchronizeRequestProcessed(negentropySynchronizeRequest: NegentropySynchronizeRequest)
 
+    /**
+     * Puts the negentropy requests of [purpose] that a previous run left `sent` back to pending.
+     * `sent` is where a request sits from the moment its exchange opens, so one still there at
+     * startup was cut off part-way. Only for a purpose whose requests are settled when they finish
+     * ([negentropySynchronizeRequestSettled]): for the others `sent` is where they end.
+     */
+    suspend fun requeueStaleSentNegentropySynchronizeRequests(purpose: String): Int = 0
+
+    /** Records how a negentropy exchange ended, as `complete` or `unresolved`. */
+    suspend fun negentropySynchronizeRequestSettled(
+        negentropySynchronizeRequest: NegentropySynchronizeRequest,
+        status: String,
+    ) = Unit
+
     suspend fun saveBroadcastReceipt(broadcastNostrEventReceipt: BroadcastNostrEventReceipt)
 
     /**
