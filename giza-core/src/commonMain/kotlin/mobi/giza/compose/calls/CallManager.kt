@@ -64,6 +64,10 @@ class CallManager(
     private val _muted = MutableStateFlow(false)
     val muted: StateFlow<Boolean> = _muted.asStateFlow()
 
+    private val _held = MutableStateFlow(false)
+    /** Whether the platform put the call on hold: another call took the device (Telecom on Android). */
+    val held: StateFlow<Boolean> = _held.asStateFlow()
+
     private class Session(
         val callId: String,
         val peer: HexKey,
@@ -168,6 +172,14 @@ class CallManager(
     }
 
     fun setAudioRoute(route: AudioRoute) = engine.setAudioRoute(route)
+
+    /** Holds the call under way, or takes it off hold. Nothing to hold when no call is under way. */
+    suspend fun setHeld(held: Boolean) = mutex.withLock {
+        val state = _state.value
+        if (state !is CallState.Connecting && state !is CallState.Connected) return@withLock
+        _held.value = held
+        engine.setHeld(held)
+    }
 
     // ---- what arrives ---------------------------------------------------------------------------
 
@@ -431,6 +443,7 @@ class CallManager(
         ended.rtc?.close()
         engine.dispose()
         _muted.value = false
+        _held.value = false
         completedCallIds += ended.callId
         while (completedCallIds.size > MAX_COMPLETED) completedCallIds.remove(completedCallIds.first())
         earlyCandidates.remove(ended.peer)

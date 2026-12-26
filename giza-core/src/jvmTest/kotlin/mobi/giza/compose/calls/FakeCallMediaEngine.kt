@@ -8,6 +8,7 @@ class FakeCallMediaEngine(private val failToCreate: Boolean = false) : CallMedia
     var disposed = 0
     var mutedNow = false
     var route: AudioRoute? = null
+    var heldNow = false
 
     val last: FakeRtcPeer get() = peers.last()
 
@@ -22,6 +23,10 @@ class FakeCallMediaEngine(private val failToCreate: Boolean = false) : CallMedia
 
     override fun setAudioRoute(route: AudioRoute) {
         this.route = route
+    }
+
+    override fun setHeld(held: Boolean) {
+        heldNow = held
     }
 
     override fun dispose() {

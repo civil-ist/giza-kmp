@@ -22,6 +22,12 @@ interface CallMediaEngine {
 
     fun setAudioRoute(route: AudioRoute)
 
+    /**
+     * Holds the call or takes it off hold: held, the microphone sends nothing and nothing the
+     * other side sends is played, as Telecom requires when another call takes the device.
+     */
+    fun setHeld(held: Boolean)
+
     /** Releases the microphone and the factory, once no call needs them. */
     fun dispose()
 }

@@ -18,6 +18,8 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.Person
 import androidx.core.content.ContextCompat
 import co.touchlab.kermit.Logger
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import mobi.giza.compose.PlatformContext
 import mobi.giza.compose.calls.CallRinger
@@ -41,7 +43,9 @@ class AndroidCallRinger(private val platformContext: PlatformContext) : CallRing
     private val context: Context get() = platformContext.applicationContext
     private var ringtone: Ringtone? = null
 
-    override suspend fun follow(calls: Calls, nameOf: suspend (HexKey) -> String, strings: suspend () -> CallStrings) {
+    override suspend fun follow(calls: Calls, nameOf: suspend (HexKey) -> String, strings: suspend () -> CallStrings) = coroutineScope {
+        // Telecom's view of the same call: routing, hold, a car or watch answering.
+        launch { TelecomCallBridge.follow(context, calls, nameOf) }
         try {
             calls.state.collect { state ->
                 when (state) {

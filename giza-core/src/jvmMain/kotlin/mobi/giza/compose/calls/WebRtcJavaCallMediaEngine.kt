@@ -46,6 +46,8 @@ class WebRtcJavaCallMediaEngine(
     private var source: AudioTrackSource? = null
     private var track: AudioTrack? = null
     private var muted = false
+    private var held = false
+    private val connections = mutableListOf<RTCPeerConnection>()
 
     @Synchronized
     private fun audioTrack(): Pair<PeerConnectionFactory, AudioTrack> {
@@ -62,7 +64,7 @@ class WebRtcJavaCallMediaEngine(
         }
         val madeSource = made.createAudioSource(options)
         val madeTrack = made.createAudioTrack("giza-audio", madeSource)
-        madeTrack.isEnabled = !muted
+        madeTrack.isEnabled = !muted && !held
         adm = module
         factory = made
         source = madeSource
@@ -87,13 +89,24 @@ class WebRtcJavaCallMediaEngine(
         val connection = made.createPeerConnection(config, observer)
             ?: error("libwebrtc made no peer connection")
         connection.addTrack(audio, listOf("giza"))
-        return WebRtcJavaPeer(connection)
+        synchronized(this) {
+            connections += connection
+            connection.setAudioPlayout(!held)
+        }
+        return WebRtcJavaPeer(connection) { synchronized(this) { connections.remove(connection) } }
     }
 
     @Synchronized
     override fun setMuted(muted: Boolean) {
         this.muted = muted
-        track?.isEnabled = !muted
+        track?.isEnabled = !muted && !held
+    }
+
+    @Synchronized
+    override fun setHeld(held: Boolean) {
+        this.held = held
+        track?.isEnabled = !muted && !held
+        connections.forEach { runCatching { it.setAudioPlayout(!held) } }
     }
 
     override fun setAudioRoute(route: AudioRoute) = Unit
@@ -109,6 +122,8 @@ class WebRtcJavaCallMediaEngine(
         factory = null
         adm = null
         muted = false
+        held = false
+        connections.clear()
     }
 
     private class Observer(private val listener: RtcPeerListener) : PeerConnectionObserver {
@@ -131,7 +146,7 @@ class WebRtcJavaCallMediaEngine(
     }
 }
 
-private class WebRtcJavaPeer(private val connection: RTCPeerConnection) : RtcPeer {
+private class WebRtcJavaPeer(private val connection: RTCPeerConnection, private val onClose: () -> Unit) : RtcPeer {
 
     override suspend fun createOffer(): String {
         val offer = suspendCancellableCoroutine { cont ->
@@ -156,7 +171,10 @@ private class WebRtcJavaPeer(private val connection: RTCPeerConnection) : RtcPee
         connection.addIceCandidate(RTCIceCandidate(candidate.sdpMid, candidate.sdpMLineIndex, candidate.candidate))
     }
 
-    override fun close() = connection.close()
+    override fun close() {
+        onClose()
+        connection.close()
+    }
 
     private suspend fun setLocal(description: RTCSessionDescription) = suspendCancellableCoroutine { cont ->
         connection.setLocalDescription(description, cont.setObserver())

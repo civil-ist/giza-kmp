@@ -45,6 +45,8 @@ class WebRtcSdkCallMediaEngine(context: Context) : CallMediaEngine {
     private var source: AudioSource? = null
     private var track: AudioTrack? = null
     private var muted = false
+    private var held = false
+    private val connections = mutableListOf<PeerConnection>()
     private var previousMode: Int? = null
 
     @Synchronized
@@ -60,7 +62,7 @@ class WebRtcSdkCallMediaEngine(context: Context) : CallMediaEngine {
         val made = PeerConnectionFactory.builder().setAudioDeviceModule(module).createPeerConnectionFactory()
         val madeSource = made.createAudioSource(MediaConstraints())
         val madeTrack = made.createAudioTrack("giza-audio", madeSource)
-        madeTrack.setEnabled(!muted)
+        madeTrack.setEnabled(!muted && !held)
         previousMode = audioManager.mode
         audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
         adm = module
@@ -86,16 +88,29 @@ class WebRtcSdkCallMediaEngine(context: Context) : CallMediaEngine {
         }
         val connection = made.createPeerConnection(config, Observer(listener)) ?: error("libwebrtc made no peer connection")
         connection.addTrack(audio, listOf("giza"))
-        return WebRtcSdkPeer(connection)
+        synchronized(this) {
+            connections += connection
+            connection.setAudioPlayout(!held)
+        }
+        return WebRtcSdkPeer(connection) { synchronized(this) { connections.remove(connection) } }
     }
 
     @Synchronized
     override fun setMuted(muted: Boolean) {
         this.muted = muted
-        track?.setEnabled(!muted)
+        track?.setEnabled(!muted && !held)
+    }
+
+    @Synchronized
+    override fun setHeld(held: Boolean) {
+        this.held = held
+        track?.setEnabled(!muted && !held)
+        connections.forEach { runCatching { it.setAudioPlayout(!held) } }
     }
 
     override fun setAudioRoute(route: AudioRoute) {
+        // While Telecom holds the call, it owns the audio route: Bluetooth and all.
+        if (mobi.giza.android.calls.TelecomCallBridge.requestRoute(route)) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val wanted = when (route) {
                 AudioRoute.EARPIECE -> AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
@@ -125,6 +140,8 @@ class WebRtcSdkCallMediaEngine(context: Context) : CallMediaEngine {
         factory = null
         adm = null
         muted = false
+        held = false
+        connections.clear()
     }
 
     private class Observer(private val listener: RtcPeerListener) : PeerConnection.Observer {
@@ -170,7 +187,7 @@ class WebRtcSdkCallMediaEngine(context: Context) : CallMediaEngine {
     }
 }
 
-private class WebRtcSdkPeer(private val connection: PeerConnection) : RtcPeer {
+private class WebRtcSdkPeer(private val connection: PeerConnection, private val onClose: () -> Unit) : RtcPeer {
 
     override suspend fun createOffer(): String {
         val offer = suspendCancellableCoroutine { cont -> connection.createOffer(cont.createObserver(), MediaConstraints()) }
@@ -192,6 +209,7 @@ private class WebRtcSdkPeer(private val connection: PeerConnection) : RtcPeer {
     }
 
     override fun close() {
+        onClose()
         connection.close()
         connection.dispose()
     }

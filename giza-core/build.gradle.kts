@@ -87,6 +87,7 @@ kotlin {
             implementation(libs.sqldelight.android.driver)
             // libwebrtc for voice calls (docs/p2p-voice-calls.md, D2).
             implementation(libs.webrtc.sdk.android)
+            implementation(libs.androidx.core.telecom)
         }
         commonMain.dependencies {
             api(projects.gizaMarmotCore)

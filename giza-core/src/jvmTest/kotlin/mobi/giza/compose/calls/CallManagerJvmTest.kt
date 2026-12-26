@@ -358,6 +358,26 @@ class CallManagerJvmTest {
     }
 
     @Test
+    fun `hold reaches the engine during a call, and ends with it`() = runTest {
+        val idle = harness()
+        idle.manager.setHeld(true)
+        assertFalse(idle.engine.heldNow, "nothing to hold before a call")
+
+        val h = harness()
+        connectedIncoming(h)
+        h.manager.setHeld(true)
+        assertTrue(h.engine.heldNow)
+        assertTrue(h.manager.held.value)
+        assertIs<CallState.Connected>(h.state, "held is still the call under way")
+        h.manager.setHeld(false)
+        assertFalse(h.engine.heldNow)
+
+        h.manager.setHeld(true)
+        h.manager.hangup()
+        assertFalse(h.manager.held.value, "a call that ends is not held")
+    }
+
+    @Test
     fun `mute and the audio route reach the engine`() = runTest {
         val h = harness()
         connectedIncoming(h)

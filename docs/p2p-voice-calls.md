@@ -358,7 +358,7 @@ One commit per phase on `claude/p2p-voice-calls-webrtc-de3d2b`.
 | 1 | `nostr/call/`: `CallSignals`, `CallSignalWraps`, `CallSignalInbox`, `CallSignalReceiver`. `live-peer-signal` hands each kind-21059 wrap to both inboxes. `classOf` and `KindRegistry` take the six kinds | `CallSignalWrapsJvmTest` (interop with quartz both ways, the W and E vectors, adversarial), `CallSignalReceiverJvmTest` |
 | 2 | `calls/`: `CallManager`, `CallState`, `CallMediaEngine`, `NostrCallSignalSender` | `CallManagerJvmTest` (the S, R and B vectors on virtual time), `CallPipelineJvmTest` (real wraps, two people, two devices of one) |
 | 3 | `WebRtcJavaCallMediaEngine` (desktop), `WebRtcSdkCallMediaEngine` (Android), `platformCallMediaEngine` (null on iOS) | `WebRtcJavaLoopbackJvmTest`: two real libwebrtc engines connect over loopback, in the same JVM as libtorrent's natives |
-| 4 | `CallRuntime` and `GizaRuntime.calling`. Android: `AndroidCallRinger`, `CallService`, `CallAnswerActivity`, `CallActionReceiver`, manifest. Desktop: the system alert while ringing. `PresentationServices.callStrings` | `CallRuntimeJvmTest` |
+| 4 | `CallRuntime` and `GizaRuntime.calling`. Android: `AndroidCallRinger`, `CallService`, `CallAnswerActivity`, `CallActionReceiver`, `TelecomCallBridge` (core-telecom 1.1.0), manifest. Desktop: the system alert while ringing. `PresentationServices.callStrings` | `CallRuntimeJvmTest`, `TelecomCallBridgeTest` (Android unit test) |
 | 5 | `CallButton` in a one-to-one conversation's app bar, `CallOverlay` over the navigation host, `rememberMicrophonePermission`. The call line: `CallLines` writes a `voiceCall` row when a call ends, and `CallLine` draws it in the transcript. Call settings: `CallPreferences` (v73), `CallSettingsStore`, `CallSettingsScreen` | `CallLinesJvmTest`, `CallSettingsJvmTest`, `CallPreferencesMigrationJvmTest`; the screens compiled, no UI test |
 
 **The call line (D7).** No table and no migration: a call's line is a `ChatMessage` row of type
@@ -383,17 +383,24 @@ The screen is *Calls*, from the profile screen beside *Notifications*.
 
 **Where it departs from the plan.**
 
-- **Android ringing uses a call-style notification, not Telecom.** It has the full-screen intent and
-  a foreground service of type `phoneCall|microphone`, but no self-managed `ConnectionService` yet
-  (D5). What that costs: no system call log, no Bluetooth routing chosen by the platform, and no
-  hold when a cellular call comes in. Answer goes through a windowless activity, so the microphone
-  service may start when the call came in with the app closed.
+- **Telecom comes through Jetpack's core-telecom, not a hand-written `ConnectionService` (D5).**
+  `TelecomCallBridge` gives each call to Telecom as a self-managed call -- the library picks the
+  transactional API on Android 14 and up and a `ConnectionService` below -- and tells it when the
+  call is answered, connected and ended, with a disconnect cause that marks a call that rang out as
+  missed. Telecom then owns the audio route: the speaker switch asks it, and Bluetooth comes from
+  its endpoints. When a mobile call takes the device it sets the call inactive, and the engines
+  stop the microphone and playout (`setHeld`) until it comes back; the call screen says *On hold*.
+  A car, a watch or a headset can answer or end the call through the same `Calls` the screens use;
+  answering that way needs the microphone already allowed. The app still posts its own call-style
+  notification and runs its own foreground service, as Telecom asks of a self-managed call, and
+  Answer from the notification still goes through a windowless activity so the microphone service
+  may start when the call came in with the app closed. A device without Telecom, or one that
+  refuses to register, gets the calls as before.
 - **Desktop rings with the system alert sound,** not a notification. The window's call screen is
   what answers it.
 
 **What is left.**
 
-1. **Telecom on Android,** as above.
-2. **iOS:** the binding to stasel's WebRTC and CallKit (Phase 0, check 5).
-3. **Phase 0's open checks:** desktop packaging (4), relays (6) and reachability (7). Then the
+1. **iOS:** the binding to stasel's WebRTC and CallKit (Phase 0, check 5).
+2. **Phase 0's open checks:** desktop packaging (4), relays (6) and reachability (7). Then the
    device runs of Phase 6, Giza to Amethyst among them.

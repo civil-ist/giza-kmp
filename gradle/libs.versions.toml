@@ -4,6 +4,8 @@
 # per OS and arch.
 webrtcSdkAndroid = "150.7871.10"
 webrtcJava = "1.0.2"
+# Calls as Android's Telecom sees them: routing, hold, a car or watch answering (docs/p2p-voice-calls.md, D5).
+androidxCoreTelecom = "1.1.0"
 # Skia without Compose, for giza-core (docs/giza-library.md, Phase 4): the version Compose
 # Multiplatform 1.12.2 resolves. Move the two together.
 skiko = "0.150.2"
@@ -78,6 +80,7 @@ zxingAndroidEmbedded = "4.3.0"
 [libraries]
 webrtc-sdk-android = { module = "io.github.webrtc-sdk:android", version.ref = "webrtcSdkAndroid" }
 webrtc-java = { module = "dev.onvoid.webrtc:webrtc-java", version.ref = "webrtcJava" }
+androidx-core-telecom = { module = "androidx.core:core-telecom", version.ref = "androidxCoreTelecom" }
 # Skia without Compose, for giza-core's desktop thumbnailer (docs/giza-library.md, Phase 4). The
 # version Compose Multiplatform 1.12.2 resolves; move the two together.
 skiko-awt = { module = "org.jetbrains.skiko:skiko-awt", version.ref = "skiko" }

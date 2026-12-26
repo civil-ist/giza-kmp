@@ -66,6 +66,7 @@ import mobi.giza.compose.resources.call_microphone_needed
 import mobi.giza.compose.resources.call_mute
 import mobi.giza.compose.resources.call_no_answer
 import mobi.giza.compose.resources.call_notice_body
+import mobi.giza.compose.resources.call_on_hold
 import mobi.giza.compose.resources.call_notice_continue
 import mobi.giza.compose.resources.call_notice_title
 import mobi.giza.compose.resources.call_speaker
@@ -174,6 +175,7 @@ fun CallOverlay(calls: Calls, nameOf: suspend (HexKey) -> String) {
 private fun CallScreen(calls: Calls, state: CallState, name: String) {
     val scope = rememberCoroutineScope()
     val muted by calls.muted.collectAsState()
+    val held by calls.held.collectAsState()
     val gate = rememberCallGate(calls)
     var speaker by remember { mutableStateOf(false) }
 
@@ -191,7 +193,8 @@ private fun CallScreen(calls: Calls, state: CallState, name: String) {
                     textAlign = TextAlign.Center,
                 )
                 Text(
-                    text = statusOf(state),
+                    // Another call took the device (Telecom on Android): this one waits, silent both ways.
+                    text = if (held && state is CallState.Connected) stringResource(Res.string.call_on_hold) else statusOf(state),
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,

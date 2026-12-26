@@ -26,6 +26,7 @@ interface Calls {
     val available: StateFlow<Boolean>
     val state: StateFlow<CallState>
     val muted: StateFlow<Boolean>
+    val held: StateFlow<Boolean>
 
     suspend fun startCall(peer: HexKey): Boolean
     suspend fun accept()
@@ -33,6 +34,7 @@ interface Calls {
     suspend fun hangup()
     fun setMuted(muted: Boolean)
     fun setAudioRoute(route: AudioRoute)
+    suspend fun setHeld(held: Boolean)
 
     /** Whether this device has a call in its history: the network-address notice comes before the first (D4). */
     suspend fun hasCalledBefore(): Boolean
@@ -69,6 +71,9 @@ class CallRuntime(
 
     private val _muted = MutableStateFlow(false)
     override val muted: StateFlow<Boolean> = _muted.asStateFlow()
+
+    private val _held = MutableStateFlow(false)
+    override val held: StateFlow<Boolean> = _held.asStateFlow()
 
     @kotlin.concurrent.Volatile
     private var manager: CallManager? = null
@@ -115,6 +120,7 @@ class CallRuntime(
             coroutineScope {
                 launch { CallSignalInbox.forwardTo(receiver) }
                 launch { started.muted.collect { _muted.value = it } }
+                launch { started.held.collect { _held.value = it } }
                 started.state.collect { _state.value = it }
             }
         } catch (e: CancellationException) {
@@ -151,6 +157,10 @@ class CallRuntime(
 
     override fun setAudioRoute(route: AudioRoute) {
         manager?.setAudioRoute(route)
+    }
+
+    override suspend fun setHeld(held: Boolean) {
+        manager?.setHeld(held)
     }
 
     override suspend fun hasCalledBefore(): Boolean = history()
