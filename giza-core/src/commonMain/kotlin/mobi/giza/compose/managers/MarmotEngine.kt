@@ -127,6 +127,14 @@ class MarmotEngine(
     private var historyRecoveryJob: Job? = null
     private var historyRecoveryRescheduleRequested = false
     internal var historyRecoveryBaseDelayMsForTest: Long = HISTORY_RECOVERY_BASE_DELAY_MS
+    private var deviceGroupRoomSyncJob: Job? = null
+    private var deviceGroupRoomSyncRescheduleRequested = false
+    private val knownOrdinaryRoomIds = hashSetOf<HexKey>()
+    private val pendingPostTxRoomRearms = hashMapOf<HexKey, Long>()
+    private var postTxRoomRearmSeq = 0L
+    private val roomForgetGenerations = hashMapOf<HexKey, Long>()
+    private var roomForgetSeq = 0L
+    internal var deviceGroupRoomSyncBaseDelayMsForTest: Long = DEVICE_GROUP_ROOM_SYNC_BASE_DELAY_MS
     private var pendingDeviceGroupContinuationJob: Job? = null
     private var pendingDeviceGroupContinuationRearm = false
     private var convergenceSettlerJob: Job? = null
@@ -171,7 +179,11 @@ class MarmotEngine(
             onMigrateMisfiledRoom = { routingId, stateBytes ->
                 it.migrateMisfiledOrdinaryGroup(routingId, stateBytes)
             },
-        )
+        ).also { routed ->
+            routed.readRoomForgetGeneration = ::currentRoomForgetGeneration
+            routed.onOrdinaryRoomStateSaved = ::onOrdinaryRoomStateSaved
+            routed.onOrdinaryRoomStateDeleted = ::forgetKnownOrdinaryRoom
+        }
     } ?: roomStore
     private val obligationStore = RoomPublishObligationStore(database) { active }
     // The factory receives these exact stores, so an injected manager cannot write through another pair.
@@ -790,6 +802,7 @@ class MarmotEngine(
                     }
                 }
                 finishPostCommitIsolatedLeave(routingId)
+                forgetKnownOrdinaryRoom(routingId)
                 return@withStateTransitionLock true
             }
             val isIsolated = isIsolatedMalformedGroup(routingId)
@@ -854,6 +867,7 @@ class MarmotEngine(
                 performAtomicLeave()
             }
             finishPostCommitIsolatedLeave(routingId)
+            forgetKnownOrdinaryRoom(routingId)
             true
         }
     }
@@ -887,6 +901,12 @@ class MarmotEngine(
             historyRecoveryRescheduleRequested = false
             historyRecoveryJob?.cancel()
             historyRecoveryJob = null
+            deviceGroupRoomSyncRescheduleRequested = false
+            deviceGroupRoomSyncJob?.cancel()
+            deviceGroupRoomSyncJob = null
+            knownOrdinaryRoomIds.clear()
+            pendingPostTxRoomRearms.clear()
+            roomForgetGenerations.clear()
             pendingDeviceGroupContinuationRearm = false
             convergenceSettlerRearm = false
             disbandRecoveryRetryRearm = false
@@ -913,6 +933,12 @@ class MarmotEngine(
             historyRecoveryRescheduleRequested = false
             historyRecoveryJob?.cancel()
             historyRecoveryJob = null
+            deviceGroupRoomSyncRescheduleRequested = false
+            deviceGroupRoomSyncJob?.cancel()
+            deviceGroupRoomSyncJob = null
+            knownOrdinaryRoomIds.clear()
+            pendingPostTxRoomRearms.clear()
+            roomForgetGenerations.clear()
             pendingDeviceGroupContinuationRearm = false
             convergenceSettlerRearm = false
             disbandRecoveryRetryRearm = false
@@ -1130,9 +1156,26 @@ class MarmotEngine(
                         logger.w("Post-restore history recovery failed; scheduling background retry: ${t.message}", t)
                         scheduleHistoryPump = true
                     }
+                    val restoredActiveIds = groupManager.activeGroupIds()
+                    lifecycleLock.withLock {
+                        knownOrdinaryRoomIds.addAll(restoredActiveIds.map { it.lowercase() })
+                    }
+                    val scheduleRoomSyncPump = try {
+                        deviceGroupRouter?.hasTrustedDeviceGroup() == true
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
+                        throw e
+                    } catch (t: Throwable) {
+                        logger.w("Post-restore device-group check failed; scheduling background retry: ${t.message}", t)
+                        true
+                    }
                     postRestoreComplete = true
                     if (scheduleHistoryPump) {
                         scheduleHistoryRecoveryPump()
+                    }
+                    if (scheduleRoomSyncPump) {
+                        scheduleDeviceGroupRoomSyncPump()
                     }
                 }
             }
@@ -1234,6 +1277,201 @@ class MarmotEngine(
                     }
                     if (needsRestart) {
                         scheduleHistoryRecoveryPump(router)
+                    }
+                }
+            }
+        }
+    }
+
+    internal data class DeviceGroupRoomSyncPassResult(
+        val needsMoreWork: Boolean,
+        val madeProgress: Boolean = false,
+    )
+
+    /**
+     * Launches a single-flight, engine-owned background room-sync pump with backoff whenever a
+     * linked device group has multi-device work pending (PrivateKeyPackage exchange, sibling room
+     * admission, repair, inventory publication, or un-acked outbound app events), independent of
+     * whether the Devices UI is open.
+     *
+     * Runs inside [scope] so [awaitDrained] and [cancelForWipe] cleanly cancel and join it.
+     */
+    internal fun currentRoomForgetGeneration(routingId: String): Long = lifecycleLock.withLock {
+        roomForgetGenerations[routingId.lowercase()] ?: 0L
+    }
+
+    internal fun forgetKnownOrdinaryRoom(routingId: String) {
+        val normalized = routingId.lowercase()
+        lifecycleLock.withLock {
+            knownOrdinaryRoomIds.remove(normalized)
+            pendingPostTxRoomRearms.remove(normalized)
+            roomForgetGenerations[normalized] = ++roomForgetSeq
+        }
+    }
+
+    private fun onOrdinaryRoomStateSaved(routingId: String, inOuterTx: Boolean, preSaveForgetGen: Long) {
+        val normalized = routingId.lowercase()
+        if (!inOuterTx) {
+            val shouldArm = lifecycleLock.withLock {
+                val currentGen = roomForgetGenerations[normalized] ?: 0L
+                if (currentGen != preSaveForgetGen) {
+                    false
+                } else {
+                    val isNew = knownOrdinaryRoomIds.add(normalized)
+                    isNew && postRestoreComplete && active && initializedRouter != null
+                }
+            }
+            if (shouldArm) {
+                scheduleDeviceGroupRoomSyncPump()
+            }
+            return
+        }
+        var token = 0L
+        val shouldLaunch = lifecycleLock.withLock {
+            val currentGen = roomForgetGenerations[normalized] ?: 0L
+            if (currentGen != preSaveForgetGen ||
+                !postRestoreComplete || !active || initializedRouter == null ||
+                normalized in knownOrdinaryRoomIds || normalized in pendingPostTxRoomRearms
+            ) {
+                false
+            } else {
+                token = ++postTxRoomRearmSeq
+                pendingPostTxRoomRearms[normalized] = token
+                true
+            }
+        }
+        if (!shouldLaunch) return
+        val launched = launchEngineTask {
+            var committed = false
+            var checkFailed = false
+            try {
+                // Wait for the outer writer transaction to commit or roll back.
+                database.useWriterConnection { transactor ->
+                    check(!transactor.inTransaction()) {
+                        "Post-tx room-sync rearm unexpectedly entered an active transaction"
+                    }
+                }
+                committed = (store as? RoutedMlsGroupStateStore)?.activeOwnRoomExists(routingId) == true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                checkFailed = true
+                logger.w("Post-tx room-sync rearm check failed for ${routingId.take(8)}…: ${t.message}", t)
+            } finally {
+                val shouldArm = lifecycleLock.withLock {
+                    val tokenMatches = pendingPostTxRoomRearms[normalized] == token
+                    if (tokenMatches) {
+                        pendingPostTxRoomRearms.remove(normalized)
+                    }
+                    val genMatches = (roomForgetGenerations[normalized] ?: 0L) == preSaveForgetGen
+                    when {
+                        !tokenMatches || !genMatches || !postRestoreComplete || !active || initializedRouter == null -> false
+                        committed -> {
+                            knownOrdinaryRoomIds.add(normalized)
+                            true
+                        }
+                        checkFailed -> {
+                            // Transient barrier/DB failure: schedule a fallback pump pass without latching.
+                            true
+                        }
+                        else -> false
+                    }
+                }
+                if (shouldArm) {
+                    scheduleDeviceGroupRoomSyncPump()
+                }
+            }
+        }
+        if (launched == null) {
+            lifecycleLock.withLock {
+                if (pendingPostTxRoomRearms[normalized] == token) {
+                    pendingPostTxRoomRearms.remove(normalized)
+                }
+            }
+        }
+    }
+
+    internal fun scheduleDeviceGroupRoomSyncPump(
+        targetRouter: DeviceGroupRouter? = null,
+        callerJob: Job? = null,
+    ) {
+        val router = targetRouter ?: initializedRouter ?: deviceGroupRouter ?: return
+        lifecycleLock.withLock {
+            if (!active) return@withLock
+            if (callerJob != null && callerJob === deviceGroupRoomSyncJob && callerJob.isCancelled) {
+                return@withLock
+            }
+            if (deviceGroupRoomSyncJob?.isActive == true) {
+                deviceGroupRoomSyncRescheduleRequested = true
+                return@withLock
+            }
+            deviceGroupRoomSyncRescheduleRequested = false
+            deviceGroupRoomSyncJob = scope.launch {
+                var delayMs = deviceGroupRoomSyncBaseDelayMsForTest.coerceAtLeast(1L)
+                var exitedCleanly = false
+                try {
+                    while (active) {
+                        delay(delayMs)
+                        if (!active) {
+                            exitedCleanly = true
+                            break
+                        }
+                        val passResult = try {
+                            router.runBackgroundRoomSyncPass()
+                        } catch (e: CancellationException) {
+                            if (!active || coroutineContext[Job]?.isCancelled == true) {
+                                throw e
+                            }
+                            logger.w("Device-group room sync pump hit dependency cancellation while active; retrying with backoff: ${e.message}", e)
+                            DeviceGroupRoomSyncPassResult(needsMoreWork = true)
+                        } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
+                            logger.w("Device-group room sync pump stopping after rollback exception: ${e.message}", e)
+                            exitedCleanly = true
+                            break
+                        } catch (t: Throwable) {
+                            logger.w("Device-group room sync pump pass failed; retrying with backoff: ${t.message}", t)
+                            DeviceGroupRoomSyncPassResult(needsMoreWork = true)
+                        }
+                        if (!passResult.needsMoreWork) {
+                            val shouldContinue = lifecycleLock.withLock {
+                                if (deviceGroupRoomSyncRescheduleRequested && active) {
+                                    deviceGroupRoomSyncRescheduleRequested = false
+                                    delayMs = deviceGroupRoomSyncBaseDelayMsForTest.coerceAtLeast(1L)
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                            if (!shouldContinue) {
+                                exitedCleanly = true
+                                break
+                            }
+                        } else {
+                            val rescheduled = lifecycleLock.withLock {
+                                val flag = deviceGroupRoomSyncRescheduleRequested
+                                deviceGroupRoomSyncRescheduleRequested = false
+                                flag
+                            }
+                            delayMs = if (passResult.madeProgress || rescheduled) {
+                                deviceGroupRoomSyncBaseDelayMsForTest.coerceAtLeast(1L)
+                            } else {
+                                (delayMs * 2L).coerceAtMost(DEVICE_GROUP_ROOM_SYNC_MAX_DELAY_MS)
+                            }
+                        }
+                    }
+                    exitedCleanly = true
+                } finally {
+                    val needsRestart = lifecycleLock.withLock {
+                        if (deviceGroupRoomSyncJob === coroutineContext[Job]) {
+                            deviceGroupRoomSyncJob = null
+                        }
+                        val workerCancelled = coroutineContext[Job]?.isCancelled == true
+                        val requested = !workerCancelled && (deviceGroupRoomSyncRescheduleRequested || !exitedCleanly) && active
+                        deviceGroupRoomSyncRescheduleRequested = false
+                        requested
+                    }
+                    if (needsRestart) {
+                        scheduleDeviceGroupRoomSyncPump(router)
                     }
                 }
             }
@@ -2386,8 +2624,31 @@ class MarmotEngine(
 
         if (confirmedObligation != null && (outcome == CommitApplyOutcome.APPLIED || outcome == CommitApplyOutcome.ALREADY_APPLIED)) {
             applyConfirmedCommitSideEffects(confirmedObligation, allowFollowUp = true)
+            rearmRoomSyncIfPendingSiblingAdd(confirmedObligation.obligationId)
         }
         return outcome
+    }
+
+    private suspend fun rearmRoomSyncIfPendingSiblingAdd(obligationId: HexKey) {
+        if (!active || initializedRouter == null) return
+        val shouldArm = try {
+            deviceStores?.loadPendingSiblingAdds()?.any {
+                it.obligationId.equals(obligationId, ignoreCase = true)
+            } == true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
+            throw e
+        } catch (t: Throwable) {
+            logger.w(
+                "Failed checking PendingSiblingAdd for ${obligationId.take(8)}…; scheduling fallback room-sync pass: ${t.message}",
+                t,
+            )
+            true
+        }
+        if (shouldArm) {
+            scheduleDeviceGroupRoomSyncPump()
+        }
     }
 
     /** Returns the TLS-encoded pending [MarmotPublishObligation] bytes for [obligationId], if still pending. */
@@ -2592,6 +2853,7 @@ class MarmotEngine(
 
         if (sanitizedObligation != null && (outcome == CommitApplyOutcome.APPLIED || outcome == CommitApplyOutcome.ALREADY_APPLIED)) {
             applyConfirmedCommitSideEffects(sanitizedObligation, allowFollowUp = true)
+            rearmRoomSyncIfPendingSiblingAdd(sanitizedObligation.obligationId)
         }
         return outcome
     }
@@ -3421,6 +3683,12 @@ class MarmotEngine(
 
         /** Maximum backoff delay for engine-owned history recovery retries. */
         const val HISTORY_RECOVERY_MAX_DELAY_MS = 60_000L
+
+        /** Initial delay for engine-owned multi-device room sync retries. */
+        internal const val DEVICE_GROUP_ROOM_SYNC_BASE_DELAY_MS = 2_000L
+
+        /** Maximum backoff delay for engine-owned multi-device room sync retries. */
+        internal const val DEVICE_GROUP_ROOM_SYNC_MAX_DELAY_MS = 60_000L
 
         private const val DEVICE_GROUP_CONTINUATION_RETRY_MS = 15_000L
 
