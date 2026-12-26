@@ -46,6 +46,10 @@ interface NegentropySynchronizeRequestDao {
     @Query("UPDATE NegentropySynchronizeRequest SET status = 'pending', updatedAt = :updatedAt WHERE status = 'sent' AND purpose = :purpose")
     suspend fun requeueStaleSent(purpose: String, updatedAt: Instant): Int
 
+    /** Back to pending if it is still `sent`; 1 if it was. */
+    @Query("UPDATE NegentropySynchronizeRequest SET status = 'pending', updatedAt = :updatedAt WHERE id = :id AND status = 'sent'")
+    suspend fun resetSentToPending(id: String, updatedAt: Instant): Int
+
     @Query("UPDATE NegentropySynchronizeRequest SET status = :status, updatedAt = :updatedAt WHERE id = :id")
     suspend fun setStatus(id: String, status: String, updatedAt: Instant)
 }

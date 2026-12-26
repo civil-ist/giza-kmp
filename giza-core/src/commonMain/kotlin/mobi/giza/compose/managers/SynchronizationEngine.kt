@@ -195,6 +195,27 @@ class SynchronizationEngine(
 
         private const val NOSTR_EVENT_ID_HEX_LENGTH = 64
 
+        /** The REQs that fetch what a reconciliation found only the relay has, a chunk of ids each. */
+        internal fun fetchesFor(
+            negentropySynchronizeRequest: mobi.giza.compose.database.model.NegentropySynchronizeRequest,
+            needIds: Collection<String>,
+        ): List<SynchronizeNostrEventRequest> =
+            needIds.chunked(MAX_IDS_PER_REQ).map { chunk ->
+                SynchronizeNostrEventRequest(
+                    purpose = negentropySynchronizeRequest.purpose,
+                    synchronizationFilters = arrayOf(
+                        SynchronizationFilter(
+                            ids = chunk.toTypedArray()
+                        )
+                    ),
+                    relayURL = negentropySynchronizeRequest.relayURL,
+                    level = negentropySynchronizeRequest.level,
+                    // Its owner's, not whoever is active by the time they are queued: after a switch
+                    // that is the next identity, whose pump the owner's fetches would wait behind.
+                    ownerPublicKey = negentropySynchronizeRequest.ownerPublicKey,
+                )
+            }
+
         private val mutex = Mutex()
     }
 
@@ -222,6 +243,11 @@ class SynchronizationEngine(
      * read together against what a relay tolerates per connection, not separately.
      */
     private val subscriptionSlots = Semaphore(MAX_CONCURRENT_SUBSCRIPTIONS)
+
+    /** A crowded second's reconciliation cut off part-way, back to pending within the run (NegentropySettlement). */
+    private val sameSecondRetries = SameSecondRetries(
+        reset = { request -> nostrRepository.resetSentNegentropySynchronizeRequestToPending(request) },
+    )
 
     /**
      * Keeps one bad request from killing the pump that is draining the queue. Mirrors
@@ -691,7 +717,15 @@ class SynchronizationEngine(
                         // its whole life.
                         val localEventIds = events.mapTo(HashSet(events.size)) { it.id }
 
-                        launch(Dispatchers.IO) {
+                        // ATOMIC, so the worker starts whatever happens to this scope before it is
+                        // dispatched: the row is already `sent`, and a worker cancelled before it
+                        // ran would otherwise leave it there with nothing to put it back.
+                        launch(Dispatchers.IO, start = CoroutineStart.ATOMIC) {
+                          // Whether this claim was settled one way or another, and whether it is
+                          // to be run again -- see NegentropySettlement and SameSecondRetries.
+                          var settled = false
+                          var runAgain = false
+                          try {
                           subscriptionSlots.withPermit {
                             val negCloseCmd = NegCloseCmd(
                                 subId = negentropySynchronizeRequest.uuid,
@@ -707,6 +741,28 @@ class SynchronizationEngine(
                             // How the exchange ended, for the requests that are settled by it
                             // (NegentropySettlement). Anything not set below was cut off.
                             var outcome = NegentropySettlement.Outcome.INTERRUPTED
+                            // Events a relay sends on the exchange are saved before it is settled,
+                            // and one that cannot be saved means the exchange is to be run again.
+                            val eventJobs = mutableListOf<Job>()
+                            var storageFailed = false
+                            suspend fun save(nostrEvent: mobi.giza.compose.database.model.NostrEvent) {
+                                try {
+                                    nostrRepository.saveNostrEvent(
+                                        nostrEvent = nostrEvent,
+                                        negentropySynchronizeRequest,
+                                        synchronizationRelayURLs = listOf(negentropySynchronizeRequest.relayURL),
+                                        activeKeyPair = keyPair
+                                        // TODO: + Relays.eventPublishRelaySet.map { normalizedRelayUrl -> normalizedRelayUrl.url }
+                                    )
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
+                                    throw e
+                                } catch (t: Throwable) {
+                                    storageFailed = true
+                                    logger.e("Failed to save an event from negentropy request ${negentropySynchronizeRequest.id}", t)
+                                }
+                            }
 
                             try {
                                 withTimeout(SUBSCRIPTION_TIMEOUT) {
@@ -724,31 +780,16 @@ class SynchronizationEngine(
                                 }.collect { nostrIncomingMessage ->
                                     when (nostrIncomingMessage) {
                                         is NostrIncomingMessage.EventMessage -> {
-                                            launch(Dispatchers.IO) {
+                                            eventJobs.removeAll { it.isCompleted }
+                                            eventJobs += launch(Dispatchers.IO) {
                                                 logger.d("Import message: id=${nostrIncomingMessage.nostrEvent?.id?.take(8)}… kind=${nostrIncomingMessage.nostrEvent?.kind}")
-                                                nostrIncomingMessage.nostrEvent?.let {
-                                                    nostrRepository.saveNostrEvent(
-                                                        nostrEvent = it,
-                                                        negentropySynchronizeRequest,
-                                                        synchronizationRelayURLs = listOf(negentropySynchronizeRequest.relayURL),
-                                                        activeKeyPair = keyPair
-                                                        // TODO: + Relays.eventPublishRelaySet.map { normalizedRelayUrl -> normalizedRelayUrl.url }
-                                                    )
-                                                }
+                                                nostrIncomingMessage.nostrEvent?.let { save(it) }
                                             }
                                         }
                                         is NostrIncomingMessage.EventsMessage -> {
                                             logger.d("Import messages: count=${nostrIncomingMessage.nostrEvents.size}")
 
-                                            nostrIncomingMessage.nostrEvents.forEach { nostrEvent ->
-                                                nostrRepository.saveNostrEvent(
-                                                    nostrEvent = nostrEvent,
-                                                    negentropySynchronizeRequest,
-                                                    synchronizationRelayURLs = listOf(negentropySynchronizeRequest.relayURL),
-                                                    activeKeyPair = keyPair
-                                                    // TODO: + Relays.eventPublishRelaySet.map { normalizedRelayUrl -> normalizedRelayUrl.url }
-                                                )
-                                            }
+                                            nostrIncomingMessage.nostrEvents.forEach { nostrEvent -> save(nostrEvent) }
                                         }
                                         is NostrIncomingMessage.EoseMessage -> {
                                             logger.d("Sync request has been successfully processed (${negentropySynchronizeRequest.relayURL}): $nostrIncomingMessage")
@@ -863,21 +904,46 @@ class SynchronizationEngine(
                             // was cancelled mid-exchange still acts on what it did reconcile
                             // instead of throwing the rounds it paid for away.
                             withContext(NonCancellable) {
-                                val followUpsQueued = runCatching {
+                                eventJobs.joinAll()
+                                if (storageFailed && outcome == NegentropySettlement.Outcome.SETTLED) {
+                                    outcome = NegentropySettlement.Outcome.INTERRUPTED
+                                }
+                                val followUpsQueued = try {
                                     applyReconciliation(
                                         negentropySynchronizeRequest = negentropySynchronizeRequest,
                                         needIds = needIds,
                                         sendIds = sendIds,
                                         localEventIds = localEventIds,
                                     )
-                                }.onFailure { logger.e("Failed to schedule reconciliation follow-ups", it) }.isSuccess
+                                    true
+                                } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
+                                    throw e
+                                } catch (t: Throwable) {
+                                    logger.e("Failed to schedule reconciliation follow-ups", t)
+                                    false
+                                }
                                 // After the follow-ups, so a request is not settled with its fetches
-                                // unqueued. A failure here leaves it `sent`, which the next run retries.
-                                runCatching {
+                                // unqueued. One whose settling fails stays `sent`, and is run again.
+                                runAgain = try {
                                     NegentropySettlement.settle(nostrRepository, negentropySynchronizeRequest, outcome, followUpsQueued)
-                                }.onFailure { logger.e("Failed to settle negentropy request ${negentropySynchronizeRequest.id}", it) }
+                                } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
+                                    throw e
+                                } catch (t: Throwable) {
+                                    logger.e("Failed to settle negentropy request ${negentropySynchronizeRequest.id}", t)
+                                    negentropySynchronizeRequest.purpose == GroupBackfill.SAME_SECOND_PURPOSE
+                                }
+                                settled = true
                             }
                           }
+                          } finally {
+                            // Cancelled before a slot came free, or thrown out of the exchange
+                            // before settling: back to pending now rather than at the next launch.
+                            if (!settled && negentropySynchronizeRequest.purpose == GroupBackfill.SAME_SECOND_PURPOSE) {
+                                sameSecondRetries.releaseNow(negentropySynchronizeRequest)
+                            }
+                          }
+                          // Outside the slot: the pause is no reason to hold one.
+                          if (runAgain) sameSecondRetries.retry(negentropySynchronizeRequest)
                         }
 
                         logger.i("After launch")
@@ -990,20 +1056,7 @@ class SynchronizationEngine(
             // One REQ per chunk. A first sync can need thousands of ids, and relays cap the
             // length of a filter's `ids` array — a single oversized REQ is answered with a
             // CLOSED (or silently truncated), which loses every id past the cap.
-            nostrRepository.queueSynchronizeNostrEvent(
-                needIds.chunked(MAX_IDS_PER_REQ).map { chunk ->
-                    SynchronizeNostrEventRequest(
-                        purpose = negentropySynchronizeRequest.purpose,
-                        synchronizationFilters = arrayOf(
-                            SynchronizationFilter(
-                                ids = chunk.toTypedArray()
-                            )
-                        ),
-                        relayURL = negentropySynchronizeRequest.relayURL,
-                        level = negentropySynchronizeRequest.level,
-                    )
-                }
-            )
+            nostrRepository.queueSynchronizeNostrEvent(fetchesFor(negentropySynchronizeRequest, needIds))
         }
 
         // Only offer events we actually hold. `sendIds` is what the relay is missing relative to

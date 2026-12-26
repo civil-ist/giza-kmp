@@ -16,6 +16,8 @@ import mobi.giza.compose.repository.NostrRepository
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 import kotlin.time.Instant
 
 /**
@@ -57,29 +59,29 @@ class NegentropySettlementJvmTest {
     @Test
     fun `a crowded second that reconciled and queued its fetches is complete`() = runBlocking {
         val repository = Recording()
-        NegentropySettlement.settle(repository, second(), Outcome.SETTLED, followUpsQueued = true)
+        assertFalse(NegentropySettlement.settle(repository, second(), Outcome.SETTLED, followUpsQueued = true))
         assertEquals(listOf("second-1" to NegentropySettlement.COMPLETE), repository.settled)
     }
 
     @Test
     fun `a crowded second the relay will not reconcile is kept as unresolved`() = runBlocking {
         val repository = Recording()
-        NegentropySettlement.settle(repository, second(), Outcome.REFUSED, followUpsQueued = true)
+        assertFalse(NegentropySettlement.settle(repository, second(), Outcome.REFUSED, followUpsQueued = true))
         assertEquals(listOf("second-1" to NegentropySettlement.UNRESOLVED), repository.settled)
     }
 
     @Test
-    fun `a crowded second cut off part-way, or whose fetches were not queued, is left to run again`() = runBlocking {
+    fun `a crowded second cut off part-way, or whose fetches were not queued, is to be run again`() = runBlocking {
         val repository = Recording()
-        NegentropySettlement.settle(repository, second(), Outcome.INTERRUPTED, followUpsQueued = true)
-        NegentropySettlement.settle(repository, second(), Outcome.SETTLED, followUpsQueued = false)
+        assertTrue(NegentropySettlement.settle(repository, second(), Outcome.INTERRUPTED, followUpsQueued = true))
+        assertTrue(NegentropySettlement.settle(repository, second(), Outcome.SETTLED, followUpsQueued = false))
         assertEquals(emptyList(), repository.settled)
     }
 
     @Test
     fun `another purpose's exchange is not settled here`() = runBlocking {
         val repository = Recording()
-        NegentropySettlement.settle(repository, second(purpose = GroupBackfill.RECONCILE_PURPOSE), Outcome.SETTLED, followUpsQueued = true)
+        assertFalse(NegentropySettlement.settle(repository, second(purpose = GroupBackfill.RECONCILE_PURPOSE), Outcome.INTERRUPTED, followUpsQueued = true))
         assertEquals(emptyList(), repository.settled)
     }
 
@@ -114,5 +116,35 @@ class NegentropySettlementJvmTest {
             ),
             dao.getAll().associate { it.id to it.status },
         )
+    }
+
+    @Test
+    fun `a crowded second still sent goes back to pending, and one settled meanwhile does not`() = runBlocking {
+        val repository = DatabaseNostrRepository(db, CoroutineScope(Dispatchers.Default))
+        val dao = db.negentropySynchronizeRequestDao()
+        dao.insert(listOf(second(id = "cut-off"), second(id = "settled")))
+        repository.negentropySynchronizeRequestSettled(second(id = "settled"), NegentropySettlement.COMPLETE)
+
+        assertTrue(repository.resetSentNegentropySynchronizeRequestToPending(second(id = "cut-off")))
+        assertFalse(repository.resetSentNegentropySynchronizeRequestToPending(second(id = "settled")))
+
+        assertEquals(mapOf("cut-off" to "pending", "settled" to NegentropySettlement.COMPLETE), dao.getAll().associate { it.id to it.status })
+    }
+
+    /**
+     * The fetches a reconciliation queues are its owner's. Without an owner they were stamped with
+     * whichever identity was active when they were queued: after a switch, the new one's, which
+     * the old one's pump never drains.
+     */
+    @Test
+    fun `a reconciliation's fetches are its owner's, five hundred ids apiece`() {
+        val owner = "f".repeat(64)
+        val needIds = (0 until 1_001).map { it.toString().padStart(64, '0') }
+
+        val fetches = SynchronizationEngine.fetchesFor(second().copy(ownerPublicKey = owner), needIds)
+
+        assertEquals(listOf(500, 500, 1), fetches.map { it.synchronizationFilters.single().ids!!.size })
+        assertEquals(setOf(owner), fetches.map { it.ownerPublicKey }.toSet())
+        assertEquals(setOf(GroupBackfill.SAME_SECOND_PURPOSE), fetches.map { it.purpose }.toSet())
     }
 }

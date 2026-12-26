@@ -227,6 +227,14 @@ interface NostrRepository {
      */
     suspend fun requeueStaleSentNegentropySynchronizeRequests(purpose: String): Int = 0
 
+    /**
+     * Puts one negentropy request back to pending if it is still `sent`; true if it was. For an
+     * exchange cut off part-way whose request is the only record of what it was after.
+     */
+    suspend fun resetSentNegentropySynchronizeRequestToPending(
+        negentropySynchronizeRequest: NegentropySynchronizeRequest,
+    ): Boolean = false
+
     /** Records how a negentropy exchange ended, as `complete` or `unresolved`. */
     suspend fun negentropySynchronizeRequestSettled(
         negentropySynchronizeRequest: NegentropySynchronizeRequest,

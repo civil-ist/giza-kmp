@@ -1695,6 +1695,13 @@ class DatabaseNostrRepository(
     override suspend fun requeueStaleSentNegentropySynchronizeRequests(purpose: String): Int =
         database.negentropySynchronizeRequestDao().requeueStaleSent(purpose = purpose, updatedAt = Clock.System.now())
 
+    override suspend fun resetSentNegentropySynchronizeRequestToPending(
+        negentropySynchronizeRequest: mobi.giza.compose.database.model.NegentropySynchronizeRequest,
+    ): Boolean = database.negentropySynchronizeRequestDao().resetSentToPending(
+        id = negentropySynchronizeRequest.id,
+        updatedAt = Clock.System.now(),
+    ) == 1
+
     override suspend fun negentropySynchronizeRequestSettled(
         negentropySynchronizeRequest: mobi.giza.compose.database.model.NegentropySynchronizeRequest,
         status: String,
