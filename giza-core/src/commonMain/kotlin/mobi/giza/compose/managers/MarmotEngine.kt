@@ -2380,6 +2380,7 @@ class MarmotEngine(
         commitEventId: HexKey? = null,
         resolveFromGateOnUnrecoverable: Boolean,
         preserveStateOnUnrecoverable: Boolean = false,
+        rejectExpiredUnconfirmed: Boolean = false,
     ): MarmotPublishObligation? {
         val priorExporterSecret = runCatching {
             MlsGroup.restore(obligation.priorState, MarmotGroupPolicy).exporterSecret()
@@ -2394,6 +2395,13 @@ class MarmotEngine(
                 "Refusing cross-commit obligation match for event ${commitEventId?.take(8)}… " +
                     "sharing legacy obligation ${obligation.obligationId.take(8)}…",
             )
+            return null
+        }
+        if (rejectExpiredUnconfirmed &&
+            commitRow != null &&
+            commitRow.confirmedAt == null &&
+            commitRow.deletedAt != null
+        ) {
             return null
         }
         val exporterSecret = commitRow?.preCommitExporterSecret?.takeIf { it.isNotEmpty() }
@@ -2819,20 +2827,8 @@ class MarmotEngine(
                 obligation = rawObligation,
                 commitEventId = commitEventId,
                 resolveFromGateOnUnrecoverable = false,
+                rejectExpiredUnconfirmed = true,
             ) ?: return@withStateTransitionLockContext (CommitApplyOutcome.NOT_APPLICABLE to null)
-            val priorExporterSecret = runCatching {
-                MlsGroup.restore(obligation.priorState, MarmotGroupPolicy).exporterSecret()
-            }.getOrNull()
-            val (authoritativeRow, explicitMismatch) = resolveAuthoritativeCommitRowLocked(
-                obligation = obligation,
-                commitEventId = commitEventId,
-                exporterSecret = priorExporterSecret,
-            )
-            if (explicitMismatch ||
-                (authoritativeRow != null && authoritativeRow.confirmedAt == null && authoritativeRow.deletedAt != null)
-            ) {
-                return@withStateTransitionLockContext (CommitApplyOutcome.NOT_APPLICABLE to null)
-            }
             val group = groupFor(obligation.groupId)
                 ?: return@withStateTransitionLockContext (CommitApplyOutcome.NOT_APPLICABLE to null)
             val liveContextBytes = group.saveState().groupContext.toTlsBytes()

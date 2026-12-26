@@ -1,6 +1,8 @@
 package mobi.giza.compose.managers
 
 import androidx.room3.Room
+import androidx.room3.immediateTransaction
+import androidx.room3.useWriterConnection
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.execSQL
 import com.vitorpamplona.marmot.appComponents.CurrentProfileGroupFactory
@@ -1525,6 +1527,121 @@ class DeviceGroupStoresHardeningJvmTest {
             assertNull(expiredRow.rejectedObligationBytes)
             assertNotNull(expiredRow.deletedAt)
             assertTrue(dev.stores.loadPendingSiblingAdds().isEmpty())
+            dev.db.close()
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `confirmed no-op expireM9PendingSiblingAdd under busy reader does not run scrub or latch pendingFlushFailure`() = runBlocking {
+        val dir = Files.createTempDirectory("giza-dg-expire-noop-scrub").toFile()
+        JvmKeyStore.unlock("giza-dg-expire-noop-scrub".toCharArray(), dir)
+        keyStoreEncryption("PHOENIX_KEY_NO_AUTH", byteArrayOf(0))
+        try {
+            val account = KeyPair()
+            val owner = account.pubKey.toHexKey().lowercase()
+            val devDir = dir.resolve("a")
+            val dev = PersistentDevice(account, openPersistentDb(devDir))
+            dev.engine.ensureRestored()
+
+            val now = 1_800_000_000L
+            val confirmedAt = Instant.fromEpochSeconds(now)
+            val obligationId = "aa".repeat(32)
+            val carrierId = "bb".repeat(32)
+            val routingId = "cc".repeat(32)
+            val slot = "dd".repeat(32)
+            val kpRef = "ee".repeat(32)
+            val rejectedBytes = ByteArray(96) { idx -> (idx * 5 + 3).toByte() }
+            val commitRow = MarmotCommitResult(
+                id = carrierId,
+                userPublicKey = owner,
+                peerKeyPackageEventId = kpRef,
+                chatRoomId = routingId,
+                isOneMemberInitialGroupCreation = false,
+                commitBytes = byteArrayOf(1, 2, 3),
+                welcomeBytes = null,
+                groupInfoBytes = null,
+                obligationId = obligationId,
+                rejectedObligationBytes = rejectedBytes,
+                confirmedAt = confirmedAt,
+                createdAt = confirmedAt,
+                updatedAt = confirmedAt,
+                savedAt = confirmedAt,
+                deletedAt = null,
+            )
+
+            dev.stores.privateKeyPackages.save(
+                PrivateKeyPackages(
+                    held = listOf(
+                        PrivateKeyPackages.Held(
+                            fromSlot = slot,
+                            ref = kpRef,
+                            notBefore = now - 60L,
+                            notAfter = now + 3_600L,
+                            keyPackage = byteArrayOf(9, 8, 7),
+                        ),
+                    ),
+                ),
+            )
+            dev.db.withMonotonicStateAdvance {
+                dev.db.marmotCommitResultDao().upsert(commitRow)
+                dev.stores.reserveKeyPackageAndSavePendingSiblingAddInTx(
+                    entry = PendingSiblingAdd(
+                        obligationId = obligationId,
+                        carrierId = carrierId,
+                        routingId = routingId,
+                        mlsGroupIdHex = routingId,
+                        slot = slot,
+                        keyPackageRef = kpRef,
+                        keyPackageNotAfter = now + 3_600L,
+                        welcomeBytes = byteArrayOf(4, 5, 6),
+                        relayUrls = listOf("wss://relay.invalid"),
+                        createdAt = now,
+                    ),
+                    now = now,
+                )
+            }
+            val pendingBefore = dev.stores.loadPendingSiblingAdds()
+            assertEquals(1, pendingBefore.size)
+
+            val anchorId = assertNotNull(dev.db.secretCipherHolder.currentAnchorIdForTest())
+            val keyDirPath = devDir.absolutePath.toPath()
+            val epochBefore = dev.db.secretCipherHolder.currentCommittedStateEpoch()
+
+            // A confirmed no-op expiry under a busy reader must not run verified scrub or latch pendingFlushFailure.
+            val reader = openBlockingWalReader(devDir)
+            try {
+                val expired = dev.stores.expireM9PendingSiblingAdd(
+                    obligationId = obligationId,
+                    carrierId = carrierId,
+                    expiredAt = Instant.fromEpochSeconds(now + 100L),
+                )
+                assertFalse(expired)
+                val snapshot = assertNotNull(loadPlatformStateEpoch(anchorId, keyDirPath, KeyStoreNames.KEY_NO_AUTH))
+                assertEquals(epochBefore, snapshot.committedEpoch)
+                assertNull(snapshot.pendingEpoch)
+            } finally {
+                closeBlockingWalReader(reader)
+            }
+
+            // Outer-tx monotonic write must succeed without DatabaseStateRollbackException from a latched pendingFlushFailure.
+            val outerWriteOk = dev.db.useWriterConnection { transactor ->
+                transactor.immediateTransaction {
+                    dev.db.withMonotonicStateAdvance { true }
+                }
+            }
+            assertTrue(outerWriteOk)
+            assertTrue(dev.db.flushPendingStateEpochCommit())
+            val afterSnapshot = assertNotNull(loadPlatformStateEpoch(anchorId, keyDirPath, KeyStoreNames.KEY_NO_AUTH))
+            assertEquals(epochBefore + 1L, afterSnapshot.committedEpoch)
+            assertNull(afterSnapshot.pendingEpoch)
+
+            val rowAfter = assertNotNull(dev.db.marmotCommitResultDao().getMarmotCommitRequestById(carrierId))
+            assertEquals(confirmedAt, rowAfter.confirmedAt)
+            assertNull(rowAfter.deletedAt)
+            assertContentEquals(rejectedBytes, rowAfter.rejectedObligationBytes)
+            assertEquals(pendingBefore, dev.stores.loadPendingSiblingAdds())
             dev.db.close()
         } finally {
             dir.deleteRecursively()
