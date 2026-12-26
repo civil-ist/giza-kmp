@@ -1125,6 +1125,7 @@
     <string name="reply_in_thread">Reply in thread</string>
     <string name="thread_title">Thread</string>
     <string name="close_thread">Close thread</string>
+    <string name="thread_not_found">That thread isn't here</string>
     <string name="thread_one_reply">1 reply</string>
     <string name="thread_n_replies">%1$d replies</string>
     <string name="thread_reply_placeholder">Reply in thread…</string>

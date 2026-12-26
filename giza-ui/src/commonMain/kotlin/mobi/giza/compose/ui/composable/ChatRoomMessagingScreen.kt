@@ -183,6 +183,7 @@ import mobi.giza.compose.resources.replying_to
 import mobi.giza.compose.resources.say_what_now
 import mobi.giza.compose.resources.search_messages
 import mobi.giza.compose.resources.chat_details
+import mobi.giza.compose.resources.thread_not_found
 import mobi.giza.compose.resources.private_message_to
 import mobi.giza.compose.resources.private_to
 import mobi.giza.compose.resources.promotion_accepted
@@ -205,6 +206,11 @@ fun ChatRoomMessagingScreen(
     activeUserPublicKey: HexKey,
     chatRoomId: String,
     relayHint: String?,
+    /**
+     * A thread to open once the room's messages are in, from a route that names one
+     * (docs/thread-screen.md, D5). Back from it shows the room, and the next back leaves.
+     */
+    initialThreadRootEventId: String? = null,
     initialChatRoomMessagingUIState: ChatRoomMessagingUIState = ChatRoomMessagingUIState.Loading,
     nostrRepository: NostrRepository,
     chatRepository: ChatRepository,
@@ -252,6 +258,9 @@ fun ChatRoomMessagingScreen(
     // the next one starts from. Held here, above the state transition, because the loaded
     // branch is composed afresh after a restore and would not find its saved value again.
     var savedThreadRoot by rememberSaveable { mutableStateOf<String?>(null) }
+    // Whether the route's thread has been opened: once, so that a back followed by a rotation
+    // does not open it again.
+    var initialThreadOpened by rememberSaveable { mutableStateOf(initialThreadRootEventId == null) }
 
     ScreenStateTransition(chatRoomMessagingViewModel.chatRoomMessagingUIState) { uiState ->
     when (val chatRoomDetailUIState = uiState) {
@@ -336,6 +345,22 @@ fun ChatRoomMessagingScreen(
                 // Held here, not in the transcript: a thread on its own screen takes the
                 // transcript out of composition, and closing it should find the reader where they were.
                 val transcriptListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
+
+                // The route's thread, opened when the messages first arrive. One whose root is not
+                // here -- pruned, or not synced yet -- leaves the room showing and says so.
+                val threadNotFound = stringResource(Res.string.thread_not_found)
+                val threadNotice = rememberNotifier(rememberCoroutineScope())
+                LaunchedEffect(loadedMessages != null) {
+                    val messages = loadedMessages ?: return@LaunchedEffect
+                    val root = initialThreadRootEventId
+                    if (initialThreadOpened || root == null) return@LaunchedEffect
+                    initialThreadOpened = true
+                    chatMessageListViewModel.openThread(root)
+                    if (chatMessageListViewModel.resolveActiveThread(ChatThreads.partitionTranscript(messages)) == null) {
+                        chatMessageListViewModel.closeThread()
+                        threadNotice(threadNotFound)
+                    }
+                }
 
                 Box(modifier = Modifier.fillMaxSize()) {
                     // From the window, not this room's width (docs/thread-screen.md, D4). In the

@@ -236,6 +236,13 @@ Tests:
 - Opening the route with a root shows the thread, back shows the transcript, and back again pops.
 - An unknown root shows the transcript and the notice.
 
+**Built, except the notification tap.** `ChatRoomMessagingRoute.threadRootEventId` defaults to
+null, so every existing caller is unchanged. `GizaNavHost` passes it to the screen as
+`initialThreadRootEventId`. A saved flag stops it opening the thread twice. An unknown root reads
+`thread_not_found` ("That thread isn't here"). The notification tap was left out: a
+`NotificationTap` carries only a room id, and adding the root means changing each platform's
+notifier, which is more than small. `ChatThreadRouteJvmTest` covers both cases.
+
 ## Checking
 
 ```bash

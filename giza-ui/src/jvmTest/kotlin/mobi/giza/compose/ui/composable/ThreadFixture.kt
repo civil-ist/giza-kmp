@@ -91,6 +91,7 @@ internal object ThreadFixture {
     fun Room(
         onNavigateBack: (() -> Unit)?,
         filler: Int = 0,
+        threadRootEventId: String? = null,
     ) {
         GizaTheme {
             ProvideSnackbarHost {
@@ -98,6 +99,7 @@ internal object ThreadFixture {
                     activeUserPublicKey = ME,
                     chatRoomId = ROOM_ID,
                     relayHint = null,
+                    initialThreadRootEventId = threadRootEventId,
                     initialChatRoomMessagingUIState = ChatRoomMessagingUIState.Loaded(localChatRoom = room),
                     nostrRepository = NostrRepository.NO_OP_NOSTR_REPOSITORY,
                     chatRepository = chatRepository(filler),
