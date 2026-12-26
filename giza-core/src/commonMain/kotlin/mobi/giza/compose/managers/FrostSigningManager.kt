@@ -182,13 +182,34 @@ object FrostSigningManager {
     internal var afterProposalUnknownForTest: (suspend (String) -> Unit)? = null
     /** Runs as a proposal is about to wait on its session's lock. */
     internal var beforeProposalLockForTest: (suspend (String) -> Unit)? = null
+    /** Runs once a proposal holds the writer connection, before it takes its session's lock. */
+    internal var insideProposalWriterForTest: (suspend (String) -> Unit)? = null
+    /** Runs as a session's work is about to take the writer connection, before its lock. */
+    internal var beforeSessionWriterForTest: (suspend (String) -> Unit)? = null
+    /** Runs first thing inside a session's lock. */
+    internal var insideSessionLockForTest: (suspend (String) -> Unit)? = null
 
-    private suspend fun <T> withSessionLock(sessionId: String, block: suspend () -> T): T {
+    /**
+     * Runs [block] holding the database's writer connection and then [sessionId]'s lock, in that
+     * order at every entry. An arriving message already holds the writer when it gets here -- its
+     * store is a transaction -- so a session's work that took the lock first and the writer at its
+     * first write waited on the message while the message waited on it, and with the writer pinned
+     * every write in the app stopped. Inside a caller's writer connection this is that connection.
+     */
+    private suspend fun <T> withSessionLock(database: GizaDatabase, sessionId: String, block: suspend () -> T): T {
+        beforeSessionWriterForTest?.invoke(sessionId)
+        return database.useWriterConnection { lockedSession(sessionId, block) }
+    }
+
+    private suspend fun <T> lockedSession(sessionId: String, block: suspend () -> T): T {
         val entry = sessionLocksGuard.withLock {
             sessionLocks.getOrPut(sessionId) { SessionLockEntry() }.also { it.waiters += 1 }
         }
         try {
-            return entry.mutex.withLock { block() }
+            return entry.mutex.withLock {
+                insideSessionLockForTest?.invoke(sessionId)
+                block()
+            }
         } finally {
             sessionLocksGuard.withLock {
                 entry.waiters -= 1
@@ -695,10 +716,11 @@ object FrostSigningManager {
         beforeProposalLockForTest?.invoke(sessionId)
         // Checked and filed as one step. The live copy of a proposal and a stored one being
         // recovered could each find no session and each file one, the second over whatever the
-        // first had started -- its nonces, its approval. The writer before the session's lock, the
-        // order an arriving message already holds them in: its store is a transaction.
+        // first had started -- its nonces, its approval. The writer is taken here, before the hook a
+        // test holds it at; [withSessionLock] takes it again, which inside it is the same connection.
         val session = database.useWriterConnection {
-            withSessionLock(sessionId) {
+            insideProposalWriterForTest?.invoke(sessionId)
+            withSessionLock(database, sessionId) {
                 if (isScrubbedReplay(database, sessionId)) {
                     logger.i("Signing session $sessionId carries an expired group message; ignoring its replayed proposal")
                     null
@@ -1433,7 +1455,7 @@ object FrostSigningManager {
         database: GizaDatabase,
         localChatRoom: LocalChatRoom,
         sessionId: String
-    ) = withSessionLock(sessionId) {
+    ) = withSessionLock(database, sessionId) {
         advanceLocked(database, localChatRoom, sessionId)
     }
 
@@ -3043,7 +3065,7 @@ object FrostSigningManager {
         localChatRoom: LocalChatRoom,
         sessionId: String,
         reason: String,
-    ): Boolean = withSessionLock(sessionId) {
+    ): Boolean = withSessionLock(database, sessionId) {
         val session = database.frostSigningSessionDao().getSessionById(sessionId)
             ?: return@withSessionLock false
         if (session.chatRoomId != localChatRoom.chatRoom.id) return@withSessionLock false
@@ -3795,7 +3817,7 @@ object FrostSigningManager {
         }
     }
 
-    private suspend fun resumeCompletedSession(database: GizaDatabase, sessionId: String) = withSessionLock(sessionId) {
+    private suspend fun resumeCompletedSession(database: GizaDatabase, sessionId: String) = withSessionLock(database, sessionId) {
         val session = database.frostSigningSessionDao().getSessionById(sessionId)
             ?.takeIf { it.stage == FrostSigningStage.COMPLETE && it.subject == FrostSigningSubject.EVENTS } ?: return@withSessionLock
         if (database.groupDmScrubJobDao().hasSigningSession(session.id)) {

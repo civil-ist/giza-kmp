@@ -31,6 +31,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import mobi.giza.compose.database.model.MarmotInnerEvent
 import mobi.giza.compose.database.model.NostrEvent
+import mobi.giza.compose.database.model.types.FrostSigningStage
 import mobi.giza.compose.database.repository.DatabaseFrostSigningRepository
 import mobi.giza.compose.identity.Identity
 import mobi.giza.compose.identity.IdentityKind
@@ -76,6 +77,9 @@ class StoredProposalRecoveryJvmTest {
     fun tearDown() {
         FrostSigningManager.afterProposalUnknownForTest = null
         FrostSigningManager.beforeProposalLockForTest = null
+        FrostSigningManager.insideProposalWriterForTest = null
+        FrostSigningManager.beforeSessionWriterForTest = null
+        FrostSigningManager.insideSessionLockForTest = null
         net.close()
     }
 
@@ -185,5 +189,51 @@ class StoredProposalRecoveryJvmTest {
 
         assertEquals(1, unknown.get(), "one of the two filed the session, and the other found it filed")
         assertPutToB(sessionId, "only once")
+    }
+
+    /**
+     * A duplicate of a proposal arriving while the session's own work runs. An arriving message holds
+     * the writer connection and then asks for the session's lock; the session's work -- here an
+     * external abort, and the same for advancing or resuming one -- took the lock first and the writer
+     * at its first read or write. Each held what the other was waiting for, and with the writer
+     * pinned every write in the app stopped.
+     *
+     * The live copy is held inside the writer until the abort is either waiting for the writer or
+     * holding the session's lock. In the old order the two never finish.
+     */
+    @Test
+    fun `a duplicate proposal arriving during the session's own work does not wedge either`(): Unit = runBlocking {
+        val (sessionId, proposal) = storedOnB("then stopped")
+        FrostSigningManager.processSigningPayload(b.db, b.room, eventOf(proposal), b.publicKey, b.privateKey)
+        assertNotNull(b.db.frostSigningSessionDao().getSessionById(sessionId), "filed on B")
+
+        val scope = CoroutineScope(Dispatchers.Default)
+        val liveHoldsWriter = CompletableDeferred<Unit>()
+        val abortUnderWay = CompletableDeferred<Unit>()
+        FrostSigningManager.insideProposalWriterForTest = { id ->
+            if (id == sessionId && liveHoldsWriter.complete(Unit)) abortUnderWay.await()
+        }
+        FrostSigningManager.beforeSessionWriterForTest = { id ->
+            if (id == sessionId && liveHoldsWriter.isCompleted) abortUnderWay.complete(Unit)
+        }
+        FrostSigningManager.insideSessionLockForTest = { id ->
+            if (id == sessionId && liveHoldsWriter.isCompleted) abortUnderWay.complete(Unit)
+        }
+
+        val live = scope.async {
+            FrostSigningManager.processSigningPayload(b.db, b.room, eventOf(proposal), b.publicKey, b.privateKey)
+        }
+        // A bound, not a wait: in the old order neither returns. Awaited rather than run under the
+        // bound, because the abort's cleanup asks for the writer again where it cannot be cancelled,
+        // and a hung suite says less than a failure.
+        val aborted = withTimeout(20.seconds) {
+            liveHoldsWriter.await()
+            val abort = scope.async { FrostSigningManager.abortExternal(b.db, b.room, sessionId, "stopped") }
+            live.await()
+            abort.await()
+        }
+
+        assertTrue(aborted, "the abort went out")
+        assertEquals(FrostSigningStage.FAILED, b.db.frostSigningSessionDao().getSessionById(sessionId)?.stage)
     }
 }
