@@ -581,10 +581,17 @@ class SynchronizationEngine(
                                     // A backfill's next page, from whatever this one returned -- on a
                                     // timeout too, since what arrived is real and the next page starts
                                     // below it. Only for a page that completes: one reset to pending
-                                    // runs again from the same `until` and queues its own next page.
+                                    // runs again from the same `until`; its next page has the same id
+                                    // as the one this run queued, so the queue refuses the second.
                                     GroupBackfill.nextPage(synchronizeNostrEventRequest, received)?.let { next ->
                                         runCatching { nostrRepository.queueSynchronizeNostrEvent(listOf(next)) }
-                                            .onFailure { logger.e("Failed to queue the next backfill page", it) }
+                                            .onFailure {
+                                                logger.w(
+                                                    "Next backfill page ${next.id.take(16)}… not queued; " +
+                                                        "an earlier run of this page may have queued it",
+                                                    it,
+                                                )
+                                            }
                                     }
                                     try {
                                         nostrRepository.synchronizeNostrEventRequestCompleted(synchronizeNostrEventRequest)

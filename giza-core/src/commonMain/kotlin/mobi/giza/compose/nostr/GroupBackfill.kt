@@ -1,7 +1,9 @@
 package mobi.giza.compose.nostr
 
 import com.vitorpamplona.quartz.marmot.mip03GroupMessages.GroupEvent
+import com.vitorpamplona.crypto.sha2.sha256
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
+import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -13,6 +15,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import mobi.giza.compose.database.model.NegentropySynchronizeRequest
 import mobi.giza.compose.database.model.SynchronizeNostrEventRequest
 import mobi.giza.compose.database.model.types.SynchronizationFilter
+import mobi.giza.compose.network.serialization.encodeToJsonString
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
@@ -156,14 +159,27 @@ object GroupBackfill {
         val since = filter.since
         if (since != null && oldest <= since) return null
 
+        val nextFilter = filter.copy(until = oldest)
         return SynchronizeNostrEventRequest(
+            id = nextPageId(page.id, nextFilter),
             purpose = page.purpose,
             relayURL = page.relayURL,
             level = page.level,
             ownerPublicKey = page.ownerPublicKey,
-            synchronizationFilters = arrayOf(filter.copy(until = oldest)),
+            synchronizationFilters = arrayOf(nextFilter),
         )
     }
+
+    /**
+     * The next page's id, from the page that asked for it. A page runs again when its
+     * completion is not recorded -- the app killed between queueing its next page and
+     * marking it done, or a completion reset to pending -- and each run used to queue
+     * a next page of its own under a fresh id, so the chain doubled at every page
+     * below. Keyed on the parent, the second run's next page is the first's, and the
+     * queue refuses it; a later resync starts from a page of its own, and pages anew.
+     */
+    internal fun nextPageId(parentId: String, nextFilter: SynchronizationFilter): String =
+        sha256((parentId + "\n" + nextFilter.encodeToJsonString()).encodeToByteArray()).toHexKey()
 
     /**
      * A resync of one room at each of [relayURLs]: a reconciliation over every group
