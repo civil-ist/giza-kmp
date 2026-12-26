@@ -686,6 +686,52 @@ public final class mobi/giza/compose/calls/AudioRoute : java/lang/Enum {
 	public static fun values ()[Lmobi/giza/compose/calls/AudioRoute;
 }
 
+public final class mobi/giza/compose/calls/CallLines {
+	public static final field INSTANCE Lmobi/giza/compose/calls/CallLines;
+	public final fun decode (Ljava/lang/String;)Lmobi/giza/compose/calls/CallLines$Line;
+	public final fun encode (Lmobi/giza/compose/calls/CallLines$Line;)Ljava/lang/String;
+	public final fun formatDuration (J)Ljava/lang/String;
+	public final fun lineOf (Lmobi/giza/compose/calls/CallRecord;)Lmobi/giza/compose/calls/CallLines$Line;
+	public final fun previewText (Ljava/lang/String;)Ljava/lang/String;
+	public final fun write (Lmobi/giza/compose/database/GizaDatabase;Ljava/lang/String;Ljava/lang/String;Lmobi/giza/compose/calls/CallRecord;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
+public final class mobi/giza/compose/calls/CallLines$Line {
+	public static final field Companion Lmobi/giza/compose/calls/CallLines$Line$Companion;
+	public fun <init> (Ljava/lang/String;ZLmobi/giza/compose/calls/EndReason;Ljava/lang/Long;)V
+	public synthetic fun <init> (Ljava/lang/String;ZLmobi/giza/compose/calls/EndReason;Ljava/lang/Long;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Z
+	public final fun component3 ()Lmobi/giza/compose/calls/EndReason;
+	public final fun component4 ()Ljava/lang/Long;
+	public final fun copy (Ljava/lang/String;ZLmobi/giza/compose/calls/EndReason;Ljava/lang/Long;)Lmobi/giza/compose/calls/CallLines$Line;
+	public static synthetic fun copy$default (Lmobi/giza/compose/calls/CallLines$Line;Ljava/lang/String;ZLmobi/giza/compose/calls/EndReason;Ljava/lang/Long;ILjava/lang/Object;)Lmobi/giza/compose/calls/CallLines$Line;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getCallId ()Ljava/lang/String;
+	public final fun getConnected ()Z
+	public final fun getDurationSeconds ()Ljava/lang/Long;
+	public final fun getMissed ()Z
+	public final fun getOutgoing ()Z
+	public final fun getReason ()Lmobi/giza/compose/calls/EndReason;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class mobi/giza/compose/calls/CallLines$Line$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lmobi/giza/compose/calls/CallLines$Line$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lmobi/giza/compose/calls/CallLines$Line;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lmobi/giza/compose/calls/CallLines$Line;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class mobi/giza/compose/calls/CallLines$Line$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
 public final class mobi/giza/compose/calls/CallManager {
 	public static final field Companion Lmobi/giza/compose/calls/CallManager$Companion;
 	public synthetic fun <init> (Ljava/lang/String;Lmobi/giza/compose/calls/CallSignalSender;Lmobi/giza/compose/calls/CallMediaEngine;Lkotlinx/coroutines/CoroutineScope;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function0;JJJILkotlin/jvm/internal/DefaultConstructorMarker;)V
@@ -743,13 +789,14 @@ public abstract interface class mobi/giza/compose/calls/CallRinger {
 }
 
 public final class mobi/giza/compose/calls/CallRuntime : mobi/giza/compose/calls/Calls {
-	public fun <init> (Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlinx/coroutines/CoroutineScope;Lkotlin/jvm/functions/Function3;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function3;Lkotlin/jvm/functions/Function0;)V
-	public synthetic fun <init> (Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlinx/coroutines/CoroutineScope;Lkotlin/jvm/functions/Function3;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function3;Lkotlin/jvm/functions/Function0;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlinx/coroutines/CoroutineScope;Lkotlin/jvm/functions/Function3;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function3;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function0;)V
+	public synthetic fun <init> (Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlinx/coroutines/CoroutineScope;Lkotlin/jvm/functions/Function3;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function3;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function0;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public fun accept (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun getAvailable ()Lkotlinx/coroutines/flow/StateFlow;
 	public fun getMuted ()Lkotlinx/coroutines/flow/StateFlow;
 	public fun getState ()Lkotlinx/coroutines/flow/StateFlow;
 	public fun hangup (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun hasCalledBefore (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun reject (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun run (Lkotlinx/coroutines/flow/StateFlow;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun setAudioRoute (Lmobi/giza/compose/calls/AudioRoute;)V
@@ -885,6 +932,7 @@ public abstract interface class mobi/giza/compose/calls/Calls {
 	public abstract fun getMuted ()Lkotlinx/coroutines/flow/StateFlow;
 	public abstract fun getState ()Lkotlinx/coroutines/flow/StateFlow;
 	public abstract fun hangup (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun hasCalledBefore (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun reject (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun setAudioRoute (Lmobi/giza/compose/calls/AudioRoute;)V
 	public abstract fun setMuted (Z)V
@@ -1393,6 +1441,7 @@ public abstract class mobi/giza/compose/database/dao/ChatMessageDao {
 	public abstract fun getUnresolvedDirectMessages (Ljava/util/Collection;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun getUnresolvedMarmotGroupEventIds (Ljava/lang/String;Ljava/util/Collection;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun getUntriedUnresolvedOuterMarmotGroupEvents (Ljava/lang/String;Ljava/util/Collection;ILkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun hasAnyOfType (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun hasLinkPreview (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun insertLinkPreview (Lmobi/giza/compose/database/model/ChatLinkPreview;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun markUnresolvedOuterMarmotEventsAttempted (Ljava/lang/String;Ljava/util/List;Ljava/util/Collection;Lkotlin/time/Instant;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -3000,6 +3049,7 @@ public final class mobi/giza/compose/database/model/ChatMessage : mobi/giza/comp
 	public static final field TYPE_STORED_SECRET_RETIRED Ljava/lang/String;
 	public static final field TYPE_SUBGROUP_CERTIFIED Ljava/lang/String;
 	public static final field TYPE_UNDECRYPTABLE_OUTER_LAYER Ljava/lang/String;
+	public static final field TYPE_VOICE_CALL Ljava/lang/String;
 	public static final field TYPE_WALLET_NOT_TAKEN_PART_IN Ljava/lang/String;
 	public fun <init> (JLjava/lang/String;ZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Long;Ljava/lang/String;Ljava/lang/Long;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/time/Instant;Ljava/lang/String;Ljava/lang/String;Lkotlin/time/Instant;Lkotlin/time/Instant;Lkotlin/time/Instant;Lkotlin/time/Instant;Lkotlin/time/Instant;)V
 	public synthetic fun <init> (JLjava/lang/String;ZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Long;Ljava/lang/String;Ljava/lang/Long;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/time/Instant;Ljava/lang/String;Ljava/lang/String;Lkotlin/time/Instant;Lkotlin/time/Instant;Lkotlin/time/Instant;Lkotlin/time/Instant;Lkotlin/time/Instant;ILkotlin/jvm/internal/DefaultConstructorMarker;)V

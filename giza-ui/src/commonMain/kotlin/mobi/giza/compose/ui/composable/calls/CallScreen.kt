@@ -81,20 +81,22 @@ import mobi.giza.compose.ui.theme.spacing
 import org.jetbrains.compose.resources.stringResource
 
 /**
- * Whether this run of the app has shown the network-address notice (docs/p2p-voice-calls.md, D4).
- * Kept for the process only: a call leaves no stored history yet to say whether someone has
- * called before, so the notice comes once per run rather than once ever.
+ * Whether the network-address notice was agreed to in this run (docs/p2p-voice-calls.md, D4). The
+ * lasting answer is the device's call history: once a call has left its line, the notice is done.
+ * This covers the moment between agreeing and that first line being written.
  */
 private object CallNotice {
     var seen = false
 }
 
 /**
- * Asks for what a call needs before it starts or is answered -- the notice, once, then the
- * microphone, and on Android 17 the local network its candidates use -- and runs [action] if all is well.
+ * Asks for what a call needs before it starts or is answered -- the notice, before this device's
+ * first call, then the microphone, and on Android 17 the local network its candidates use -- and
+ * runs [action] if all is well.
  */
 @Composable
-private fun rememberCallGate(): (action: () -> Unit) -> Unit {
+private fun rememberCallGate(calls: Calls): (action: () -> Unit) -> Unit {
+    val scope = rememberCoroutineScope()
     val microphone = rememberMicrophonePermission()
     val localNetwork = rememberLocalNetworkPermission()
     val notify = rememberNotifier(rememberCoroutineScope())
@@ -121,7 +123,13 @@ private fun rememberCallGate(): (action: () -> Unit) -> Unit {
             dismissButton = { TextButton(onClick = { pending = null }) { Text(stringResource(Res.string.cancel)) } },
         )
     }
-    return remember { { action -> if (CallNotice.seen) proceed(action) else pending = action } }
+    return remember(calls) {
+        { action ->
+            scope.launch {
+                if (CallNotice.seen || calls.hasCalledBefore()) proceed(action) else pending = action
+            }
+        }
+    }
 }
 
 /** The app bar's call button, for a one-to-one conversation (docs/p2p-voice-calls.md, D6). */
@@ -132,7 +140,7 @@ fun CallButton(calls: Calls, peer: HexKey) {
     val scope = rememberCoroutineScope()
     val notify = rememberNotifier(scope)
     val couldNotStart = stringResource(Res.string.call_could_not_start)
-    val gate = rememberCallGate()
+    val gate = rememberCallGate(calls)
     IconButton(onClick = { gate { scope.launch { if (!calls.startCall(peer)) notify(couldNotStart) } } }) {
         Icon(Icons.Default.Call, contentDescription = stringResource(Res.string.call_start))
     }
@@ -166,7 +174,7 @@ fun CallOverlay(calls: Calls, nameOf: suspend (HexKey) -> String) {
 private fun CallScreen(calls: Calls, state: CallState, name: String) {
     val scope = rememberCoroutineScope()
     val muted by calls.muted.collectAsState()
-    val gate = rememberCallGate()
+    val gate = rememberCallGate(calls)
     var speaker by remember { mutableStateOf(false) }
 
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surfaceContainerHigh) {

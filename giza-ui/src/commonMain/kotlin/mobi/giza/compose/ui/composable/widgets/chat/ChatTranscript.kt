@@ -851,6 +851,12 @@ fun ChatTranscript(
                                     return@itemsIndexed
                                 }
 
+                                // A call's line: this device's record of a call, nobody's words (D7).
+                                if (localChatMessage.chatMessage.messageType == ChatMessage.TYPE_VOICE_CALL) {
+                                    mobi.giza.compose.ui.composable.calls.CallLine(localChatMessage.chatMessage)
+                                    return@itemsIndexed
+                                }
+
                                 if (localChatMessage.chatMessage.messageType in ChatMessage.GROUP_IDENTITY_TYPES) {
                                     RitualNotice(
                                         localChatMessage = localChatMessage,

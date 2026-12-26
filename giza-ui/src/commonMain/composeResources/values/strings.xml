@@ -1581,4 +1581,15 @@
     <string name="call_notice_title">Before you call</string>
     <string name="call_notice_body">The person you call can see your network addresses: your public IP address, and the addresses of your device on the networks it is on. The STUN server that tells your device its public address sees that one too.</string>
     <string name="call_notice_continue">Continue</string>
+    <string name="call_line_outgoing">Outgoing voice call, %1$s</string>
+    <string name="call_line_incoming">Incoming voice call, %1$s</string>
+    <string name="call_line_missed">Missed voice call</string>
+    <string name="call_line_declined">Voice call declined</string>
+    <string name="call_line_busy">Voice call, busy on another call</string>
+    <string name="call_line_no_answer">Voice call, no answer</string>
+    <string name="call_line_cancelled">Voice call cancelled</string>
+    <string name="call_line_could_not_connect">Voice call could not connect</string>
+    <string name="call_line_you_declined">You declined a voice call</string>
+    <string name="call_line_answered_elsewhere">Voice call answered on another device</string>
+    <string name="call_line_declined_elsewhere">Voice call declined on another device</string>
 </resources>

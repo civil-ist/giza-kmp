@@ -33,6 +33,9 @@ interface Calls {
     suspend fun hangup()
     fun setMuted(muted: Boolean)
     fun setAudioRoute(route: AudioRoute)
+
+    /** Whether this device has a call in its history: the network-address notice comes before the first (D4). */
+    suspend fun hasCalledBefore(): Boolean
 }
 
 /**
@@ -51,6 +54,7 @@ class CallRuntime(
     private val mayRing: suspend (me: HexKey, caller: HexKey) -> Boolean,
     private val iceServers: suspend () -> List<IceServer> = { IceServer.DEFAULT_STUN },
     private val onFinished: suspend (me: HexKey, record: CallRecord) -> Unit = { _, _ -> },
+    private val history: suspend () -> Boolean = { false },
     private val now: () -> Long = { Clock.System.now().epochSeconds },
 ) : Calls {
     private val logger = Logger.withTag("CallRuntime")
@@ -146,4 +150,6 @@ class CallRuntime(
     override fun setAudioRoute(route: AudioRoute) {
         manager?.setAudioRoute(route)
     }
+
+    override suspend fun hasCalledBefore(): Boolean = history()
 }

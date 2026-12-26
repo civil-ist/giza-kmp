@@ -1,0 +1,118 @@
+package mobi.giza.compose.calls
+
+import androidx.room3.Room
+import com.vitorpamplona.quartz.nip01Core.core.toHexKey
+import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
+import com.vitorpamplona.quartz.nipACWebRtcCalls.tags.CallType
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlin.time.Instant
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.builder.getRoomDatabase
+import mobi.giza.compose.database.model.ChatMessage
+import mobi.giza.compose.database.model.NostrEvent
+import mobi.giza.compose.database.model.Profile
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.database.repository.DatabaseChatRepository
+import mobi.giza.compose.nostr.DisappearingMessages.DAY
+import mobi.giza.compose.notifications.NotificationClassifier
+
+/** docs/p2p-voice-calls.md, D7: a finished call's line in its conversation, on this device only. */
+class CallLinesJvmTest {
+
+    private val db: GizaDatabase = getRoomDatabase(Room.inMemoryDatabaseBuilder<GizaDatabase>())
+
+    @AfterTest
+    fun closeDb() = db.close()
+
+    private val user = KeyPair().pubKey.toHexKey()
+    private val alice = KeyPair().pubKey.toHexKey()
+    private val startedAt = 1_800_000_000L
+    private val repository = DatabaseChatRepository(database = db, scope = CoroutineScope(Dispatchers.Unconfined))
+
+    private suspend fun seedProfile(publicKey: String) {
+        val nostrEventId = publicKey.take(63) + "f"
+        db.nostrEventDao().upsert(NostrEvent(id = nostrEventId, pubKey = publicKey, kind = 0, tags = emptyArray(), content = "{}", sig = "0".repeat(128)))
+        db.profileDao().upsert(Profile(publicKey = publicKey, userName = "member", nostrEventId = nostrEventId))
+    }
+
+    private suspend fun room(): LocalChatRoom {
+        seedProfile(user)
+        seedProfile(alice)
+        return assertNotNull(db.nostrNip17Dao().createNip17ChatRoom(user, listOf(alice)))
+    }
+
+    private fun record(outgoing: Boolean, reason: EndReason, duration: Long? = null) = CallRecord(
+        callId = "550e8400-e29b-41d4-a716-446655440000",
+        peer = alice,
+        callType = CallType.VOICE,
+        outgoing = outgoing,
+        startedAt = startedAt,
+        durationSeconds = duration,
+        reason = reason,
+    )
+
+    private suspend fun lineIn(room: LocalChatRoom): ChatMessage =
+        db.chatMessageDao().getChatMessagesByChatRoomId(room.chatRoom.id).map { it.chatMessage }.single { it.messageType == ChatMessage.TYPE_VOICE_CALL }
+
+    @Test
+    fun `a call made from the room leaves the user's line there, expiring as a message would`() = runBlocking {
+        val room = room()
+        assertFalse(db.chatMessageDao().hasAnyOfType(ChatMessage.TYPE_VOICE_CALL))
+
+        // The room the runtime finds for the call's peer is the conversation it was made from.
+        val found = repository.findDirectMessageRoom(user, alice)?.chatRoom?.id
+        assertEquals(room.chatRoom.id, found)
+        assertNotNull(CallLines.write(db, user, found, record(outgoing = true, reason = EndReason.HANGUP, duration = 125)))
+
+        val line = lineIn(room)
+        assertTrue(line.isUserMessage)
+        assertEquals(user, line.senderPublicKey)
+        assertNull(line.giftWrapPayloadId, "never sent")
+        assertEquals(Instant.fromEpochSeconds(startedAt), line.createdAt)
+        assertEquals(Instant.fromEpochSeconds(startedAt + DAY), line.expiresAt, "the room's default policy, a day")
+        assertEquals(CallLines.Line("550e8400-e29b-41d4-a716-446655440000", true, EndReason.HANGUP, 125), CallLines.decode(line.content))
+        assertEquals("Voice call, 2:05", CallLines.previewText(line.content))
+        assertTrue(db.chatMessageDao().hasAnyOfType(ChatMessage.TYPE_VOICE_CALL), "the first-call notice is done")
+    }
+
+    @Test
+    fun `a missed call is the other person's line, and notifies nothing`() = runBlocking {
+        val room = room()
+        CallLines.write(db, user, room.chatRoom.id, record(outgoing = false, reason = EndReason.TIMEOUT))
+        val line = lineIn(room)
+        assertFalse(line.isUserMessage)
+        assertEquals(alice, line.senderPublicKey)
+        assertTrue(assertNotNull(CallLines.decode(line.content)).missed)
+        assertEquals("Missed voice call", CallLines.previewText(line.content))
+        assertNull(NotificationClassifier.categoryOf(line), "the ringing was the notification")
+    }
+
+    @Test
+    fun `a caller giving up while it rang is a missed call too, a declined one is not`() {
+        assertTrue(CallLines.lineOf(record(outgoing = false, reason = EndReason.PEER_HANGUP)).missed)
+        assertFalse(CallLines.lineOf(record(outgoing = false, reason = EndReason.REJECTED)).missed)
+        assertFalse(CallLines.lineOf(record(outgoing = true, reason = EndReason.TIMEOUT)).missed)
+    }
+
+    @Test
+    fun `no room, no line`() = runBlocking {
+        assertNull(CallLines.write(db, user, null, record(outgoing = true, reason = EndReason.HANGUP)))
+        assertFalse(db.chatMessageDao().hasAnyOfType(ChatMessage.TYPE_VOICE_CALL))
+    }
+
+    @Test
+    fun `durations read as minutes and seconds, and hours past an hour`() {
+        assertEquals("0:07", CallLines.formatDuration(7))
+        assertEquals("12:00", CallLines.formatDuration(720))
+        assertEquals("1:02:03", CallLines.formatDuration(3723))
+    }
+}

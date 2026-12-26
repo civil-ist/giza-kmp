@@ -622,6 +622,15 @@ data class ChatMessage(
         const val TYPE_GROUP_DM_FORGOTTEN = "groupDmForgotten"
 
         /**
+         * A voice call between this device and the other person in a one-to-one room: placed,
+         * answered, missed or declined, and how long it lasted (docs/p2p-voice-calls.md, D7).
+         * Written by this device alone when the call ends, never sent, and expiring under the
+         * room's disappearing policy as a message would. The content is the call's JSON
+         * (`CallLines`), which the transcript draws in the reader's language.
+         */
+        const val TYPE_VOICE_CALL = "voiceCall"
+
+        /**
          * Every line the group signed, for the one check the transcript
          * dispatches on. A type missing from here renders as a chat bubble,
          * silently, looking exactly like somebody having said it.

@@ -425,6 +425,19 @@ class GizaRuntime(
             },
             scope = ioScope,
             mayRing = { me, caller -> chatRepository.findDirectMessageRoom(me, caller) != null },
+            // The call's line in its conversation, stored on this device only (D7).
+            onFinished = { me, record ->
+                mobi.giza.compose.calls.CallLines.write(
+                    database = auxDatabaseManager.auxDatabase,
+                    me = me,
+                    room = chatRepository.findDirectMessageRoom(me, record.peer)?.chatRoom?.id,
+                    record = record,
+                )
+            },
+            history = {
+                auxDatabaseManager.auxDatabase.chatMessageDao()
+                    .hasAnyOfType(mobi.giza.compose.database.model.ChatMessage.TYPE_VOICE_CALL)
+            },
         )
     }
 

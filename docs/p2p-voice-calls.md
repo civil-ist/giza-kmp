@@ -359,7 +359,17 @@ One commit per phase on `claude/p2p-voice-calls-webrtc-de3d2b`.
 | 2 | `calls/`: `CallManager`, `CallState`, `CallMediaEngine`, `NostrCallSignalSender` | `CallManagerJvmTest` (the S, R and B vectors on virtual time), `CallPipelineJvmTest` (real wraps, two people, two devices of one) |
 | 3 | `WebRtcJavaCallMediaEngine` (desktop), `WebRtcSdkCallMediaEngine` (Android), `platformCallMediaEngine` (null on iOS) | `WebRtcJavaLoopbackJvmTest`: two real libwebrtc engines connect over loopback, in the same JVM as libtorrent's natives |
 | 4 | `CallRuntime` and `GizaRuntime.calling`. Android: `AndroidCallRinger`, `CallService`, `CallAnswerActivity`, `CallActionReceiver`, manifest. Desktop: the system alert while ringing. `PresentationServices.callStrings` | `CallRuntimeJvmTest` |
-| 5 | `CallButton` in a one-to-one conversation's app bar, `CallOverlay` over the navigation host, `rememberMicrophonePermission` | compiled; no UI test |
+| 5 | `CallButton` in a one-to-one conversation's app bar, `CallOverlay` over the navigation host, `rememberMicrophonePermission`. The call line: `CallLines` writes a `voiceCall` row when a call ends, and `CallLine` draws it in the transcript | `CallLinesJvmTest`; the screens compiled, no UI test |
+
+**The call line (D7).** No table and no migration: a call's line is a `ChatMessage` row of type
+`voiceCall`, written by this device alone into the one-to-one room when the call ends, and never
+sent. Its content is the call as JSON -- which way, how it ended, how long -- so the transcript can
+say it in the reader's language, and the chat list's English preview reads the same JSON. Its
+`expiresAt` comes from the room's disappearing policy through `DisappearingSettingsStore.stamp`,
+as a message written when the call started would get, so the sweeper takes it with the rest. It
+notifies nothing: the ringing did. A missed call (rang out, or the caller gave up) is drawn in
+the error colour. Because the line is the device's call history, the network-address notice
+comes before this device's first call and never again.
 
 **Where it departs from the plan.**
 
@@ -368,21 +378,15 @@ One commit per phase on `claude/p2p-voice-calls-webrtc-de3d2b`.
   (D5). What that costs: no system call log, no Bluetooth routing chosen by the platform, and no
   hold when a cellular call comes in. Answer goes through a windowless activity, so the microphone
   service may start when the call came in with the app closed.
-- **The first-call notice comes once per app run, not once ever.** A call leaves no stored history
-  yet to say whether someone has called before.
 - **Desktop rings with the system alert sound,** not a notification. The window's call screen is
   what answers it.
 
 **What is left.**
 
-1. **The call line in the chat (D7).** `CallManager` hands out a `CallRecord` and `CallRuntime`
-   takes an `onFinished`, but nothing stores the record yet. It needs a table, a migration under
-   storage-security.md's contract, and expiry by the room's policy. Once it exists, the first-call
-   notice can be once ever.
-2. **Call settings.** *Who can call you* (people you chat with, or nobody), a TURN server, and STUN.
+1. **Call settings.** *Who can call you* (people you chat with, or nobody), a TURN server, and STUN.
    `CallRuntime` already takes `mayRing` and `iceServers`. What is missing is where a device
    keeps them.
-3. **Telecom on Android,** as above.
-4. **iOS:** the binding to stasel's WebRTC and CallKit (Phase 0, check 5).
-5. **Phase 0's open checks:** desktop packaging (4), relays (6) and reachability (7). Then the
+2. **Telecom on Android,** as above.
+3. **iOS:** the binding to stasel's WebRTC and CallKit (Phase 0, check 5).
+4. **Phase 0's open checks:** desktop packaging (4), relays (6) and reachability (7). Then the
    device runs of Phase 6, Giza to Amethyst among them.
