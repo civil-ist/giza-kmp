@@ -1075,9 +1075,6 @@ class DeviceGroupRouter(
 
     private suspend fun reconcilePendingSiblingAddsLocked(
         deviceGroupId: HexKey,
-        roster: DeviceRosterV1,
-        deviceCipherSuite: com.vitorpamplona.mls.crypto.MlsCipherSuite,
-        ownPubKey: HexKey,
         now: Long,
     ): Pair<Boolean, Boolean> {
         val stores = deviceStores ?: return false to false
@@ -1108,6 +1105,8 @@ class DeviceGroupRouter(
                 }
                 commitRow != null && commitRow.rejectedObligationBytes != null -> {
                     // Soft-discarded after relay rejection; retain for M9 exact-match echo recovery.
+                    // MarmotEngine.recoverRejectedCommit re-arms scheduleDeviceGroupRoomSyncPump()
+                    // directly when the exact echo lands.
                 }
                 else -> {
                     // Obligation is gone and commit is neither confirmed nor M9-recoverable.
@@ -1321,9 +1320,6 @@ class DeviceGroupRouter(
         val (roster, deviceCipherSuite) = rosterAndSuite
         val (reconciledProgress, reconciledNeedsMoreWork) = reconcilePendingSiblingAddsLocked(
             deviceGroupId = deviceGroupId,
-            roster = roster,
-            deviceCipherSuite = deviceCipherSuite,
-            ownPubKey = ownPubKey,
             now = now,
         )
 
@@ -1445,7 +1441,8 @@ class DeviceGroupRouter(
                     }
                     val fingerprint = "$ref:${listed.sorted().joinToString(",")}:$closed"
                     if (lastInventoryFingerprint[target.slot] != fingerprint) {
-                        if (!hasOutboundAppEventCapacityLocked(1)) {
+                        val estimatedPages = if (listed.isEmpty()) 1 else ((listed.size + 15) / 16).coerceAtLeast(2).coerceAtMost(MAX_PENDING_OUTBOUND_APP_EVENTS)
+                        if (!hasOutboundAppEventCapacityLocked(estimatedPages)) {
                             outboxDeferred = true
                             return@forEach
                         }
@@ -1722,8 +1719,11 @@ class DeviceGroupRouter(
                 // PendingSiblingAdd is durable; dispatch asynchronously to preserve
                 // the documented lock order (DeviceGroupRouter.mutex -> sideEffectsMutex).
                 engine.launchEngineTask {
-                    finalizePendingSiblingAdd(oblId, clock())
-                    engine.scheduleDeviceGroupRoomSyncPump(this@DeviceGroupRouter)
+                    try {
+                        finalizePendingSiblingAdd(oblId, clock())
+                    } finally {
+                        engine.scheduleDeviceGroupRoomSyncPump(this@DeviceGroupRouter)
+                    }
                 }
             }
         }

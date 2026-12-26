@@ -1627,7 +1627,9 @@ abstract class MarmotOutboundDao(
         // the store, and the row this function was handed still carries it.
         database.chatRoomDao().findChatRoomById(localChatRoom.chatRoom.id)?.let { fresh ->
             database.chatRoomDao().upsert(fresh.chatRoom.copy(leftGroupAt = Clock.System.now()))
-            database.marmotEngine.forgetKnownOrdinaryRoom(fresh.routingId)
+            runCatching {
+                database.marmotEngine.forgetKnownOrdinaryRoom(fresh.routingId)
+            }
         }
     }
 

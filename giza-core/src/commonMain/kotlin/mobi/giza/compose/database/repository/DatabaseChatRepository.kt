@@ -1850,7 +1850,9 @@ class DatabaseChatRepository(
                 leftGroupAt = Clock.System.now()
             )
         )
-        database.marmotEngine.forgetKnownOrdinaryRoom(localChatRoom.routingId)
+        runCatching {
+            database.marmotEngine.forgetKnownOrdinaryRoom(localChatRoom.routingId)
+        }
 
         // TODO: Process this in the notary...
         sendChatMessage(
@@ -2197,6 +2199,10 @@ class DatabaseChatRepository(
                 deletedAt = Clock.System.now()
             )
         )
+        runCatching {
+            val routingId = database.marmotRoutingDao().activeRoutingIdFor(chatRoom.id)
+            database.marmotEngine.forgetKnownOrdinaryRoom(routingId)
+        }
         // The room stays as a hidden row; what its files left on this device and on servers goes.
         // The rows go only once their files have, and the sweeper finds them again otherwise.
         val attachments = database.chatAttachmentDao().getByChatRoomId(chatRoom.id)
@@ -2213,6 +2219,10 @@ class DatabaseChatRepository(
         // files go, while their rows still say where they are; then the room, and the rows with it.
         // A room whose files would not all go stays hidden, for the sweeper to finish.
         database.chatRoomDao().upsert(chatRoom.copy(deletedAt = chatRoom.deletedAt ?: Clock.System.now()))
+        runCatching {
+            val routingId = database.marmotRoutingDao().activeRoutingIdFor(chatRoom.id)
+            database.marmotEngine.forgetKnownOrdinaryRoom(routingId)
+        }
         val attachments = database.chatAttachmentDao().getByChatRoomId(chatRoom.id)
         val kept = if (attachments.isEmpty()) 0 else scope.async { onAttachmentsDeleted(attachments) }.await()
         if (kept == 0) {

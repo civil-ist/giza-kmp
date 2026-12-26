@@ -144,8 +144,8 @@ class DeviceGroupHistorySyncJvmTest {
     ) {
         val owner = keys.pubKey.toHexKey()
         var allowAck = true
-        val acked = mutableListOf<Event>()
-        val attempts = mutableListOf<Event>()
+        val acked = java.util.concurrent.CopyOnWriteArrayList<Event>()
+        val attempts = java.util.concurrent.CopyOnWriteArrayList<Event>()
         lateinit var manager: MarmotManager
             private set
         private var isEngineActive: () -> Boolean = { true }
@@ -176,6 +176,7 @@ class DeviceGroupHistorySyncJvmTest {
                         ).also { manager = it }
                     },
                 ).also { created ->
+                    created.deviceGroupRoomSyncBaseDelayMsForTest = 600_000L
                     isEngineActive = { created.isActive }
                     openEngines += created
                 }
@@ -205,6 +206,7 @@ class DeviceGroupHistorySyncJvmTest {
                     ).also { manager = it }
                 },
             ).also { created ->
+                created.deviceGroupRoomSyncBaseDelayMsForTest = 600_000L
                 isEngineActive = { created.isActive }
                 openEngines += created
             }

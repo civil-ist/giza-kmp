@@ -48,6 +48,7 @@ import mobi.giza.compose.database.model.MarmotGroupEvent
 import mobi.giza.compose.database.model.MarmotInnerEvent
 import mobi.giza.compose.database.model.MarmotKeyPackage
 import mobi.giza.compose.database.model.NostrEvent
+import mobi.giza.compose.database.repository.DatabaseChatRepository
 import mobi.giza.compose.database.repository.DatabaseMarmotRepository
 import mobi.giza.compose.nostr.MarmotProfile
 import mobi.giza.compose.nostr.frost.OwnCommitEvent
@@ -1246,6 +1247,151 @@ class DeviceGroupRoomSyncJvmTest {
         b.groups.topUpSiblings(b.now).forEach { ev -> a.router.onGroupEvent(ev.signedEvent) }
         var cursor = a.acked.size
         a.db.chatRoomDao().upsert(localRoom.chatRoom.copy(leftGroupAt = null))
+        a.engine.store.save(routingId, encodedState)
+        withTimeout(5_000L) {
+            while (b.engine.groupManager.getGroup(routingId)?.isLocalMember() != true) {
+                cursor = drainDeviceGroupEventsBetween(a, cursor, b)
+                delay(20L)
+            }
+        }
+        assertTrue(b.engine.groupManager.getGroup(routingId)?.isLocalMember() == true)
+    }
+
+    @Test
+    fun m9ExactEchoRecoveryRearmsIdlePumpAndFinalizesPendingSiblingAdd() = runBlocking<Unit> {
+        val account = KeyPair()
+        val peer = KeyPair()
+        val a = Device(account)
+        val b = Device(account)
+        a.engine.deviceGroupRoomSyncBaseDelayMsForTest = 20L
+        a.engine.ensureRestored()
+        b.engine.ensureRestored()
+        pairDevicesOverSas(a, b, label = "M9 Auto Phone")
+        b.groups.topUpSiblings(b.now).forEach { ev -> a.router.onGroupEvent(ev.signedEvent) }
+
+        val peerKp = seedPeerProfileAndCurrentKeyPackage(a.db, peer, "PeerM9")
+        val roomId = a.db.marmotOutboundDao().createMlsDirectMessageChatRoom(
+            name = "M9 Auto Room",
+            creator = account,
+            peerPublicKey = peer.pubKey.toHexKey(),
+            peerKeyPackage = peerKp,
+        )
+        val routingId = a.db.chatRoomDao().findChatRoomById(roomId)!!.routingId
+
+        // Hold room commit unacked so we get a PendingSiblingAdd, snapshot obligation bytes (as BroadcastWorker does),
+        // then soft-discard it (M9).
+        a.publishInterceptor = { event ->
+            (event as? GroupEvent)?.groupId()?.equals(routingId, ignoreCase = true) != true
+        }
+        a.router.syncRooms()
+        val pending = a.stores.loadPendingSiblingAdds().single()
+        val rejectedBytes = assertNotNull(a.engine.pendingObligationBytes(pending.obligationId, pending.carrierId))
+        val commitRow = assertNotNull(a.db.marmotCommitResultDao().getMarmotCommitRequestById(pending.carrierId))
+        a.db.marmotCommitResultDao().upsert(commitRow.copy(rejectedObligationBytes = rejectedBytes))
+        assertTrue(a.engine.discardRejected(pending.obligationId, pending.carrierId))
+
+        // With pump idle and publish unblocked, exact-echo recovery must re-arm the pump automatically
+        // (without manual syncRooms()), finalize PendingSiblingAdd, emit Repair/kind:461, and admit B.
+        a.publishInterceptor = null
+        var cursor = a.acked.size
+        val outcome = a.engine.recoverRejectedCommit(rejectedBytes, pending.carrierId)
+        assertEquals(MarmotEngine.CommitApplyOutcome.APPLIED, outcome)
+
+        withTimeout(5_000L) {
+            while (b.engine.groupManager.getGroup(routingId)?.isLocalMember() != true) {
+                cursor = drainDeviceGroupEventsBetween(a, cursor, b)
+                delay(20L)
+            }
+        }
+        assertTrue(a.stores.loadPendingSiblingAdds().isEmpty())
+        assertTrue(a.stores.privateKeyPackages.load()!!.repairs.any {
+            it.chat.equals(routingId, ignoreCase = true) && it.ref.equals(pending.keyPackageRef, ignoreCase = true)
+        })
+        assertTrue(b.engine.groupManager.getGroup(routingId)?.isLocalMember() == true)
+    }
+
+    @Test
+    fun softDeleteUnlatchesRoomSoSameProcessRejoinRearmsIdlePump() = runBlocking<Unit> {
+        val account = KeyPair()
+        val peer = KeyPair()
+        val a = Device(account)
+        val b = Device(account)
+        a.engine.deviceGroupRoomSyncBaseDelayMsForTest = 20L
+        a.engine.ensureRestored()
+        b.engine.ensureRestored()
+        pairDevicesOverSas(a, b, label = "SoftDel Tablet")
+
+        val peerKp = seedPeerProfileAndCurrentKeyPackage(a.db, peer, "PeerSD")
+        val roomId = a.db.marmotOutboundDao().createMlsDirectMessageChatRoom(
+            name = "SoftDelete Room",
+            creator = account,
+            peerPublicKey = peer.pubKey.toHexKey(),
+            peerKeyPackage = peerKp,
+        )
+        val localRoom = assertNotNull(a.db.chatRoomDao().findChatRoomById(roomId))
+        val routingId = localRoom.routingId
+        val encodedState = assertNotNull(a.engine.store.load(routingId))
+
+        // Soft-delete through DatabaseChatRepository (must unlatch knownOrdinaryRoomIds).
+        val repo = DatabaseChatRepository(a.db, CoroutineScope(Dispatchers.Default))
+        repo.softDeleteChatRoom(localRoom.chatRoom) {}
+        a.router.syncRooms()
+        delay(60L)
+
+        // Now top up B's key packages, reopen the room, and save outside tx -> idle pump must re-arm and add B.
+        b.groups.topUpSiblings(b.now).forEach { ev -> a.router.onGroupEvent(ev.signedEvent) }
+        var cursor = a.acked.size
+        a.db.chatRoomDao().upsert(localRoom.chatRoom.copy(deletedAt = null, leftGroupAt = null))
+        a.engine.store.save(routingId, encodedState)
+        withTimeout(5_000L) {
+            while (b.engine.groupManager.getGroup(routingId)?.isLocalMember() != true) {
+                cursor = drainDeviceGroupEventsBetween(a, cursor, b)
+                delay(20L)
+            }
+        }
+        assertTrue(b.engine.groupManager.getGroup(routingId)?.isLocalMember() == true)
+    }
+
+    @Test
+    fun concurrentForgetCancelsStalePostTxRearmLatch() = runBlocking<Unit> {
+        val account = KeyPair()
+        val peer = KeyPair()
+        val a = Device(account)
+        val b = Device(account)
+        a.engine.deviceGroupRoomSyncBaseDelayMsForTest = 20L
+        a.engine.ensureRestored()
+        b.engine.ensureRestored()
+        pairDevicesOverSas(a, b, label = "StaleLatch Tablet")
+
+        val peerKp = seedPeerProfileAndCurrentKeyPackage(a.db, peer, "PeerSL")
+        val roomId = a.db.marmotOutboundDao().createMlsDirectMessageChatRoom(
+            name = "Stale Latch Room",
+            creator = account,
+            peerPublicKey = peer.pubKey.toHexKey(),
+            peerKeyPackage = peerKp,
+        )
+        val localRoom = assertNotNull(a.db.chatRoomDao().findChatRoomById(roomId))
+        val routingId = localRoom.routingId
+        val encodedState = assertNotNull(a.engine.store.load(routingId))
+
+        a.engine.forgetKnownOrdinaryRoom(routingId)
+        val forgetInsideTx = CompletableDeferred<Unit>()
+        // Launch an outer tx that commits while forgetKnownOrdinaryRoom cancels its pending rearm token
+        // before the barrier completes; a subsequent save after rejoin must still re-arm the idle pump.
+        a.db.useWriterConnection { transactor ->
+            transactor.immediateTransaction {
+                a.engine.store.save(routingId, encodedState)
+                a.engine.forgetKnownOrdinaryRoom(routingId)
+                forgetInsideTx.complete(Unit)
+            }
+        }
+        forgetInsideTx.await()
+        delay(80L)
+
+        // Top up B's key packages and save outside tx; because the stale barrier token was invalidated,
+        // routingId is NOT latched and the idle pump re-arms cleanly to admit sibling B.
+        b.groups.topUpSiblings(b.now).forEach { ev -> a.router.onGroupEvent(ev.signedEvent) }
+        var cursor = a.acked.size
         a.engine.store.save(routingId, encodedState)
         withTimeout(5_000L) {
             while (b.engine.groupManager.getGroup(routingId)?.isLocalMember() != true) {

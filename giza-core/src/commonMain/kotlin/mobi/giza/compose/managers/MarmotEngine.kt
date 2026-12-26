@@ -130,7 +130,8 @@ class MarmotEngine(
     private var deviceGroupRoomSyncJob: Job? = null
     private var deviceGroupRoomSyncRescheduleRequested = false
     private val knownOrdinaryRoomIds = hashSetOf<HexKey>()
-    private val pendingPostTxRoomRearms = hashSetOf<HexKey>()
+    private val pendingPostTxRoomRearms = hashMapOf<HexKey, Long>()
+    private var postTxRoomRearmSeq = 0L
     internal var deviceGroupRoomSyncBaseDelayMsForTest: Long = DEVICE_GROUP_ROOM_SYNC_BASE_DELAY_MS
     private var pendingDeviceGroupContinuationJob: Job? = null
     private var pendingDeviceGroupContinuationRearm = false
@@ -1310,16 +1311,22 @@ class MarmotEngine(
             }
             return
         }
+        var token = 0L
         val shouldLaunch = lifecycleLock.withLock {
-            postRestoreComplete &&
-                active &&
-                initializedRouter != null &&
-                normalized !in knownOrdinaryRoomIds &&
-                pendingPostTxRoomRearms.add(normalized)
+            if (!postRestoreComplete || !active || initializedRouter == null ||
+                normalized in knownOrdinaryRoomIds || normalized in pendingPostTxRoomRearms
+            ) {
+                false
+            } else {
+                token = ++postTxRoomRearmSeq
+                pendingPostTxRoomRearms[normalized] = token
+                true
+            }
         }
         if (!shouldLaunch) return
         val launched = launchEngineTask {
             var committed = false
+            var checkFailed = false
             try {
                 // Wait for the outer writer transaction to commit or roll back.
                 database.useWriterConnection { transactor ->
@@ -1331,15 +1338,25 @@ class MarmotEngine(
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
+                checkFailed = true
                 logger.w("Post-tx room-sync rearm check failed for ${routingId.take(8)}…: ${t.message}", t)
             } finally {
                 val shouldArm = lifecycleLock.withLock {
-                    pendingPostTxRoomRearms.remove(normalized)
-                    if (committed && postRestoreComplete && active && initializedRouter != null) {
-                        knownOrdinaryRoomIds.add(normalized)
-                        true
-                    } else {
-                        false
+                    val stillCurrent = pendingPostTxRoomRearms[normalized] == token
+                    if (stillCurrent) {
+                        pendingPostTxRoomRearms.remove(normalized)
+                    }
+                    when {
+                        !stillCurrent || !postRestoreComplete || !active || initializedRouter == null -> false
+                        committed -> {
+                            knownOrdinaryRoomIds.add(normalized)
+                            true
+                        }
+                        checkFailed -> {
+                            // Transient barrier/DB failure: schedule a fallback pump pass without latching.
+                            true
+                        }
+                        else -> false
                     }
                 }
                 if (shouldArm) {
@@ -1349,7 +1366,9 @@ class MarmotEngine(
         }
         if (launched == null) {
             lifecycleLock.withLock {
-                pendingPostTxRoomRearms.remove(normalized)
+                if (pendingPostTxRoomRearms[normalized] == token) {
+                    pendingPostTxRoomRearms.remove(normalized)
+                }
             }
         }
     }
@@ -2587,8 +2606,21 @@ class MarmotEngine(
 
         if (confirmedObligation != null && (outcome == CommitApplyOutcome.APPLIED || outcome == CommitApplyOutcome.ALREADY_APPLIED)) {
             applyConfirmedCommitSideEffects(confirmedObligation, allowFollowUp = true)
+            rearmRoomSyncIfPendingSiblingAdd(confirmedObligation.obligationId)
         }
         return outcome
+    }
+
+    private suspend fun rearmRoomSyncIfPendingSiblingAdd(obligationId: HexKey) {
+        if (!active || initializedRouter == null) return
+        val hasPendingSibling = runCatching {
+            deviceStores?.loadPendingSiblingAdds()?.any {
+                it.obligationId.equals(obligationId, ignoreCase = true)
+            } == true
+        }.getOrDefault(false)
+        if (hasPendingSibling) {
+            scheduleDeviceGroupRoomSyncPump()
+        }
     }
 
     /** Returns the TLS-encoded pending [MarmotPublishObligation] bytes for [obligationId], if still pending. */
@@ -2793,6 +2825,7 @@ class MarmotEngine(
 
         if (sanitizedObligation != null && (outcome == CommitApplyOutcome.APPLIED || outcome == CommitApplyOutcome.ALREADY_APPLIED)) {
             applyConfirmedCommitSideEffects(sanitizedObligation, allowFollowUp = true)
+            rearmRoomSyncIfPendingSiblingAdd(sanitizedObligation.obligationId)
         }
         return outcome
     }
