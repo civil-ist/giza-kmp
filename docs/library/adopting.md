@@ -114,7 +114,13 @@ GizaApp(navController, runtime, ui = GizaUiExtensions(colorSchemes = CivilistCol
   (a painter, and the colour behind it, the brand pair's by default). Null draws codes with none.
   Left alone, a host's codes carry the library's mark.
 - **Data of its own** goes in the host's own database. The library's database takes no host tables
-  (D4).
+  (D4). `GizaExtensions(lifecycle = HostLifecycleHooks)` keeps it in step with a forgotten profile
+  or a wipe. `HostDatabaseKeyFiles` gives the host the at-rest primitives `aux.db`'s key is kept with
+  -- the key-directory lock, the platform key store's AEAD, durable writes, no-follow reads -- so a
+  host DEK is protected the same way without a copy of the code. The host seals under the library's
+  wrapping key (`HostDatabaseKeyFiles.HOST_WRAPPING_KEY`) and keeps its DEK apart by a file name and an
+  AAD domain of its own; a key name of its own, or a file named like the library's, is refused.
+  civil.ist's register of assets is the first to use it.
 
 ### 5. Checks the host runs
 
