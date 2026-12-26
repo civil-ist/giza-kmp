@@ -14,8 +14,8 @@ parts of a call ourselves (D2, D3).
 
 Written against `c4555f94` on 2026-12-26, on `claude/p2p-voice-calls-webrtc-de3d2b`. **Built
 through Phase 5** on Android and desktop, with no device run yet. [What was built](#what-was-built)
-lists the code, where it departs from the plan, and what is left. iOS has no engine until the
-binding can be compiled on a Mac. Four decisions still need the owner: [Open questions](#open-questions)
+lists the code, where it departs from the plan, and what is left. iOS has an engine and CallKit
+written but never compiled, behind `-Pgiza.ios.webrtc=true`; without it, iOS offers no calls. Four decisions still need the owner: [Open questions](#open-questions)
 lists them, with the default each one was built on.
 
 ## How Amethyst does it, and where Giza differs
@@ -381,6 +381,49 @@ applies to the next call. The TURN password is the relay's, not a key to anythin
 so it is kept as a setting rather than under the GZE column encryption (docs/storage-security.md).
 The screen is *Calls*, from the profile screen beside *Notifications*.
 
+**iOS, opt-in and not yet compiled.** The engine and CallKit are written, against the headers of
+stasel/WebRTC M159, on a machine with no Mac. **Nothing in them has been compiled.** So they are
+compiled only when asked for:
+
+- **Off, the default:** iOS builds compile `src/iosNoWebRtcMain`, the stand-in that offers no
+  calls, exactly as before. No build that does not ask changes.
+- **On, `-Pgiza.ios.webrtc=true`:**
+  - `fetchIosWebRtc` downloads `WebRTC-M159.xcframework.zip` and checks the SHA-256 that stasel's
+    `Package.swift` pins (`34c3be7f…`).
+  - A `webrtc` cinterop reads its headers for `iosArm64` and `iosSimulatorArm64`.
+  - `src/iosWebRtcMain` replaces the stand-in with `IosWebRtcCallMediaEngine` and `IosCallRinger`.
+
+`IosWebRtcCallMediaEngine` puts libwebrtc in manual audio. It starts the microphone and the
+speaker only when CallKit activates the audio session, the order Apple requires. Hold disables the
+local track and the remote tracks. The speaker switch overrides the output port.
+
+`IosCallRinger` reports each call to CallKit:
+
+- an incoming call with `reportNewIncomingCall`, an outgoing one with a start transaction;
+- connected, and then ended with the reason CallKit has for each way a call ends;
+- an end this side made as an end transaction.
+
+CallKit's Answer, End, Mute and Hold go to the same `Calls` the screens use. Calls are kept out of
+the phone's Recents. If CallKit refuses a call (Do Not Disturb), WebRTC runs the audio session
+itself, and the app's own screen rings.
+
+**To turn it on, on a Mac:**
+
+1. Build with `-Pgiza.ios.webrtc=true` and fix what the compiler finds. Expect some: cinterop's
+   names were written from the headers, not checked against what it generates.
+2. In `iosApp`, add the stasel/WebRTC Swift package, version 159.0.0, to the app target. It embeds
+   `WebRTC.framework`, which the static `ComposeApp` framework leaves to the app to link.
+3. In `iosApp/iosApp/Info.plist`, add `NSMicrophoneUsageDescription`, and `audio` to
+   `UIBackgroundModes` so a call goes on while the app is in the background.
+
+   Both are left out of the shipping app while calls are off there. App Review asks why an app
+   declares a background mode it does not use.
+4. Run a call each way with Android, then CallKit on a locked phone, then a mobile call coming in
+   during one.
+
+Still missing on iOS: CallKit switched off on the China storefront, which Apple requires, as
+Amethyst does. And PushKit (open question 4), without which an iPhone rings only while the app runs.
+
 **Where it departs from the plan.**
 
 - **Telecom comes through Jetpack's core-telecom, not a hand-written `ConnectionService` (D5).**
@@ -401,6 +444,6 @@ The screen is *Calls*, from the profile screen beside *Notifications*.
 
 **What is left.**
 
-1. **iOS:** the binding to stasel's WebRTC and CallKit (Phase 0, check 5).
+1. **iOS:** compile and run the opt-in binding on a Mac, and finish the app's side (the steps under *iOS, opt-in and not yet compiled* above).
 2. **Phase 0's open checks:** desktop packaging (4), relays (6) and reachability (7). Then the
    device runs of Phase 6, Giza to Amethyst among them.
