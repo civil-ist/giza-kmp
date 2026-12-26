@@ -95,6 +95,7 @@ import mobi.giza.compose.ui.composable.widgets.dialogs.NostrConnectApprovalDialo
 import org.jetbrains.compose.resources.stringResource
 import mobi.giza.compose.notifications.NotificationSettingsStore
 import mobi.giza.compose.ui.composable.NotificationSettingsScreen
+import mobi.giza.compose.ui.composable.navigation.routes.CallSettingsRoute
 import mobi.giza.compose.ui.composable.navigation.routes.NotificationSettingsRoute
 import mobi.giza.compose.ui.composable.ActiveProfileScreen
 import mobi.giza.compose.ui.composable.AddMemberToChatRoomConfirmationScreen
@@ -1113,6 +1114,15 @@ fun GizaNavHost(
                     activeUserPublicKey = route.activeUserPublicKey,
                     store = remember(runtime) { DeliveryReceiptSettingsStore(runtime.auxDatabaseManager.auxDatabase) },
                     onNavigateBack = { navController.popBackStack() },
+                )
+            }
+            composable<CallSettingsRoute> { backStackEntry ->
+                val route = backStackEntry.toRoute<CallSettingsRoute>()
+                mobi.giza.compose.ui.composable.calls.CallSettingsScreen(
+                    activeUserPublicKey = route.activeUserPublicKey,
+                    store = runtime.callSettings,
+                    onNavigateBack = { navController.popBackStack() },
+                    persistenceScope = runtime.ioScope,
                 )
             }
             composable<LinkPreviewSettingsRoute> { backStackEntry ->

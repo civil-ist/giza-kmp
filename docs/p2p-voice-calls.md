@@ -359,7 +359,7 @@ One commit per phase on `claude/p2p-voice-calls-webrtc-de3d2b`.
 | 2 | `calls/`: `CallManager`, `CallState`, `CallMediaEngine`, `NostrCallSignalSender` | `CallManagerJvmTest` (the S, R and B vectors on virtual time), `CallPipelineJvmTest` (real wraps, two people, two devices of one) |
 | 3 | `WebRtcJavaCallMediaEngine` (desktop), `WebRtcSdkCallMediaEngine` (Android), `platformCallMediaEngine` (null on iOS) | `WebRtcJavaLoopbackJvmTest`: two real libwebrtc engines connect over loopback, in the same JVM as libtorrent's natives |
 | 4 | `CallRuntime` and `GizaRuntime.calling`. Android: `AndroidCallRinger`, `CallService`, `CallAnswerActivity`, `CallActionReceiver`, manifest. Desktop: the system alert while ringing. `PresentationServices.callStrings` | `CallRuntimeJvmTest` |
-| 5 | `CallButton` in a one-to-one conversation's app bar, `CallOverlay` over the navigation host, `rememberMicrophonePermission`. The call line: `CallLines` writes a `voiceCall` row when a call ends, and `CallLine` draws it in the transcript | `CallLinesJvmTest`; the screens compiled, no UI test |
+| 5 | `CallButton` in a one-to-one conversation's app bar, `CallOverlay` over the navigation host, `rememberMicrophonePermission`. The call line: `CallLines` writes a `voiceCall` row when a call ends, and `CallLine` draws it in the transcript. Call settings: `CallPreferences` (v73), `CallSettingsStore`, `CallSettingsScreen` | `CallLinesJvmTest`, `CallSettingsJvmTest`, `CallPreferencesMigrationJvmTest`; the screens compiled, no UI test |
 
 **The call line (D7).** No table and no migration: a call's line is a `ChatMessage` row of type
 `voiceCall`, written by this device alone into the one-to-one room when the call ends, and never
@@ -370,6 +370,16 @@ as a message written when the call started would get, so the sweeper takes it wi
 notifies nothing: the ringing did. A missed call (rang out, or the caller gave up) is drawn in
 the error colour. Because the line is the device's call history, the network-address notice
 comes before this device's first call and never again.
+
+**Call settings (D1, D4).** A `CallPreferences` row per identity (v73, an auto-migration): who can
+call -- people you chat with, the default, or nobody -- and a STUN server in place of the default,
+and a TURN server with its username and password. No row reads as every default. `CallSettings`
+checks a server URL as WebRTC reads one (`stun:`/`turn:`/`turns:`, host, port, `transport`) and
+refuses a TURN server without credentials; nothing is saved then. *Nobody* stops offers ringing;
+it does not stop the person calling out. A call takes its ICE servers when it starts, so a change
+applies to the next call. The TURN password is the relay's, not a key to anything of the user's,
+so it is kept as a setting rather than under the GZE column encryption (docs/storage-security.md).
+The screen is *Calls*, from the profile screen beside *Notifications*.
 
 **Where it departs from the plan.**
 
@@ -383,10 +393,7 @@ comes before this device's first call and never again.
 
 **What is left.**
 
-1. **Call settings.** *Who can call you* (people you chat with, or nobody), a TURN server, and STUN.
-   `CallRuntime` already takes `mayRing` and `iceServers`. What is missing is where a device
-   keeps them.
-2. **Telecom on Android,** as above.
-3. **iOS:** the binding to stasel's WebRTC and CallKit (Phase 0, check 5).
-4. **Phase 0's open checks:** desktop packaging (4), relays (6) and reachability (7). Then the
+1. **Telecom on Android,** as above.
+2. **iOS:** the binding to stasel's WebRTC and CallKit (Phase 0, check 5).
+3. **Phase 0's open checks:** desktop packaging (4), relays (6) and reachability (7). Then the
    device runs of Phase 6, Giza to Amethyst among them.

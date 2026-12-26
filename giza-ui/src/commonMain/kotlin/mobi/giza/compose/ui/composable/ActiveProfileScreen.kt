@@ -73,8 +73,10 @@ import com.vitorpamplona.quartz.nip01Core.metadata.MetadataEvent
 import mobi.giza.compose.ui.composable.widgets.LocalCanSign
 import mobi.giza.compose.ui.theme.spacing
 import mobi.giza.compose.resources.Res
+import mobi.giza.compose.resources.call_settings
 import mobi.giza.compose.resources.notifications
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Call
 import mobi.giza.compose.ui.composable.navigation.routes.NotificationSettingsRoute
 import org.jetbrains.compose.resources.stringResource
 import mobi.giza.compose.resources.edit_profile
@@ -397,6 +399,31 @@ fun ActiveProfileScreen(
                                     )
 
                                     Text(stringResource(Res.string.notifications))
+                                }
+                            }
+
+                            // Who can call this profile, and the servers its calls use
+                            // (docs/p2p-voice-calls.md, D1 and D4).
+                            if (canSign) item {
+                                TextButton(
+                                    onClick = {
+                                        onNavigateToRoute.invoke(
+                                            mobi.giza.compose.ui.composable.navigation.routes.CallSettingsRoute(
+                                                activeUserPublicKey = activeUserPublicKey,
+                                            )
+                                        )
+                                    }
+                                ) {
+                                    Icon(
+                                        Icons.Default.Call,
+                                        contentDescription = Decorative
+                                    )
+
+                                    Spacer(
+                                        modifier = Modifier.width(MaterialTheme.spacing.space125)
+                                    )
+
+                                    Text(stringResource(Res.string.call_settings))
                                 }
                             }
 

@@ -424,7 +424,13 @@ class GizaRuntime(
                 )
             },
             scope = ioScope,
-            mayRing = { me, caller -> chatRepository.findDirectMessageRoom(me, caller) != null },
+            // Someone with a one-to-one room, unless this identity's settings say nobody (D1).
+            mayRing = { me, caller ->
+                mobi.giza.compose.calls.CallSettings.ringsAtAll(callSettings.get(me)) &&
+                    chatRepository.findDirectMessageRoom(me, caller) != null
+            },
+            // STUN, the default unless set, and TURN if the person set one (D4).
+            iceServers = { me -> mobi.giza.compose.calls.CallSettings.iceServersOf(callSettings.get(me)) },
             // The call's line in its conversation, stored on this device only (D7).
             onFinished = { me, record ->
                 mobi.giza.compose.calls.CallLines.write(
@@ -439,6 +445,11 @@ class GizaRuntime(
                     .hasAnyOfType(mobi.giza.compose.database.model.ChatMessage.TYPE_VOICE_CALL)
             },
         )
+    }
+
+    /** Each identity's call settings (docs/p2p-voice-calls.md, D1 and D4). */
+    val callSettings: mobi.giza.compose.calls.CallSettingsStore by lazy {
+        mobi.giza.compose.calls.CallSettingsStore(auxDatabaseManager.auxDatabase)
     }
 
     /** A caller's name as the user knows them, for a call's notifications; a short key when unknown. */

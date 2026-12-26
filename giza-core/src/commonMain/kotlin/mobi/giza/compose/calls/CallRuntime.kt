@@ -44,7 +44,9 @@ interface Calls {
  * [run] follows the active identity, as `MediaRuntime` does for files: for one that can sign, on a
  * platform with an engine, it starts a [CallManager] whose signalling goes to each peer's DM
  * relays, and drains [CallSignalInbox] into it. An offer rings only when [mayRing] says so -- by
- * default, someone the user has a chat with (D1). A change of identity hangs up and starts again,
+ * default, someone the user has a chat with, unless their settings say nobody (D1) -- and each
+ * call takes its ICE servers from [iceServers] as it starts, so a changed setting applies to the
+ * next call (D4). A change of identity hangs up and starts again,
  * so one profile never answers a call to another.
  */
 class CallRuntime(
@@ -52,7 +54,7 @@ class CallRuntime(
     private val publisher: () -> WrapPublisher,
     private val scope: CoroutineScope,
     private val mayRing: suspend (me: HexKey, caller: HexKey) -> Boolean,
-    private val iceServers: suspend () -> List<IceServer> = { IceServer.DEFAULT_STUN },
+    private val iceServers: suspend (me: HexKey) -> List<IceServer> = { IceServer.DEFAULT_STUN },
     private val onFinished: suspend (me: HexKey, record: CallRecord) -> Unit = { _, _ -> },
     private val history: suspend () -> Boolean = { false },
     private val now: () -> Long = { Clock.System.now().epochSeconds },
@@ -98,7 +100,7 @@ class CallRuntime(
             engine = engine,
             scope = scope,
             now = now,
-            iceServers = iceServers,
+            iceServers = { iceServers(me) },
             onFinished = { record -> onFinished(me, record) },
         )
         val receiver = CallSignalReceiver(

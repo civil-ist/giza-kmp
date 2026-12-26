@@ -61,6 +61,7 @@ public final class mobi/giza/compose/GizaRuntime {
 	public final fun getActiveIdentity ()Lkotlinx/coroutines/flow/MutableStateFlow;
 	public final fun getAuxDatabaseManager ()Lmobi/giza/compose/managers/AuxDatabaseManager;
 	public final fun getBackgroundSync ()Lmobi/giza/compose/managers/BackgroundSyncPass;
+	public final fun getCallSettings ()Lmobi/giza/compose/calls/CallSettingsStore;
 	public final fun getCalling ()Lkotlinx/coroutines/Job;
 	public final fun getCalls ()Lmobi/giza/compose/calls/CallRuntime;
 	public final fun getChatRepository ()Lmobi/giza/compose/database/repository/DatabaseChatRepository;
@@ -789,8 +790,8 @@ public abstract interface class mobi/giza/compose/calls/CallRinger {
 }
 
 public final class mobi/giza/compose/calls/CallRuntime : mobi/giza/compose/calls/Calls {
-	public fun <init> (Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlinx/coroutines/CoroutineScope;Lkotlin/jvm/functions/Function3;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function3;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function0;)V
-	public synthetic fun <init> (Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlinx/coroutines/CoroutineScope;Lkotlin/jvm/functions/Function3;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function3;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function0;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlinx/coroutines/CoroutineScope;Lkotlin/jvm/functions/Function3;Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function3;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function0;)V
+	public synthetic fun <init> (Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlinx/coroutines/CoroutineScope;Lkotlin/jvm/functions/Function3;Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function3;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function0;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public fun accept (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun getAvailable ()Lkotlinx/coroutines/flow/StateFlow;
 	public fun getMuted ()Lkotlinx/coroutines/flow/StateFlow;
@@ -802,6 +803,47 @@ public final class mobi/giza/compose/calls/CallRuntime : mobi/giza/compose/calls
 	public fun setAudioRoute (Lmobi/giza/compose/calls/AudioRoute;)V
 	public fun setMuted (Z)V
 	public fun startCall (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
+public final class mobi/giza/compose/calls/CallSettings {
+	public static final field INSTANCE Lmobi/giza/compose/calls/CallSettings;
+	public final fun check (Lmobi/giza/compose/calls/CallSettings$Servers;)Lmobi/giza/compose/calls/CallSettings$Problem;
+	public final fun iceServersOf (Lmobi/giza/compose/database/model/CallPreferences;)Ljava/util/List;
+	public final fun ringsAtAll (Lmobi/giza/compose/database/model/CallPreferences;)Z
+}
+
+public final class mobi/giza/compose/calls/CallSettings$Problem : java/lang/Enum {
+	public static final field STUN_URL Lmobi/giza/compose/calls/CallSettings$Problem;
+	public static final field TURN_CREDENTIALS Lmobi/giza/compose/calls/CallSettings$Problem;
+	public static final field TURN_URL Lmobi/giza/compose/calls/CallSettings$Problem;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lmobi/giza/compose/calls/CallSettings$Problem;
+	public static fun values ()[Lmobi/giza/compose/calls/CallSettings$Problem;
+}
+
+public final class mobi/giza/compose/calls/CallSettings$Servers {
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Ljava/lang/String;
+	public final fun component4 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Lmobi/giza/compose/calls/CallSettings$Servers;
+	public static synthetic fun copy$default (Lmobi/giza/compose/calls/CallSettings$Servers;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Lmobi/giza/compose/calls/CallSettings$Servers;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getStun ()Ljava/lang/String;
+	public final fun getTurn ()Ljava/lang/String;
+	public final fun getTurnCredential ()Ljava/lang/String;
+	public final fun getTurnUsername ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/calls/CallSettingsStore {
+	public fun <init> (Lmobi/giza/compose/database/GizaDatabase;)V
+	public final fun get (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun observe (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
+	public final fun setServers (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun setWhoCanCall (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 }
 
 public abstract interface class mobi/giza/compose/calls/CallSignalSender {
@@ -1133,6 +1175,7 @@ public abstract class mobi/giza/compose/database/GizaDatabase : androidx/room3/R
 	public fun <init> ()V
 	public abstract fun broadcastNostrEventReceiptDao ()Lmobi/giza/compose/database/dao/BroadcastNostrEventReceiptDao;
 	public abstract fun broadcastNostrEventRequestDao ()Lmobi/giza/compose/database/dao/BroadcastNostrEventRequestDao;
+	public abstract fun callPreferencesDao ()Lmobi/giza/compose/database/dao/CallPreferencesDao;
 	public abstract fun chatAttachmentDao ()Lmobi/giza/compose/database/dao/ChatAttachmentDao;
 	public abstract fun chatMessageBroadcastNostrEventReceiptRelationDao ()Lmobi/giza/compose/database/dao/ChatMessageBroadcastNostrEventReceiptRelationDao;
 	public abstract fun chatMessageBroadcastNostrEventRequestRelationDao ()Lmobi/giza/compose/database/dao/ChatMessageBroadcastNostrEventRequestRelationDao;
@@ -1361,6 +1404,12 @@ public abstract interface class mobi/giza/compose/database/dao/BroadcastNostrEve
 
 public final class mobi/giza/compose/database/dao/BroadcastNostrEventRequestDao$DefaultImpls {
 	public static synthetic fun requeueStaleBroadcastNostrEventRequests$default (Lmobi/giza/compose/database/dao/BroadcastNostrEventRequestDao;Lkotlin/time/Instant;Lkotlin/time/Instant;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+}
+
+public abstract interface class mobi/giza/compose/database/dao/CallPreferencesDao {
+	public abstract fun get (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun observe (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
+	public abstract fun upsert (Lmobi/giza/compose/database/model/CallPreferences;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 }
 
 public abstract interface class mobi/giza/compose/database/dao/ChatAttachmentDao {
@@ -2838,6 +2887,34 @@ public final class mobi/giza/compose/database/model/BroadcastStatus {
 	public static final field PUBLISHED Ljava/lang/String;
 	public static final field REJECTED Ljava/lang/String;
 	public final fun of (Ljava/lang/Throwable;)Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/database/model/CallPreferences {
+	public static final field Companion Lmobi/giza/compose/database/model/CallPreferences$Companion;
+	public static final field WHO_CHATS Ljava/lang/String;
+	public static final field WHO_NOBODY Ljava/lang/String;
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Ljava/lang/String;
+	public final fun component4 ()Ljava/lang/String;
+	public final fun component5 ()Ljava/lang/String;
+	public final fun component6 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Lmobi/giza/compose/database/model/CallPreferences;
+	public static synthetic fun copy$default (Lmobi/giza/compose/database/model/CallPreferences;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Lmobi/giza/compose/database/model/CallPreferences;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getStunServer ()Ljava/lang/String;
+	public final fun getTurnCredential ()Ljava/lang/String;
+	public final fun getTurnServer ()Ljava/lang/String;
+	public final fun getTurnUsername ()Ljava/lang/String;
+	public final fun getUserPublicKey ()Ljava/lang/String;
+	public final fun getWhoCanCall ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/database/model/CallPreferences$Companion {
 }
 
 public final class mobi/giza/compose/database/model/ChatAttachment {

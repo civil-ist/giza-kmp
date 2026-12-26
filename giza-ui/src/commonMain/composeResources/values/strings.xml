@@ -1592,4 +1592,23 @@
     <string name="call_line_you_declined">You declined a voice call</string>
     <string name="call_line_answered_elsewhere">Voice call answered on another device</string>
     <string name="call_line_declined_elsewhere">Voice call declined on another device</string>
+    <string name="call_settings">Calls</string>
+    <string name="call_settings_who">Who can call you</string>
+    <string name="call_settings_who_chats">People you chat with</string>
+    <string name="call_settings_who_chats_supporting">Calls ring only from someone you have a one-to-one conversation with</string>
+    <string name="call_settings_who_nobody">Nobody</string>
+    <string name="call_settings_who_nobody_supporting">No call rings here. You can still call others</string>
+    <string name="call_settings_servers">Servers</string>
+    <string name="call_settings_servers_supporting">The STUN server tells your device its public address, and so learns it. A TURN server connects calls that cannot connect directly: it sees both addresses and carries the encrypted audio of the call. None is set unless you set one.</string>
+    <string name="call_settings_stun">STUN server</string>
+    <string name="call_settings_stun_default">Empty uses %1$s</string>
+    <string name="call_settings_turn">TURN server</string>
+    <string name="call_settings_turn_username">TURN username</string>
+    <string name="call_settings_turn_password">TURN password</string>
+    <string name="call_settings_save">Save servers</string>
+    <string name="call_settings_saved">Servers saved</string>
+    <string name="call_settings_could_not_save">Could not save the call setting</string>
+    <string name="call_settings_problem_stun">A STUN server looks like stun:host:port</string>
+    <string name="call_settings_problem_turn">A TURN server looks like turn:host:port or turns:host:port</string>
+    <string name="call_settings_problem_credentials">A TURN server needs a username and a password</string>
 </resources>
