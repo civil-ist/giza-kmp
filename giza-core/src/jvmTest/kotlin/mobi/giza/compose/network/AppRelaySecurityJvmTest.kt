@@ -1831,6 +1831,7 @@ class AppRelaySecurityJvmTest {
             )
             val received = mutableListOf<String>()
             val subscribed = CompletableDeferred<Unit>()
+            val firstDelivered = CompletableDeferred<Unit>()
             val collector = launch(Dispatchers.Default) {
                 budgetedSocket.incomingMessages
                     .onSubscription { subscribed.complete(Unit) }
@@ -1838,6 +1839,7 @@ class AppRelaySecurityJvmTest {
                         synchronized(received) {
                             received += (msg as mobi.giza.compose.network.sockets.NostrIncomingMessage.NoticeMessage).message.orEmpty()
                         }
+                        firstDelivered.complete(Unit)
                     }
             }
             try {
@@ -1850,11 +1852,11 @@ class AppRelaySecurityJvmTest {
                 assertTrue(
                     budgetedSocket.handleIncomingFrame(Frame.Text("""["NOTICE","within-budget"]""")),
                 )
-                withTimeout(1_000) {
-                    while (synchronized(received) { received.isEmpty() }) {
-                        delay(10)
-                    }
-                }
+                withTimeout(1_000) { firstDelivered.await() }
+                // The dispatcher releases a lease only after emit() has handed its message to the
+                // collector, so the collector can see "within-budget" while its bytes are still
+                // reserved. The dispatcher exits once its queue is empty, after the release.
+                withTimeout(1_000) { budgetedSocket.joinInboundDispatcherForTest() }
                 assertEquals(
                     listOf("within-budget"),
                     synchronized(received) { received.toList() },
