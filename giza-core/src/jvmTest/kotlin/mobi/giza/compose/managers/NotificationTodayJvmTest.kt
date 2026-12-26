@@ -61,9 +61,9 @@ class NotificationTodayJvmTest {
         assertEquals(1, db.notificationDao().unreadCount(roomId))
     }
 
-    /** Every module's common sources (SourceTree), not just the engine's. */
+    /** Every module's main sources (SourceTree), not just the engine's commonMain. */
 
-    private val sources: Sequence<File> = SourceTree.kotlinFiles(listOf("commonMain")).asSequence()
+    private val sources: Sequence<File> = SourceTree.kotlinFiles().asSequence()
 
     /**
      * The object graph used to be built inside a composable, so nothing could run without a UI.

@@ -11,19 +11,36 @@ import java.io.File
  * the code it no longer sees. So they read every module through here.
  */
 object SourceTree {
-    /** The modules that ship Kotlin: the engine, the screens, and the Giza app. */
-    val MODULES = listOf("giza-core", "giza-ui", "composeApp")
+    /** The modules that ship Kotlin: the Marmot core, the engine, the screens, and the Giza app. */
+    val MODULES = listOf("giza-marmot-core", "giza-core", "giza-ui", "composeApp")
+    val LIBRARY_MODULES = listOf("giza-marmot-core", "giza-core", "giza-ui")
     val MAIN_SETS = listOf("commonMain", "androidMain", "jvmMain", "iosMain")
+    private val MULTIPLATFORM_MODULES = setOf("giza-core", "giza-ui", "composeApp")
 
     /** Gradle runs tests from the module directory; an IDE may run them from the root. */
     val repository: File =
         File("").absoluteFile.let { if (it.resolve("giza-core").isDirectory) it else it.parentFile }
 
-    /** Every `.kt` file under [sets] of every module. */
-    fun kotlinFiles(sets: List<String> = MAIN_SETS): List<File> =
-        MODULES.flatMap { module ->
+    /** Every `.kt` file under [sets] of every module in [modules]. */
+    fun kotlinFiles(sets: List<String> = MAIN_SETS, modules: List<String> = MODULES): List<File> =
+        modules.flatMap { module ->
+            val moduleDir = repository.resolve(module)
+            require(moduleDir.isDirectory) {
+                "missing module directory: $module under ${repository.absolutePath}"
+            }
+            require(moduleDir.resolve("src/commonMain/kotlin").isDirectory) {
+                "missing commonMain/kotlin for $module under ${repository.absolutePath}"
+            }
             sets.flatMap { set ->
-                repository.resolve("$module/src/$set/kotlin").walkTopDown().filter { it.isFile && it.extension == "kt" }.toList()
+                val dir = moduleDir.resolve("src/$set/kotlin")
+                if (!dir.isDirectory) {
+                    require(module !in MULTIPLATFORM_MODULES || set !in MAIN_SETS) {
+                        "missing source directory: $module/src/$set/kotlin under ${repository.absolutePath}"
+                    }
+                    emptyList()
+                } else {
+                    dir.walkTopDown().filter { it.isFile && it.extension == "kt" }.toList()
+                }
             }
         }
 }

@@ -1,6 +1,5 @@
 package mobi.giza.desktop
 
-import mobi.giza.compose.ui.platform.appName
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -101,7 +100,7 @@ fun main() {
             var windowVisible by remember { mutableStateOf(true) }
             var toldStillRunning by remember { mutableStateOf(false) }
             val appName = GizaAppHost.appName
-            val stillRunning = stringResource(Res.string.still_running, appName())
+            val stillRunning = stringResource(Res.string.still_running, appName)
             val stillRunningDetail = stringResource(Res.string.still_running_detail)
 
             // A hidden window is nobody looking, whatever its lifecycle says; the policy posts for the

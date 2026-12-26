@@ -19,9 +19,9 @@ import kotlin.test.assertEquals
  */
 class CeremonyLookupsJvmTest {
 
-    /** Every module's common sources (SourceTree), not just the engine's. */
+    /** Every module's main sources (SourceTree), not just the engine's commonMain. */
 
-    private val sources: Sequence<File> = SourceTree.kotlinFiles(listOf("commonMain")).asSequence()
+    private val sources: Sequence<File> = SourceTree.kotlinFiles().asSequence()
 
     private val lookups = listOf(
         "dkgSessionDao().getLatestSessionFor(",

@@ -25,8 +25,7 @@ class KindRegistryJvmTest {
         // A constant typed Kind, or named for one: `val PROPOSAL: Kind = 30320`, `const val KIND = 30329`.
         // Not every 4-5 digit constant -- a 30-second timeout is 30000 too.
         val constant = Regex("""\b(?:const\s+)?val\s+([A-Z][A-Z0-9_]*)\s*(:\s*Kind\s*)?=\s*(\d{4,5})\b""")
-        SourceTree.kotlinFiles()
-            .filter { "/giza-core/" in it.path }
+        SourceTree.kotlinFiles(modules = SourceTree.LIBRARY_MODULES)
             .flatMap { file ->
                 constant.findAll(file.readText())
                     .filter { it.groupValues[2].isNotEmpty() || "KIND" in it.groupValues[1] }
@@ -43,6 +42,7 @@ class KindRegistryJvmTest {
         // If the pattern stopped matching, every other check here would pass on nothing.
         assertTrue(30320 in declared, "FROST's proposal kind; found ${declared.keys.sorted()}")
         assertTrue(9435 in declared, "a confederation statement kind")
+        assertTrue(30370 in declared, "governance statement kind from giza-marmot-core")
     }
 
     @Test

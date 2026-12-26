@@ -21,6 +21,11 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.." || exit 1
 UI=giza-ui/src/commonMain/kotlin/mobi/giza/compose/ui
 THEME="$UI/theme"
 
+if [[ ! -d "$UI" || ! -d "$THEME" ]]; then
+  echo "m3-audit: missing expected UI directory: $UI" >&2
+  exit 1
+fi
+
 # ---------------------------------------------------------------------------
 # Budgets. "-1" means not yet budgeted -- reported, but never fails --check.
 # ---------------------------------------------------------------------------
