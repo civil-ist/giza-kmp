@@ -850,10 +850,15 @@ class DatabaseChatRepository(
         return null
     }
 
-    override fun observeChatMessageRelayListAuthors(publicKeys: List<HexKey>): kotlinx.coroutines.flow.Flow<Set<HexKey>> =
-        database.nostrEventDao()
-            .observeAuthorsWithKind(DmRelayListEvent.KIND, publicKeys)
-            .map { it.toSet() }
+    override fun observeChatMessageRelayListAuthors(publicKeys: List<HexKey>): kotlinx.coroutines.flow.Flow<Set<HexKey>> {
+        if (publicKeys.isEmpty()) return kotlinx.coroutines.flow.flowOf(emptySet())
+        // Asked in lower case, as keys are stored and as [getChatMessageRelayForPublicKey] asks, and
+        // answered in the caller's spelling, which is what it checks the answer against.
+        val asked = publicKeys.groupBy { it.lowercase() }
+        return database.nostrEventDao()
+            .observeAuthorsWithKind(DmRelayListEvent.KIND, asked.keys.toList())
+            .map { found -> found.flatMapTo(HashSet()) { asked[it.lowercase()].orEmpty() } }
+    }
 
     override suspend fun getChatMessageRelayForPublicKey(publicKey: HexKey): DmRelayListEvent? {
         val candidates = database.nostrEventDao().getNostrEventsByPublicKeyAndKind(

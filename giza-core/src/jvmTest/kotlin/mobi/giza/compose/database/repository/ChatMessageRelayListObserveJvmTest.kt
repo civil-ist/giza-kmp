@@ -57,4 +57,21 @@ class ChatMessageRelayListObserveJvmTest {
         publishRelayList(carol)
         assertEquals(setOf(bob, carol), withTimeout(5_000) { lists.first { it.containsAll(waitingOn) } })
     }
+
+    /**
+     * A key spelled in capitals, as some come in, is the same member's: the store keeps keys in lower
+     * case, and the answer comes back in the caller's spelling, which is what the room checks it by.
+     */
+    @Test
+    fun `a member asked about in capitals is seen, in the spelling asked`() = runBlocking {
+        val shouting = "ab".repeat(32).uppercase()
+        publishRelayList(shouting.lowercase())
+
+        assertEquals(setOf(shouting), withTimeout(5_000) { repository.observeChatMessageRelayListAuthors(listOf(shouting)).first() })
+    }
+
+    @Test
+    fun `waiting on nobody is an empty set at once`() = runBlocking {
+        assertEquals(emptySet(), withTimeout(5_000) { repository.observeChatMessageRelayListAuthors(emptyList()).first() })
+    }
 }
