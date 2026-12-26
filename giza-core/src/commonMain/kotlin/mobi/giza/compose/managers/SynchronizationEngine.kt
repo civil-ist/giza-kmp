@@ -58,6 +58,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.timeout
@@ -162,6 +163,9 @@ class SynchronizationEngine(
          * socket as well as the response flow, so a request can never sit in "processing".
          */
         private val PUBLISH_ATTEMPT_TIMEOUT = (RelayPool.PUBLISH_TIMEOUT * 2).milliseconds
+
+        /** How long the broadcast pump waits before reading its queue again after a failed read (Curare's F8). */
+        private val BROADCAST_QUEUE_RETRY_DELAY = 1.seconds
 
         /** Cadence for sweeping `failed` broadcasts whose target relay is connected. */
         private val FAILED_BROADCAST_RETRY_SWEEP_INTERVAL = 30.seconds
@@ -1032,7 +1036,17 @@ class SynchronizationEngine(
 
         val sourceJob = launch {
             var generation = 0L
-            nostrRepository.observePendingBroadcastHeadPerRelay().collect { heads ->
+            // Nothing else drains this table, so a read that throws once must not end the pump: on
+            // Curare's desktop run it did, and every event the device queued afterwards sat
+            // unpublished (its F8). Re-subscribing re-reads the heads.
+            nostrRepository.observePendingBroadcastHeadPerRelay()
+                .retryWhen { cause, attempt ->
+                    if (cause is CancellationException) return@retryWhen false
+                    logger.e("Broadcast queue read failed (attempt ${attempt + 1}); reading it again", cause)
+                    delay(BROADCAST_QUEUE_RETRY_DELAY)
+                    true
+                }
+                .collect { heads ->
                 latestSnapshot.value = PendingBroadcastSnapshot(++generation, heads)
                 wakeups.trySend(Unit)
             }
@@ -1076,6 +1090,12 @@ class SynchronizationEngine(
 
                 for (localRequest in orderedHeads) {
                     val req = localRequest.broadcastNostrEventRequest
+                    // A request read without its event waits for it: the head query re-runs when the
+                    // event lands. Claiming it now would mark it processing with nothing to publish.
+                    if (localRequest.nostrEvent == null) {
+                        logger.w { "Broadcast request ${req.id} has no event yet; waiting for it" }
+                        continue
+                    }
                     val relayKey = canonicalBroadcastRelayKey(req.relayURL)
                     val isConnected = relayKey in connectedKeys
                     val relayLimit = if (isConnected) {
@@ -1192,6 +1212,13 @@ class SynchronizationEngine(
         var registeredLinkPreviewJob: Job? = null
         try {
             val request = localBroadcastNostrEventRequest.broadcastNostrEventRequest
+            // The pump claims only heads read with their event (Curare's F8), so this is a backstop:
+            // a claimed row with nothing to publish goes back to pending, to be read again with it.
+            val nostrEvent = localBroadcastNostrEventRequest.nostrEvent ?: run {
+                logger.w { "Broadcast request ${request.id} was claimed without its event; returning it to pending" }
+                nostrRepository.broadcastProcessed(request, BroadcastStatus.PENDING)
+                return
+            }
             val publishJob = currentCoroutineContext().job
             if (!nostrRepository.registerDeliveryReceiptPublish(request.nostrEventId, publishJob)) {
                 // A receipt queued before an offline period must not publish after its author opted
@@ -1219,7 +1246,7 @@ class SynchronizationEngine(
             withTimeout(PUBLISH_ATTEMPT_TIMEOUT) {
                 // Broadcast to the intended relay...
                 relaysSocketManager.publishEvent(
-                    localBroadcastNostrEventRequest.nostrEvent,
+                    nostrEvent,
                     setOf(
                         localBroadcastNostrEventRequest.broadcastNostrEventRequest.relayURL.toRelayDTO()
                     ),
