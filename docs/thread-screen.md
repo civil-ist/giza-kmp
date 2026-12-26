@@ -4,8 +4,8 @@ A plan to give a message thread a screen of its own: its own app bar and back bu
 whether by the button, the system gesture, the iOS edge swipe or Esc on the desktop, returns to the
 room's messages where the reader left them. Today it takes them out of the room.
 
-Written against `6145b84e` on 2026-12-26. Being built on `claude/message-thread-detail-nav-49edc0`, one commit
-per phase, with each phase's record below it.
+Written against `6145b84e` on 2026-12-26 and built on `claude/message-thread-detail-nav-49edc0`, one commit
+per phase, with each phase's record below it. Left: the device checks and the notification tap.
 
 ## Where Giza is today
 
@@ -44,8 +44,9 @@ its `TopAppBar` holds:
 - the title `thread_title`, with the reply count under it;
 - `NavigateBackButton` in the leading slot.
 
-Each way of going back closes the thread and shows the transcript at the root message: the button,
-system back (including predictive back), the iOS edge swipe and desktop Esc.
+Each way of going back closes the thread and shows the transcript where the reader left it: the
+button, system back (including predictive back), the iOS edge swipe and desktop Esc. Scrolling to
+the root on the way back was planned and not built (Phase 3).
 
 **D2. The thread is a level of the room screen, not a `NavHost` entry.** The thread needs the
 room's `ChatMessageListViewModel`, and a route of its own cannot reach it cleanly:
@@ -122,6 +123,14 @@ does, and fails without the mirror. It saves and restores through its own `Savea
 because `StateRestorationTester` is not implemented on the desktop. `ThreadFixture` is the room
 with one thread that the later phases' tests use too.
 
+After review, the drafts moved up beside the mirror. `ScreenStateTransition` keys each branch by
+the state's class, and a class's hash changes with the process, so nothing saved inside the loaded
+branch comes back after a process death. The thread's screen and its pane are also different
+places in the composition, so a resize across D4's threshold dropped the draft. `ThreadDrafts`
+holds each thread's draft by root id, above both the state transition and the layout switch.
+`ChatThreadDraftJvmTest` resizes both ways with a draft open and fails with the draft held in the
+thread, and the restore test now checks the draft too.
+
 ### Phase 2: the thread becomes a screen
 
 1. Split `ChatThreadPanel` into two parts:
@@ -154,7 +163,8 @@ Tests:
   back button.
 
 **Built.** `ChatThreadPanel` became three parts: `ChatThreadContent`, `ChatThreadPane` (the X
-header) and `ChatThreadScreen`. They stay in `ChatThreadPanel.kt` to keep the diff readable. The
+header) and `ChatThreadScreen`. They stay in `ChatThreadPanel.kt` to keep the diff readable, and none
+of them is public: only the room screen places a thread, so a host never needed them. The
 switch is an `AnimatedContent` keyed by the thread's root, so a new reply updates the screen in
 place. It moves with `NavigationMotion.level`, the same push and pop the `NavHost` uses, made
 generic over the state for this. The sheets stayed in the room screen's loaded branch, already
@@ -206,7 +216,8 @@ whether full screen or beside the transcript. Three things differ from the plan:
   gesture completes, through the same push and pop motion. Driving the transition from the
   gesture's progress is left for later.
 - **The transcript keeps its place but does not scroll or flash.** The room holds the
-  transcript's `LazyListState` in a `rememberSaveable`, so closing the thread finds the reader
+  transcript's `LazyListState` in a `rememberSaveable` above the state transition (see Phase 1's
+  note), so closing the thread finds the reader
   where they opened it, which is at the root in every case but the approval strip. Scrolling to
   the root and flashing it was not built.
 
@@ -238,7 +249,8 @@ Tests:
 
 **Built, except the notification tap.** `ChatRoomMessagingRoute.threadRootEventId` defaults to
 null, so every existing caller is unchanged. `GizaNavHost` passes it to the screen as
-`initialThreadRootEventId`. A saved flag stops it opening the thread twice. An unknown root reads
+`initialThreadRootEventId`, and the home screen hands it to the detail pane the same way. A saved
+flag stops it opening the thread twice. An unknown root reads
 `thread_not_found` ("That thread isn't here"). The notification tap was left out: a
 `NotificationTap` carries only a room id, and adding the root means changing each platform's
 notifier, which is more than small. `ChatThreadRouteJvmTest` covers both cases.

@@ -1,6 +1,7 @@
 package mobi.giza.compose.ui.composable
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.hasTestTag
@@ -19,7 +20,9 @@ import mobi.giza.compose.repository.FrostSigningRepository
 import mobi.giza.compose.repository.NostrRepository
 import mobi.giza.compose.ui.composable.widgets.ProvideSnackbarHost
 import mobi.giza.compose.ui.composable.widgets.UiTestTags
+import mobi.giza.compose.ui.theme.Breakpoint
 import mobi.giza.compose.ui.theme.GizaTheme
+import mobi.giza.compose.ui.theme.LocalBreakpoint
 import mobi.giza.compose.ui.view.state.ChatRoomMessagingUIState
 
 /**
@@ -92,8 +95,11 @@ internal object ThreadFixture {
         onNavigateBack: (() -> Unit)?,
         filler: Int = 0,
         threadRootEventId: String? = null,
+        /** The window's class, in place of the scene's; changing it is a resize. */
+        breakpoint: Breakpoint? = null,
     ) {
         GizaTheme {
+          CompositionLocalProvider(LocalBreakpoint provides (breakpoint ?: LocalBreakpoint.current)) {
             ProvideSnackbarHost {
                 ChatRoomMessagingScreen(
                     activeUserPublicKey = ME,
@@ -112,6 +118,7 @@ internal object ThreadFixture {
                     transfers = null,
                 )
             }
+          }
         }
     }
 }

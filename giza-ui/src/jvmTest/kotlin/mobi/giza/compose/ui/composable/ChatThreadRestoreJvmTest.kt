@@ -8,10 +8,14 @@ import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
 import androidx.compose.runtime.saveable.SaveableStateRegistry
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.runDesktopComposeUiTest
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
+import mobi.giza.compose.ui.composable.widgets.UiTestTags
 import kotlin.test.Test
 import kotlin.test.assertFalse
 
@@ -26,7 +30,7 @@ import kotlin.test.assertFalse
 class ChatThreadRestoreJvmTest {
 
     @Test
-    fun `an open thread is open again after the process is restored`() = runDesktopComposeUiTest(400, 900) {
+    fun `an open thread and its draft are back after the process is restored`() = runDesktopComposeUiTest(400, 900) {
         var registry = SaveableStateRegistry(restoredValues = null) { true }
         var store = ViewModelStore()
         var shown by mutableStateOf(true)
@@ -45,6 +49,7 @@ class ChatThreadRestoreJvmTest {
 
         openFixtureThread()
         assertFalse(transcriptIsShown(), "on a phone the thread replaces the transcript")
+        onNode(hasTestTag(UiTestTags.THREAD_COMPOSER_INPUT)).performTextInput("half a reply")
 
         val saved = runOnIdle { registry.performSave() }
         runOnIdle { shown = false }
@@ -56,5 +61,6 @@ class ChatThreadRestoreJvmTest {
 
         waitUntil(timeoutMillis = 5_000) { threadIsOpen() }
         assertFalse(transcriptIsShown())
+        onNode(hasTestTag(UiTestTags.THREAD_COMPOSER_INPUT)).assertTextContains("half a reply")
     }
 }

@@ -100,6 +100,7 @@ import mobi.giza.compose.nostr.ChatMentions
 import mobi.giza.compose.nostr.ChatReplies
 import mobi.giza.compose.nostr.ChatThreads
 import mobi.giza.compose.ui.composable.widgets.chat.ChatThreadPane
+import mobi.giza.compose.ui.composable.widgets.chat.ThreadDrafts
 import mobi.giza.compose.ui.composable.widgets.chat.ChatThreadScreen
 import mobi.giza.compose.ui.theme.NavigationMotion
 import androidx.compose.animation.AnimatedContent
@@ -261,6 +262,11 @@ fun ChatRoomMessagingScreen(
     // Whether the route's thread has been opened: once, so that a back followed by a rotation
     // does not open it again.
     var initialThreadOpened by rememberSaveable { mutableStateOf(initialThreadRootEventId == null) }
+    // Where the reader was in the transcript, and what they had half written in each thread. Up
+    // here for the same reason: a thread on its own screen takes the transcript out of
+    // composition, and a resize moves a thread between its screen and its pane.
+    val transcriptListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
+    val threadDrafts = rememberSaveable(saver = ThreadDrafts.Saver) { ThreadDrafts() }
 
     ScreenStateTransition(chatRoomMessagingViewModel.chatRoomMessagingUIState) { uiState ->
     when (val chatRoomDetailUIState = uiState) {
@@ -341,10 +347,6 @@ fun ChatRoomMessagingScreen(
                         chatMessageListViewModel.closeThread()
                     },
                 )
-
-                // Held here, not in the transcript: a thread on its own screen takes the
-                // transcript out of composition, and closing it should find the reader where they were.
-                val transcriptListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
 
                 // The route's thread, opened when the messages first arrive. One whose root is not
                 // here -- pruned, or not synced yet -- leaves the room showing and says so.
@@ -546,6 +548,7 @@ fun ChatRoomMessagingScreen(
                             viewModel = chatMessageListViewModel,
                             activeUserPublicKey = activeUserPublicKey,
                             thread = thread,
+                            drafts = threadDrafts,
                             onNavigateBack = chatMessageListViewModel::closeThread,
                         )
                     } else {
@@ -623,6 +626,7 @@ fun ChatRoomMessagingScreen(
                                         viewModel = chatMessageListViewModel,
                                         activeUserPublicKey = activeUserPublicKey,
                                         thread = activeThread,
+                                        drafts = threadDrafts,
                                         onClose = chatMessageListViewModel::closeThread,
                                         modifier = Modifier
                                             .weight(0.75f)

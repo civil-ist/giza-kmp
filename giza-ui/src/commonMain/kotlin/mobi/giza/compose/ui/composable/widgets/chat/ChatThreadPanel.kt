@@ -42,13 +42,15 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -103,16 +105,50 @@ import mobi.giza.compose.ui.view.model.ChatMessageListViewModel
 import org.jetbrains.compose.resources.stringResource
 
 /**
+ * The half-written reply in each thread of a room, by root event id (docs/thread-screen.md,
+ * Phase 1). Held by the room above both the layout switch and its state transition: the thread's
+ * screen and its pane are different places in the composition, so a draft kept in either is
+ * dropped when a resize moves the thread from one to the other, and a value saved inside a
+ * state-transition branch is keyed under that branch's class, whose hash changes with the process.
+ */
+@Stable
+internal class ThreadDrafts private constructor(private val drafts: MutableMap<String, TextFieldState>) {
+    constructor() : this(mutableMapOf())
+
+    /** The draft for a thread, made empty the first time it is asked for. */
+    fun forRoot(rootEventId: String): TextFieldState = drafts.getOrPut(rootEventId) { TextFieldState() }
+
+    companion object {
+        /** Saves the drafts with something in them, as root id and saved state in turn. */
+        val Saver: Saver<ThreadDrafts, Any> = listSaver(
+            save = { holder ->
+                holder.drafts
+                    .filterValues { it.text.isNotEmpty() }
+                    .flatMap { (root, state) -> listOf(root, with(TextFieldState.Saver) { save(state) }) }
+            },
+            restore = { saved ->
+                ThreadDrafts(
+                    saved.chunked(2).associateTo(mutableMapOf()) { (root, state) ->
+                        root as String to (state?.let(TextFieldState.Saver::restore) ?: TextFieldState())
+                    },
+                )
+            },
+        )
+    }
+}
+
+/**
  * A thread as a screen of its own (docs/thread-screen.md, D1): where the window is too narrow
  * for it to sit beside the transcript, it takes the room's place with an app bar and a way
  * back. Back -- the button, the system's, Esc -- closes the thread, and the room is under it.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ChatThreadScreen(
+internal fun ChatThreadScreen(
     viewModel: ChatMessageListViewModel,
     activeUserPublicKey: HexKey,
     thread: ChatThreads.ThreadData,
+    drafts: ThreadDrafts,
     onNavigateBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -136,6 +172,7 @@ fun ChatThreadScreen(
             viewModel = viewModel,
             activeUserPublicKey = activeUserPublicKey,
             thread = thread,
+            drafts = drafts,
             modifier = Modifier
                 .padding(innerPadding)
                 .consumeWindowInsets(innerPadding)
@@ -150,10 +187,11 @@ fun ChatThreadScreen(
  * with an X rather than a back arrow: nothing was left to get here.
  */
 @Composable
-fun ChatThreadPane(
+internal fun ChatThreadPane(
     viewModel: ChatMessageListViewModel,
     activeUserPublicKey: HexKey,
     thread: ChatThreads.ThreadData,
+    drafts: ThreadDrafts,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -189,6 +227,7 @@ fun ChatThreadPane(
                 viewModel = viewModel,
                 activeUserPublicKey = activeUserPublicKey,
                 thread = thread,
+                drafts = drafts,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             )
         }
@@ -226,15 +265,14 @@ private fun ThreadTitle(thread: ChatThreads.ThreadData) {
  * replies with a desktop scrollbar, and a full mention-aware composer.
  */
 @Composable
-fun ChatThreadContent(
+private fun ChatThreadContent(
     viewModel: ChatMessageListViewModel,
     activeUserPublicKey: HexKey,
     thread: ChatThreads.ThreadData,
+    drafts: ThreadDrafts,
     modifier: Modifier = Modifier,
 ) {
     val rootEventId = ChatThreads.normalizeEventIdOrNull(thread.root.chatMessage.marmotInnerEventId)
-    // Saved, so a half-written reply survives a rotation (docs/thread-screen.md, Phase 1).
-    val threadTextFieldState = rememberSaveable(rootEventId, saver = TextFieldState.Saver) { TextFieldState() }
     val listState = rememberLazyListState()
     val clipboardManager = LocalClipboardManager.current
     val snackbarHostState = LocalSnackbarHostState.current
@@ -462,6 +500,7 @@ fun ChatThreadContent(
 
         // Thread reply composer (full @mention picker, pills, paste auto-resolve, Enter-to-send)
         if (rootEventId != null) {
+            val threadTextFieldState = drafts.forRoot(rootEventId)
             ChatMessageComposer(
                 viewModel = viewModel,
                 activeUserPublicKey = activeUserPublicKey,
