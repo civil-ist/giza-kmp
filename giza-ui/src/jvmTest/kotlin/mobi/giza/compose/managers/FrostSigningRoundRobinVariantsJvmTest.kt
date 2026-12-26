@@ -410,4 +410,54 @@ class FrostSigningRoundRobinVariantsJvmTest {
         assertConverged(50)
         assertEveryPartVerifies()
     }
+
+    // ---- Variant C, again: a proposal or a signature filed and never dispatched ----
+
+    /**
+     * Bob's app is killed after it has stored the proposals and before it has dispatched any of
+     * them, so no session row exists. Opening the room used to look only at session rows, and
+     * nothing else would ever accept them: a redelivered proposal is a duplicate. They now go
+     * through the acceptance an arriving proposal gets, and wait under *Needs you* as they would
+     * have.
+     */
+    @Test
+    fun `a proposal stored but never dispatched is offered when the room is opened again`() = runBlocking {
+        group.open()
+        group.visit(alice) { group.proposeEach(alice, 1..20); emptyList() }
+
+        val killed = group.visit(bob, storeOnly = { it.kind == proposal }) { group.readyToSign(bob) }
+
+        assertEquals((20 downTo 1).toList(), killed.approved, "Bob is asked about the twenty")
+        assertEquals(20, killed.published[nonce], "and offers for each once he agrees")
+    }
+
+    /**
+     * Bob was asked and has not answered; meanwhile the group signed without him. His app is killed
+     * after storing the signatures and before dispatching them. A resume left a session its owner
+     * had not answered alone before filing anything, so the signatures never reached it and the
+     * twenty stayed under *Needs you* on a device holding everything that settles them. Filing them
+     * is no answer on Bob's behalf -- it publishes nothing -- so it now comes first.
+     */
+    @Test
+    fun `a signature stored but never dispatched settles a session its owner never answered`() = runBlocking {
+        group.open()
+        group.visit(alice) { group.proposeEach(alice, 1..20); emptyList() }
+        group.visit(bob)
+        assertEquals((20 downTo 1).toList(), group.needsYou(bob), "Bob has been asked")
+
+        listOf(carol, dave, erin).forEach { turn(it) }
+        check()
+        listOf(carol, dave, erin).forEach { turn(it) }
+        assertEquals(20, check().published[signature], "the group signs without Bob")
+
+        val killed = group.visit(bob, storeOnly = { it.kind == signature })
+
+        assertEquals(emptyMap(), killed.published, "settling it publishes nothing")
+        assertEquals(20, signedOn(bob), "every session is signed on Bob's device")
+        assertEquals(emptyList(), group.needsYou(bob))
+        assertEquals(
+            alice.db.groupSignedEventDao().getByChatRoomId(group.roomId).map { it.id to it.signature }.toSet(),
+            bob.db.groupSignedEventDao().getByChatRoomId(group.roomId).map { it.id to it.signature }.toSet(),
+        )
+    }
 }

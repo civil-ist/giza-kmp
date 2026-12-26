@@ -3623,9 +3623,12 @@ object FrostSigningManager {
      * **It publishes nothing new.** [advance]'s own gates decide what goes out,
      * and each asks whether a message exists rather than whether a stage says it
      * ran, so a session with nothing outstanding takes no steps at all. Only
-     * sessions whose owner has answered are passed in, so this cannot put this
+     * sessions whose owner has answered are advanced, so this cannot put this
      * device's material behind events nobody agreed to: the approval gate is the
      * one thing a resume must not reach past, and this does not come near it.
+     * Every open session has its stored messages filed first, answered or not --
+     * filing publishes nothing -- and a stored proposal that never became a
+     * session is accepted as an arriving one would be, which asks its owner.
      *
      * A refusal is an answer too, and resumes for the same reason: a device
      * killed between deciding and publishing says it on the next pass rather
@@ -3635,18 +3638,33 @@ object FrostSigningManager {
     suspend fun resumeAnswered(database: GizaDatabase, localChatRoom: LocalChatRoom) {
         val sessionIds = database.frostSigningSessionDao()
             .getSessionIdsForChatRoom(localChatRoom.chatRoom.id)
-        if (sessionIds.isEmpty()) return
 
         // The room's stored signing messages, read once for every session (Curare's F4). The inbound
         // path stores a message before dispatching it, so a device killed between the two holds, say,
         // a signer set that never reached the session's rows, and advancing from the rows alone
         // returns before signing. Filing them again first is idempotent and publishes nothing.
-        var storedMessages: List<Event>? = null
+        val storedMessages = storedSigningMessages(database, localChatRoom)
+
+        acceptStoredProposals(database, localChatRoom, storedMessages, known = sessionIds.toSet())
 
         // Enumerate raw session IDs first and authenticate/filter/advance each session inside its
         // own catch so one tampered/corrupt session fails closed without halting healthy sessions.
         sessionIds.forEach { sessionId ->
             try {
+                val stored = database.frostSigningSessionDao().getSessionById(sessionId) ?: return@forEach
+                if (stored.stage == FrostSigningStage.FAILED) return@forEach
+
+                // Filed before the session is judged, whatever its owner has said. Filing is no answer
+                // on their behalf -- it publishes nothing -- and what it files can settle the session:
+                // the group's final signature, stored and never dispatched, on a device whose owner
+                // was asked and has not answered. Judged first, that session was left alone and
+                // stayed under *Needs you* holding everything that settles it.
+                if (stored.stage != FrostSigningStage.COMPLETE &&
+                    !replayStoredMessages(database, localChatRoom, stored, storedMessages)
+                ) {
+                    return@forEach
+                }
+
                 val session = database.frostSigningSessionDao().getSessionById(sessionId) ?: return@forEach
                 val resumable = session.stage != FrostSigningStage.COMPLETE &&
                     session.stage != FrostSigningStage.FAILED &&
@@ -3658,10 +3676,7 @@ object FrostSigningManager {
                 if (session.stage == FrostSigningStage.COMPLETE) {
                     resumeCompletedSession(database, session.id)
                 } else if (resumable) {
-                    val received = storedMessages ?: storedSigningMessages(database, localChatRoom).also { storedMessages = it }
-                    if (replayStoredMessages(database, localChatRoom, session, received)) {
-                        advance(database, localChatRoom, session.id)
-                    }
+                    advance(database, localChatRoom, session.id)
                 }
             } catch (e: DatabaseSecretDecryptionException) {
                 logger.e("Session $sessionId failed integrity verification during resume; skipping", e)
@@ -3673,6 +3688,44 @@ object FrostSigningManager {
                 logger.e("Session $sessionId could not be recovered; skipping", e)
             }
         }
+    }
+
+    /**
+     * Proposals the room's transport stored and that never became a session: a device killed
+     * between storing one and dispatching it. Nothing else would ever accept them -- a redelivered
+     * proposal is a duplicate the store drops -- so each goes through the acceptance an arriving
+     * proposal gets, authentication and all, and waits for its owner as it would have.
+     *
+     * Event proposals only. A wallet's proposal is one Giza declines aloud, and the wallets' own
+     * sessions were removed on purpose (docs/giza-wallet-removal.md); a stored one coming back
+     * would be a refusal sent for a session nobody is still running.
+     */
+    private suspend fun acceptStoredProposals(
+        database: GizaDatabase,
+        localChatRoom: LocalChatRoom,
+        storedMessages: List<Event>,
+        known: Set<String>,
+    ) {
+        storedMessages
+            .filter { it.kind == FrostSigningEvents.PROPOSAL }
+            .mapNotNull { proposal -> FrostSigningEvents.parseSessionId(proposal.tags)?.let { it to proposal } }
+            .filter { (sessionId, _) -> sessionId !in known }
+            .distinctBy { (sessionId, _) -> sessionId }
+            .forEach { (sessionId, proposal) ->
+                try {
+                    logger.i("Signing session $sessionId was stored and never opened; accepting its proposal")
+                    processSigningPayload(
+                        database = database,
+                        localChatRoom = localChatRoom,
+                        innerEvent = proposal,
+                        userPublicKey = localChatRoom.chatRoom.userPublicKey,
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    logger.e("Stored proposal for session $sessionId could not be accepted; skipping", e)
+                }
+            }
     }
 
     /** Replays completed signatures whose artifacts or effects were interrupted after the terminal commit. */
