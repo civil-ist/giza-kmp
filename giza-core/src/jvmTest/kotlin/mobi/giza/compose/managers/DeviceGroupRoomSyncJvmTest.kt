@@ -29,6 +29,7 @@ import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 import kotlin.test.AfterTest
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
@@ -1447,5 +1448,55 @@ class DeviceGroupRoomSyncJvmTest {
             }
         }
         assertTrue(b.engine.groupManager.getGroup(routingId)?.isLocalMember() == true)
+    }
+
+    @Test
+    fun oversizedInventory257PagesDefersBeforeEncryptionWithoutAdvancingSenderRatchet() = runBlocking<Unit> {
+        // Exact boundary checks matching LinkChatInventory.PAGE_SIZE = 128 without clamping to 256.
+        assertEquals(1, DeviceGroupRouter.estimateInventoryPages(0))
+        assertEquals(1, DeviceGroupRouter.estimateInventoryPages(128))
+        assertEquals(2, DeviceGroupRouter.estimateInventoryPages(129))
+        assertEquals(256, DeviceGroupRouter.estimateInventoryPages(32_768))
+        assertEquals(257, DeviceGroupRouter.estimateInventoryPages(32_769))
+
+        val account = KeyPair()
+        val a = Device(account)
+        val b = Device(account)
+        a.engine.ensureRestored()
+        b.engine.ensureRestored()
+        pairDevicesOverSas(a, b, label = "InvCap Tablet")
+        val dgId = assertNotNull(a.groups.deviceGroupNostrId())
+
+        // Run baseline sync so heartbeat, pq-seed, and initial inventory (rev 1) are already settled.
+        a.router.syncRooms()
+
+        // Create a non-AccountDevices room so CLOSED inventory count increments (forcing a fresh inventory)
+        // without triggering sibling add or key-package requests.
+        val dana = MarmotStandIn()
+        createGovernedRoomForDevice(a, dana, accountDevices = false)
+
+        val mlsBefore = assertNotNull(a.stores.mls.load(dgId))
+        val ratchetBefore = a.stores.mls.loadSenderRatchet(dgId)
+        val ackedBefore = a.acked.size
+
+        // 32,769 ordinary groups -> 257 pages (> 256 cap): must defer BEFORE chatInventory encryption.
+        a.router.inventoryGroupCountOverrideForTest = 32_769
+        a.router.syncRooms()
+        assertEquals(ackedBefore, a.acked.size, "257-page inventory must not publish any outbound event")
+        assertTrue(
+            a.stores.loadPendingOutboundAppEvents().none { it.logicalKey.startsWith("inventory:") },
+            "257-page inventory must not enqueue partial inventory events",
+        )
+        assertContentEquals(mlsBefore, a.stores.mls.load(dgId), "257-page deferral must not mutate device-group MLS state")
+        assertContentEquals(
+            ratchetBefore,
+            a.stores.mls.loadSenderRatchet(dgId),
+            "257-page deferral must not advance device-group sender ratchet",
+        )
+
+        // 32,768 ordinary groups -> 256 pages (fits in empty 256-slot outbox): inventory publishes cleanly.
+        a.router.inventoryGroupCountOverrideForTest = 32_768
+        a.router.syncRooms()
+        assertTrue(a.acked.size > ackedBefore, "256-page inventory must fit and publish cleanly")
     }
 }

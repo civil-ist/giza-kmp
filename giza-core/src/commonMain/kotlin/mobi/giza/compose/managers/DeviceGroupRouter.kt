@@ -207,6 +207,7 @@ class DeviceGroupRouter(
     internal var beforePeekOutboxInOnGroupEventHookForTest: (suspend () -> Unit)? = null
     internal var beforeAppEventDispatchForTest: (suspend (PendingDeviceGroupAppEvent) -> Unit)? = null
     internal var beforeSiblingWelcomeFollowThroughForTest: (suspend (PendingSiblingWelcome, Boolean) -> Unit)? = null
+    internal var inventoryGroupCountOverrideForTest: Int? = null
 
     private data class OutboxFlushResult(
         val madeProgress: Boolean,
@@ -1157,7 +1158,7 @@ class DeviceGroupRouter(
         logicalKey in pendingOutboundAppEvents || pendingOutboundAppEvents.size < MAX_PENDING_OUTBOUND_APP_EVENTS
 
     private fun hasOutboundAppEventCapacityLocked(needed: Int): Boolean =
-        pendingOutboundAppEvents.size + needed.coerceAtLeast(0) <= MAX_PENDING_OUTBOUND_APP_EVENTS
+        needed.coerceAtLeast(0) <= (MAX_PENDING_OUTBOUND_APP_EVENTS - pendingOutboundAppEvents.size).coerceAtLeast(0)
 
     private fun enqueueOutboundAppEventLocked(
         logicalKey: String,
@@ -1441,9 +1442,17 @@ class DeviceGroupRouter(
                     }
                     val fingerprint = "$ref:${listed.sorted().joinToString(",")}:$closed"
                     if (lastInventoryFingerprint[target.slot] != fingerprint) {
-                        val estimatedPages = ((activeGroupIds.size + 127) / 128).coerceAtLeast(1).coerceAtMost(MAX_PENDING_OUTBOUND_APP_EVENTS)
+                        val ordinaryGroupCount = inventoryGroupCountOverrideForTest
+                            ?: activeGroupIds.count { !it.equals(deviceGroupId, ignoreCase = true) }
+                        val estimatedPages = estimateInventoryPages(ordinaryGroupCount)
                         if (!hasOutboundAppEventCapacityLocked(estimatedPages)) {
-                            outboxDeferred = true
+                            if (estimatedPages <= MAX_PENDING_OUTBOUND_APP_EVENTS) {
+                                outboxDeferred = true
+                            } else {
+                                logger.w(
+                                    "Deferring chat inventory for ${target.slot.take(8)}…: $estimatedPages pages exceeds outbound app event cap ($MAX_PENDING_OUTBOUND_APP_EVENTS)",
+                                )
+                            }
                             return@forEach
                         }
                         val nextRev = (lastInventoryRevision[target.slot] ?: 0L) + 1L
@@ -5180,6 +5189,12 @@ class DeviceGroupRouter(
 
     companion object {
         private const val MAX_OVERFLOW_BUNDLE_CIPHERTEXT = 8L * 1024L * 1024L + 16L
+
+        internal fun estimateInventoryPages(ordinaryGroupCount: Int): Int =
+            ((ordinaryGroupCount.toLong().coerceAtLeast(0L) + 127L) / 128L)
+                .coerceAtLeast(1L)
+                .coerceAtMost(Int.MAX_VALUE.toLong())
+                .toInt()
     }
 
     private enum class PersistedMlsRoomClassification {
