@@ -1303,10 +1303,6 @@ class MarmotEngine(
         roomForgetGenerations.size
     }
 
-    internal fun currentRoomForgetGeneration(routingId: String): Long = lifecycleLock.withLock {
-        roomForgetGenerations[routingId.lowercase()] ?: 0L
-    }
-
     internal fun beginOrdinaryRoomSave(routingId: String): Long {
         val normalized = routingId.lowercase()
         return lifecycleLock.withLock {
@@ -2820,6 +2816,12 @@ class MarmotEngine(
                 commitEventId = commitEventId,
                 resolveFromGateOnUnrecoverable = false,
             ) ?: return@withStateTransitionLockContext (CommitApplyOutcome.NOT_APPLICABLE to null)
+            if (commitEventId != null) {
+                val commitRow = database.marmotCommitResultDao().getMarmotCommitRequestById(commitEventId)
+                if (commitRow != null && commitRow.confirmedAt == null && commitRow.deletedAt != null) {
+                    return@withStateTransitionLockContext (CommitApplyOutcome.NOT_APPLICABLE to null)
+                }
+            }
             val group = groupFor(obligation.groupId)
                 ?: return@withStateTransitionLockContext (CommitApplyOutcome.NOT_APPLICABLE to null)
             val liveContextBytes = group.saveState().groupContext.toTlsBytes()

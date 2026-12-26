@@ -5,6 +5,7 @@ import androidx.room3.immediateTransaction
 import androidx.room3.useWriterConnection
 import com.vitorpamplona.marmot.GroupEventResult
 import com.vitorpamplona.marmot.appComponents.AccountDevicesV1
+import com.vitorpamplona.marmot.appComponents.MarmotGroupState
 import com.vitorpamplona.marmot.client.MarmotManager
 import com.vitorpamplona.marmot.client.MarmotPublisher
 import com.vitorpamplona.marmot.client.ingestWelcome
@@ -20,6 +21,7 @@ import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.EventHasher
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
+import com.vitorpamplona.quartz.nip01Core.relay.normalizer.NormalizedRelayUrl
 import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerInternal
 import com.vitorpamplona.quartz.nip01Core.signers.eventTemplate
 import com.vitorpamplona.quartz.nip59Giftwrap.rumors.RumorAssembler
@@ -34,6 +36,7 @@ import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Instant
 import java.util.concurrent.CopyOnWriteArrayList
@@ -1633,6 +1636,57 @@ class DeviceGroupRoomSyncJvmTest {
             },
             "Dropped stale PendingSiblingAdd must not emit Repair or SiblingWelcome",
         )
+
+        // Sub-case 2: simultaneous deletedAt != null && confirmedAt != null must drop without finalizing.
+        a.publishInterceptor = { event ->
+            (event as? GroupEvent)?.groupId()?.equals(routingId, ignoreCase = true) != true
+        }
+        b.groups.topUpSiblings(b.now).forEach { ev -> a.router.onGroupEvent(ev.signedEvent) }
+        a.router.syncRooms()
+        val pendingDeletedAndConfirmed = a.stores.loadPendingSiblingAdds().single()
+        a.db.marmotPublishObligationDao().delete(pendingDeletedAndConfirmed.obligationId)
+        val row2 = assertNotNull(a.db.marmotCommitResultDao().getMarmotCommitRequestById(pendingDeletedAndConfirmed.carrierId))
+        a.db.marmotCommitResultDao().upsert(
+            row2.copy(
+                confirmedAt = Instant.fromEpochSeconds(a.now),
+                deletedAt = Instant.fromEpochSeconds(a.now),
+            ),
+        )
+        a.router.syncRooms()
+        assertTrue(
+            a.stores.loadPendingSiblingAdds().none {
+                it.obligationId.equals(pendingDeletedAndConfirmed.obligationId, ignoreCase = true)
+            },
+            "Simultaneously deleted and confirmed PendingSiblingAdd must be dropped",
+        )
+        assertTrue(
+            a.stores.privateKeyPackages.load()?.repairs.orEmpty().none {
+                it.chat.equals(routingId, ignoreCase = true) &&
+                    it.ref.equals(pendingDeletedAndConfirmed.keyPackageRef, ignoreCase = true)
+            },
+        )
+
+        // Sub-case 3: room deleted (removed from groupManager and activeOwnRoomExists == false) must drop.
+        b.groups.topUpSiblings(b.now).forEach { ev -> a.router.onGroupEvent(ev.signedEvent) }
+        a.router.syncRooms()
+        val pendingRoomLeft = a.stores.loadPendingSiblingAdds().single()
+        a.db.marmotPublishObligationDao().delete(pendingRoomLeft.obligationId)
+        val row3 = assertNotNull(a.db.marmotCommitResultDao().getMarmotCommitRequestById(pendingRoomLeft.carrierId))
+        a.db.marmotCommitResultDao().upsert(
+            row3.copy(confirmedAt = Instant.fromEpochSeconds(a.now), deletedAt = null),
+        )
+        val localRoom = assertNotNull(a.db.chatRoomDao().findChatRoomById(
+            a.db.marmotRoutingDao().chatRoomIdFor(routingId),
+        ))
+        a.db.chatRoomDao().upsert(localRoom.chatRoom.copy(leftGroupAt = Instant.fromEpochSeconds(a.now)))
+        a.engine.groupManager.removeGroupState(routingId)
+        a.router.syncRooms()
+        assertTrue(
+            a.stores.loadPendingSiblingAdds().none {
+                it.obligationId.equals(pendingRoomLeft.obligationId, ignoreCase = true)
+            },
+            "Confirmed PendingSiblingAdd for a left/deleted room must be dropped",
+        )
     }
 
     @Test
@@ -1673,10 +1727,19 @@ class DeviceGroupRoomSyncJvmTest {
         a.router.syncRooms()
         assertTrue(a.stores.loadPendingSiblingAdds().any { it.obligationId.equals(pending.obligationId, ignoreCase = true) })
 
-        // At age bound must prune expired M9 entry and allow a fresh AddSibling on subsequent sync.
+        // At age bound must atomically expire the old M9 commit row + continuation so a later
+        // relay echo can never recover the old Add without its continuation.
         b.groups.topUpSiblings(b.now).forEach { ev -> a.router.onGroupEvent(ev.signedEvent) }
         a.now = baseCreatedAt + DeviceGroupRouter.MAX_M9_PENDING_SIBLING_ADD_AGE_SECONDS
         a.router.syncRooms()
+        val expiredCommitRow = assertNotNull(a.db.marmotCommitResultDao().getMarmotCommitRequestById(pending.carrierId))
+        assertNull(expiredCommitRow.rejectedObligationBytes, "Expired M9 commit row must clear rejectedObligationBytes")
+        assertNotNull(expiredCommitRow.deletedAt, "Expired M9 commit row must be marked deletedAt/superseded")
+        assertEquals(
+            MarmotEngine.CommitApplyOutcome.NOT_APPLICABLE,
+            a.engine.recoverRejectedCommit(obligationBytes = m9Bytes, commitEventId = pending.carrierId),
+            "Old relay echo after M9 expiry must NOT recover the expired AddSibling commit",
+        )
         val postExpiryAdds = a.stores.loadPendingSiblingAdds()
         assertTrue(
             postExpiryAdds.none { it.obligationId.equals(pending.obligationId, ignoreCase = true) },
@@ -1783,5 +1846,96 @@ class DeviceGroupRoomSyncJvmTest {
             "129 LISTED rooms (+1 CLOSED room) must enqueue exactly 2 real inventory pages",
         )
         assertEquals(256, a.stores.loadPendingOutboundAppEvents().size, "254 fillers + 2 real pages must fill all 256 slots")
+    }
+
+    @Test
+    fun inventoryPreflightMatchesProducerWithDisbandedRoomAtOneFreeSlotBoundary() = runBlocking<Unit> {
+        val account = KeyPair()
+        val a = Device(account)
+        val b = Device(account)
+        a.engine.deviceGroupRoomSyncBaseDelayMsForTest = 600_000L
+        b.engine.deviceGroupRoomSyncBaseDelayMsForTest = 600_000L
+        a.engine.ensureRestored()
+        b.engine.ensureRestored()
+        pairDevicesOverSas(a, b, label = "DisbandedInv Tablet")
+        val dgId = assertNotNull(a.groups.deviceGroupNostrId())
+        val bSlot = b.groups.trust().ownSlot.lowercase()
+
+        // Settle baseline heartbeat, pq-seed, and rev-1 inventory before creating rooms.
+        a.router.syncRooms()
+
+        // Create 128 active current-profile AccountDevicesV1 rooms (1 page if producer matched router filter)
+        // PLUS 1 active DISBANDED AccountDevicesV1 room that the router filters out but marmot-kmp 3.8.0
+        // chatInventory still includes -> actual producer output is 2 pages.
+        repeat(LinkChatInventory.PAGE_SIZE) { idx ->
+            val peer = KeyPair()
+            val peerKp = seedPeerProfileAndCurrentKeyPackage(a.db, peer, "PeerDI$idx")
+            a.db.marmotOutboundDao().createMlsDirectMessageChatRoom(
+                name = "DI Room $idx",
+                creator = account,
+                peerPublicKey = peer.pubKey.toHexKey(),
+                peerKeyPackage = peerKp,
+            )
+        }
+        val disbandedPeer = KeyPair()
+        val disbandedKp = seedPeerProfileAndCurrentKeyPackage(a.db, disbandedPeer, "PeerDisbanded")
+        val disbandedRoomId = a.db.marmotOutboundDao().createMlsDirectMessageChatRoom(
+            name = "DI Disbanded Room",
+            creator = account,
+            peerPublicKey = disbandedPeer.pubKey.toHexKey(),
+            peerKeyPackage = disbandedKp,
+        )
+        val disbandedRoutingId = assertNotNull(a.db.chatRoomDao().findChatRoomById(disbandedRoomId)).routingId
+        a.manager.disbandGroup(disbandedRoutingId, listOf(NormalizedRelayUrl("wss://relay.invalid")))
+        val disbandedGroup = assertNotNull(a.engine.groupManager.getGroup(disbandedRoutingId))
+        assertTrue(MarmotGroupState.fromExtensions(disbandedGroup.view().extensions).isDisbanded)
+        assertTrue(disbandedRoutingId in a.engine.groupManager.activeGroupIds())
+
+        val dummyRumor = RumorAssembler.assembleRumor<Event>(
+            pubKey = a.owner,
+            ev = eventTemplate<Event>(kind = 463, description = "filler", createdAt = a.now) {},
+        )
+        val dummyEventJson = a.manager.buildGroupMessage(dgId, dummyRumor).signedEvent.toJson()
+        a.allowAck = false
+
+        val invPrefix = "inventory:$bSlot:"
+        val dgCipherSuiteId = assertNotNull(a.engine.groupManager.getGroup(dgId)).cipherSuite.id
+        val fillers255 = listOf(
+            PersistedOutboundAppEvent(logicalKey = "kp-req:$bSlot:$dgCipherSuiteId", eventJson = dummyEventJson),
+        ) + (0 until 254).map { idx ->
+            PersistedOutboundAppEvent(logicalKey = "filler:$idx", eventJson = dummyEventJson)
+        }
+        a.stores.savePendingOutboundAppEvents(fillers255)
+
+        val router255 = DeviceGroupRouter(a.engine, a.db, a.engine.manager!!.publisher, a.stores, { "Desktop" }) { a.now }
+        val mlsBefore = assertNotNull(a.stores.mls.load(dgId))
+        val ratchetBefore = a.stores.mls.loadSenderRatchet(dgId)
+        router255.syncRooms()
+        assertTrue(
+            a.stores.loadPendingOutboundAppEvents().none { it.logicalKey.startsWith(invPrefix) },
+            "128 current + 1 disbanded room produces 2 pages and must defer with only 1 outbox slot free",
+        )
+        assertEquals(255, a.stores.loadPendingOutboundAppEvents().size)
+        assertContentEquals(mlsBefore, a.stores.mls.load(dgId), "Preflight deferral must not mutate MLS state")
+        assertContentEquals(
+            ratchetBefore,
+            a.stores.mls.loadSenderRatchet(dgId),
+            "Preflight deferral must not advance sender ratchet",
+        )
+
+        val fillers254 = fillers255.take(254)
+        a.stores.savePendingOutboundAppEvents(fillers254)
+        val router254 = DeviceGroupRouter(a.engine, a.db, a.engine.manager.publisher, a.stores, { "Desktop" }) { a.now }
+        router254.syncRooms()
+        val queuedInvKeys = a.stores.loadPendingOutboundAppEvents()
+            .map { it.logicalKey }
+            .filter { it.startsWith(invPrefix) }
+            .sorted()
+        assertEquals(
+            listOf("${invPrefix}0", "${invPrefix}1"),
+            queuedInvKeys,
+            "128 current + 1 disbanded room must enqueue exactly 2 real inventory pages at 254/256",
+        )
+        assertEquals(256, a.stores.loadPendingOutboundAppEvents().size)
     }
 }
