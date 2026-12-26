@@ -18,14 +18,20 @@ import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerSync
 import com.vitorpamplona.quartz.nip59Giftwrap.rumors.RumorAssembler
 import com.vitorpamplona.quartz.nipC7Chats.ChatEvent
 import com.vitorpamplona.quartz.utils.TimeUtils
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import mobi.giza.compose.TestHost
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
 import mobi.giza.compose.database.model.ChatRoom
 import mobi.giza.compose.database.model.MarmotInnerEvent
+import mobi.giza.compose.database.model.NostrEvent
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.database.repository.DatabaseMarmotRepository
 import mobi.giza.compose.extensions.exporterSecret
@@ -36,6 +42,8 @@ import kotlin.random.Random
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 
 /**
@@ -56,7 +64,10 @@ class MarmotSendDuringCatchUpJvmTest {
     private val db: GizaDatabase = getRoomDatabase(Room.inMemoryDatabaseBuilder<GizaDatabase>())
 
     @AfterTest
-    fun closeDb() = db.close()
+    fun closeDb() {
+        db.nostrDao().insideLegacyGroupLockForTest = null
+        db.close()
+    }
 
     private val alice = KeyPair()
     private val aliceHex = alice.pubKey.toHexKey()
@@ -190,5 +201,57 @@ class MarmotSendDuringCatchUpJvmTest {
             MarmotAppEvent.decodeOrNull(decrypted.content.decodeToString())!!.content
         }
         assertEquals((0 until 4).map { "alice $it" }, read)
+    }
+
+    /**
+     * A reindex beside a send. The send's transaction holds the writer and then waits on the room's
+     * cache lock; a reindex is not a transaction, and used to take that lock first and the writer at
+     * its first write -- each held what the other was waiting for, and the writer stayed pinned until
+     * the pool's timeout gave up on the reindex.
+     *
+     * The send starts from inside the reindex's lock, so it is asking for the writer while the reindex
+     * holds the lock. The reindex now holds the writer there too, and the send waits its turn. In the
+     * old order this test never returned.
+     */
+    @Test
+    fun `a reindex beside a send finishes, and so does the send`() = runBlocking {
+        val room = seedRoom()
+        // Stored the way a sync stores it, but never read: what a reindex is for.
+        val unread = bobSays("bob 0")
+        db.nostrEventDao().upsert(
+            NostrEvent(
+                id = unread.id, pubKey = unread.pubKey, kind = unread.kind, tags = unread.tags,
+                content = unread.content, sig = unread.sig, createdAt = Instant.fromEpochSeconds(unread.createdAt),
+            )
+        )
+        val queued = queue()
+
+        val sendScope = CoroutineScope(Dispatchers.Default)
+        val send = CompletableDeferred<Deferred<GroupEvent>>()
+        db.nostrDao().insideLegacyGroupLockForTest = { chatRoomId ->
+            if (chatRoomId == roomId && !send.isCompleted) {
+                send.complete(
+                    sendScope.async(start = CoroutineStart.UNDISPATCHED) {
+                        db.marmotOutboundDao().encryptAndSendMarmotInnerEvent(
+                            localChatRoom = room,
+                            mlsGroup = room.chatRoom.toMlsGroup()!!,
+                            marmotInnerEvent = queued,
+                            senderPublicKey = aliceHex,
+                        )
+                    }
+                )
+            }
+        }
+
+        // A bound, not a wait: in the old order the two never finish, and a hung suite says less
+        // than a failed test.
+        val (report, sent) = withTimeout(30.seconds) {
+            db.nostrDao().reindexMarmotGroupEvents(roomId, alice) to send.await().await()
+        }
+
+        assertEquals(0, report.failed)
+        assertEquals(listOf("bob 0"), bobsLinesAliceRead())
+        val decrypted = bob.decrypt(GroupEventEncryption.decrypt(sent.encryptedContent(), bob.exporterSecret()))
+        assertEquals("alice 0", assertNotNull(MarmotAppEvent.decodeOrNull(decrypted.content.decodeToString())).content)
     }
 }

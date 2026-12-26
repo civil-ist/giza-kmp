@@ -2048,8 +2048,10 @@ abstract class MarmotOutboundDao(
             // the other side could read only the first.
             //
             // The state is read here, inside this transaction, and only the state column is written.
-            // The key and the column are the inbound path's (NostrDao.indexLegacyMarmotGroupEvent), and
-            // both take this transaction before the cache's lock, so the order is the same both ways.
+            // The key and the column are the inbound path's (NostrDao.indexLegacyMarmotGroupEvent),
+            // which takes the writer connection before the cache's lock as this transaction does -- on
+            // a reindex and a publish too, which are not transactions -- so the order is the same
+            // every way in. Taking this lock outside the transaction would only turn the cycle round.
             val chatRoomId = localChatRoom.chatRoom.id
             val storedStateHex = database.chatRoomDao().getMlsGroupState(chatRoomId)
             MlsGroupCache.withGroup(
