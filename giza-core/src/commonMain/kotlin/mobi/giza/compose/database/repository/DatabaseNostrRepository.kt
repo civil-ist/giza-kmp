@@ -1692,15 +1692,8 @@ class DatabaseNostrRepository(
         )
     }
 
-    override suspend fun requeueStaleSentNegentropySynchronizeRequests(purpose: String): Int =
-        database.negentropySynchronizeRequestDao().requeueStaleSent(purpose = purpose, updatedAt = Clock.System.now())
-
-    override suspend fun resetSentNegentropySynchronizeRequestToPending(
-        negentropySynchronizeRequest: mobi.giza.compose.database.model.NegentropySynchronizeRequest,
-    ): Boolean = database.negentropySynchronizeRequestDao().resetSentToPending(
-        id = negentropySynchronizeRequest.id,
-        updatedAt = Clock.System.now(),
-    ) == 1
+    override suspend fun requeueStaleNegentropySynchronizeRequests(purpose: String, olderThan: kotlin.time.Instant): Int =
+        database.negentropySynchronizeRequestDao().requeueStale(purpose = purpose, cutoff = olderThan, now = Clock.System.now())
 
     override suspend fun negentropySynchronizeRequestSettled(
         negentropySynchronizeRequest: mobi.giza.compose.database.model.NegentropySynchronizeRequest,
@@ -2468,6 +2461,18 @@ class DatabaseNostrRepository(
         completeStoreOutcomeAfterUnlock(storeOutcome, nostrEvent, activeKeyPair, hostKeySeed, signer)
     }
 
+    /**
+     * Marks the request an event came in on as processed -- except a crowded second's, which its
+     * settling owns (NegentropySettlement). Written back whole, with the timestamps it had before it
+     * was claimed, it hid the request from the recovery that finds one cut off part-way.
+     */
+    private suspend fun markNegentropyRequestProcessed(
+        negentropySynchronizeRequest: mobi.giza.compose.database.model.NegentropySynchronizeRequest,
+    ) {
+        if (negentropySynchronizeRequest.purpose == mobi.giza.compose.nostr.GroupBackfill.SAME_SECOND_PURPOSE) return
+        database.negentropySynchronizeRequestDao().upsert(negentropySynchronizeRequest.copy(status = "processed"))
+    }
+
     override suspend fun saveNostrEvent(
         nostrEvent: NostrEvent,
         negentropySynchronizeRequest: mobi.giza.compose.database.model.NegentropySynchronizeRequest,
@@ -2476,7 +2481,7 @@ class DatabaseNostrRepository(
     ) {
         when (routeDeviceGroupEvent(nostrEvent, activeKeyPair)) {
             DeviceGroupRouteOutcome.CONSUMED -> {
-                database.negentropySynchronizeRequestDao().upsert(negentropySynchronizeRequest.copy(status = "processed"))
+                markNegentropyRequestProcessed(negentropySynchronizeRequest)
                 return
             }
             DeviceGroupRouteOutcome.DEFER_RETRY -> {
@@ -2525,11 +2530,7 @@ class DatabaseNostrRepository(
                     stored = true
                 }
 
-                database.negentropySynchronizeRequestDao().upsert(
-                    negentropySynchronizeRequest.copy(
-                        status = "processed"
-                    )
-                )
+                markNegentropyRequestProcessed(negentropySynchronizeRequest)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {

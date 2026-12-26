@@ -78,6 +78,7 @@ import mobi.giza.compose.managers.GroupInboxPublisher
 import mobi.giza.compose.repository.GroupInboxRepository
 import mobi.giza.compose.repository.ConfederationRepository
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
 class SynchronizationEngine(
@@ -195,6 +196,16 @@ class SynchronizationEngine(
 
         private const val NOSTR_EVENT_ID_HEX_LENGTH = 64
 
+        /** How often a crowded second's stale reconciliation is looked for while an identity is active. */
+        private val SAME_SECOND_SWEEP_INTERVAL = 5.minutes
+
+        /**
+         * How long a crowded second's reconciliation may sit claimed before it counts as cut off:
+         * well past [SUBSCRIPTION_TIMEOUT], so an exchange still running -- or waiting for a slot --
+         * is not started a second time beside itself.
+         */
+        private val SAME_SECOND_STALE_AFTER = 10.minutes
+
         /** The REQs that fetch what a reconciliation found only the relay has, a chunk of ids each. */
         internal fun fetchesFor(
             negentropySynchronizeRequest: mobi.giza.compose.database.model.NegentropySynchronizeRequest,
@@ -243,11 +254,6 @@ class SynchronizationEngine(
      * read together against what a relay tolerates per connection, not separately.
      */
     private val subscriptionSlots = Semaphore(MAX_CONCURRENT_SUBSCRIPTIONS)
-
-    /** A crowded second's reconciliation cut off part-way, back to pending within the run (NegentropySettlement). */
-    private val sameSecondRetries = SameSecondRetries(
-        reset = { request -> nostrRepository.resetSentNegentropySynchronizeRequestToPending(request) },
-    )
 
     /**
      * Keeps one bad request from killing the pump that is draining the queue. Mirrors
@@ -316,7 +322,10 @@ class SynchronizationEngine(
                             nostrRepository.requeueStaleSentSynchronizeNostrEventRequests()
                             // A crowded second's reconciliation cut off by the last run: the only
                             // record of what is past the relay's cap in that second (NegentropySettlement).
-                            nostrRepository.requeueStaleSentNegentropySynchronizeRequests(GroupBackfill.SAME_SECOND_PURPOSE)
+                            nostrRepository.requeueStaleNegentropySynchronizeRequests(
+                                GroupBackfill.SAME_SECOND_PURPOSE,
+                                olderThan = kotlin.time.Clock.System.now(),
+                            )
                             true
                         } catch (e: CancellationException) {
                             throw e
@@ -339,6 +348,7 @@ class SynchronizationEngine(
                     supervisorScope {
                         launch(Dispatchers.IO) { observePendingSyncNostrEventRequests(keyPair) }
                         launch(Dispatchers.IO) { observePendingNegentropySynchronizeRequests(keyPair) }
+                        launch(Dispatchers.IO) { sweepStaleSameSecondReconciliations() }
                         // A read-only identity runs the two pumps that read and neither of
                         // the two that write. The rule Phase 5 of docs/npub-sign-in.md
                         // leans on: such an identity never sends anything to a relay, not a
@@ -717,15 +727,12 @@ class SynchronizationEngine(
                         // its whole life.
                         val localEventIds = events.mapTo(HashSet(events.size)) { it.id }
 
-                        // ATOMIC, so the worker starts whatever happens to this scope before it is
-                        // dispatched: the row is already `sent`, and a worker cancelled before it
-                        // ran would otherwise leave it there with nothing to put it back.
-                        launch(Dispatchers.IO, start = CoroutineStart.ATOMIC) {
-                          // Whether this claim was settled one way or another, and whether it is
-                          // to be run again -- see NegentropySettlement and SameSecondRetries.
-                          var settled = false
-                          var runAgain = false
-                          try {
+                        // A crowded second's exchange is settled by how it ended (NegentropySettlement).
+                        // What it is after is fetched by the ID REQs it queues, which the REQ pump
+                        // keeps; an event a relay sends on the exchange itself -- NIP-77 has none --
+                        // is left for those, so settling never waits on a save that can fail quietly.
+                        val sameSecond = negentropySynchronizeRequest.purpose == GroupBackfill.SAME_SECOND_PURPOSE
+                        launch(Dispatchers.IO) {
                           subscriptionSlots.withPermit {
                             val negCloseCmd = NegCloseCmd(
                                 subId = negentropySynchronizeRequest.uuid,
@@ -741,27 +748,18 @@ class SynchronizationEngine(
                             // How the exchange ended, for the requests that are settled by it
                             // (NegentropySettlement). Anything not set below was cut off.
                             var outcome = NegentropySettlement.Outcome.INTERRUPTED
-                            // Events a relay sends on the exchange are saved before it is settled,
-                            // and one that cannot be saved means the exchange is to be run again.
-                            val eventJobs = mutableListOf<Job>()
-                            var storageFailed = false
                             suspend fun save(nostrEvent: mobi.giza.compose.database.model.NostrEvent) {
-                                try {
-                                    nostrRepository.saveNostrEvent(
-                                        nostrEvent = nostrEvent,
-                                        negentropySynchronizeRequest,
-                                        synchronizationRelayURLs = listOf(negentropySynchronizeRequest.relayURL),
-                                        activeKeyPair = keyPair
-                                        // TODO: + Relays.eventPublishRelaySet.map { normalizedRelayUrl -> normalizedRelayUrl.url }
-                                    )
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
-                                    throw e
-                                } catch (t: Throwable) {
-                                    storageFailed = true
-                                    logger.e("Failed to save an event from negentropy request ${negentropySynchronizeRequest.id}", t)
+                                if (sameSecond) {
+                                    logger.w("Relay ${negentropySynchronizeRequest.relayURL} sent an event on a negentropy exchange; the ID fetches will get it")
+                                    return
                                 }
+                                nostrRepository.saveNostrEvent(
+                                    nostrEvent = nostrEvent,
+                                    negentropySynchronizeRequest,
+                                    synchronizationRelayURLs = listOf(negentropySynchronizeRequest.relayURL),
+                                    activeKeyPair = keyPair
+                                    // TODO: + Relays.eventPublishRelaySet.map { normalizedRelayUrl -> normalizedRelayUrl.url }
+                                )
                             }
 
                             try {
@@ -780,8 +778,7 @@ class SynchronizationEngine(
                                 }.collect { nostrIncomingMessage ->
                                     when (nostrIncomingMessage) {
                                         is NostrIncomingMessage.EventMessage -> {
-                                            eventJobs.removeAll { it.isCompleted }
-                                            eventJobs += launch(Dispatchers.IO) {
+                                            launch(Dispatchers.IO) {
                                                 logger.d("Import message: id=${nostrIncomingMessage.nostrEvent?.id?.take(8)}… kind=${nostrIncomingMessage.nostrEvent?.kind}")
                                                 nostrIncomingMessage.nostrEvent?.let { save(it) }
                                             }
@@ -904,10 +901,6 @@ class SynchronizationEngine(
                             // was cancelled mid-exchange still acts on what it did reconcile
                             // instead of throwing the rounds it paid for away.
                             withContext(NonCancellable) {
-                                eventJobs.joinAll()
-                                if (storageFailed && outcome == NegentropySettlement.Outcome.SETTLED) {
-                                    outcome = NegentropySettlement.Outcome.INTERRUPTED
-                                }
                                 val followUpsQueued = try {
                                     applyReconciliation(
                                         negentropySynchronizeRequest = negentropySynchronizeRequest,
@@ -923,27 +916,17 @@ class SynchronizationEngine(
                                     false
                                 }
                                 // After the follow-ups, so a request is not settled with its fetches
-                                // unqueued. One whose settling fails stays `sent`, and is run again.
-                                runAgain = try {
+                                // unqueued. One left unsettled -- cut off, or its settling failed --
+                                // stays `sent`, and the sweep puts it back.
+                                try {
                                     NegentropySettlement.settle(nostrRepository, negentropySynchronizeRequest, outcome, followUpsQueued)
                                 } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
                                     throw e
                                 } catch (t: Throwable) {
                                     logger.e("Failed to settle negentropy request ${negentropySynchronizeRequest.id}", t)
-                                    negentropySynchronizeRequest.purpose == GroupBackfill.SAME_SECOND_PURPOSE
                                 }
-                                settled = true
                             }
                           }
-                          } finally {
-                            // Cancelled before a slot came free, or thrown out of the exchange
-                            // before settling: back to pending now rather than at the next launch.
-                            if (!settled && negentropySynchronizeRequest.purpose == GroupBackfill.SAME_SECOND_PURPOSE) {
-                                sameSecondRetries.releaseNow(negentropySynchronizeRequest)
-                            }
-                          }
-                          // Outside the slot: the pause is no reason to hold one.
-                          if (runAgain) sameSecondRetries.retry(negentropySynchronizeRequest)
                         }
 
                         logger.i("After launch")
@@ -988,6 +971,36 @@ class SynchronizationEngine(
     }
 
     private fun Char.isHex() = this in '0'..'9' || this in 'a'..'f' || this in 'A'..'F'
+
+    /**
+     * Puts a crowded second's reconciliation back to pending once it has sat neither pending nor
+     * settled for longer than any exchange lasts (NegentropySettlement). It is the only record of the
+     * events past a relay's cap in that second, so recovery reads it from the row, whatever left it
+     * there -- a timeout, a dropped socket, a worker cancelled before it ran, a settling write that
+     * failed -- rather than from anything held in memory that the same failure could take with it.
+     *
+     * Every [SAME_SECOND_SWEEP_INTERVAL] while an identity is active, besides the sweep at startup. A
+     * relay that keeps timing out is asked again at that pace, no faster; one that refuses is
+     * settled as unresolved, and not asked again.
+     */
+    private suspend fun sweepStaleSameSecondReconciliations() {
+        while (currentCoroutineContext().isActive) {
+            delay(SAME_SECOND_SWEEP_INTERVAL)
+            try {
+                val requeued = nostrRepository.requeueStaleNegentropySynchronizeRequests(
+                    GroupBackfill.SAME_SECOND_PURPOSE,
+                    olderThan = kotlin.time.Clock.System.now() - SAME_SECOND_STALE_AFTER,
+                )
+                if (requeued > 0) logger.i("Reconciling $requeued crowded second(s) again")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
+                throw e
+            } catch (t: Throwable) {
+                logger.e("Failed to sweep stale crowded-second reconciliations", t)
+            }
+        }
+    }
 
     /**
      * What a negentropy request becomes when the relay will not reconcile: a plain REQ.

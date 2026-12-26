@@ -24,7 +24,7 @@ import kotlin.time.Instant
  * A crowded second's reconciliation is the only record of the events past a relay's cap in that
  * second: the page that queued it is done. So it is settled by how its exchange ended. One that
  * finished, and whose fetches are queued, is complete; one the relay would not reconcile is left as
- * unresolved, which says so; one cut off part-way stays `sent`, and the next run puts it back.
+ * unresolved, which says so; one cut off part-way stays `sent` until the sweep puts it back.
  */
 class NegentropySettlementJvmTest {
 
@@ -90,47 +90,6 @@ class NegentropySettlementJvmTest {
     @AfterTest
     fun closeDb() = db.close()
 
-    @Test
-    fun `a crowded second a previous run left sent is pending again, and nothing else is`() = runBlocking {
-        val repository = DatabaseNostrRepository(db, CoroutineScope(Dispatchers.Default))
-        val dao = db.negentropySynchronizeRequestDao()
-        dao.insert(
-            listOf(
-                second(id = "cut-off"),
-                second(id = "reconciled"),
-                second(id = "refused"),
-                second(id = "other", purpose = GroupBackfill.RECONCILE_PURPOSE),
-            )
-        )
-        repository.negentropySynchronizeRequestSettled(second(id = "reconciled"), NegentropySettlement.COMPLETE)
-        repository.negentropySynchronizeRequestSettled(second(id = "refused"), NegentropySettlement.UNRESOLVED)
-
-        assertEquals(1, repository.requeueStaleSentNegentropySynchronizeRequests(GroupBackfill.SAME_SECOND_PURPOSE))
-
-        assertEquals(
-            mapOf(
-                "cut-off" to "pending",
-                "reconciled" to NegentropySettlement.COMPLETE,
-                "refused" to NegentropySettlement.UNRESOLVED,
-                "other" to "sent",
-            ),
-            dao.getAll().associate { it.id to it.status },
-        )
-    }
-
-    @Test
-    fun `a crowded second still sent goes back to pending, and one settled meanwhile does not`() = runBlocking {
-        val repository = DatabaseNostrRepository(db, CoroutineScope(Dispatchers.Default))
-        val dao = db.negentropySynchronizeRequestDao()
-        dao.insert(listOf(second(id = "cut-off"), second(id = "settled")))
-        repository.negentropySynchronizeRequestSettled(second(id = "settled"), NegentropySettlement.COMPLETE)
-
-        assertTrue(repository.resetSentNegentropySynchronizeRequestToPending(second(id = "cut-off")))
-        assertFalse(repository.resetSentNegentropySynchronizeRequestToPending(second(id = "settled")))
-
-        assertEquals(mapOf("cut-off" to "pending", "settled" to NegentropySettlement.COMPLETE), dao.getAll().associate { it.id to it.status })
-    }
-
     /**
      * The fetches a reconciliation queues are its owner's. Without an owner they were stamped with
      * whichever identity was active when they were queued: after a switch, the new one's, which
@@ -146,5 +105,73 @@ class NegentropySettlementJvmTest {
         assertEquals(listOf(500, 500, 1), fetches.map { it.synchronizationFilters.single().ids!!.size })
         assertEquals(setOf(owner), fetches.map { it.ownerPublicKey }.toSet())
         assertEquals(setOf(GroupBackfill.SAME_SECOND_PURPOSE), fetches.map { it.purpose }.toSet())
+    }
+
+    /**
+     * Recovery reads the row, not memory: a crowded second that has sat neither pending nor settled
+     * for longer than any exchange lasts is pending again, however it got there -- a timeout, a
+     * cancellation, a settling write that failed, a crash -- and one that is still moving is left be.
+     */
+    @Test
+    fun `a crowded second neither pending nor settled for too long is pending again`() = runBlocking {
+        val repository = DatabaseNostrRepository(db, CoroutineScope(Dispatchers.Default))
+        val dao = db.negentropySynchronizeRequestDao()
+        val now = kotlin.time.Clock.System.now()
+        val long = now - kotlin.time.Duration.parse("1h")
+        fun row(id: String, status: String, at: Instant, purpose: String = GroupBackfill.SAME_SECOND_PURPOSE) =
+            second(id = id, status = status, purpose = purpose).copy(createdAt = at, updatedAt = at)
+        dao.insert(
+            listOf(
+                row("cut-off", "sent", long),
+                row("overwritten", "processed", long),
+                row("in-flight", "sent", now),
+                row("reconciled", NegentropySettlement.COMPLETE, long),
+                row("refused", NegentropySettlement.UNRESOLVED, long),
+                row("queued", "pending", long),
+                row("other", "sent", long, purpose = GroupBackfill.RECONCILE_PURPOSE),
+            )
+        )
+
+        assertEquals(2, repository.requeueStaleNegentropySynchronizeRequests(GroupBackfill.SAME_SECOND_PURPOSE, olderThan = now - kotlin.time.Duration.parse("10m")))
+
+        assertEquals(
+            mapOf(
+                "cut-off" to "pending",
+                "overwritten" to "pending",
+                "in-flight" to "sent",
+                "reconciled" to NegentropySettlement.COMPLETE,
+                "refused" to NegentropySettlement.UNRESOLVED,
+                "queued" to "pending",
+                "other" to "sent",
+            ),
+            dao.getAll().associate { it.id to it.status },
+        )
+    }
+
+    /**
+     * A crowded second's row is settled by how its exchange ended and by nothing else. An event saved
+     * through it used to write the whole row back as processed -- with the timestamps it had before
+     * it was claimed -- which neither the settling nor the recovery that looks for `sent` could see.
+     */
+    @Test
+    fun `an event saved through a crowded second leaves its row as it was`() = runBlocking {
+        val repository = DatabaseNostrRepository(db, CoroutineScope(Dispatchers.Default))
+        val dao = db.negentropySynchronizeRequestDao()
+        val claimedAt = kotlin.time.Clock.System.now()
+        val claimed = second(id = "claimed", status = "sent").copy(updatedAt = claimedAt)
+        dao.insert(listOf(claimed))
+        val author = com.vitorpamplona.quartz.nip01Core.crypto.KeyPair()
+        val signed = com.vitorpamplona.quartz.nip01Core.signers.NostrSignerSync(author)
+            .sign<com.vitorpamplona.quartz.nip01Core.core.Event>(1_700_000_000, 1, emptyArray(), "hello")
+        val event = mobi.giza.compose.database.model.NostrEvent(
+            id = signed.id, pubKey = signed.pubKey, kind = signed.kind, tags = signed.tags,
+            content = signed.content, sig = signed.sig, createdAt = Instant.fromEpochSeconds(signed.createdAt),
+        )
+
+        repository.saveNostrEvent(event, second(id = "claimed", status = "pending"), listOf("wss://relay.example"), author)
+
+        val row = dao.getAll().single { it.id == "claimed" }
+        assertEquals("sent", row.status)
+        assertEquals(claimedAt.epochSeconds, row.updatedAt.epochSeconds, "its timestamps are the claim's, as stored")
     }
 }

@@ -42,13 +42,12 @@ interface NegentropySynchronizeRequestDao {
     @Query("SELECT * FROM NegentropySynchronizeRequest")
     suspend fun getAll(): List<NegentropySynchronizeRequest>
 
-    /** Puts [purpose]'s requests a previous run left `sent` back to pending. */
-    @Query("UPDATE NegentropySynchronizeRequest SET status = 'pending', updatedAt = :updatedAt WHERE status = 'sent' AND purpose = :purpose")
-    suspend fun requeueStaleSent(purpose: String, updatedAt: Instant): Int
-
-    /** Back to pending if it is still `sent`; 1 if it was. */
-    @Query("UPDATE NegentropySynchronizeRequest SET status = 'pending', updatedAt = :updatedAt WHERE id = :id AND status = 'sent'")
-    suspend fun resetSentToPending(id: String, updatedAt: Instant): Int
+    /** Puts [purpose]'s requests that are neither pending nor settled, and unmoved since [cutoff], back to pending. */
+    @Query(
+        "UPDATE NegentropySynchronizeRequest SET status = 'pending', updatedAt = :now " +
+            "WHERE purpose = :purpose AND status NOT IN ('pending', 'complete', 'unresolved') AND updatedAt < :cutoff"
+    )
+    suspend fun requeueStale(purpose: String, cutoff: Instant, now: Instant): Int
 
     @Query("UPDATE NegentropySynchronizeRequest SET status = :status, updatedAt = :updatedAt WHERE id = :id")
     suspend fun setStatus(id: String, status: String, updatedAt: Instant)

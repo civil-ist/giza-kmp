@@ -220,20 +220,13 @@ interface NostrRepository {
     suspend fun negentropySynchronizeRequestProcessed(negentropySynchronizeRequest: NegentropySynchronizeRequest)
 
     /**
-     * Puts the negentropy requests of [purpose] that a previous run left `sent` back to pending.
-     * `sent` is where a request sits from the moment its exchange opens, so one still there at
-     * startup was cut off part-way. Only for a purpose whose requests are settled when they finish
-     * ([negentropySynchronizeRequestSettled]): for the others `sent` is where they end.
+     * Puts the negentropy requests of [purpose] that are neither pending nor settled, and have not
+     * moved since [olderThan], back to pending. A request sits at `sent` from the moment its exchange
+     * opens, so one still there long after any exchange would have ended was cut off part-way. Only
+     * for a purpose whose requests are settled when they finish ([negentropySynchronizeRequestSettled]):
+     * for the others `sent` is where they end.
      */
-    suspend fun requeueStaleSentNegentropySynchronizeRequests(purpose: String): Int = 0
-
-    /**
-     * Puts one negentropy request back to pending if it is still `sent`; true if it was. For an
-     * exchange cut off part-way whose request is the only record of what it was after.
-     */
-    suspend fun resetSentNegentropySynchronizeRequestToPending(
-        negentropySynchronizeRequest: NegentropySynchronizeRequest,
-    ): Boolean = false
+    suspend fun requeueStaleNegentropySynchronizeRequests(purpose: String, olderThan: kotlin.time.Instant): Int = 0
 
     /** Records how a negentropy exchange ended, as `complete` or `unresolved`. */
     suspend fun negentropySynchronizeRequestSettled(

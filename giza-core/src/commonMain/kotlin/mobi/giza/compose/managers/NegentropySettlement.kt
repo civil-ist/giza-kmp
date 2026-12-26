@@ -13,9 +13,11 @@ import mobi.giza.compose.repository.NostrRepository
  * A request sits at `sent` from the moment its exchange opens. One that finished, and whose fetches
  * are queued -- those are REQs, which come back after a crash on their own -- is [COMPLETE]. One the
  * relay would not reconcile is [UNRESOLVED], which says the events are still out there. One cut off
- * part-way stays `sent` and goes back to pending: within the run after a pause ([SameSecondRetries]),
- * and at the next launch once those tries are spent
- * ([NostrRepository.requeueStaleSentNegentropySynchronizeRequests]).
+ * part-way stays `sent`, and the pump's sweep puts it back to pending once it has sat there longer
+ * than any exchange lasts ([NostrRepository.requeueStaleNegentropySynchronizeRequests]) -- read from
+ * the row, so whatever cut it off cannot also take its recovery with it.
+ *
+ * Only this settling writes a crowded second's status: an event saved through it does not.
  *
  * Other purposes are left at `sent`, which is where they have always ended.
  */
@@ -36,8 +38,7 @@ internal object NegentropySettlement {
 
     /**
      * Records how [request]'s exchange ended. True when it is left `sent` to be run again -- a
-     * crowded second cut off part-way, or whose fetches were not queued -- which the pump hands to
-     * [SameSecondRetries].
+     * crowded second cut off part-way, or whose fetches were not queued -- which the sweep does.
      */
     suspend fun settle(
         nostrRepository: NostrRepository,
