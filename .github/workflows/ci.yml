@@ -173,3 +173,70 @@ jobs:
             composeApp/build/test-results/jvmTest/
           if-no-files-found: warn
           retention-days: 7
+
+  host-canary-civilist:
+    name: civil.ist builds on this change
+    # docs/library/adopting.md, "The canary": a change that breaks a host fails here, not in the
+    # host's next submodule bump. civil.ist's `civilist` branch, with its giza-kmp submodule replaced
+    # by this checkout, and the lock and catalogue taken from it, as a bump would take them.
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: civil.ist, at its default branch
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: civil-ist/civilist-kmp
+          ref: civilist
+          path: civilist-kmp
+          submodules: false
+          persist-credentials: false
+      - name: Whether civil.ist builds on the library yet
+        id: host
+        working-directory: civilist-kmp
+        run: |
+          if git config -f .gitmodules --get submodule.giza-kmp.path >/dev/null; then
+            echo "adopted=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "civil.ist's civilist branch has no giza-kmp submodule yet; nothing to build."
+            echo "adopted=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: This change, as civil.ist's giza-kmp
+        if: steps.host.outputs.adopted == 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          path: civilist-kmp/giza-kmp
+          submodules: false
+          persist-credentials: false
+      - name: Initialize giza-kmp's submodules via GitHub mirror
+        if: steps.host.outputs.adopted == 'true'
+        working-directory: civilist-kmp/giza-kmp
+        run: |
+          git config --global url."https://github.com/civil-ist/secp256k1-zkp.git".insteadOf "https://code.sigidli.com/frost/secp256k1-zkp.git"
+          git submodule update --init --recursive
+          git submodule status --recursive
+      - name: The lock and catalogue a bump would bring
+        if: steps.host.outputs.adopted == 'true'
+        working-directory: civilist-kmp
+        run: cp giza-kmp/gradle/magpie.lock giza-kmp/gradle/libs.versions.toml gradle/
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        if: steps.host.outputs.adopted == 'true'
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
+        if: steps.host.outputs.adopted == 'true'
+      - name: civil.ist compiles and its tests pass
+        if: steps.host.outputs.adopted == 'true'
+        working-directory: civilist-kmp
+        run: |
+          ./gradlew :composeApp:compileDebugKotlinAndroid :composeApp:jvmTest \
+            -x :giza-kmp:lightning-kmp-app:lightning-kmp:bitcoin-kmp:secp256k1-kmp:native:buildSecp256k1LinuxArm64 \
+            -x :giza-kmp:lightning-kmp-app:lightning-kmp:bitcoin-kmp:secp256k1-kmp:jni:jvm:linux:copyJniArm64
+      - name: Retain civil.ist's test results on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: civilist-canary-results-${{ github.run_id }}-${{ github.run_attempt }}
+          path: civilist-kmp/composeApp/build/test-results/jvmTest/
+          if-no-files-found: warn
+          retention-days: 7
