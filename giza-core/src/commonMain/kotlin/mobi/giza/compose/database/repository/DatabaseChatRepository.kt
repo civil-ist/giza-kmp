@@ -1709,6 +1709,8 @@ class DatabaseChatRepository(
                     async {
                         sealSemaphore.withPermit {
                             val wrapperSigner = NostrSignerSync(keyPair = KeyPair())
+                            // A host kind that stays on the device is never sealed.
+                            mobi.giza.compose.extension.HostExtensions.current.refuseLocalOnly(current.kind, "a gift wrap")
                             val giftWrapPayloadRumor = RumorAssembler.assembleRumor(
                                 pubKey = signer.pubKey,
                                 ev = EventTemplate(

@@ -95,6 +95,7 @@ class GizaRuntime(
         // The signing and expiry rules are static and read the process's extensions; install them
         // before anything this runtime starts can ask.
         mobi.giza.compose.extension.HostExtensions.install(extensions)
+        Relays.installHostDmRelayOverrides(host.dmRelayOverrides, host.dmRelayEnvVar)
     }
 
     private val logger = Logger.withTag(TAG)
@@ -249,7 +250,12 @@ class GizaRuntime(
     val auxDatabaseManager: AuxDatabaseManager = AuxDatabaseManager(gizaGlobal)
 
     val nostrRepository: DatabaseNostrRepository by lazy {
-        DatabaseNostrRepository(database = auxDatabaseManager.auxDatabase, ioScope, activeIdentity = activeIdentity)
+        DatabaseNostrRepository(
+            database = auxDatabaseManager.auxDatabase,
+            scope = ioScope,
+            activeIdentity = activeIdentity,
+            lifecycleHooks = extensions.lifecycle,
+        )
     }
 
     val chatRepository: DatabaseChatRepository by lazy {

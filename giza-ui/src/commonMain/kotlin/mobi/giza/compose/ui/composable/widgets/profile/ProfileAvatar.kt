@@ -1,13 +1,11 @@
 package mobi.giza.compose.ui.composable.widgets.profile
 
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AccountCircle
-import androidx.compose.material.icons.filled.Face5
-import androidx.compose.material.icons.filled.FaceRetouchingOff
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
@@ -15,16 +13,14 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import mobi.giza.compose.network.RemoteMediaPolicy
-import mobi.giza.compose.ui.theme.spacing
 import mobi.giza.compose.ui.theme.ConformancePreviews
+import mobi.giza.compose.ui.theme.spacing
 
 @Composable
 fun ProfileAvatar(
@@ -62,9 +58,10 @@ fun ProfileAvatar(
  * The picture and the name are all this ever wanted from a profile, so they are
  * what it takes.
  *
- * [name] only reaches the content description. The tint behind a missing picture
- * comes from [publicKey], which is what keeps the same subject the same colour
- * everywhere it appears.
+ * [name] only reaches the content description. When no remote picture is available or
+ * auto-loading is disabled, this renders a deterministic Jdenticon identicon derived from
+ * [publicKey], and uses the same identicon as [AsyncImage]'s placeholder, fallback, and
+ * error painter.
  */
 @Composable
 fun ProfileAvatar(
@@ -75,10 +72,13 @@ fun ProfileAvatar(
     name: String? = null
 ) {
     val modifier = Modifier.size(size).clip(shape = shape)
+    val identiconPainter = rememberIdenticonPainter(seed = publicKey)
+    val contentDescription = when {
+        !name.isNullOrBlank() -> "Profile picture for $name"
+        publicKey.isNotBlank() -> "Profile picture for $publicKey"
+        else -> "Profile picture"
+    }
 
-    val tintColor = ProfileColor.fromPublicKey(
-        publicKey
-    )
     val mediaPrefs by RemoteMediaPolicy.preferences.collectAsState()
     val safePicture = if (mediaPrefs.autoLoadProfileAvatars) {
         RemoteMediaPolicy.validateRemoteMediaUrlOrNull(picture)
@@ -87,38 +87,20 @@ fun ProfileAvatar(
     }
 
     if (safePicture == null) {
-        Icon(
+        Image(
+            painter = identiconPainter,
+            contentDescription = contentDescription,
             modifier = modifier,
-            imageVector = Icons.Default.AccountCircle,
-            tint = tintColor,
-            contentDescription = "Profile picture",
+            contentScale = ContentScale.Crop,
         )
     } else {
-        // Load image...
-        val placeHolderGraphic =
-            mobi.giza.compose.ui.composable.widgets.coil.forwardingPainter(
-                painter = rememberVectorPainter(Icons.Default.Face5),
-                colorFilter = ColorFilter.tint(tintColor)
-            )
-
-        val fallbackGraphic =
-            mobi.giza.compose.ui.composable.widgets.coil.forwardingPainter(
-                painter = rememberVectorPainter(Icons.Default.Face5),
-                colorFilter = ColorFilter.tint(tintColor)
-            )
-        val errorGraphic =
-            mobi.giza.compose.ui.composable.widgets.coil.forwardingPainter(
-                painter = rememberVectorPainter(Icons.Default.FaceRetouchingOff),
-                colorFilter = ColorFilter.tint(tintColor)
-            )
-
         AsyncImage(
             model = safePicture,
             modifier = modifier,
-            contentDescription = "Profile picture for ${name ?: publicKey}",
-            placeholder = placeHolderGraphic,
-            fallback = fallbackGraphic,
-            error = errorGraphic,
+            contentDescription = contentDescription,
+            placeholder = identiconPainter,
+            fallback = identiconPainter,
+            error = identiconPainter,
             contentScale = ContentScale.Crop
         )
     }
@@ -133,15 +115,23 @@ fun ProfileAvatarPreview() {
         Surface(
             modifier = Modifier.padding(MaterialTheme.spacing.space250)
         ) {
-            ProfileAvatar(
-                publicKey = "hwgwefwase",
-                profile = mobi.giza.compose.database.model.Profile(
-                    publicKey = "",
-                    nostrEventId = "referenced",
-                    displayName = "Frank Talk",
-                    picture = "pictureUrl"
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.itemGap),
+            ) {
+                ProfileAvatar(
+                    publicKey = "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d",
+                    picture = null,
+                    name = "Frank Talk",
                 )
-            )
+                ProfileAvatar(
+                    publicKey = "82341f882b6eabcd2ba7f1ef90aad961cf074af15b9ef44a09f9d2a8fbfbe6a2",
+                    picture = null,
+                )
+                ProfileAvatar(
+                    publicKey = "fa984bd7dbb282f07e16e7ae87b26a2a7b9b90b7246a44771f0cf5ae58018f52",
+                    picture = null,
+                )
+            }
         }
     }
 }

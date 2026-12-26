@@ -221,6 +221,8 @@ object MarmotDirectMessage {
         content: String,
         recipientRelayHint: NormalizedRelayUrl? = null,
     ): GiftWrapEvent {
+        // A host kind that stays on the device is never wrapped.
+        mobi.giza.compose.extension.HostExtensions.current.refuseLocalOnly(kind, "a gift wrap")
         val rumor = rumor(signer.pubKey, kind, createdAt, tags, content)
 
         // The only layer that names the sender, and the only one they sign. Everything
@@ -258,6 +260,8 @@ object MarmotDirectMessage {
         content: String,
         recipientRelayHint: NormalizedRelayUrl? = null,
     ): GiftWrapEvent {
+        // A host kind that stays on the device is never wrapped.
+        mobi.giza.compose.extension.HostExtensions.current.refuseLocalOnly(kind, "a gift wrap")
         val rumor = rumor(signer.pubKey, kind, createdAt, tags, content)
         val encryptedRumor = signer.nip44Encrypt(rumor.toJson(), recipientPublicKey)
         val seal: SealEvent = signer.sign(
