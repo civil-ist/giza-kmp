@@ -350,8 +350,10 @@ object MarmotInboundManager {
         }
         if ((disbanded || removedUs) && localChatRoom.chatRoom.leftGroupAt == null) {
             database.chatRoomDao().upsert(localChatRoom.chatRoom.copy(leftGroupAt = Clock.System.now()))
-            runCatching {
+            try {
                 database.marmotEngine.forgetKnownOrdinaryRoom(localChatRoom.routingId)
+            } catch (_: IllegalStateException) {
+                // Engine not initialized or database wiped; nothing to unlatch.
             }
         }
 

@@ -1441,7 +1441,7 @@ class DeviceGroupRouter(
                     }
                     val fingerprint = "$ref:${listed.sorted().joinToString(",")}:$closed"
                     if (lastInventoryFingerprint[target.slot] != fingerprint) {
-                        val estimatedPages = if (listed.isEmpty()) 1 else ((listed.size + 15) / 16).coerceAtLeast(2).coerceAtMost(MAX_PENDING_OUTBOUND_APP_EVENTS)
+                        val estimatedPages = ((activeGroupIds.size + 127) / 128).coerceAtLeast(1).coerceAtMost(MAX_PENDING_OUTBOUND_APP_EVENTS)
                         if (!hasOutboundAppEventCapacityLocked(estimatedPages)) {
                             outboxDeferred = true
                             return@forEach

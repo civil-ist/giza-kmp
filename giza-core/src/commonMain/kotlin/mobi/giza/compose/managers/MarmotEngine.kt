@@ -132,6 +132,8 @@ class MarmotEngine(
     private val knownOrdinaryRoomIds = hashSetOf<HexKey>()
     private val pendingPostTxRoomRearms = hashMapOf<HexKey, Long>()
     private var postTxRoomRearmSeq = 0L
+    private val roomForgetGenerations = hashMapOf<HexKey, Long>()
+    private var roomForgetSeq = 0L
     internal var deviceGroupRoomSyncBaseDelayMsForTest: Long = DEVICE_GROUP_ROOM_SYNC_BASE_DELAY_MS
     private var pendingDeviceGroupContinuationJob: Job? = null
     private var pendingDeviceGroupContinuationRearm = false
@@ -178,6 +180,7 @@ class MarmotEngine(
                 it.migrateMisfiledOrdinaryGroup(routingId, stateBytes)
             },
         ).also { routed ->
+            routed.readRoomForgetGeneration = ::currentRoomForgetGeneration
             routed.onOrdinaryRoomStateSaved = ::onOrdinaryRoomStateSaved
             routed.onOrdinaryRoomStateDeleted = ::forgetKnownOrdinaryRoom
         }
@@ -903,6 +906,7 @@ class MarmotEngine(
             deviceGroupRoomSyncJob = null
             knownOrdinaryRoomIds.clear()
             pendingPostTxRoomRearms.clear()
+            roomForgetGenerations.clear()
             pendingDeviceGroupContinuationRearm = false
             convergenceSettlerRearm = false
             disbandRecoveryRetryRearm = false
@@ -934,6 +938,7 @@ class MarmotEngine(
             deviceGroupRoomSyncJob = null
             knownOrdinaryRoomIds.clear()
             pendingPostTxRoomRearms.clear()
+            roomForgetGenerations.clear()
             pendingDeviceGroupContinuationRearm = false
             convergenceSettlerRearm = false
             disbandRecoveryRetryRearm = false
@@ -1291,20 +1296,30 @@ class MarmotEngine(
      *
      * Runs inside [scope] so [awaitDrained] and [cancelForWipe] cleanly cancel and join it.
      */
+    internal fun currentRoomForgetGeneration(routingId: String): Long = lifecycleLock.withLock {
+        roomForgetGenerations[routingId.lowercase()] ?: 0L
+    }
+
     internal fun forgetKnownOrdinaryRoom(routingId: String) {
         val normalized = routingId.lowercase()
         lifecycleLock.withLock {
             knownOrdinaryRoomIds.remove(normalized)
             pendingPostTxRoomRearms.remove(normalized)
+            roomForgetGenerations[normalized] = ++roomForgetSeq
         }
     }
 
-    private fun onOrdinaryRoomStateSaved(routingId: String, inOuterTx: Boolean) {
+    private fun onOrdinaryRoomStateSaved(routingId: String, inOuterTx: Boolean, preSaveForgetGen: Long) {
         val normalized = routingId.lowercase()
         if (!inOuterTx) {
             val shouldArm = lifecycleLock.withLock {
-                val isNew = knownOrdinaryRoomIds.add(normalized)
-                isNew && postRestoreComplete && active && initializedRouter != null
+                val currentGen = roomForgetGenerations[normalized] ?: 0L
+                if (currentGen != preSaveForgetGen) {
+                    false
+                } else {
+                    val isNew = knownOrdinaryRoomIds.add(normalized)
+                    isNew && postRestoreComplete && active && initializedRouter != null
+                }
             }
             if (shouldArm) {
                 scheduleDeviceGroupRoomSyncPump()
@@ -1313,7 +1328,9 @@ class MarmotEngine(
         }
         var token = 0L
         val shouldLaunch = lifecycleLock.withLock {
-            if (!postRestoreComplete || !active || initializedRouter == null ||
+            val currentGen = roomForgetGenerations[normalized] ?: 0L
+            if (currentGen != preSaveForgetGen ||
+                !postRestoreComplete || !active || initializedRouter == null ||
                 normalized in knownOrdinaryRoomIds || normalized in pendingPostTxRoomRearms
             ) {
                 false
@@ -1342,12 +1359,13 @@ class MarmotEngine(
                 logger.w("Post-tx room-sync rearm check failed for ${routingId.take(8)}…: ${t.message}", t)
             } finally {
                 val shouldArm = lifecycleLock.withLock {
-                    val stillCurrent = pendingPostTxRoomRearms[normalized] == token
-                    if (stillCurrent) {
+                    val tokenMatches = pendingPostTxRoomRearms[normalized] == token
+                    if (tokenMatches) {
                         pendingPostTxRoomRearms.remove(normalized)
                     }
+                    val genMatches = (roomForgetGenerations[normalized] ?: 0L) == preSaveForgetGen
                     when {
-                        !stillCurrent || !postRestoreComplete || !active || initializedRouter == null -> false
+                        !tokenMatches || !genMatches || !postRestoreComplete || !active || initializedRouter == null -> false
                         committed -> {
                             knownOrdinaryRoomIds.add(normalized)
                             true
@@ -2613,12 +2631,22 @@ class MarmotEngine(
 
     private suspend fun rearmRoomSyncIfPendingSiblingAdd(obligationId: HexKey) {
         if (!active || initializedRouter == null) return
-        val hasPendingSibling = runCatching {
+        val shouldArm = try {
             deviceStores?.loadPendingSiblingAdds()?.any {
                 it.obligationId.equals(obligationId, ignoreCase = true)
             } == true
-        }.getOrDefault(false)
-        if (hasPendingSibling) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
+            throw e
+        } catch (t: Throwable) {
+            logger.w(
+                "Failed checking PendingSiblingAdd for ${obligationId.take(8)}…; scheduling fallback room-sync pass: ${t.message}",
+                t,
+            )
+            true
+        }
+        if (shouldArm) {
             scheduleDeviceGroupRoomSyncPump()
         }
     }

@@ -1401,4 +1401,51 @@ class DeviceGroupRoomSyncJvmTest {
         }
         assertTrue(b.engine.groupManager.getGroup(routingId)?.isLocalMember() == true)
     }
+
+    @Test
+    fun staleNonOuterSaveCallbackAfterConcurrentForgetDoesNotRelatchRoom() = runBlocking<Unit> {
+        val account = KeyPair()
+        val peer = KeyPair()
+        val a = Device(account)
+        val b = Device(account)
+        a.engine.deviceGroupRoomSyncBaseDelayMsForTest = 20L
+        a.engine.ensureRestored()
+        b.engine.ensureRestored()
+        pairDevicesOverSas(a, b, label = "GenGuard Tablet")
+
+        val peerKp = seedPeerProfileAndCurrentKeyPackage(a.db, peer, "PeerGG")
+        val roomId = a.db.marmotOutboundDao().createMlsDirectMessageChatRoom(
+            name = "Gen Guard Room",
+            creator = account,
+            peerPublicKey = peer.pubKey.toHexKey(),
+            peerKeyPackage = peerKp,
+        )
+        val localRoom = assertNotNull(a.db.chatRoomDao().findChatRoomById(roomId))
+        val routingId = localRoom.routingId
+        val encodedState = assertNotNull(a.engine.store.load(routingId))
+        val routedStore = a.engine.store as RoutedMlsGroupStateStore
+
+        val staleGen = a.engine.currentRoomForgetGeneration(routingId)
+        a.db.chatRoomDao().upsert(localRoom.chatRoom.copy(leftGroupAt = Instant.fromEpochSeconds(a.now)))
+        a.engine.forgetKnownOrdinaryRoom(routingId)
+        a.router.syncRooms()
+        delay(60L)
+
+        // Simulate a stale non-outer save callback arriving after forgetKnownOrdinaryRoom bumped generation.
+        routedStore.onOrdinaryRoomStateSaved?.invoke(routingId, false, staleGen)
+
+        // Reopen and perform a real save outside tx; because the stale callback was ignored,
+        // the room is still unlatched and the idle pump must re-arm and admit sibling B.
+        b.groups.topUpSiblings(b.now).forEach { ev -> a.router.onGroupEvent(ev.signedEvent) }
+        var cursor = a.acked.size
+        a.db.chatRoomDao().upsert(localRoom.chatRoom.copy(leftGroupAt = null))
+        a.engine.store.save(routingId, encodedState)
+        withTimeout(5_000L) {
+            while (b.engine.groupManager.getGroup(routingId)?.isLocalMember() != true) {
+                cursor = drainDeviceGroupEventsBetween(a, cursor, b)
+                delay(20L)
+            }
+        }
+        assertTrue(b.engine.groupManager.getGroup(routingId)?.isLocalMember() == true)
+    }
 }

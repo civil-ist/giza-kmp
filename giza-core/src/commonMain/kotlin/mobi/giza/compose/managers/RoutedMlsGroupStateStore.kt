@@ -26,7 +26,8 @@ class RoutedMlsGroupStateStore(
     private val onMigrateMisfiledRoom: (suspend (routingId: String, stateBytes: ByteArray) -> Boolean)? = null,
 ) : EngineMlsGroupStateStore {
     @kotlin.concurrent.Volatile
-    internal var onOrdinaryRoomStateSaved: ((routingId: String, inOuterTx: Boolean) -> Unit)? = null
+    internal var readRoomForgetGeneration: ((routingId: String) -> Long)? = null
+    internal var onOrdinaryRoomStateSaved: ((routingId: String, inOuterTx: Boolean, preSaveForgetGen: Long) -> Unit)? = null
     internal var onOrdinaryRoomStateDeleted: ((routingId: String) -> Unit)? = null
 
     internal class WelcomeMaterializationContext : AbstractCoroutineContextElement(Key) {
@@ -234,9 +235,11 @@ class RoutedMlsGroupStateStore(
     override suspend fun save(nostrGroupId: String, state: ByteArray, advanceRollbackEpoch: Boolean) {
         var savedOrdinaryRoom = false
         var inOuterTx = false
+        var preSaveForgetGen = 0L
         try {
             beforeEnterStorePersistForTest?.invoke(nostrGroupId)
             withStateMutationLock {
+                preSaveForgetGen = readRoomForgetGeneration?.invoke(nostrGroupId) ?: 0L
                 savedOrdinaryRoom = saveUnlocked(nostrGroupId, state, advanceRollbackEpoch)
                 if (savedOrdinaryRoom) {
                     inOuterTx = database.useWriterConnection { it.inTransaction() }
@@ -249,7 +252,7 @@ class RoutedMlsGroupStateStore(
             throw t
         }
         if (savedOrdinaryRoom) {
-            onOrdinaryRoomStateSaved?.invoke(nostrGroupId, inOuterTx)
+            onOrdinaryRoomStateSaved?.invoke(nostrGroupId, inOuterTx, preSaveForgetGen)
         }
     }
 
@@ -261,7 +264,9 @@ class RoutedMlsGroupStateStore(
     ): Boolean {
         var savedOrdinaryRoom = false
         var inOuterTx = false
+        var preSaveForgetGen = 0L
         val didSidecar = withStateMutationLock {
+            preSaveForgetGen = readRoomForgetGeneration?.invoke(nostrGroupId) ?: 0L
             val sidecar = database.withMonotonicStateAdvance(
                 shouldAdvance = { didSidecar -> advanceRollbackEpoch || didSidecar },
             ) {
@@ -276,7 +281,7 @@ class RoutedMlsGroupStateStore(
             sidecar
         }
         if (savedOrdinaryRoom) {
-            onOrdinaryRoomStateSaved?.invoke(nostrGroupId, inOuterTx)
+            onOrdinaryRoomStateSaved?.invoke(nostrGroupId, inOuterTx, preSaveForgetGen)
         }
         return didSidecar
     }

@@ -1627,8 +1627,10 @@ abstract class MarmotOutboundDao(
         // the store, and the row this function was handed still carries it.
         database.chatRoomDao().findChatRoomById(localChatRoom.chatRoom.id)?.let { fresh ->
             database.chatRoomDao().upsert(fresh.chatRoom.copy(leftGroupAt = Clock.System.now()))
-            runCatching {
+            try {
                 database.marmotEngine.forgetKnownOrdinaryRoom(fresh.routingId)
+            } catch (_: IllegalStateException) {
+                // Engine not initialized or database wiped; nothing to unlatch.
             }
         }
     }
