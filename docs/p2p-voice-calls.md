@@ -12,9 +12,11 @@ interface in `giza-core`. It does not come from the libdatachannel that libtorre
 bundles: that build has no audio, and if we gave it audio we would still have to write the hard
 parts of a call ourselves (D2, D3).
 
-Written against `c4555f94` on 2026-12-26, on `claude/p2p-voice-calls-webrtc-de3d2b`. **Nothing is
-built.** Phase 0 is a set of checks whose answers can change the plan. Four decisions need the
-owner, and [Open questions](#open-questions) lists them.
+Written against `c4555f94` on 2026-12-26, on `claude/p2p-voice-calls-webrtc-de3d2b`. **Built
+through Phase 5** on Android and desktop, with no device run yet. [What was built](#what-was-built)
+lists the code, where it departs from the plan, and what is left. iOS has no engine until the
+binding can be compiled on a Mac. Four decisions still need the owner: [Open questions](#open-questions)
+lists them, with the default each one was built on.
 
 ## How Amethyst does it, and where Giza differs
 
@@ -346,3 +348,41 @@ networks.
 ### Later
 
 Group calls as a mesh, video, and PushKit if question 4 says yes.
+
+## What was built
+
+One commit per phase on `claude/p2p-voice-calls-webrtc-de3d2b`.
+
+| Phase | Code | Tests |
+|---|---|---|
+| 1 | `nostr/call/`: `CallSignals`, `CallSignalWraps`, `CallSignalInbox`, `CallSignalReceiver`. `live-peer-signal` hands each kind-21059 wrap to both inboxes. `classOf` and `KindRegistry` take the six kinds | `CallSignalWrapsJvmTest` (interop with quartz both ways, the W and E vectors, adversarial), `CallSignalReceiverJvmTest` |
+| 2 | `calls/`: `CallManager`, `CallState`, `CallMediaEngine`, `NostrCallSignalSender` | `CallManagerJvmTest` (the S, R and B vectors on virtual time), `CallPipelineJvmTest` (real wraps, two people, two devices of one) |
+| 3 | `WebRtcJavaCallMediaEngine` (desktop), `WebRtcSdkCallMediaEngine` (Android), `platformCallMediaEngine` (null on iOS) | `WebRtcJavaLoopbackJvmTest`: two real libwebrtc engines connect over loopback, in the same JVM as libtorrent's natives |
+| 4 | `CallRuntime` and `GizaRuntime.calling`. Android: `AndroidCallRinger`, `CallService`, `CallAnswerActivity`, `CallActionReceiver`, manifest. Desktop: the system alert while ringing. `PresentationServices.callStrings` | `CallRuntimeJvmTest` |
+| 5 | `CallButton` in a one-to-one conversation's app bar, `CallOverlay` over the navigation host, `rememberMicrophonePermission` | compiled; no UI test |
+
+**Where it departs from the plan.**
+
+- **Android ringing uses a call-style notification, not Telecom.** It has the full-screen intent and
+  a foreground service of type `phoneCall|microphone`, but no self-managed `ConnectionService` yet
+  (D5). What that costs: no system call log, no Bluetooth routing chosen by the platform, and no
+  hold when a cellular call comes in. Answer goes through a windowless activity, so the microphone
+  service may start when the call came in with the app closed.
+- **The first-call notice comes once per app run, not once ever.** A call leaves no stored history
+  yet to say whether someone has called before.
+- **Desktop rings with the system alert sound,** not a notification. The window's call screen is
+  what answers it.
+
+**What is left.**
+
+1. **The call line in the chat (D7).** `CallManager` hands out a `CallRecord` and `CallRuntime`
+   takes an `onFinished`, but nothing stores the record yet. It needs a table, a migration under
+   storage-security.md's contract, and expiry by the room's policy. Once it exists, the first-call
+   notice can be once ever.
+2. **Call settings.** *Who can call you* (people you chat with, or nobody), a TURN server, and STUN.
+   `CallRuntime` already takes `mayRing` and `iceServers`. What is missing is where a device
+   keeps them.
+3. **Telecom on Android,** as above.
+4. **iOS:** the binding to stasel's WebRTC and CallKit (Phase 0, check 5).
+5. **Phase 0's open checks:** desktop packaging (4), relays (6) and reachability (7). Then the
+   device runs of Phase 6, Giza to Amethyst among them.
