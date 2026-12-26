@@ -1829,9 +1829,9 @@ class DeviceGroupStores(
     ): Boolean {
         checkActive()
         val target = obligationId.lowercase()
-        var clearedRejectedObligation = false
-        val changed = database.withMonotonicStateAdvance(
+        return database.withMonotonicStateAdvance(
             shouldAdvance = { it },
+            requireVerifiedScrubBeforeFinalize = true,
         ) {
             pendingSiblingAddsMutex.withLock {
                 checkActive()
@@ -1847,7 +1847,6 @@ class DeviceGroupStores(
                             updatedAt = expiredAt,
                         ),
                     )
-                    clearedRejectedObligation = true
                     txChanged = true
                 }
                 val current = loadPendingSiblingAdds()
@@ -1866,10 +1865,6 @@ class DeviceGroupStores(
                 txChanged
             }
         }
-        if (clearedRejectedObligation) {
-            database.scrubFreedPages()
-        }
-        return changed
     }
 
     internal suspend fun clearPendingSiblingAdds() {

@@ -2820,11 +2820,18 @@ class MarmotEngine(
                 commitEventId = commitEventId,
                 resolveFromGateOnUnrecoverable = false,
             ) ?: return@withStateTransitionLockContext (CommitApplyOutcome.NOT_APPLICABLE to null)
-            if (commitEventId != null) {
-                val commitRow = database.marmotCommitResultDao().getMarmotCommitRequestById(commitEventId)
-                if (commitRow != null && commitRow.confirmedAt == null && commitRow.deletedAt != null) {
-                    return@withStateTransitionLockContext (CommitApplyOutcome.NOT_APPLICABLE to null)
-                }
+            val priorExporterSecret = runCatching {
+                MlsGroup.restore(obligation.priorState, MarmotGroupPolicy).exporterSecret()
+            }.getOrNull()
+            val (authoritativeRow, explicitMismatch) = resolveAuthoritativeCommitRowLocked(
+                obligation = obligation,
+                commitEventId = commitEventId,
+                exporterSecret = priorExporterSecret,
+            )
+            if (explicitMismatch ||
+                (authoritativeRow != null && authoritativeRow.confirmedAt == null && authoritativeRow.deletedAt != null)
+            ) {
+                return@withStateTransitionLockContext (CommitApplyOutcome.NOT_APPLICABLE to null)
             }
             val group = groupFor(obligation.groupId)
                 ?: return@withStateTransitionLockContext (CommitApplyOutcome.NOT_APPLICABLE to null)
