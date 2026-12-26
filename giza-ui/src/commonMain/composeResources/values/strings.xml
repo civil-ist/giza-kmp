@@ -1557,4 +1557,11 @@
     <string name="storage_integrity_error_body_decryption">%1$s stopped opening this profile because encrypted data in the local database failed integrity verification.\n\nTo protect your group encryption state and threshold signing keys, %1$s will not continue with unverified storage.</string>
     <string name="storage_integrity_error_guidance">Back up your app data directory before taking any recovery action, or restore your profile from your recovery phrase on a clean storage directory.</string>
     <string name="storage_integrity_error_details_label">Details</string>
+    <!-- Voice calls (docs/p2p-voice-calls.md) -->
+    <string name="call_channel">Calls</string>
+    <string name="call_incoming">Incoming voice call</string>
+    <string name="call_ongoing">Voice call</string>
+    <string name="call_answer">Answer</string>
+    <string name="call_decline">Decline</string>
+    <string name="call_hang_up">Hang up</string>
 </resources>

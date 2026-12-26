@@ -282,6 +282,7 @@ fun GizaNavHost(
     remember(runtime) { runtime.notifications }
     remember(runtime) { runtime.disappearing }
     remember(runtime) { runtime.files }
+    remember(runtime) { runtime.calling }
 
     // TODO: Produce a synchronization UI element...
 

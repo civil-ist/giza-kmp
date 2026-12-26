@@ -24,6 +24,48 @@ public final class mobi/giza/android/background/StayConnectedService$Companion {
 	public final fun stop (Landroid/content/Context;)V
 }
 
+public final class mobi/giza/android/calls/AndroidCallRinger : mobi/giza/compose/calls/CallRinger {
+	public static final field Companion Lmobi/giza/android/calls/AndroidCallRinger$Companion;
+	public fun <init> (Lmobi/giza/compose/PlatformContext;)V
+	public fun follow (Lmobi/giza/compose/calls/Calls;Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function1;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
+public final class mobi/giza/android/calls/AndroidCallRinger$Companion {
+}
+
+public final class mobi/giza/android/calls/CallActionReceiver : android/content/BroadcastReceiver {
+	public static final field ACTION_DECLINE Ljava/lang/String;
+	public static final field ACTION_HANG_UP Ljava/lang/String;
+	public static final field Companion Lmobi/giza/android/calls/CallActionReceiver$Companion;
+	public fun <init> ()V
+	public fun onReceive (Landroid/content/Context;Landroid/content/Intent;)V
+}
+
+public final class mobi/giza/android/calls/CallActionReceiver$Companion {
+	public final fun pendingIntent (Landroid/content/Context;Ljava/lang/String;)Landroid/app/PendingIntent;
+}
+
+public final class mobi/giza/android/calls/CallAnswerActivity : android/app/Activity {
+	public static final field Companion Lmobi/giza/android/calls/CallAnswerActivity$Companion;
+	public static final field EXTRA_CALL_ID Ljava/lang/String;
+	public fun <init> ()V
+}
+
+public final class mobi/giza/android/calls/CallAnswerActivity$Companion {
+}
+
+public final class mobi/giza/android/calls/CallService : android/app/Service {
+	public static final field Companion Lmobi/giza/android/calls/CallService$Companion;
+	public fun <init> ()V
+	public fun onBind (Landroid/content/Intent;)Landroid/os/IBinder;
+	public fun onDestroy ()V
+	public fun onStartCommand (Landroid/content/Intent;II)I
+}
+
+public final class mobi/giza/android/calls/CallService$Companion {
+	public final fun start (Landroid/content/Context;)V
+}
+
 public final class mobi/giza/compose/AndroidPlatform : mobi/giza/compose/Platform {
 	public fun <init> ()V
 	public fun <init> (Ljava/lang/String;Lkotlin/jvm/functions/Function1;)V
@@ -90,6 +132,7 @@ public final class mobi/giza/compose/GizaRuntime {
 	public static final field Companion Lmobi/giza/compose/GizaRuntime$Companion;
 	public fun <init> (Lmobi/giza/compose/GizaGlobal;Lfr/acinq/phoenix/PhoenixGlobal;Lmobi/giza/compose/GizaHost;Lmobi/giza/compose/PresentationServices;Lmobi/giza/compose/extension/GizaExtensions;)V
 	public synthetic fun <init> (Lmobi/giza/compose/GizaGlobal;Lfr/acinq/phoenix/PhoenixGlobal;Lmobi/giza/compose/GizaHost;Lmobi/giza/compose/PresentationServices;Lmobi/giza/compose/extension/GizaExtensions;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun callerName (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun compareAndTransitionActiveIdentity (Lmobi/giza/compose/identity/Identity;Lmobi/giza/compose/identity/Identity;)Z
 	public final fun enteredBackground ()V
 	public final fun enteredForeground ()V
@@ -97,6 +140,8 @@ public final class mobi/giza/compose/GizaRuntime {
 	public final fun getActiveIdentity ()Lkotlinx/coroutines/flow/MutableStateFlow;
 	public final fun getAuxDatabaseManager ()Lmobi/giza/compose/managers/AuxDatabaseManager;
 	public final fun getBackgroundSync ()Lmobi/giza/compose/managers/BackgroundSyncPass;
+	public final fun getCalling ()Lkotlinx/coroutines/Job;
+	public final fun getCalls ()Lmobi/giza/compose/calls/CallRuntime;
 	public final fun getChatRepository ()Lmobi/giza/compose/database/repository/DatabaseChatRepository;
 	public final fun getConfederationRepository ()Lmobi/giza/compose/database/repository/DatabaseConfederationRepository;
 	public final fun getDeviceGroupOptInStore ()Lmobi/giza/compose/managers/DeviceGroupOptInStore;
@@ -166,10 +211,15 @@ public final class mobi/giza/compose/Platform_androidKt {
 }
 
 public abstract interface class mobi/giza/compose/PresentationServices {
+	public fun callStrings (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun describeImage ([BLjava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun notificationChannelNames (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun notificationStrings (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun stayConnectedStrings (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
+public final class mobi/giza/compose/PresentationServices$DefaultImpls {
+	public static fun callStrings (Lmobi/giza/compose/PresentationServices;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 }
 
 public final class mobi/giza/compose/bunker/ActiveGroupBunker {
@@ -757,6 +807,25 @@ public final class mobi/giza/compose/calls/CallRecord {
 	public fun toString ()Ljava/lang/String;
 }
 
+public abstract interface class mobi/giza/compose/calls/CallRinger {
+	public abstract fun follow (Lmobi/giza/compose/calls/Calls;Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function1;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
+public final class mobi/giza/compose/calls/CallRuntime : mobi/giza/compose/calls/Calls {
+	public fun <init> (Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlinx/coroutines/CoroutineScope;Lkotlin/jvm/functions/Function3;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function3;Lkotlin/jvm/functions/Function0;)V
+	public synthetic fun <init> (Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlinx/coroutines/CoroutineScope;Lkotlin/jvm/functions/Function3;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function3;Lkotlin/jvm/functions/Function0;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun accept (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun getAvailable ()Lkotlinx/coroutines/flow/StateFlow;
+	public fun getMuted ()Lkotlinx/coroutines/flow/StateFlow;
+	public fun getState ()Lkotlinx/coroutines/flow/StateFlow;
+	public fun hangup (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun reject (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun run (Lkotlinx/coroutines/flow/StateFlow;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun setAudioRoute (Lmobi/giza/compose/calls/AudioRoute;)V
+	public fun setMuted (Z)V
+	public fun startCall (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
 public abstract interface class mobi/giza/compose/calls/CallSignalSender {
 	public abstract fun send (Lmobi/giza/compose/calls/OutgoingCallSignal;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 }
@@ -858,6 +927,39 @@ public final class mobi/giza/compose/calls/CallState$Offering : mobi/giza/compos
 	public fun toString ()Ljava/lang/String;
 }
 
+public final class mobi/giza/compose/calls/CallStrings {
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Ljava/lang/String;
+	public final fun component4 ()Ljava/lang/String;
+	public final fun component5 ()Ljava/lang/String;
+	public final fun component6 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Lmobi/giza/compose/calls/CallStrings;
+	public static synthetic fun copy$default (Lmobi/giza/compose/calls/CallStrings;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Lmobi/giza/compose/calls/CallStrings;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAnswer ()Ljava/lang/String;
+	public final fun getChannelName ()Ljava/lang/String;
+	public final fun getDecline ()Ljava/lang/String;
+	public final fun getHangUp ()Ljava/lang/String;
+	public final fun getIncoming ()Ljava/lang/String;
+	public final fun getOngoing ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public abstract interface class mobi/giza/compose/calls/Calls {
+	public abstract fun accept (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun getAvailable ()Lkotlinx/coroutines/flow/StateFlow;
+	public abstract fun getMuted ()Lkotlinx/coroutines/flow/StateFlow;
+	public abstract fun getState ()Lkotlinx/coroutines/flow/StateFlow;
+	public abstract fun hangup (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun reject (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun setAudioRoute (Lmobi/giza/compose/calls/AudioRoute;)V
+	public abstract fun setMuted (Z)V
+	public abstract fun startCall (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
 public final class mobi/giza/compose/calls/EndReason : java/lang/Enum {
 	public static final field ANSWERED_ELSEWHERE Lmobi/giza/compose/calls/EndReason;
 	public static final field CONNECTION_FAILED Lmobi/giza/compose/calls/EndReason;
@@ -921,6 +1023,10 @@ public final class mobi/giza/compose/calls/OutgoingCallSignal {
 	public final fun getWrapTo ()Ljava/util/Set;
 	public fun hashCode ()I
 	public fun toString ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/calls/PlatformCallRinger_androidKt {
+	public static final fun platformCallRinger (Lmobi/giza/compose/PlatformContext;)Lmobi/giza/compose/calls/CallRinger;
 }
 
 public abstract interface class mobi/giza/compose/calls/RtcPeer {

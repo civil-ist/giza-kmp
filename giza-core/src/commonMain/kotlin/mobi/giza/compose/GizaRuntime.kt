@@ -410,6 +410,40 @@ class GizaRuntime(
     }
 
     /**
+     * Voice calls, for the identity running (docs/p2p-voice-calls.md, Phase 4): NIP-AC signalling
+     * over each peer's DM relays, this platform's libwebrtc, and rings only for someone the user
+     * has a direct-message room with (D1).
+     */
+    val calls: mobi.giza.compose.calls.CallRuntime by lazy {
+        mobi.giza.compose.calls.CallRuntime(
+            engineFactory = { mobi.giza.compose.calls.platformCallMediaEngine(gizaGlobal.platformContext) },
+            publisher = {
+                mobi.giza.compose.nostr.media.DmRelayWrapPublisher(
+                    synchronization.relaysSocketManager,
+                    relaysFor = { mobi.giza.compose.nostr.media.DmRelayWrapPublisher.dmRelaysOf(auxDatabaseManager.auxDatabase, it) },
+                )
+            },
+            scope = ioScope,
+            mayRing = { me, caller -> chatRepository.findDirectMessageRoom(me, caller) != null },
+        )
+    }
+
+    /** A caller's name as the user knows them, for a call's notifications; a short key when unknown. */
+    suspend fun callerName(publicKey: String): String =
+        auxDatabaseManager.auxDatabase.profileDao().getProfileByPublicKeys(listOf(publicKey))
+            .firstOrNull()?.humanReadableNameOrPubkey()
+            ?: publicKey.take(8)
+
+    /** [calls], running for whichever identity is active, and this platform ringing for them. Beside [files]. */
+    val calling: Job by lazy {
+        ioScope.launch {
+            launch { calls.run(activeIdentity) }
+            mobi.giza.compose.calls.platformCallRinger(gizaGlobal.platformContext)
+                .follow(calls, nameOf = ::callerName, strings = { presentation.callStrings() })
+        }
+    }
+
+    /**
      * What a file in chat leaves behind when its message expires or its seeding ends
      * (docs/p2p-media-webtorrent.md, Phase 7), swept on the disappearing-messages clock: the
      * torrent the engine runs, the ciphertext it seeds and the decrypted file, this device's

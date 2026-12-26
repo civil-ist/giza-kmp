@@ -1,5 +1,6 @@
 package mobi.giza.compose
 
+import mobi.giza.compose.calls.CallStrings
 import mobi.giza.compose.nostr.media.ImageHints
 import mobi.giza.compose.notifications.NotificationChannelNames
 import mobi.giza.compose.notifications.NotificationStrings
@@ -29,4 +30,17 @@ interface PresentationServices {
      * its ongoing notification shows (docs/notifications-and-background-sync.md).
      */
     suspend fun stayConnectedStrings(): Pair<String, String>
+
+    /**
+     * A call's notifications: the channel, the lines, and the actions (docs/p2p-voice-calls.md, D5).
+     * The default is English and names no app, for a host that supplies no catalogue of its own.
+     */
+    suspend fun callStrings(): CallStrings = CallStrings(
+        channelName = "Calls",
+        incoming = "Incoming voice call",
+        ongoing = "Voice call",
+        answer = "Answer",
+        decline = "Decline",
+        hangUp = "Hang up",
+    )
 }
