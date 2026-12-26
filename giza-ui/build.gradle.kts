@@ -68,6 +68,7 @@ kotlin {
 
             implementation(libs.filekit.dialogs.compose)
             api(libs.navigation.compose)
+            implementation(libs.navigationevent.compose)
             implementation(libs.qrose)
             implementation(libs.androidx.datastore.preferences)
         }

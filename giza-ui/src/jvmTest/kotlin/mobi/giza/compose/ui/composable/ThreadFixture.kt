@@ -71,20 +71,26 @@ internal object ThreadFixture {
             chatMessageNostrEventRelation = null,
         )
 
-    val messages = listOf(
+    /**
+     * The root and its reply, then [filler] newer messages, so a transcript can scroll the root
+     * away. Newest first, as `ChatMessageDao` returns them.
+     */
+    fun messages(filler: Int = 0) = (listOf(
         message(1, ROOT_ID, ME, ROOT_TEXT, threadRoot = null),
         message(2, REPLY_ID, BOB, REPLY_TEXT, threadRoot = ROOT_ID),
-    )
+    ) + (1..filler).map { n ->
+        message(100L + n, (100 + n).toString(16).padStart(64, '0'), BOB, "Later message $n", threadRoot = null)
+    }).asReversed()
 
-    val chatRepository = object : ChatRepository by ChatRepository.NO_OP_CHAT_REPOSITORY {
+    fun chatRepository(filler: Int = 0) = object : ChatRepository by ChatRepository.NO_OP_CHAT_REPOSITORY {
         override suspend fun observeChatMessageListByChatRoomId(chatRoomId: String): Flow<List<LocalChatMessage>> =
-            flowOf(messages)
+            flowOf(messages(filler))
     }
 
     @Composable
     fun Room(
         onNavigateBack: (() -> Unit)?,
-        threadRootEventId: String? = null,
+        filler: Int = 0,
     ) {
         GizaTheme {
             ProvideSnackbarHost {
@@ -94,7 +100,7 @@ internal object ThreadFixture {
                     relayHint = null,
                     initialChatRoomMessagingUIState = ChatRoomMessagingUIState.Loaded(localChatRoom = room),
                     nostrRepository = NostrRepository.NO_OP_NOSTR_REPOSITORY,
-                    chatRepository = chatRepository,
+                    chatRepository = chatRepository(filler),
                     frostSigningRepository = FrostSigningRepository.NO_OP_FROST_SIGNING_REPOSITORY,
                     dkgRepository = DkgRepository.NO_OP_DKG_REPOSITORY,
                     onNavigateToRouteAndPopUpInclusive = {},

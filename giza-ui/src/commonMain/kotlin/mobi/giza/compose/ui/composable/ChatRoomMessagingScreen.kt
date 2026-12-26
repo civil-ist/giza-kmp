@@ -103,6 +103,10 @@ import mobi.giza.compose.ui.composable.widgets.chat.ChatThreadPane
 import mobi.giza.compose.ui.composable.widgets.chat.ChatThreadScreen
 import mobi.giza.compose.ui.theme.NavigationMotion
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.navigationevent.NavigationEventInfo
+import androidx.navigationevent.compose.NavigationBackHandler
+import androidx.navigationevent.compose.rememberNavigationEventState
 import mobi.giza.compose.ui.composable.widgets.chat.mentionSpanStyle
 import mobi.giza.compose.ui.emoji.EmojiCatalog
 import mobi.giza.compose.ui.emoji.EmojiFontFamily
@@ -314,6 +318,25 @@ fun ChatRoomMessagingScreen(
                     }
                 }
 
+                // Back closes an open thread before it leaves the room (docs/thread-screen.md,
+                // Phase 3): the system's back and its predictive gesture, the iOS edge swipe, and
+                // Esc on the desktop, which Compose turns into a back event. Composed inside the
+                // room's destination, so it is asked before the NavHost pops; in the home screen's
+                // pane, before the window closes. A thread beside the transcript closes too (D6).
+                val threadBackState = rememberNavigationEventState(NavigationEventInfo.None)
+                NavigationBackHandler(
+                    state = threadBackState,
+                    isBackEnabled = activeThread != null,
+                    onBackCompleted = {
+                        dismissKeyboard()
+                        chatMessageListViewModel.closeThread()
+                    },
+                )
+
+                // Held here, not in the transcript: a thread on its own screen takes the
+                // transcript out of composition, and closing it should find the reader where they were.
+                val transcriptListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
+
                 Box(modifier = Modifier.fillMaxSize()) {
                     // From the window, not this room's width (docs/thread-screen.md, D4). In the
                     // home screen's pane the callback is null, and the list beside it is the way back.
@@ -411,7 +434,8 @@ fun ChatRoomMessagingScreen(
                                                     filter = ProposalFilter.NEEDS_YOU
                                                 )
                                             )
-                                        }
+                                        },
+                                        listState = transcriptListState,
                                     )
                                 }
                             }

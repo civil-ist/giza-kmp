@@ -196,6 +196,30 @@ Tests (`ChatThreadBackJvmTest`, a Compose UI test with a `TestNavHostController`
 - **`Beside`:** back closes the panel and the room stays.
 - **Scroll position:** the root message is visible after back.
 
+**Built.** A `NavigationBackHandler` in the loaded branch is enabled whenever a thread is open,
+whether full screen or beside the transcript. Three things differ from the plan:
+
+- **Esc needed no fallback.** Desktop Compose turns an unconsumed Esc into a back event in
+  `ComposeSceneMediator`. A test scene has no mediator, so Esc is in the checks by hand and not
+  in a test.
+- **Predictive back completes without following the gesture.** The thread closes when the
+  gesture completes, through the same push and pop motion. Driving the transition from the
+  gesture's progress is left for later.
+- **The transcript keeps its place but does not scroll or flash.** The room holds the
+  transcript's `LazyListState` in a `rememberSaveable`, so closing the thread finds the reader
+  where they opened it, which is at the root in every case but the approval strip. Scrolling to
+  the root and flashing it was not built.
+
+`ChatThreadBackJvmTest` dispatches back through the window's navigation event dispatcher, the
+way a platform does:
+
+- through a real `NavHost`, the first back closes the thread and the second pops the room;
+- back closes a thread beside the transcript, and closes the full screen in the home pane;
+- the transcript is where it was after back. Its fixture lists messages newest first, as
+  `ChatMessageDao` does.
+
+All four fail with the handler disabled, and the last fails without the held list state.
+
 ### Phase 4: open a room at a thread
 
 1. Add `ChatRoomMessagingRoute.threadRootEventId: String? = null` and pass it to
