@@ -32,6 +32,21 @@ val skikoHostTarget: String = run {
     "$osName-$arch"
 }
 
+/** webrtc-java's natives for the machine building: linux-x86_64, macos-aarch64, windows-x86_64... */
+val webrtcJavaHostClassifier: String = run {
+    val os = org.gradle.internal.os.OperatingSystem.current()
+    val osName = when {
+        os.isMacOsX -> "macos"
+        os.isWindows -> "windows"
+        else -> "linux"
+    }
+    val arch = when (System.getProperty("os.arch")) {
+        "aarch64", "arm64" -> "aarch64"
+        else -> "x86_64"
+    }
+    "$osName-$arch"
+}
+
 kotlin {
     compilerOptions {
         freeCompilerArgs.add("-Xexpect-actual-classes")
@@ -70,6 +85,8 @@ kotlin {
             // The periodic background sync (docs/notifications-and-background-sync.md, Phase 10).
             implementation(libs.androidx.work.runtime)
             implementation(libs.sqldelight.android.driver)
+            // libwebrtc for voice calls (docs/p2p-voice-calls.md, D2).
+            implementation(libs.webrtc.sdk.android)
         }
         commonMain.dependencies {
             api(projects.gizaMarmotCore)
@@ -131,6 +148,10 @@ kotlin {
             // Argon2id for the desktop keystore bootstrap.
             implementation(libs.bouncycastle.prov)
             implementation(libs.sqldelight.sqlite.driver)
+            // libwebrtc for voice calls (docs/p2p-voice-calls.md, D2): the API, and the natives
+            // for the OS a desktop package is built on, as each package is built on its own OS.
+            implementation(libs.webrtc.java)
+            implementation("dev.onvoid.webrtc:webrtc-java:${libs.versions.webrtcJava.get()}:$webrtcJavaHostClassifier")
         }
         if (org.gradle.internal.os.OperatingSystem.current().isMacOsX) {
             iosMain.dependencies {

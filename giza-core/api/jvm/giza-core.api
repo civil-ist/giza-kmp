@@ -668,6 +668,262 @@ public final class mobi/giza/compose/bunker/RequestedBunkerPermission {
 	public fun toString ()Ljava/lang/String;
 }
 
+public final class mobi/giza/compose/calls/AudioRoute : java/lang/Enum {
+	public static final field BLUETOOTH Lmobi/giza/compose/calls/AudioRoute;
+	public static final field EARPIECE Lmobi/giza/compose/calls/AudioRoute;
+	public static final field SPEAKER Lmobi/giza/compose/calls/AudioRoute;
+	public static final field WIRED_HEADSET Lmobi/giza/compose/calls/AudioRoute;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lmobi/giza/compose/calls/AudioRoute;
+	public static fun values ()[Lmobi/giza/compose/calls/AudioRoute;
+}
+
+public final class mobi/giza/compose/calls/CallManager {
+	public static final field Companion Lmobi/giza/compose/calls/CallManager$Companion;
+	public synthetic fun <init> (Ljava/lang/String;Lmobi/giza/compose/calls/CallSignalSender;Lmobi/giza/compose/calls/CallMediaEngine;Lkotlinx/coroutines/CoroutineScope;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function0;JJJILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public synthetic fun <init> (Ljava/lang/String;Lmobi/giza/compose/calls/CallSignalSender;Lmobi/giza/compose/calls/CallMediaEngine;Lkotlinx/coroutines/CoroutineScope;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function0;JJJLkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun accept (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun getMuted ()Lkotlinx/coroutines/flow/StateFlow;
+	public final fun getState ()Lkotlinx/coroutines/flow/StateFlow;
+	public final fun hangup (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun onSignal (Lmobi/giza/compose/nostr/call/CallSignal;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun reject (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun setAudioRoute (Lmobi/giza/compose/calls/AudioRoute;)V
+	public final fun setMuted (Z)V
+	public final fun startCall (Ljava/lang/String;Lcom/vitorpamplona/quartz/nipACWebRtcCalls/tags/CallType;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun startCall$default (Lmobi/giza/compose/calls/CallManager;Ljava/lang/String;Lcom/vitorpamplona/quartz/nipACWebRtcCalls/tags/CallType;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+}
+
+public final class mobi/giza/compose/calls/CallManager$Companion {
+	public final fun getCONNECT_TIMEOUT-UwyO8pc ()J
+	public final fun getENDED_DISPLAY-UwyO8pc ()J
+	public final fun getRING_TIMEOUT-UwyO8pc ()J
+}
+
+public abstract interface class mobi/giza/compose/calls/CallMediaEngine {
+	public abstract fun createPeer (Ljava/util/List;Lmobi/giza/compose/calls/RtcPeerListener;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun dispose ()V
+	public abstract fun setAudioRoute (Lmobi/giza/compose/calls/AudioRoute;)V
+	public abstract fun setMuted (Z)V
+}
+
+public final class mobi/giza/compose/calls/CallRecord {
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Lcom/vitorpamplona/quartz/nipACWebRtcCalls/tags/CallType;ZJLjava/lang/Long;Lmobi/giza/compose/calls/EndReason;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Lcom/vitorpamplona/quartz/nipACWebRtcCalls/tags/CallType;
+	public final fun component4 ()Z
+	public final fun component5 ()J
+	public final fun component6 ()Ljava/lang/Long;
+	public final fun component7 ()Lmobi/giza/compose/calls/EndReason;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Lcom/vitorpamplona/quartz/nipACWebRtcCalls/tags/CallType;ZJLjava/lang/Long;Lmobi/giza/compose/calls/EndReason;)Lmobi/giza/compose/calls/CallRecord;
+	public static synthetic fun copy$default (Lmobi/giza/compose/calls/CallRecord;Ljava/lang/String;Ljava/lang/String;Lcom/vitorpamplona/quartz/nipACWebRtcCalls/tags/CallType;ZJLjava/lang/Long;Lmobi/giza/compose/calls/EndReason;ILjava/lang/Object;)Lmobi/giza/compose/calls/CallRecord;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getCallId ()Ljava/lang/String;
+	public final fun getCallType ()Lcom/vitorpamplona/quartz/nipACWebRtcCalls/tags/CallType;
+	public final fun getDurationSeconds ()Ljava/lang/Long;
+	public final fun getOutgoing ()Z
+	public final fun getPeer ()Ljava/lang/String;
+	public final fun getReason ()Lmobi/giza/compose/calls/EndReason;
+	public final fun getStartedAt ()J
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public abstract interface class mobi/giza/compose/calls/CallSignalSender {
+	public abstract fun send (Lmobi/giza/compose/calls/OutgoingCallSignal;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
+public abstract interface class mobi/giza/compose/calls/CallState {
+}
+
+public abstract interface class mobi/giza/compose/calls/CallState$Active : mobi/giza/compose/calls/CallState {
+	public abstract fun getCallId ()Ljava/lang/String;
+	public abstract fun getCallType ()Lcom/vitorpamplona/quartz/nipACWebRtcCalls/tags/CallType;
+	public abstract fun getPeer ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/calls/CallState$Connected : mobi/giza/compose/calls/CallState$Active {
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Lcom/vitorpamplona/quartz/nipACWebRtcCalls/tags/CallType;ZJ)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Lcom/vitorpamplona/quartz/nipACWebRtcCalls/tags/CallType;
+	public final fun component4 ()Z
+	public final fun component5 ()J
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Lcom/vitorpamplona/quartz/nipACWebRtcCalls/tags/CallType;ZJ)Lmobi/giza/compose/calls/CallState$Connected;
+	public static synthetic fun copy$default (Lmobi/giza/compose/calls/CallState$Connected;Ljava/lang/String;Ljava/lang/String;Lcom/vitorpamplona/quartz/nipACWebRtcCalls/tags/CallType;ZJILjava/lang/Object;)Lmobi/giza/compose/calls/CallState$Connected;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun getCallId ()Ljava/lang/String;
+	public fun getCallType ()Lcom/vitorpamplona/quartz/nipACWebRtcCalls/tags/CallType;
+	public final fun getConnectedAt ()J
+	public final fun getOutgoing ()Z
+	public fun getPeer ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/calls/CallState$Connecting : mobi/giza/compose/calls/CallState$Active {
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Lcom/vitorpamplona/quartz/nipACWebRtcCalls/tags/CallType;Z)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Lcom/vitorpamplona/quartz/nipACWebRtcCalls/tags/CallType;
+	public final fun component4 ()Z
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Lcom/vitorpamplona/quartz/nipACWebRtcCalls/tags/CallType;Z)Lmobi/giza/compose/calls/CallState$Connecting;
+	public static synthetic fun copy$default (Lmobi/giza/compose/calls/CallState$Connecting;Ljava/lang/String;Ljava/lang/String;Lcom/vitorpamplona/quartz/nipACWebRtcCalls/tags/CallType;ZILjava/lang/Object;)Lmobi/giza/compose/calls/CallState$Connecting;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun getCallId ()Ljava/lang/String;
+	public fun getCallType ()Lcom/vitorpamplona/quartz/nipACWebRtcCalls/tags/CallType;
+	public final fun getOutgoing ()Z
+	public fun getPeer ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/calls/CallState$Ended : mobi/giza/compose/calls/CallState {
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Lmobi/giza/compose/calls/EndReason;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Lmobi/giza/compose/calls/EndReason;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Lmobi/giza/compose/calls/EndReason;)Lmobi/giza/compose/calls/CallState$Ended;
+	public static synthetic fun copy$default (Lmobi/giza/compose/calls/CallState$Ended;Ljava/lang/String;Ljava/lang/String;Lmobi/giza/compose/calls/EndReason;ILjava/lang/Object;)Lmobi/giza/compose/calls/CallState$Ended;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getCallId ()Ljava/lang/String;
+	public final fun getPeer ()Ljava/lang/String;
+	public final fun getReason ()Lmobi/giza/compose/calls/EndReason;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/calls/CallState$Idle : mobi/giza/compose/calls/CallState {
+	public static final field INSTANCE Lmobi/giza/compose/calls/CallState$Idle;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/calls/CallState$Incoming : mobi/giza/compose/calls/CallState$Active {
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Lcom/vitorpamplona/quartz/nipACWebRtcCalls/tags/CallType;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Lcom/vitorpamplona/quartz/nipACWebRtcCalls/tags/CallType;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Lcom/vitorpamplona/quartz/nipACWebRtcCalls/tags/CallType;)Lmobi/giza/compose/calls/CallState$Incoming;
+	public static synthetic fun copy$default (Lmobi/giza/compose/calls/CallState$Incoming;Ljava/lang/String;Ljava/lang/String;Lcom/vitorpamplona/quartz/nipACWebRtcCalls/tags/CallType;ILjava/lang/Object;)Lmobi/giza/compose/calls/CallState$Incoming;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun getCallId ()Ljava/lang/String;
+	public fun getCallType ()Lcom/vitorpamplona/quartz/nipACWebRtcCalls/tags/CallType;
+	public fun getPeer ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/calls/CallState$Offering : mobi/giza/compose/calls/CallState$Active {
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Lcom/vitorpamplona/quartz/nipACWebRtcCalls/tags/CallType;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Lcom/vitorpamplona/quartz/nipACWebRtcCalls/tags/CallType;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Lcom/vitorpamplona/quartz/nipACWebRtcCalls/tags/CallType;)Lmobi/giza/compose/calls/CallState$Offering;
+	public static synthetic fun copy$default (Lmobi/giza/compose/calls/CallState$Offering;Ljava/lang/String;Ljava/lang/String;Lcom/vitorpamplona/quartz/nipACWebRtcCalls/tags/CallType;ILjava/lang/Object;)Lmobi/giza/compose/calls/CallState$Offering;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun getCallId ()Ljava/lang/String;
+	public fun getCallType ()Lcom/vitorpamplona/quartz/nipACWebRtcCalls/tags/CallType;
+	public fun getPeer ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/calls/EndReason : java/lang/Enum {
+	public static final field ANSWERED_ELSEWHERE Lmobi/giza/compose/calls/EndReason;
+	public static final field CONNECTION_FAILED Lmobi/giza/compose/calls/EndReason;
+	public static final field ERROR Lmobi/giza/compose/calls/EndReason;
+	public static final field HANGUP Lmobi/giza/compose/calls/EndReason;
+	public static final field PEER_BUSY Lmobi/giza/compose/calls/EndReason;
+	public static final field PEER_HANGUP Lmobi/giza/compose/calls/EndReason;
+	public static final field PEER_REJECTED Lmobi/giza/compose/calls/EndReason;
+	public static final field REJECTED Lmobi/giza/compose/calls/EndReason;
+	public static final field REJECTED_ELSEWHERE Lmobi/giza/compose/calls/EndReason;
+	public static final field TIMEOUT Lmobi/giza/compose/calls/EndReason;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lmobi/giza/compose/calls/EndReason;
+	public static fun values ()[Lmobi/giza/compose/calls/EndReason;
+}
+
+public final class mobi/giza/compose/calls/IceServer {
+	public static final field Companion Lmobi/giza/compose/calls/IceServer$Companion;
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Lmobi/giza/compose/calls/IceServer;
+	public static synthetic fun copy$default (Lmobi/giza/compose/calls/IceServer;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Lmobi/giza/compose/calls/IceServer;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getCredential ()Ljava/lang/String;
+	public final fun getUrl ()Ljava/lang/String;
+	public final fun getUsername ()Ljava/lang/String;
+	public fun hashCode ()I
+	public final fun isTurn ()Z
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/calls/IceServer$Companion {
+	public final fun getDEFAULT_STUN ()Ljava/util/List;
+}
+
+public final class mobi/giza/compose/calls/NostrCallSignalSender : mobi/giza/compose/calls/CallSignalSender {
+	public fun <init> (Lcom/vitorpamplona/quartz/nip01Core/signers/NostrSigner;Lmobi/giza/compose/nostr/media/WrapPublisher;Lkotlin/jvm/functions/Function0;)V
+	public fun send (Lmobi/giza/compose/calls/OutgoingCallSignal;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
+public final class mobi/giza/compose/calls/OutgoingCallSignal {
+	public fun <init> (Lmobi/giza/compose/nostr/call/CallSignal$Type;Ljava/lang/String;Ljava/util/Set;Ljava/util/Set;Ljava/lang/String;Lcom/vitorpamplona/quartz/nipACWebRtcCalls/tags/CallType;)V
+	public synthetic fun <init> (Lmobi/giza/compose/nostr/call/CallSignal$Type;Ljava/lang/String;Ljava/util/Set;Ljava/util/Set;Ljava/lang/String;Lcom/vitorpamplona/quartz/nipACWebRtcCalls/tags/CallType;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Lmobi/giza/compose/nostr/call/CallSignal$Type;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Ljava/util/Set;
+	public final fun component4 ()Ljava/util/Set;
+	public final fun component5 ()Ljava/lang/String;
+	public final fun component6 ()Lcom/vitorpamplona/quartz/nipACWebRtcCalls/tags/CallType;
+	public final fun copy (Lmobi/giza/compose/nostr/call/CallSignal$Type;Ljava/lang/String;Ljava/util/Set;Ljava/util/Set;Ljava/lang/String;Lcom/vitorpamplona/quartz/nipACWebRtcCalls/tags/CallType;)Lmobi/giza/compose/calls/OutgoingCallSignal;
+	public static synthetic fun copy$default (Lmobi/giza/compose/calls/OutgoingCallSignal;Lmobi/giza/compose/nostr/call/CallSignal$Type;Ljava/lang/String;Ljava/util/Set;Ljava/util/Set;Ljava/lang/String;Lcom/vitorpamplona/quartz/nipACWebRtcCalls/tags/CallType;ILjava/lang/Object;)Lmobi/giza/compose/calls/OutgoingCallSignal;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getCallId ()Ljava/lang/String;
+	public final fun getCallType ()Lcom/vitorpamplona/quartz/nipACWebRtcCalls/tags/CallType;
+	public final fun getContent ()Ljava/lang/String;
+	public final fun getRecipients ()Ljava/util/Set;
+	public final fun getType ()Lmobi/giza/compose/nostr/call/CallSignal$Type;
+	public final fun getWrapTo ()Ljava/util/Set;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public abstract interface class mobi/giza/compose/calls/RtcPeer {
+	public abstract fun addIceCandidate (Lmobi/giza/compose/nostr/call/CallSignals$IceCandidate;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun close ()V
+	public abstract fun createAnswer (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun createOffer (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun setRemoteAnswer (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
+public abstract interface class mobi/giza/compose/calls/RtcPeerListener {
+	public abstract fun onConnected ()V
+	public abstract fun onFailed ()V
+	public abstract fun onIceCandidate (Lmobi/giza/compose/nostr/call/CallSignals$IceCandidate;)V
+}
+
+public final class mobi/giza/compose/calls/WebRtcJavaCallMediaEngine : mobi/giza/compose/calls/CallMediaEngine {
+	public fun <init> ()V
+	public fun <init> (Lkotlin/jvm/functions/Function0;)V
+	public synthetic fun <init> (Lkotlin/jvm/functions/Function0;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun createPeer (Ljava/util/List;Lmobi/giza/compose/calls/RtcPeerListener;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun dispose ()V
+	public fun setAudioRoute (Lmobi/giza/compose/calls/AudioRoute;)V
+	public fun setMuted (Z)V
+}
+
+public final class mobi/giza/compose/calls/WebRtcJavaCallMediaEngineKt {
+	public static final fun platformCallMediaEngine (Lmobi/giza/compose/PlatformContext;)Lmobi/giza/compose/calls/CallMediaEngine;
+}
+
 public final class mobi/giza/compose/cryptography/ExtensionsKt {
 	public static final fun signOrThrow (Lmobi/giza/compose/database/model/UnsignedNostrEvent;Ljava/lang/String;)Lmobi/giza/compose/database/model/NostrEvent;
 	public static final fun signOrThrow (Lmobi/giza/compose/database/model/UnsignedNostrEvent;[B)Lmobi/giza/compose/database/model/NostrEvent;
@@ -12848,6 +13104,122 @@ public final class mobi/giza/compose/nostr/SignInSync {
 	public final fun getKINDS ()[Ljava/lang/Integer;
 	public final fun requests (JLjava/lang/String;Ljava/util/Collection;I)Ljava/util/List;
 	public final fun writeRelaysOf ([[Ljava/lang/String;Ljava/util/Collection;)Ljava/util/List;
+}
+
+public final class mobi/giza/compose/nostr/call/CallSignal {
+	public fun <init> (Ljava/lang/String;Lmobi/giza/compose/nostr/call/CallSignal$Type;Ljava/lang/String;Ljava/util/Set;Ljava/lang/String;Lcom/vitorpamplona/quartz/nipACWebRtcCalls/tags/CallType;Ljava/lang/String;J)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Lmobi/giza/compose/nostr/call/CallSignal$Type;
+	public final fun component3 ()Ljava/lang/String;
+	public final fun component4 ()Ljava/util/Set;
+	public final fun component5 ()Ljava/lang/String;
+	public final fun component6 ()Lcom/vitorpamplona/quartz/nipACWebRtcCalls/tags/CallType;
+	public final fun component7 ()Ljava/lang/String;
+	public final fun component8 ()J
+	public final fun copy (Ljava/lang/String;Lmobi/giza/compose/nostr/call/CallSignal$Type;Ljava/lang/String;Ljava/util/Set;Ljava/lang/String;Lcom/vitorpamplona/quartz/nipACWebRtcCalls/tags/CallType;Ljava/lang/String;J)Lmobi/giza/compose/nostr/call/CallSignal;
+	public static synthetic fun copy$default (Lmobi/giza/compose/nostr/call/CallSignal;Ljava/lang/String;Lmobi/giza/compose/nostr/call/CallSignal$Type;Ljava/lang/String;Ljava/util/Set;Ljava/lang/String;Lcom/vitorpamplona/quartz/nipACWebRtcCalls/tags/CallType;Ljava/lang/String;JILjava/lang/Object;)Lmobi/giza/compose/nostr/call/CallSignal;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getCallId ()Ljava/lang/String;
+	public final fun getCallType ()Lcom/vitorpamplona/quartz/nipACWebRtcCalls/tags/CallType;
+	public final fun getContent ()Ljava/lang/String;
+	public final fun getCreatedAt ()J
+	public final fun getEventId ()Ljava/lang/String;
+	public final fun getGroupMembers ()Ljava/util/Set;
+	public final fun getRecipients ()Ljava/util/Set;
+	public final fun getSender ()Ljava/lang/String;
+	public final fun getType ()Lmobi/giza/compose/nostr/call/CallSignal$Type;
+	public fun hashCode ()I
+	public final fun iceCandidate ()Lmobi/giza/compose/nostr/call/CallSignals$IceCandidate;
+	public final fun isGroup ()Z
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/nostr/call/CallSignal$Type : java/lang/Enum {
+	public static final field ANSWER Lmobi/giza/compose/nostr/call/CallSignal$Type;
+	public static final field Companion Lmobi/giza/compose/nostr/call/CallSignal$Type$Companion;
+	public static final field HANGUP Lmobi/giza/compose/nostr/call/CallSignal$Type;
+	public static final field ICE_CANDIDATE Lmobi/giza/compose/nostr/call/CallSignal$Type;
+	public static final field OFFER Lmobi/giza/compose/nostr/call/CallSignal$Type;
+	public static final field REJECT Lmobi/giza/compose/nostr/call/CallSignal$Type;
+	public static final field RENEGOTIATE Lmobi/giza/compose/nostr/call/CallSignal$Type;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public final fun getKind ()I
+	public static fun valueOf (Ljava/lang/String;)Lmobi/giza/compose/nostr/call/CallSignal$Type;
+	public static fun values ()[Lmobi/giza/compose/nostr/call/CallSignal$Type;
+}
+
+public final class mobi/giza/compose/nostr/call/CallSignal$Type$Companion {
+	public final fun of (I)Lmobi/giza/compose/nostr/call/CallSignal$Type;
+}
+
+public final class mobi/giza/compose/nostr/call/CallSignalInbox {
+	public static final field INSTANCE Lmobi/giza/compose/nostr/call/CallSignalInbox;
+	public final fun forwardTo (Lmobi/giza/compose/nostr/call/CallSignalReceiver;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun offerWrap (Lcom/vitorpamplona/quartz/nip01Core/core/Event;)V
+}
+
+public final class mobi/giza/compose/nostr/call/CallSignalReceiver {
+	public fun <init> (Lcom/vitorpamplona/quartz/nip01Core/signers/NostrSigner;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function2;Ljava/lang/String;)V
+	public synthetic fun <init> (Lcom/vitorpamplona/quartz/nip01Core/signers/NostrSigner;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function2;Ljava/lang/String;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun receive (Lcom/vitorpamplona/quartz/nip01Core/core/Event;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun receiveOpened (Lmobi/giza/compose/nostr/call/CallSignal;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
+public final class mobi/giza/compose/nostr/call/CallSignalWraps {
+	public static final field INSTANCE Lmobi/giza/compose/nostr/call/CallSignalWraps;
+	public final fun open (Lcom/vitorpamplona/quartz/nip01Core/core/Event;Lcom/vitorpamplona/quartz/nip01Core/signers/NostrSigner;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun open$default (Lmobi/giza/compose/nostr/call/CallSignalWraps;Lcom/vitorpamplona/quartz/nip01Core/core/Event;Lcom/vitorpamplona/quartz/nip01Core/signers/NostrSigner;Ljava/lang/String;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+	public final fun sign (Lcom/vitorpamplona/quartz/nip01Core/signers/NostrSigner;Lmobi/giza/compose/nostr/call/CallSignal$Type;Ljava/util/Collection;Ljava/lang/String;Ljava/lang/String;JLcom/vitorpamplona/quartz/nipACWebRtcCalls/tags/CallType;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun sign$default (Lmobi/giza/compose/nostr/call/CallSignalWraps;Lcom/vitorpamplona/quartz/nip01Core/signers/NostrSigner;Lmobi/giza/compose/nostr/call/CallSignal$Type;Ljava/util/Collection;Ljava/lang/String;Ljava/lang/String;JLcom/vitorpamplona/quartz/nipACWebRtcCalls/tags/CallType;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+	public final fun wrap (Lcom/vitorpamplona/quartz/nip01Core/core/Event;Ljava/lang/String;J)Lcom/vitorpamplona/quartz/nip01Core/core/Event;
+}
+
+public final class mobi/giza/compose/nostr/call/CallSignals {
+	public static final field BUSY Ljava/lang/String;
+	public static final field CALL_ID_TAG Ljava/lang/String;
+	public static final field CALL_TYPE_TAG Ljava/lang/String;
+	public static final field CLOCK_SLACK_SECONDS J
+	public static final field INSTANCE Lmobi/giza/compose/nostr/call/CallSignals;
+	public static final field LIFETIME_SECONDS J
+	public static final field MAX_AGE_SECONDS J
+	public static final field MAX_CONTENT_BYTES I
+	public static final field WRAP_KIND I
+	public final fun decodeCandidate (Ljava/lang/String;)Lmobi/giza/compose/nostr/call/CallSignals$IceCandidate;
+	public final fun encodeCandidate (Lmobi/giza/compose/nostr/call/CallSignals$IceCandidate;)Ljava/lang/String;
+	public final fun getKINDS ()Ljava/util/Set;
+	public final fun isValidCallId (Ljava/lang/String;)Z
+}
+
+public final class mobi/giza/compose/nostr/call/CallSignals$IceCandidate {
+	public static final field Companion Lmobi/giza/compose/nostr/call/CallSignals$IceCandidate$Companion;
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;I)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;IILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()I
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;I)Lmobi/giza/compose/nostr/call/CallSignals$IceCandidate;
+	public static synthetic fun copy$default (Lmobi/giza/compose/nostr/call/CallSignals$IceCandidate;Ljava/lang/String;Ljava/lang/String;IILjava/lang/Object;)Lmobi/giza/compose/nostr/call/CallSignals$IceCandidate;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getCandidate ()Ljava/lang/String;
+	public final fun getSdpMLineIndex ()I
+	public final fun getSdpMid ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class mobi/giza/compose/nostr/call/CallSignals$IceCandidate$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lmobi/giza/compose/nostr/call/CallSignals$IceCandidate$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lmobi/giza/compose/nostr/call/CallSignals$IceCandidate;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lmobi/giza/compose/nostr/call/CallSignals$IceCandidate;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class mobi/giza/compose/nostr/call/CallSignals$IceCandidate$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
 }
 
 public final class mobi/giza/compose/nostr/chronicle/ChronicleEvent : com/vitorpamplona/quartz/nip01Core/core/Event {
