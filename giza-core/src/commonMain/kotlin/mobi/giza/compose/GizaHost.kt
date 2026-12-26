@@ -41,4 +41,9 @@ data class GizaHost(
      * Android `BuildConfig` field).
      */
     val dmRelayOverrides: String? = null,
+    /**
+     * The on-disk names the host's own earlier releases used where the library now uses its own,
+     * so an upgraded install keeps honouring them. Empty for a host that never respelled any.
+     */
+    val legacyNames: HostLegacyNames = HostLegacyNames.NONE,
 )
