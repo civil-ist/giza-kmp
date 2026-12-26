@@ -18,7 +18,7 @@ Usage: m3-touch-targets.py [--list]
 """
 import os, re, sys
 
-UI = 'composeApp/src/commonMain/kotlin/mobi/giza/compose/ui'
+UI = 'giza-ui/src/commonMain/kotlin/mobi/giza/compose/ui'
 
 
 def offenders():

@@ -11,6 +11,7 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
+        _ = MainViewControllerKt.gizaRuntime()
         UNUserNotificationCenter.current().delegate = self
         BackgroundSync.register()
         return true

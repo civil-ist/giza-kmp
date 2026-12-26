@@ -1,0 +1,47 @@
+package mobi.giza.compose.ui.extension
+
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.navigation.NavBackStackEntry
+import androidx.navigation.NavDestination
+import androidx.navigation.NavGraphBuilder
+import androidx.navigation.NavHostController
+import mobi.giza.compose.ui.theme.GizaColorSchemes
+
+/**
+ * What a host adds to the screens (docs/giza-library.md, Phase 5): its colours, its own destinations,
+ * and items of its own in the navigation bar beside the library's three.
+ *
+ * The engine's half is `mobi.giza.compose.extension.GizaExtensions`: the kinds a host owns.
+ */
+class GizaUiExtensions(
+    /** The host's six schemes and brand pair (D14). Spacing, type, shape and motion stay the library's. */
+    val colorSchemes: GizaColorSchemes = GizaColorSchemes.Default,
+    /** Items after Messages, Search and Profile in the navigation bar and rail. */
+    val topLevelDestinations: List<HostTopLevelDestination> = emptyList(),
+    /** The host's screens, added to the library's graph. */
+    val destinations: NavGraphBuilder.(NavHostController) -> Unit = {},
+) {
+    companion object {
+        val NONE = GizaUiExtensions()
+    }
+}
+
+/**
+ * One of a host's top-level destinations: Curare's lists, Mantra's projects.
+ *
+ * Its screen should take the signed-in key the way the library's three do, so that the bar can keep
+ * building routes while it is showing ([activeUserPublicKeyOf]).
+ */
+class HostTopLevelDestination(
+    /** Stable and unique among the host's items: the item's test tag is built from it. */
+    val key: String,
+    val icon: ImageVector,
+    val label: @Composable () -> String,
+    /** Whether [destination] is this item's screen, so the item shows as selected there. */
+    val isCurrent: (NavDestination) -> Boolean,
+    /** The route this item opens for the signed-in key. */
+    val route: (activeUserPublicKey: String) -> Any,
+    /** The signed-in key this item's screen carries, read off its back-stack entry. */
+    val activeUserPublicKeyOf: (NavBackStackEntry) -> String?,
+)

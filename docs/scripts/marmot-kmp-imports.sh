@@ -34,7 +34,8 @@ set -uo pipefail
 
 cd "$(dirname "$0")/../.." || exit 1
 
-ROOT=composeApp/src
+# Every module with Kotlin sources (docs/giza-library.md, Phase 4).
+ROOT=(composeApp/src giza-core/src giza-ui/src giza-marmot-core/src)
 
 # old|new, applied in order. The specific rules come first: `mls.crypto.Ed25519` and
 # `mls.group.MlsGroupManager` have to be taken before the general `mls.` rule reaches them.
@@ -98,10 +99,10 @@ rewrite() {
     fi
     # Only the lines that name it, so a file with none is not rewritten at all.
     local files
-    files=$(grep -rlF "$old" --include="*.kt" "$ROOT" 2>/dev/null)
+    files=$(grep -rlF "$old" --include="*.kt" "${ROOT[@]}" 2>/dev/null)
     [ -z "$files" ] && continue
     local hits
-    hits=$(grep -rhoF "$old" --include="*.kt" "$ROOT" 2>/dev/null | wc -l)
+    hits=$(grep -rhoF "$old" --include="*.kt" "${ROOT[@]}" 2>/dev/null | wc -l)
     count=$((count + hits))
     # shellcheck disable=SC2086
     sed -i "s|${old//./\\.}|$new|g" $files
@@ -129,7 +130,7 @@ case "$mode" in
     found=0
     for rule in "${RULES[@]}"; do
       old="${rule%%|*}"
-      if grep -rnF "$old" --include="*.kt" "$ROOT" 2>/dev/null; then
+      if grep -rnF "$old" --include="*.kt" "${ROOT[@]}" 2>/dev/null; then
         found=1
       fi
     done

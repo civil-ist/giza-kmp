@@ -1,4 +1,7 @@
 [versions]
+# Skia without Compose, for giza-core (docs/giza-library.md, Phase 4): the version Compose
+# Multiplatform 1.12.2 resolves. Move the two together.
+skiko = "0.150.2"
 agp = "9.5.1"
 android-compileSdk = "37"
 android-minSdk = "26"
@@ -68,7 +71,12 @@ sqlite = "2.7.1"
 zxingAndroidEmbedded = "4.3.0"
 
 [libraries]
+# Skia without Compose, for giza-core's desktop thumbnailer (docs/giza-library.md, Phase 4). The
+# version Compose Multiplatform 1.12.2 resolves; move the two together.
+skiko-awt = { module = "org.jetbrains.skiko:skiko-awt", version.ref = "skiko" }
 androidx-activity-compose = { module = "androidx.activity:activity-compose", version.ref = "androidx-activity" }
+# The activity-result API without Compose, for giza-core's NIP-55 bridge (docs/giza-library.md, Phase 4).
+androidx-activity = { module = "androidx.activity:activity", version.ref = "androidx-activity" }
 androidx-test-ext-junit = { module = "androidx.test.ext:junit", version.ref = "androidx-test-ext-junit" }
 androidx-test-runner = { module = "androidx.test:runner", version.ref = "androidx-test-runner" }
 androidx-test-espresso-core = { module = "androidx.test.espresso:espresso-core", version = "3.7.0" }

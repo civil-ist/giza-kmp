@@ -19,7 +19,7 @@ is a dimension and is left alone.
 """
 import re, sys, io, os
 
-UI = 'composeApp/src/commonMain/kotlin/mobi/giza/compose/ui'
+UI = 'giza-ui/src/commonMain/kotlin/mobi/giza/compose/ui'
 # {"padding": {"8": "compactPadding"}, "gap": {...}, "spacer": {...}, "*": {...}}
 # A shape-specific entry wins over "*". Shape matters because the same number means
 # different things in different positions: 8dp of padding is compactPadding, 8dp of gap

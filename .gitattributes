@@ -1,0 +1,2 @@
+# Kotlin ABI validation (updateKotlinAbi) emits a trailing blank line at EOF.
+*.api whitespace=-blank-at-eof

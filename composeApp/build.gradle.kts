@@ -3,13 +3,11 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
     alias(libs.plugins.androidApplication)
-    alias(libs.plugins.androidx.room3)
     alias(libs.plugins.kotlinMultiplatform)
     alias(libs.plugins.composeMultiplatform)
     alias(libs.plugins.composeCompiler)
     alias(libs.plugins.composeHotReload)
     alias(libs.plugins.kotlinPluginSerialization)
-    alias(libs.plugins.ksp)
     // No sqldelight plugin here on purpose. The fr.acinq.phoenix.db.sqldelight databases this
     // module used to generate are the same three lightning-kmp-app's :library generates from an
     // identical copy of the .sq sources, and nothing under mobi.giza touches them. Generating
@@ -42,6 +40,10 @@ kotlin {
             iosTarget.binaries.framework {
                 baseName = "ComposeApp"
                 isStatic = true
+                // iOSApp.swift calls PlatformNotifier_iosKt, BackgroundSync_iosKt and
+                // NostrConnectDeepLinks_iosKt, which live in giza-core since Phase 4.
+                export(projects.gizaCore)
+                export(projects.gizaUi)
             }
             if (iosTarget.name == "iosSimulatorArm64") {
                 val xcodeDevDir = runCatching {
@@ -65,108 +67,28 @@ kotlin {
     
     sourceSets {
         androidMain.dependencies {
-            // The android secp256k1 natives. Nothing pulls these in transitively: lightning-kmp-core
-            // publishes no android variant, so the android target resolves it to the jvm one, which
-            // asks for secp256k1-kmp-jni-jvm and gets desktop .so/.dylib/.dll files that cannot load
-            // on a device. The app has to name the android artifact itself.
-            //
-            // Resolved from source via the composite build, not from Maven Central -- bitcoin-kmp's
-            // settings.gradle.kts substitutes this coordinate for secp256k1-kmp's :jni:android. That
-            // matters: the stock artifact has no ChillDKG module, so ChillDKG would compile and then
-            // fail with UnsatisfiedLinkError. The version is never resolved; substitution matches on
-            // group:name.
+            // The android secp256k1 natives must still be named by the app that packages them.
             implementation("fr.acinq.secp256k1:secp256k1-kmp-jni-android:0.24.0")
-
             implementation(libs.androidx.activity.compose)
-
-            // The periodic background sync (docs/notifications-and-background-sync.md, Phase 10):
-            // WorkManager reschedules itself across reboots and respects Doze, which a hand-made
-            // alarm would have to relearn.
             implementation(libs.androidx.work.runtime)
             implementation(libs.compose.uiToolingPreview)
-
-            implementation(libs.sqldelight.android.driver)
-            implementation(libs.zxing.android.embedded)
         }
         commonMain.dependencies {
-            implementation(libs.androidx.datastore)
-            implementation(libs.androidx.datastore.preferences)
-
-            implementation(libs.androidx.lifecycle.viewmodelCompose)
-            implementation(libs.androidx.lifecycle.runtimeCompose)
-
-            implementation(libs.androidx.room3.runtime)
-            implementation(libs.androidx.sqlite.bundled)
-
-            implementation(libs.coil.compose)
-            implementation(libs.coil.network.ktor3)
-
+            // The library (docs/giza-library.md, Phase 4): giza-ui, and giza-core through it. What
+            // is left here is the app -- launchers, GizaAppHost, release identity.
+            implementation(projects.gizaUi)
+            implementation(projects.gizaCore)
             implementation(libs.compose.runtime)
             implementation(libs.compose.foundation)
             implementation(libs.compose.material3)
-            implementation(libs.compose.material3.adaptive)
-            implementation(libs.compose.material3.adaptive.navigation.suite)
-            implementation (libs.compose.material.icons.core)
-            implementation (libs.compose.material.icons.extended)
             implementation(libs.compose.ui)
             implementation(libs.compose.components.resources)
-            implementation(libs.compose.uiToolingPreview)
-
-
-            implementation(libs.kermit)
-
-            implementation(libs.kotlinx.datetime)
-            implementation(libs.kotlinx.serialization.json)
-            implementation(libs.kotlinx.serialization.cbor)
-
-
-            implementation(libs.ktor.client.core)
-            implementation(libs.ktor.client.cio)
-            implementation(libs.ktor.client.websockets)
-            implementation(libs.ktor.server.cio)
-            implementation(libs.ktor.server.websockets)
-            implementation(libs.filekit.dialogs.compose)
-            implementation(libs.ktor.serialization.kotlinx.json)
-
-
-
-
-            // resolved via the lightning-kmp-app composite build (see settings.gradle.kts)
-            implementation("fr.acinq.phoenix:lightning-kmp-app:1.0.0")
-
-            // resolved via the libtorrent-kmp composite build (see settings.gradle.kts):
-            // files in chat over WebTorrent, docs/p2p-media-webtorrent.md
-            implementation("ac.cinema.libtorrent:libtorrent-kmp:0.1.0")
-
             implementation(libs.navigation.compose)
-
-            implementation(libs.okio)
-
-            implementation(libs.qrose)
-
-            implementation(libs.sqldelight.runtime)
-            implementation(libs.sqldelight.coroutines.extensions)
-
-            implementation(projects.gizaMarmotCore)
-            implementation(libs.vitorpamplona.quartz)
-
-            // The Marmot engine, which quartz 2.3.0 dropped: the three processors, the
-            // MLS group manager and its store, convergence, the publish gate, the app
-            // components and the KeyPackage managers. quartz keeps the event classes --
-            // KeyPackageEvent, WelcomeEvent, GroupEvent, the MIP-05 push events -- and
-            // marmot-kmp imports those from it, so the two halves are declared together.
-            // docs/marmot-kmp.md.
-            implementation(libs.vitorpamplona.marmot)
-
-            // The RFC 9420 engine under it, which reads and writes the group state blob
-            // in ChatRoom.mlsGroupState. Transitive through marmot's `api`, and named
-            // here because MlsGroup, MlsGroupState and the TLS codec are the app's own
-            // imports in 80 places.
-            implementation(libs.vitorpamplona.mls)
-
-            // The primitives under both. Transitive as well; named for the 27 places the
-            // app reaches for Ed25519, X25519, RandomInstance and sha256 directly.
-            implementation(libs.vitorpamplona.crypto)
+            implementation(libs.coil.compose)
+            implementation(libs.coil.network.ktor3)
+            implementation(libs.kermit)
+            // the launchers still build PhoenixGlobal until giza-library Phase 1
+            implementation("fr.acinq.phoenix:lightning-kmp-app:1.0.0")
         }
         commonTest.dependencies {
             implementation(libs.kotlin.test)
@@ -174,6 +96,9 @@ kotlin {
             // runBlocking in a common source set — so anything worth asserting about them
             // needs a coroutine, and a scheduler, to assert it in.
             implementation(libs.kotlinx.coroutinesTest)
+        }
+        jvmTest {
+            kotlin.srcDir(rootProject.layout.projectDirectory.dir("giza-core/src/testFixtures/kotlin"))
         }
         jvmTest.dependencies {
             // A layout modifier cannot be asserted by reading it. `readableContent()` is
@@ -187,22 +112,13 @@ kotlin {
         jvmMain.dependencies {
             implementation(compose.desktop.currentOs)
             implementation(libs.kotlinx.coroutinesSwing)
-
-            // Native Win32 Kernel32.MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)
-            // for crash-durable atomic DEK and migration-anchor replacement on Windows desktop.
-            implementation(libs.jna.platform)
-            // Argon2id KDF matching pinned JvmKeyStore so DesktopKeyStoreBootstrap can durably
-            // initialize keystore.properties (salt + wrapped keys) via no-follow atomic writes
-            // before JvmKeyStore.unlock runs.
-            implementation(libs.bouncycastle.prov)
-
-            // The jvm counterpart to sqldelight-android-driver / -native-driver above.
-            implementation(libs.sqldelight.sqlite.driver)
         }
         // Only exists when the ios targets above were declared; the default hierarchy template
         // creates this source set from them.
         if (org.gradle.internal.os.OperatingSystem.current().isMacOsX) {
             iosMain.dependencies {
+                api(projects.gizaCore)
+                api(projects.gizaUi)
                 implementation(libs.sqldelight.native.driver)
 
                 // CIO has no TLS implementation on native ("TLS sessions are not
@@ -275,17 +191,6 @@ android {
         versionName = "0.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-        val dmRelays = providers.gradleProperty("giza.dmRelays")
-            .orElse(providers.environmentVariable("GIZA_DM_RELAYS"))
-            .orElse("")
-            .get()
-            .trim()
-        val escapedDmRelays = dmRelays
-            .replace("\\", "\\\\")
-            .replace("\"", "\\\"")
-            .replace("\r", "")
-            .replace("\n", "")
-        buildConfigField("String", "GIZA_DM_RELAYS", "\"$escapedDmRelays\"")
     }
     // The upload key, from outside the repository: gradle properties (~/.gradle/gradle.properties,
     // or -P on the command line) or the environment, under the names below. Without them a
@@ -351,15 +256,6 @@ android {
 dependencies {
     debugImplementation(libs.compose.uiTooling)
     debugImplementation(libs.compose.uiTestManifest)
-    add("kspAndroid", libs.androidx.room3.compiler)
-    // These configurations only exist when the ios targets are declared, which the kotlin block
-    // above does only on a mac.
-    if (org.gradle.internal.os.OperatingSystem.current().isMacOsX) {
-        add("kspIosSimulatorArm64", libs.androidx.room3.compiler)
-        add("kspIosArm64", libs.androidx.room3.compiler)
-    }
-    add("kspJvm", libs.androidx.room3.compiler)
-    // Add any other platform target you use in your project, for example kspDesktop
 }
 
 /**
@@ -372,12 +268,11 @@ dependencies {
  * changes nothing here (docs/giza-rebrand.md, D6).
  */
 compose.resources {
-    packageOfResClass = "mobi.giza.compose.resources"
+    // The library's catalogue is giza-ui's, under mobi.giza.compose.resources; the app's own (if it
+    // ever has strings of its own) is here.
+    packageOfResClass = "mobi.giza.app.resources"
 }
 
-room3 {
-    schemaDirectory("$projectDir/schemas")
-}
 
 /**
  * The Material Design conformance audit, as a build task.
@@ -401,7 +296,7 @@ val m3Audit = tasks.register("m3Audit") {
 
     val script = rootProject.layout.projectDirectory.file("docs/scripts/m3-audit.sh").asFile
     val uiSources = rootProject.layout.projectDirectory
-        .dir("composeApp/src/commonMain/kotlin/mobi/giza/compose/ui")
+        .dir("giza-ui/src/commonMain/kotlin/mobi/giza/compose/ui")
     val projectDirectory = rootProject.layout.projectDirectory.asFile
 
     inputs.file(script).withPropertyName("auditScript")
@@ -510,6 +405,39 @@ val walletAudit = tasks.register("walletAudit") {
 }
 
 tasks.named("check") { dependsOn(walletAudit) }
+
+/**
+ * The engine/screen line (docs/giza-library.md, Phase 2): nothing outside `ui/` names the screens,
+ * the string catalogue or Compose. It is the line `giza-core` and `giza-ui` are cut along, and a
+ * host that runs the engine without Giza's screens depends on it holding, so it is checked at the
+ * moment it moves rather than discovered at the split.
+ */
+val layerAudit = tasks.register("layerAudit") {
+    group = "verification"
+    description = "Checks that the engine names nothing from the screens."
+
+    val script = rootProject.layout.projectDirectory.file("docs/scripts/layer-audit.sh").asFile
+    val projectDirectory = rootProject.layout.projectDirectory.asFile
+
+    doLast {
+        val bash = listOf("/bin/bash", "/usr/bin/bash").firstOrNull { File(it).canExecute() }
+        if (bash == null) {
+            logger.warn("layerAudit: no bash found, skipping. Run docs/scripts/layer-audit.sh --check by hand.")
+            return@doLast
+        }
+        val result = providers.exec {
+            commandLine(bash, script.absolutePath, "--check")
+            workingDir = projectDirectory
+            isIgnoreExitValue = true
+        }
+        logger.lifecycle(result.standardOutput.asText.get())
+        if (result.result.get().exitValue != 0) {
+            throw GradleException("The engine names something from the screens. See the report above.")
+        }
+    }
+}
+
+tasks.named("check") { dependsOn(layerAudit) }
 
 /**
  * That the Marmot engine stays marmot-kmp's (docs/marmot-kmp.md, Phase 7): no import of a
@@ -708,5 +636,26 @@ tasks.withType<Test>().configureEach {
     if (name == "jvmTest") {
         inputs.property("gizaP2pDevices", providers.environmentVariable("GIZA_P2P_DEVICES").orElse(""))
         inputs.property("gizaP2pTestPackage", providers.environmentVariable("GIZA_P2P_TEST_PACKAGE").orElse(""))
+    }
+}
+
+/**
+ * giza-core's internals, for these tests only (docs/giza-library.md, Phase 4). The tests that drive
+ * a view model against a real engine reach for the engine's `...ForTest` hooks, which are `internal`
+ * so that a host cannot. Kotlin's friend paths let one compilation see another module's internals
+ * without making them public API.
+ */
+val gizaCoreFriendPaths = provider {
+    val core = project(":giza-core").layout.buildDirectory
+    listOf(
+        core.dir("classes/kotlin/jvm/main").get().asFile,
+        // The jar is versioned since Phase 6 (giza.version); a friend path has to name it exactly.
+        core.file("libs/giza-core-jvm-${providers.gradleProperty("giza.version").get()}.jar").get().asFile,
+        core.file("libs/giza-core-jvm.jar").get().asFile,
+    ).joinToString(",") { it.absolutePath }
+}
+kotlin.jvm().compilations.named("test") {
+    compileTaskProvider.configure {
+        compilerOptions.freeCompilerArgs.addAll(gizaCoreFriendPaths.map { listOf("-Xfriend-paths=$it") })
     }
 }

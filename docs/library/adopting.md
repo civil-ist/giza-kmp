@@ -1,0 +1,162 @@
+# Adopting the Giza library
+
+How an app -- civil.ist, Curare, Mantra -- builds on giza-kmp instead of carrying its own copy
+([giza-library.md](../giza-library.md), Phases 6-9). Written at `giza-library` Phase 6.
+
+## Which route
+
+| route | state | when |
+|---|---|---|
+| **Submodule and composite build** (D12) | works today | now: Phase 7 (civil.ist) and every host until publishing works |
+| **Published artifacts**, `mobi.giza:giza-core` and `mobi.giza:giza-ui` | configured, not usable | after Phase 1 and a libtorrent-kmp release |
+
+Publishing is configured in all three library modules: group `mobi.giza`, version `giza.version`
+from `gradle.properties`, a repository from `-Pgiza.publish.url`. `publishToMavenLocal` works. But a
+published `giza-core` asks its consumer for `fr.acinq.phoenix:library:1.0.0` and
+`ac.cinema.libtorrent:libtorrent-kmp:0.1.0`, which exist only as composite builds inside giza-kmp. So
+nobody can resolve it until Phase 1 removes the first and libtorrent-kmp is published. Where it is
+published is the owners' choice (Q2).
+
+## The submodule route
+
+### 1. The build
+
+```bash
+git submodule add https://github.com/civil-ist/giza-kmp.git giza-kmp
+```
+
+```bash
+git submodule update --init --recursive
+```
+
+In the host's `settings.gradle.kts`, the Magpie block giza-kmp's own settings has, unchanged: quartz,
+marmot-kmp, mls-kmp and crypto-kmp resolve only through it. Copy `gradle/magpie.lock` from the
+submodule, and update it whenever the submodule moves. Then the library, by substitution:
+
+```kotlin
+includeBuild("giza-kmp") {
+    dependencySubstitution {
+        substitute(module("mobi.giza:giza-core")).using(project(":giza-core"))
+        substitute(module("mobi.giza:giza-ui")).using(project(":giza-ui"))
+    }
+}
+```
+
+The `lightning-kmp-app` and `libtorrent-kmp` composites come along with it. The first build compiles
+libtorrent's natives, OpenSSL and Boost from source for every Android ABI, which takes a while.
+
+The toolchain is the library's, not the host's: Kotlin, Compose Multiplatform and AGP at giza-kmp's
+catalogue versions (2.5.0, 1.12.2, 9.5.1 at the time of writing), a Java 21 Gradle daemon, and quartz,
+marmot, mls and crypto at the versions it pins `strictly`. A klib built by one Kotlin does not link
+under an older one (constraint 5).
+
+### 2. Who the app is
+
+```kotlin
+val CivilistHost = GizaHost(
+    appName = "civil.ist",
+    clientTag = "civilist",
+    keyPackageClientName = "civilist",
+    remoteSignerClientName = "civil.ist",
+    remoteSignerClientUrl = "https://civil.ist",
+    // The directory the standalone app already used. Renaming it strands every install.
+    desktopDataDirName = "civilist",
+)
+```
+
+`desktopDataDirName` is load-bearing. civil.ist's is `civilist`, Mantra's `mantra`, and Curare's
+`curated`, which is also Bennu's: that clash is older than the library, and Curare's host keeps the name.
+
+### 3. The launchers
+
+Each platform builds one `GizaRuntime` per process, as `composeApp` does:
+
+```kotlin
+GizaRuntime.getOrCreate {
+    GizaRuntime(
+        gizaGlobal = GizaGlobal(platformContext),
+        phoenixGlobal = phoenixGlobal,          // until Phase 1
+        host = CivilistHost,
+        presentation = ComposePresentationServices,
+        extensions = GizaExtensions(/* the host's kinds, if any */),
+    )
+}
+```
+
+And it draws the screens:
+
+```kotlin
+GizaApp(navController, runtime, ui = GizaUiExtensions(colorSchemes = CivilistColorSchemes))
+```
+
+- **Android:** `PlatformContext(applicationContext, notificationIcon = R.drawable.ic_launcher_monochrome)`,
+  built in the `Application`'s `onCreate`. The engine's receiver, foreground service, permissions and
+  NIP-55 query merge in from giza-core's manifest. The host's manifest keeps the application and the
+  activity, and **must keep backups off**: `android:allowBackup="false"` and data-extraction rules that
+  exclude everything, because `aux.db` holds FROST shares and a copied share cannot be rotated away from
+  (docs/frost-share-refresh.md, Phase 5).
+- **iOS:** the host's framework exports `giza-core` and `giza-ui`, as `composeApp`'s does, because the
+  Swift side calls `PlatformNotifier_iosKt`, `BackgroundSync_iosKt` and `NostrConnectDeepLinks_iosKt`.
+  The background-task identifiers are the host's own, in its Info.plist and its Swift.
+- **Desktop:** `PlatformContext(applicationDir = defaultAppDataDir(host.desktopDataDirName))`, with a
+  `DesktopProfileLock` on it, as `mobi.giza.desktop.Main` does.
+
+### 4. What the host adds
+
+- **Kinds** go outside the library's bands ([kind-registry.md](../kind-registry.md)). `GizaExtensions`
+  refuses one inside, except a retired wallet kind a host signs itself. A `HostKind` can carry a check
+  the device runs before signing, and an expiry class for wrapped events.
+- **Screens and items:** `GizaUiExtensions.destinations` adds the host's routes to the graph, and
+  `topLevelDestinations` adds items after Messages, Search and Profile.
+- **Colours:** `GizaColorSchemes`, the six schemes and the brand pair. Spacing, type, shape and motion
+  stay the library's (D14).
+- **Data of its own** goes in the host's own database. The library's database takes no host tables
+  (D4).
+
+### 5. Checks the host runs
+
+- Its own `m3-audit` over its own UI, at the library's budgets.
+- A brand audit for its own name. The library names no app (`brand-audit.sh`'s second rule), so a
+  sentence of the library's that reads wrong in the host is a library bug, reported upstream.
+- The library's tests run in giza-kmp's CI. A change there that breaks a host should fail before the
+  host bumps the submodule, which is the canary below.
+
+### 6. Data
+
+A host whose database is Giza's lineage -- civil.ist, forked at Giza's schema 65 -- opens its existing
+`aux.db` through the library's own migrations. A host on Bennu's numbering (Curare at 25, Mantra at 26)
+cannot: those numbers mean other tables. It imports once, through the importer Phases 8d and 9e
+describe, which is not built yet.
+
+## The canary (Phase 6)
+
+Once a host builds on the library, giza-kmp's CI should build that host against each PR. A job of this
+shape, one per adopted host:
+
+```yaml
+  host-canary-civilist:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { repository: civil-ist/civilist-kmp, submodules: recursive }
+      - name: Point the host's giza-kmp at this PR
+        run: |
+          git -C giza-kmp fetch origin ${{ github.event.pull_request.head.sha }}
+          git -C giza-kmp checkout ${{ github.event.pull_request.head.sha }}
+          git -C giza-kmp submodule update --init --recursive
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '21' }
+      - run: ./gradlew :composeApp:compileDebugKotlinAndroid :composeApp:jvmTest
+```
+
+It is not in `ci.yml` yet, because no host builds on the library yet. Adding it is the first step of
+Phase 7.
+
+## The public surface
+
+`giza-marmot-core`, `giza-core` and `giza-ui` dump their public API to `api/` (D13), and `check` runs
+`checkKotlinAbi`. A change to what a host can call shows up as a diff of the dump; after an intended
+one, `./gradlew :giza-core:updateKotlinAbi` (or the module changed). The dumps are large -- about
+17,000 lines for `giza-core` -- because nothing has been made `internal` yet (`explicitApi()` is Phase
+4's open item). They come from Linux, so they hold the JVM and Android surfaces; a mac build adds the
+iOS klibs, and its first `updateKotlinAbi` adds them to the reference.

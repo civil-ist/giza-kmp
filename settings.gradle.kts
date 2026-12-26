@@ -52,6 +52,9 @@ magpie {
 }
 
 include(":giza-marmot-core")
+// The library (docs/giza-library.md): the engine, and the screens over it.
+include(":giza-core")
+include(":giza-ui")
 include(":giza-agent-bridge")
 include(":composeApp")
 

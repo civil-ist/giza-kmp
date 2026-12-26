@@ -54,7 +54,7 @@ arbitrary photograph — mark it at the site:
 ```
 
 **Budget: 0 hardcoded colours outside `ui/theme/`.** `ColorSchemeContrastTest` measures
-every pair in all six schemes; it runs in `:composeApp:jvmTest`.
+every pair in all six schemes; it runs in `:giza-ui:jvmTest`.
 
 ## Text comes from the catalogue, in sentence case
 
@@ -63,7 +63,7 @@ Text(stringResource(Res.string.publish_new_key_package))   // yes
 Text("Publish New Key Package")                            // no, twice over
 ```
 
-Strings live in `composeApp/src/commonMain/composeResources/values/strings.xml`.
+Strings live in `giza-ui/src/commonMain/composeResources/values/strings.xml`.
 Interpolation is a format argument (`%1$s`), not a `"${…}"`.
 
 Capitalisation is **sentence case everywhere** — titles, headings, labels, menu items,
@@ -188,10 +188,18 @@ tween(300)                                                   // no
 `MaterialTheme.motionScheme` is the public surface. Honour `MaterialTheme.reducedMotion`
 — it means drop the movement, not the transition.
 
-## The app is Giza; Bennu is only protocol
+## The app's name comes from its host; Bennu is only protocol
 
-Giza is a fork of Bennu ([docs/giza-rebrand.md](docs/giza-rebrand.md)). Name the app Giza
-everywhere a person reads it, and never name Bennu outside a comment.
+Giza is a fork of Bennu ([docs/giza-rebrand.md](docs/giza-rebrand.md)), and its code is becoming
+the library civil.ist, Curare and Mantra build on. So library code names no app at all: the name a
+person reads comes from `GizaHost` -- `appName()` in a composable, `host.appName` elsewhere -- and
+only `mobi/giza/app` and the launchers say "Giza". Never name Bennu outside a comment.
+
+```kotlin
+Text(stringResource(Res.string.notifications_not_allowed, appName()))   // yes: "…letting %1$s show…"
+Text("Giza is still running")                                          // no
+const val REASON = "This device doesn't sign for wallets"              // yes: names no app
+```
 
 The derivation tags -- `mantra/…` -- look like brand strings and are hash inputs. Renaming one
 derives different keys from the same seed and cuts Giza off from every Bennu peer. Leave them
@@ -203,7 +211,7 @@ Text("Open Bennu")                                         // no
 ```
 
 `./gradlew check` runs `docs/scripts/brand-audit.sh --check`, which fails on Bennu anywhere
-in `composeApp` or `iosApp` but a comment. There used to be `bennu/…` tags too; every one was
+in `composeApp`, `giza-core`, `giza-ui` or `iosApp` but a comment, and on Giza in a library string or the catalogue. There used to be `bennu/…` tags too; every one was
 a wallet's, so one appearing now is a wallet coming back, and fails.
 
 ## Giza keeps no wallet
@@ -244,10 +252,39 @@ A new kind gets a class in `DisappearingMessages.classOf`, with the reason for i
 week. A session that reads its rounds back from `GiftWrapPayload` answers in `ProtocolRetention`,
 or the sweeper will delete them once they expire. Seals stay untagged.
 
+## The engine never names the screens
+
+giza-kmp is the library civil.ist, Curare and Mantra build on ([docs/giza-library.md](docs/giza-library.md)):
+`giza-core` is the engine, `giza-ui` the screens over it, and `composeApp` only the Giza app --
+`GizaAppHost`, the launchers, the release identity. Hosts run the engine without Giza's screens, so
+nothing in `giza-core` names `mobi.giza.compose.ui.*`, the string catalogue
+(`mobi.giza.compose.resources`) or Compose itself. The build enforces it, since `giza-core` cannot
+see `giza-ui`; the audit also catches the fully written-out name and a stray Compose import.
+
+```kotlin
+// managers/…, repository/…, nostr/…, database/…
+import mobi.giza.compose.repository.model.MemberAction      // yes
+import mobi.giza.compose.ui.view.state.MemberAction         // no
+```
+
+- A type a repository returns lives in `repository/model/` in `giza-core`, not `ui/view/state/`.
+- A test of the engine goes in `giza-core/src/jvmTest`; a test of a screen or view model in
+  `giza-ui/src/jvmTest`, which sees `giza-core`'s internals through friend paths. Fixtures both
+  use live in `giza-core/src/testFixtures`.
+- A composable belongs under `ui/`, even one that renders a database model: write it as an
+  extension there (`ui/composable/widgets/rendering/`).
+- Words and pictures the engine needs come in through `PresentationServices`, which the launcher
+  hands to `GizaRuntime`. The engine never reads `Res`.
+- A kind of the library's goes in a band `KindRegistry` reserves (docs/kind-registry.md);
+  `KindRegistryJvmTest` fails on one outside. A host's kinds come in through `GizaExtensions`, and
+  its screens, items and colours through `GizaUiExtensions`; neither is a fork.
+
+**Budget: 0.** `./gradlew check` runs `docs/scripts/layer-audit.sh --check`.
+
 ## Engineering & architecture rules
 
 - **No feature flags for implemented features:** Features ship always on. Do not add `ExperimentalFeatures` gates, `isDevelopmentBuild()` feature switches, or flag-off vs. flag-on test pairs. Unfinished work stays on a branch; user-optional behavior uses a normal user preference, never a build flag.
-- **No speculative modules:** Put code in Kotlin packages inside `:composeApp`. Do not create a new Gradle module or git submodule unless an external consumer or separate deployable binary requires it.
+- **No speculative modules:** Put code in Kotlin packages inside `:giza-core` (the engine) or `:giza-ui` (the screens); `:composeApp` is only the Giza app. Do not create a new Gradle module or git submodule unless an external consumer or separate deployable binary requires it.
 - **Small, reviewable PRs:** Split multi-phase work into focused slices (e.g., protocol/DB, then UI) rather than 10k+ LOC PRs that stall in review.
 - **Fast, parallel-safe tests (keep security rigor):** Keep fail-closed validation, crypto invariants, and targeted adversarial tests. Do not use real wall-clock `delay()` / `Thread.sleep()` waits or mutable global test overrides in JVM unit tests; use virtual time (`runTest`) or injected clocks.
 - **Concise docs:** Keep design notes and plans tight and scannable.
@@ -259,7 +296,7 @@ or the sweeper will delete them once they expire. Seals stay untagged.
 ```
 
 ```bash
-./gradlew :composeApp:compileDebugKotlinAndroid :composeApp:jvmTest
+./gradlew :giza-core:compileDebugKotlinAndroid :giza-ui:compileDebugKotlinAndroid :composeApp:compileDebugKotlinAndroid :giza-core:jvmTest :giza-ui:jvmTest :composeApp:jvmTest
 ```
 
 quartz, marmot-kmp, mls-kmp and crypto-kmp come through Magpie, not Maven Central, so the

@@ -1,10 +1,6 @@
 package mobi.giza.android
 
 import android.app.Application
-import android.content.Context
-import androidx.datastore.core.DataStore
-import androidx.datastore.preferences.core.Preferences
-import androidx.datastore.preferences.preferencesDataStore
 import fr.acinq.phoenix.PhoenixGlobal
 import fr.acinq.phoenix.utils.PlatformContext
 import fr.acinq.phoenix.utils.preferences.GlobalPrefs
@@ -12,14 +8,11 @@ import mobi.giza.android.background.BackgroundSyncWorker
 import mobi.giza.compose.AppLifecycle
 import mobi.giza.compose.GizaGlobal
 import mobi.giza.compose.GizaRuntime
+import mobi.giza.compose.identity.AndroidGlobalPrefs
 import mobi.giza.compose.identity.remote.Nip55AndroidBridge
 import mobi.giza.compose.network.startPlatformNat64PrefixMonitoring
 
-/** This datastore persists preferences across node ids. */
-val Context.globalPrefs: DataStore<Preferences> by preferencesDataStore(name = "globalprefs")
-
 class GizaApplication: Application() {
-    private lateinit var globalPrefs: GlobalPrefs
     private lateinit var phoenixGlobal: PhoenixGlobal
 
     /**
@@ -38,11 +31,13 @@ class GizaApplication: Application() {
         // has no activity at all, and the pass declines to run while the app is "visible".
         AppLifecycle.enteredBackground()
         Nip55AndroidBridge.init(applicationContext)
-        val gizaPlatformContext = mobi.giza.compose.PlatformContext(applicationContext = applicationContext)
+        val gizaPlatformContext = mobi.giza.compose.PlatformContext(
+            applicationContext = applicationContext,
+            notificationIcon = R.drawable.ic_launcher_monochrome,
+        )
         startPlatformNat64PrefixMonitoring(gizaPlatformContext)
 
         phoenixGlobal = PhoenixGlobal(PlatformContext(applicationContext))
-        globalPrefs = GlobalPrefs(applicationContext.globalPrefs)
 
         runtime = GizaRuntime.getOrCreate {
             GizaRuntime(
@@ -50,6 +45,8 @@ class GizaApplication: Application() {
                     platformContext = gizaPlatformContext
                 ),
                 phoenixGlobal = phoenixGlobal,
+                host = mobi.giza.app.GizaAppHost,
+                presentation = mobi.giza.compose.ui.platform.ComposePresentationServices,
             )
         }
 
@@ -58,9 +55,7 @@ class GizaApplication: Application() {
         BackgroundSyncWorker.schedule(this)
     }
 
-    fun getGlobalPrefs(): GlobalPrefs {
-        return globalPrefs
-    }
+    fun getGlobalPrefs(): GlobalPrefs = AndroidGlobalPrefs.of(this)
 
     fun getPhoenixGlobal(): PhoenixGlobal {
         return phoenixGlobal

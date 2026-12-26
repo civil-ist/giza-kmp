@@ -1,8 +1,11 @@
 package mobi.giza.compose.e2e
 
+import android.content.pm.ApplicationInfo
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onRoot
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import kotlin.test.assertEquals
 import mobi.giza.android.MainActivity
 import org.junit.Rule
 import org.junit.Test
@@ -23,5 +26,11 @@ class AndroidAppUiSmokeTest {
     fun theShippedAppComposesAndRenders() {
         composeRule.waitForIdle()
         composeRule.onRoot().assertExists()
+    }
+
+    @Test
+    fun androidManifestBackupDisabledOnShippedApp() {
+        val appInfo = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext.applicationInfo
+        assertEquals(0, appInfo.flags and ApplicationInfo.FLAG_ALLOW_BACKUP)
     }
 }

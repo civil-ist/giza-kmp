@@ -15,11 +15,12 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import fr.acinq.phoenix.PhoenixGlobal
 import mobi.giza.compose.AppLifecycle
-import mobi.giza.compose.GizaApp
+import mobi.giza.compose.ui.GizaApp
 import mobi.giza.compose.GizaGlobal
 import mobi.giza.compose.GizaRuntime
 import mobi.giza.compose.PlatformContext
-import mobi.giza.compose.defaultGizaDir
+import mobi.giza.app.GizaAppHost
+import mobi.giza.compose.defaultAppDataDir
 import mobi.giza.compose.network.startPlatformNat64PrefixMonitoring
 import mobi.giza.compose.resources.Res
 import mobi.giza.compose.resources.compose_multiplatform
@@ -109,7 +110,7 @@ internal fun parseDriverArgs(
  */
 fun main(args: Array<String>) {
     val parsed = parseDriverArgs(args)
-    val baseDir = parsed.dataDir?.absoluteFile ?: defaultGizaDir()
+    val baseDir = parsed.dataDir?.absoluteFile ?: defaultAppDataDir(GizaAppHost.desktopDataDirName)
     val profileLock = DesktopProfileLock.acquire(baseDir)
     try {
         val appDir = DesktopStoragePermissions.prepareApplicationDirectory(baseDir)
@@ -273,6 +274,8 @@ private fun DriverGizaRoot(
                         phoenixGlobal = PhoenixGlobal(
                             ctx = fr.acinq.phoenix.utils.PlatformContext(applicationDir = appDir),
                         ),
+                        host = mobi.giza.app.GizaAppHost,
+                        presentation = mobi.giza.compose.ui.platform.ComposePresentationServices,
                     )
                 }
             }
