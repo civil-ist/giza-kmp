@@ -178,6 +178,17 @@ interface NostrEventDao {
     )
     suspend fun getMarmotGroupNostrEventsByChatRoomId(chatRoomId: HexKey): List<NostrEvent>
 
+    /**
+     * The newest group event for [groupId] this device had saved before [savedBefore] --
+     * `GroupBackfill`'s watermark. `savedAt` rather than `createdAt` is what makes it "before": an
+     * event the live subscription stored a moment ago was written long after the gap it tops.
+     */
+    @Query(
+        "SELECT MAX(createdAt) FROM NostrEvent WHERE kind = ${GroupEvent.KIND} " +
+            "AND savedAt < :savedBefore AND tags LIKE '%' || :groupId || '%'"
+    )
+    suspend fun newestGroupEventCreatedAt(groupId: HexKey, savedBefore: Instant): Instant?
+
     @Transaction
     @Query("SELECT * FROM NostrEvent WHERE kind in (:kinds) AND pubKey in (:authors)  AND createdAt > :since ORDER BY createdAt ASC LIMIT :limit")
     suspend fun  getAuthoredNostrEvents(

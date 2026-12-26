@@ -66,6 +66,7 @@ import kotlinx.coroutines.flow.transformWhile
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.NonCancellable
+import mobi.giza.compose.nostr.GroupBackfill
 import com.vitorpamplona.quartz.nip65RelayList.AdvertisedRelayListEvent
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
@@ -449,6 +450,9 @@ class SynchronizationEngine(
                         var subscriptionOpened = false
                         var interruptedByCancellation = false
                         val inFlightEventJobs = mutableListOf<Job>()
+                        // The `created_at` of what this REQ returned, for a backfill to page from
+                        // (GroupBackfill). Collected for every REQ; only a backfill reads it.
+                        val received = mutableListOf<Long>()
                         val handlerFailureSignal = CompletableDeferred<Unit>()
                         try {
                             nostrRepository.beginSynchronizeRequestTracking(synchronizeNostrEventRequest)
@@ -470,6 +474,7 @@ class SynchronizationEngine(
                             ).collect { nostrIncomingMessage ->
                                 when (nostrIncomingMessage) {
                                     is NostrIncomingMessage.EventMessage -> {
+                                        nostrIncomingMessage.nostrEvent?.let { received += it.createdAt.epochSeconds }
                                         inFlightEventJobs.removeAll { it.isCompleted }
                                         inFlightEventJobs += launch(Dispatchers.IO) {
                                             try {
@@ -495,6 +500,7 @@ class SynchronizationEngine(
                                         }
                                     }
                                     is NostrIncomingMessage.EventsMessage -> {
+                                        nostrIncomingMessage.nostrEvents.mapTo(received) { it.createdAt.epochSeconds }
                                         inFlightEventJobs.removeAll { it.isCompleted }
                                         inFlightEventJobs += launch(Dispatchers.IO) {
                                             try {
@@ -572,6 +578,14 @@ class SynchronizationEngine(
                                 // Conditional on `sent` in the DAO: an event handler that has
                                 // already moved the row to `processed` wins.
                                 if (subscriptionOpened && !interruptedByCancellation && allHandlersSettled) {
+                                    // A backfill's next page, from whatever this one returned -- on a
+                                    // timeout too, since what arrived is real and the next page starts
+                                    // below it. Only for a page that completes: one reset to pending
+                                    // runs again from the same `until` and queues its own next page.
+                                    GroupBackfill.nextPage(synchronizeNostrEventRequest, received)?.let { next ->
+                                        runCatching { nostrRepository.queueSynchronizeNostrEvent(listOf(next)) }
+                                            .onFailure { logger.e("Failed to queue the next backfill page", it) }
+                                    }
                                     try {
                                         nostrRepository.synchronizeNostrEventRequestCompleted(synchronizeNostrEventRequest)
                                     } catch (e: CancellationException) {
@@ -758,14 +772,7 @@ class SynchronizationEngine(
                                             logger.d("Negentropy Error (need to synchronize like normal): ${nostrIncomingMessage.negentropyReason}")
 
                                             // TODO: Don't schedule a sync when on mobile internet.
-                                            if (negentropySynchronizeRequest.purpose != "mlsMessages") {
-                                                // Require negentropy for syncRequest...
-                                                nostrRepository.queueSynchronizeNostrEvent(
-                                                    listOf(
-                                                        negentropySynchronizeRequest.toSynchronizeNostrEventRequest()
-                                                    )
-                                                )
-                                            }
+                                            fallBackToReq(negentropySynchronizeRequest)
                                             return@collect
                                         }
                                         is NostrIncomingMessage.NegentropyMessage -> {
@@ -818,12 +825,8 @@ class SynchronizationEngine(
                                             // refusal into a flood of them.
                                             if (isRelayBackPressure(nostrIncomingMessage.message)) {
                                                 logger.w("Relay ${negentropySynchronizeRequest.relayURL} is rate limiting; not retrying this request")
-                                            } else if (negentropySynchronizeRequest.purpose != "mlsMessages") {
-                                                nostrRepository.queueSynchronizeNostrEvent(
-                                                    listOf(
-                                                        negentropySynchronizeRequest.toSynchronizeNostrEventRequest()
-                                                    )
-                                                )
+                                            } else {
+                                                fallBackToReq(negentropySynchronizeRequest)
                                             }
                                             return@collect
                                         }
@@ -837,13 +840,7 @@ class SynchronizationEngine(
                                             // collector on this socket — a loose match would fan
                                             // one notice out into a REQ fallback per collector.
                                             if (nostrIncomingMessage.message?.contains("negentropy disabled", ignoreCase = true) == true) {
-                                                if (negentropySynchronizeRequest.purpose != "mlsMessages") {
-                                                    nostrRepository.queueSynchronizeNostrEvent(
-                                                        listOf(
-                                                            negentropySynchronizeRequest.toSynchronizeNostrEventRequest()
-                                                        )
-                                                    )
-                                                }
+                                                fallBackToReq(negentropySynchronizeRequest)
                                             }
                                         }
                                         else -> {
@@ -928,6 +925,36 @@ class SynchronizationEngine(
     }
 
     private fun Char.isHex() = this in '0'..'9' || this in 'a'..'f' || this in 'A'..'F'
+
+    /**
+     * What a negentropy request becomes when the relay will not reconcile: a plain REQ.
+     *
+     * For group events that REQ pages backwards from now to a watermark, because a relay caps a
+     * query's results and a single REQ would hand back the same newest window the live subscription
+     * already has. Group events used to get no fallback at all, which on a relay without NIP-77 left
+     * a member away for long enough without any of the older ones -- see [GroupBackfill] (Curare's F5).
+     */
+    private suspend fun fallBackToReq(
+        negentropySynchronizeRequest: mobi.giza.compose.database.model.NegentropySynchronizeRequest
+    ) {
+        val fallback = if (negentropySynchronizeRequest.purpose == GroupBackfill.RECONCILE_PURPOSE) {
+            val savedBefore = GroupBackfill.savedBefore(negentropySynchronizeRequest)
+            val watermark = GroupBackfill.watermark(
+                GroupBackfill.groupIdsOf(negentropySynchronizeRequest).map { groupId ->
+                    nostrRepository.newestGroupEventCreatedAt(groupId, savedBefore)
+                }
+            )
+            logger.i(
+                "Relay ${negentropySynchronizeRequest.relayURL} will not reconcile group events; " +
+                    "paging them back to ${watermark ?: "the beginning"}"
+            )
+            GroupBackfill.firstPage(negentropySynchronizeRequest, watermark)
+        } else {
+            negentropySynchronizeRequest.toSynchronizeNostrEventRequest()
+        }
+
+        nostrRepository.queueSynchronizeNostrEvent(listOf(fallback))
+    }
 
     /**
      * Turns a finished reconciliation into work: fetch what only the relay has, offer what only

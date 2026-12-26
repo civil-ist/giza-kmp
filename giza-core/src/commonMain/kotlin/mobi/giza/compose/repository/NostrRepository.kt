@@ -256,6 +256,12 @@ interface NostrRepository {
         negentropySynchronizeRequests: List<NegentropySynchronizeRequest>
     )
 
+    /**
+     * The newest group event for [groupId] saved before [savedBefore], or null when there is none --
+     * see `GroupBackfill`. Null by default, for a repository that keeps none.
+     */
+    suspend fun newestGroupEventCreatedAt(groupId: HexKey, savedBefore: kotlin.time.Instant): kotlin.time.Instant? = null
+
     suspend fun observeSynchronizeNostrEventRequestByPurposeAndStatusCount(purpose: String): Flow<Int>
 
 

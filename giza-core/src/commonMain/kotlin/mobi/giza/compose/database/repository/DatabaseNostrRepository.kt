@@ -2602,6 +2602,9 @@ class DatabaseNostrRepository(
         )
     }
 
+    override suspend fun newestGroupEventCreatedAt(groupId: HexKey, savedBefore: kotlin.time.Instant): kotlin.time.Instant? =
+        database.nostrEventDao().newestGroupEventCreatedAt(groupId, savedBefore)
+
     override suspend fun queueNegentropySynchronizeRequest(negentropySynchronizeRequests: List<mobi.giza.compose.database.model.NegentropySynchronizeRequest>) {
         val owner = activeIdentity.value?.nostrPublicKey
         database.negentropySynchronizeRequestDao().insert(
