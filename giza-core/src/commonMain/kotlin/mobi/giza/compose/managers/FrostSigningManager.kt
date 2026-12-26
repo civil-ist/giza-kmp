@@ -979,13 +979,36 @@ object FrostSigningManager {
     private suspend fun replayStoredMessages(
         database: GizaDatabase,
         localChatRoom: LocalChatRoom,
-        session: FrostSigningSession
-    ) {
-        val kinds = FrostSigningEvents.ALL.toList()
+        session: FrostSigningSession,
+        /** The room's stored messages, read once by a caller replaying several sessions (Curare's F4). */
+        received: List<Event>? = null,
+    ): Boolean {
+        val stored = (received ?: storedSigningMessages(database, localChatRoom)).filter { stored ->
+            !FrostSigningEvents.isProposal(stored.kind) &&
+                FrostSigningEvents.parseSessionId(stored.tags) == session.id
+        }
 
-        val received = if (localChatRoom.chatRoom.mlsGroupState != null) {
+        if (stored.isEmpty()) return true
+
+        logger.i("Replaying ${stored.size} stored message(s) for signing session ${session.id}")
+
+        stored.forEach { innerEvent ->
+            // False when the message ends the session, so the caller does not advance a dead one.
+            if (!record(database, session, innerEvent)) return false
+        }
+        return true
+    }
+
+    /** Every signing message the room's transport has stored, as [replayStoredMessages] reads them. */
+    private suspend fun storedSigningMessages(
+        database: GizaDatabase,
+        localChatRoom: LocalChatRoom,
+    ): List<Event> {
+        val chatRoomId = localChatRoom.chatRoom.id
+        val kinds = FrostSigningEvents.ALL.toList()
+        return if (localChatRoom.chatRoom.mlsGroupState != null) {
             database.marmotInnerEventDao()
-                .getByChatRoomAndKinds(chatRoomId = session.chatRoomId, kinds = kinds)
+                .getByChatRoomAndKinds(chatRoomId = chatRoomId, kinds = kinds)
                 .map { stored ->
                     Event(
                         id = stored.id,
@@ -999,7 +1022,7 @@ object FrostSigningManager {
                 }
         } else {
             database.giftWrapPayloadDao()
-                .getByChatRoomAndKinds(chatRoomId = session.chatRoomId, kinds = kinds)
+                .getByChatRoomAndKinds(chatRoomId = chatRoomId, kinds = kinds)
                 .map { stored ->
                     Event(
                         id = stored.id,
@@ -1011,19 +1034,6 @@ object FrostSigningManager {
                         sig = ""
                     )
                 }
-        }
-
-        val stored = received.filter { stored ->
-            !FrostSigningEvents.isProposal(stored.kind) &&
-                FrostSigningEvents.parseSessionId(stored.tags) == session.id
-        }
-
-        if (stored.isEmpty()) return
-
-        logger.i("Replaying ${stored.size} stored message(s) for signing session ${session.id}")
-
-        stored.forEach { innerEvent ->
-            if (!record(database, session, innerEvent)) return
         }
     }
 
@@ -3622,6 +3632,12 @@ object FrostSigningManager {
             .getSessionIdsForChatRoom(localChatRoom.chatRoom.id)
         if (sessionIds.isEmpty()) return
 
+        // The room's stored signing messages, read once for every session (Curare's F4). The inbound
+        // path stores a message before dispatching it, so a device killed between the two holds, say,
+        // a signer set that never reached the session's rows, and advancing from the rows alone
+        // returns before signing. Filing them again first is idempotent and publishes nothing.
+        var storedMessages: List<Event>? = null
+
         // Enumerate raw session IDs first and authenticate/filter/advance each session inside its
         // own catch so one tampered/corrupt session fails closed without halting healthy sessions.
         sessionIds.forEach { sessionId ->
@@ -3637,7 +3653,10 @@ object FrostSigningManager {
                 if (session.stage == FrostSigningStage.COMPLETE) {
                     resumeCompletedSession(database, session.id)
                 } else if (resumable) {
-                    advance(database, localChatRoom, session.id)
+                    val received = storedMessages ?: storedSigningMessages(database, localChatRoom).also { storedMessages = it }
+                    if (replayStoredMessages(database, localChatRoom, session, received)) {
+                        advance(database, localChatRoom, session.id)
+                    }
                 }
             } catch (e: DatabaseSecretDecryptionException) {
                 logger.e("Session $sessionId failed integrity verification during resume; skipping", e)
