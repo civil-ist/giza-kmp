@@ -1728,10 +1728,37 @@ class DeviceGroupRouter(
                 // PendingSiblingAdd is durable; dispatch asynchronously to preserve
                 // the documented lock order (DeviceGroupRouter.mutex -> sideEffectsMutex).
                 engine.launchEngineTask {
+                    var shouldSchedulePump = true
                     try {
                         finalizePendingSiblingAdd(oblId, clock())
+                    } catch (e: CancellationException) {
+                        if (!engine.isActive || currentCoroutineContext()[Job]?.isCancelled == true) {
+                            shouldSchedulePump = false
+                            throw e
+                        }
+                        logger.w(
+                            "Async sibling-add finalization hit dependency cancellation while active for ${oblId.take(8)}…; room-sync pump will retry: ${e.message}",
+                            e,
+                        )
+                    } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
+                        shouldSchedulePump = false
+                        logger.w(
+                            "Async sibling-add finalization stopped after rollback exception for ${oblId.take(8)}…: ${e.message}",
+                            e,
+                        )
+                    } catch (t: Throwable) {
+                        if (!engine.isActive) {
+                            shouldSchedulePump = false
+                        } else {
+                            logger.w(
+                                "Async sibling-add finalization failed for ${oblId.take(8)}…; room-sync pump will retry: ${t.message}",
+                                t,
+                            )
+                        }
                     } finally {
-                        engine.scheduleDeviceGroupRoomSyncPump(this@DeviceGroupRouter)
+                        if (shouldSchedulePump && engine.isActive) {
+                            engine.scheduleDeviceGroupRoomSyncPump(this@DeviceGroupRouter)
+                        }
                     }
                 }
             }

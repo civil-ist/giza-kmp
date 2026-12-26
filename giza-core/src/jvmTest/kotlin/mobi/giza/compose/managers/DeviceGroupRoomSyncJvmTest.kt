@@ -35,6 +35,8 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlin.time.Instant
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -1498,5 +1500,79 @@ class DeviceGroupRoomSyncJvmTest {
         a.router.inventoryGroupCountOverrideForTest = 32_768
         a.router.syncRooms()
         assertTrue(a.acked.size > ackedBefore, "256-page inventory must fit and publish cleanly")
+    }
+
+    @Test
+    fun asyncConfirmCallbackRetiringDuringWithStateTransitionDoesNotLeakUncaughtException() = runBlocking<Unit> {
+        val account = KeyPair()
+        val a = Device(account)
+        val b = Device(account)
+        a.engine.deviceGroupRoomSyncBaseDelayMsForTest = 600_000L
+        b.engine.deviceGroupRoomSyncBaseDelayMsForTest = 600_000L
+        a.engine.ensureRestored()
+        b.engine.ensureRestored()
+        pairDevicesOverSas(a, b, label = "Retire Race Phone")
+        b.groups.topUpSiblings(b.now).forEach { ev -> a.router.onGroupEvent(ev.signedEvent) }
+
+        val dana = MarmotStandIn()
+        val (_, routingId) = createGovernedRoomForDevice(a, dana, accountDevices = true)
+
+        var capturedCarrierId: HexKey? = null
+        // Defer publish so addSiblingToRoom persists PendingSiblingAdd and releases DeviceGroupRouter.mutex
+        // without calling confirmPublished synchronously.
+        a.publishInterceptor = { event ->
+            val gid = (event as? GroupEvent)?.groupId()?.lowercase()
+            if (capturedCarrierId == null && gid == routingId.lowercase()) {
+                capturedCarrierId = event.id
+                false
+            } else {
+                true
+            }
+        }
+        a.router.syncRooms()
+        val pending = a.stores.loadPendingSiblingAdds().single()
+        assertEquals(assertNotNull(capturedCarrierId), pending.carrierId)
+
+        val uncaught = CopyOnWriteArrayList<Throwable>()
+        val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
+        val retiredDuringFinalize = AtomicBoolean(false)
+        Thread.setDefaultUncaughtExceptionHandler { _, throwable ->
+            uncaught.add(throwable)
+        }
+        try {
+            a.engine.afterStateTransitionEntryCheckForTest = {
+                if (Thread.currentThread().stackTrace.any { it.methodName.contains("finalizePendingSiblingAdd") }) {
+                    a.engine.afterStateTransitionEntryCheckForTest = null
+                    retiredDuringFinalize.set(true)
+                    // Flip active = false right before stateTransitionMutex.withLock { check(active) }
+                    // throws IllegalStateException("The profile's Marmot engine has been retired").
+                    a.engine.cancelForWipe()
+                }
+            }
+            val outcome = a.engine.confirmPublished(pending.obligationId, pending.carrierId)
+            assertEquals(MarmotEngine.CommitApplyOutcome.APPLIED, outcome)
+
+            withTimeout(5_000L) {
+                while (!retiredDuringFinalize.get()) {
+                    delay(10L)
+                }
+            }
+            a.engine.awaitDrained()
+
+            assertTrue(retiredDuringFinalize.get(), "Expected finalizePendingSiblingAdd to hit the retirement hook")
+            assertTrue(
+                uncaught.isEmpty(),
+                "Expected no uncaught exception from retired async confirmCallback, got: $uncaught",
+            )
+            assertTrue(
+                a.stores.loadPendingSiblingAdds().any {
+                    it.obligationId.equals(pending.obligationId, ignoreCase = true)
+                },
+                "Durable PendingSiblingAdd must remain persisted for reconciliation on next startup",
+            )
+        } finally {
+            a.engine.afterStateTransitionEntryCheckForTest = null
+            Thread.setDefaultUncaughtExceptionHandler(previousHandler)
+        }
     }
 }
