@@ -1608,7 +1608,7 @@ public final class mobi/giza/compose/ui/GizaAppKt {
 }
 
 public final class mobi/giza/compose/ui/composable/ActiveProfileScreenKt {
-	public static final fun ActiveProfileScreen (Lmobi/giza/compose/ui/view/state/ActiveProfileUIState;Ljava/lang/String;Ljava/lang/String;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function1;Lmobi/giza/compose/repository/NostrRepository;ZILmobi/giza/compose/ui/composable/SignOutDependencies;Landroidx/compose/runtime/Composer;II)V
+	public static final fun ActiveProfileScreen (Lmobi/giza/compose/ui/view/state/ActiveProfileUIState;Ljava/lang/String;Ljava/lang/String;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function1;Lmobi/giza/compose/repository/NostrRepository;ZILjava/util/List;Lkotlin/jvm/functions/Function1;Lmobi/giza/compose/ui/composable/SignOutDependencies;Landroidx/compose/runtime/Composer;III)V
 }
 
 public final class mobi/giza/compose/ui/composable/AddGroupPostScreenKt {
@@ -4457,6 +4457,22 @@ public final class mobi/giza/compose/ui/composable/widgets/feed/EventListViewKt 
 	public static final fun ListView (Lmobi/giza/compose/database/model/intermdiate/LocalNostrEvent;Lkotlin/jvm/functions/Function1;Landroidx/compose/runtime/Composer;I)V
 }
 
+public final class mobi/giza/compose/ui/composable/widgets/profile/IdenticonPainter : androidx/compose/ui/graphics/painter/Painter {
+	public static final field $stable I
+	public static final field Companion Lmobi/giza/compose/ui/composable/widgets/profile/IdenticonPainter$Companion;
+	public static final field DEFAULT_CIRCULAR_PADDING F
+	public synthetic fun <init> (Ljava/lang/String;JFILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public synthetic fun <init> (Ljava/lang/String;JFLkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun getIntrinsicSize-NH-jbRc ()J
+}
+
+public final class mobi/giza/compose/ui/composable/widgets/profile/IdenticonPainter$Companion {
+}
+
+public final class mobi/giza/compose/ui/composable/widgets/profile/IdenticonPainterKt {
+	public static final fun rememberIdenticonPainter-3IgeMak (Ljava/lang/String;JFLandroidx/compose/runtime/Composer;II)Lmobi/giza/compose/ui/composable/widgets/profile/IdenticonPainter;
+}
+
 public final class mobi/giza/compose/ui/composable/widgets/profile/NpubDisplayKt {
 	public static final fun NpubKeyCard (Ljava/lang/String;Landroidx/compose/ui/Modifier;Ljava/lang/String;Landroidx/compose/runtime/Composer;II)V
 	public static final fun annotatedNpub-RIQooxk (Ljava/lang/String;JJLandroidx/compose/runtime/Composer;II)Landroidx/compose/ui/text/AnnotatedString;
@@ -4616,15 +4632,27 @@ public final class mobi/giza/compose/ui/extension/GizaUiExtensions {
 	public static final field $stable I
 	public static final field Companion Lmobi/giza/compose/ui/extension/GizaUiExtensions$Companion;
 	public fun <init> ()V
-	public fun <init> (Lmobi/giza/compose/ui/theme/GizaColorSchemes;Ljava/util/List;Lkotlin/jvm/functions/Function2;)V
-	public synthetic fun <init> (Lmobi/giza/compose/ui/theme/GizaColorSchemes;Ljava/util/List;Lkotlin/jvm/functions/Function2;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (Lmobi/giza/compose/ui/theme/GizaColorSchemes;Ljava/util/List;Ljava/util/List;Lkotlin/jvm/functions/Function2;)V
+	public synthetic fun <init> (Lmobi/giza/compose/ui/theme/GizaColorSchemes;Ljava/util/List;Ljava/util/List;Lkotlin/jvm/functions/Function2;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun getColorSchemes ()Lmobi/giza/compose/ui/theme/GizaColorSchemes;
 	public final fun getDestinations ()Lkotlin/jvm/functions/Function2;
+	public final fun getProfileActions ()Ljava/util/List;
 	public final fun getTopLevelDestinations ()Ljava/util/List;
 }
 
 public final class mobi/giza/compose/ui/extension/GizaUiExtensions$Companion {
 	public final fun getNONE ()Lmobi/giza/compose/ui/extension/GizaUiExtensions;
+}
+
+public final class mobi/giza/compose/ui/extension/HostProfileAction {
+	public static final field $stable I
+	public fun <init> (Ljava/lang/String;Landroidx/compose/ui/graphics/vector/ImageVector;Lkotlin/jvm/functions/Function2;ZLkotlin/jvm/functions/Function1;)V
+	public synthetic fun <init> (Ljava/lang/String;Landroidx/compose/ui/graphics/vector/ImageVector;Lkotlin/jvm/functions/Function2;ZLkotlin/jvm/functions/Function1;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun getIcon ()Landroidx/compose/ui/graphics/vector/ImageVector;
+	public final fun getKey ()Ljava/lang/String;
+	public final fun getLabel ()Lkotlin/jvm/functions/Function2;
+	public final fun getRequiresSigning ()Z
+	public final fun getRoute ()Lkotlin/jvm/functions/Function1;
 }
 
 public final class mobi/giza/compose/ui/extension/HostTopLevelDestination {
@@ -6899,8 +6927,8 @@ public final class mobi/giza/compose/ui/view/model/SovereignWalletStartupViewMod
 public final class mobi/giza/compose/ui/view/model/SovereignWalletViewModel : androidx/lifecycle/ViewModel {
 	public static final field $stable I
 	public static final field Companion Lmobi/giza/compose/ui/view/model/SovereignWalletViewModel$Companion;
-	public fun <init> (Lfr/acinq/phoenix/PhoenixGlobal;Lkotlinx/coroutines/flow/MutableStateFlow;Lmobi/giza/compose/identity/remote/RemoteSignerPool;Lkotlin/jvm/functions/Function1;)V
-	public synthetic fun <init> (Lfr/acinq/phoenix/PhoenixGlobal;Lkotlinx/coroutines/flow/MutableStateFlow;Lmobi/giza/compose/identity/remote/RemoteSignerPool;Lkotlin/jvm/functions/Function1;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (Lfr/acinq/phoenix/PhoenixGlobal;Lkotlinx/coroutines/flow/MutableStateFlow;Lmobi/giza/compose/identity/remote/RemoteSignerPool;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function2;)V
+	public synthetic fun <init> (Lfr/acinq/phoenix/PhoenixGlobal;Lkotlinx/coroutines/flow/MutableStateFlow;Lmobi/giza/compose/identity/remote/RemoteSignerPool;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function2;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun activateRemoteSigner-0E7RQCE (Lmobi/giza/compose/identity/StoredIdentity$RemoteSigner;Lfr/acinq/phoenix/utils/preferences/UserPrefs;Lfr/acinq/phoenix/utils/preferences/InternalPrefs;)Ljava/lang/Object;
 	public final fun clearActiveWallet ()V
 	public final fun forgetDefaultIdentity ()V
@@ -6936,8 +6964,8 @@ public final class mobi/giza/compose/ui/view/model/SovereignWalletViewModel : an
 }
 
 public final class mobi/giza/compose/ui/view/model/SovereignWalletViewModel$Companion {
-	public final fun factory (Lfr/acinq/phoenix/PhoenixGlobal;Lkotlinx/coroutines/flow/MutableStateFlow;Lmobi/giza/compose/identity/remote/RemoteSignerPool;Lkotlin/jvm/functions/Function1;)Landroidx/lifecycle/ViewModelProvider$Factory;
-	public static synthetic fun factory$default (Lmobi/giza/compose/ui/view/model/SovereignWalletViewModel$Companion;Lfr/acinq/phoenix/PhoenixGlobal;Lkotlinx/coroutines/flow/MutableStateFlow;Lmobi/giza/compose/identity/remote/RemoteSignerPool;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Landroidx/lifecycle/ViewModelProvider$Factory;
+	public final fun factory (Lfr/acinq/phoenix/PhoenixGlobal;Lkotlinx/coroutines/flow/MutableStateFlow;Lmobi/giza/compose/identity/remote/RemoteSignerPool;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function2;)Landroidx/lifecycle/ViewModelProvider$Factory;
+	public static synthetic fun factory$default (Lmobi/giza/compose/ui/view/model/SovereignWalletViewModel$Companion;Lfr/acinq/phoenix/PhoenixGlobal;Lkotlinx/coroutines/flow/MutableStateFlow;Lmobi/giza/compose/identity/remote/RemoteSignerPool;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function2;ILjava/lang/Object;)Landroidx/lifecycle/ViewModelProvider$Factory;
 }
 
 public final class mobi/giza/compose/ui/view/model/StoreGroupSecretViewModel : androidx/lifecycle/ViewModel {

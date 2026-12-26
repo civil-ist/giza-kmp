@@ -381,6 +381,8 @@ object FrostSigningManager {
         proposalTags: Array<Array<String>> = emptyArray(),
         autoApproveCoordinator: Boolean = true,
     ): FrostSigningSession {
+        // A host kind that stays on the device is never put to a group to sign.
+        mobi.giza.compose.extension.HostExtensions.current.refuseLocalOnly(lead.kind, "a group signing proposal")
         // A stored key is named or nothing: falling back to the room's key would sign as the
         // group what the proposer meant to sign as the stored npub.
         if (key?.origin == KeyOrigin.DEALT && !(key.stage == DkgRitualStage.COMPLETE && ShareGenerations.canSign(database, key))) {
@@ -412,6 +414,9 @@ object FrostSigningManager {
 
         val leadEvent = unsignedEventOf(lead)
         val unsignedEvents = listOf(leadEvent) + dependents(leadEvent).map(unsignedEventOf)
+        unsignedEvents.forEach {
+            mobi.giza.compose.extension.HostExtensions.current.refuseLocalOnly(it.kind, "a group signing proposal")
+        }
 
         require(unsignedEvents.size <= MAX_BATCH_SIZE) {
             "A signing session will sign at most $MAX_BATCH_SIZE events, not ${unsignedEvents.size}"
