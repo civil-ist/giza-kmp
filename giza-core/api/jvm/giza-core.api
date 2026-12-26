@@ -16785,6 +16785,20 @@ public final class mobi/giza/compose/security/GuardedLocalDeviceAuthorizer : mob
 	public fun authorize (Lmobi/giza/compose/security/LocalAuthorizationRequest;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 }
 
+public final class mobi/giza/compose/security/HostDatabaseKeyFiles {
+	public static final field INSTANCE Lmobi/giza/compose/security/HostDatabaseKeyFiles;
+	public final fun ensurePlatformKeyStorePersisted (Ljava/lang/String;Lokio/Path;)V
+	public final fun hardenDatabaseKeyDirectory (Lokio/Path;)V
+	public final fun hardenDatabaseKeyFile (Lokio/Path;)V
+	public final fun openDatabaseDekAead (Ljava/lang/String;Lokio/Path;[B[B)[B
+	public final fun readDatabaseKeyFileNoFollow (Lokio/Path;)[B
+	public final fun sealDatabaseDekAead (Ljava/lang/String;Lokio/Path;[B[B)[B
+	public final fun verifyDatabaseKeyFileBeforeRead (Lokio/Path;)V
+	public final fun verifyPlatformKeyStoreBeforeRead (Lokio/Path;)V
+	public final fun withDatabaseKeyDirectoryLock (Lokio/Path;Lkotlin/jvm/functions/Function0;)Ljava/lang/Object;
+	public final fun writeDatabaseKeyFileDurably (Lokio/Path;Ljava/lang/String;Ljava/lang/String;[B)V
+}
+
 public final class mobi/giza/compose/security/LoadedDatabaseDek {
 	public fun <init> ([BLmobi/giza/compose/security/DatabaseSecretMigrationState;I)V
 	public synthetic fun <init> ([BLmobi/giza/compose/security/DatabaseSecretMigrationState;IILkotlin/jvm/internal/DefaultConstructorMarker;)V
