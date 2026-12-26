@@ -5,6 +5,26 @@ import com.vitorpamplona.quartz.marmot.mip03GroupMessages.GroupEvent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.withTimeout
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import fr.acinq.bitcoin.ByteVector32
+import fr.acinq.bitcoin.PrivateKey
+import fr.acinq.phoenix.managers.nostrPublicKeyHex
+import fr.acinq.phoenix.utils.preferences.InternalPrefs
+import fr.acinq.phoenix.utils.preferences.UserPrefs
+import mobi.giza.compose.identity.Identity
+import mobi.giza.compose.identity.toWalletId
+import mobi.giza.compose.repository.ChatRepository
+import mobi.giza.compose.repository.RelayRepository
+import okio.Path.Companion.toPath
+import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.seconds
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
 import mobi.giza.compose.database.model.NegentropySynchronizeRequest
@@ -110,7 +130,8 @@ class NegentropySettlementJvmTest {
     /**
      * Recovery reads the row, not memory: a crowded second that has sat neither pending nor settled
      * for longer than any exchange lasts is pending again, however it got there -- a timeout, a
-     * cancellation, a settling write that failed, a crash -- and one that is still moving is left be.
+     * cancellation, a settling write that failed, a crash -- and one that is still moving, or that an
+     * exchange still holds, is left be.
      */
     @Test
     fun `a crowded second neither pending nor settled for too long is pending again`() = runBlocking {
@@ -129,10 +150,18 @@ class NegentropySettlementJvmTest {
                 row("refused", NegentropySettlement.UNRESOLVED, long),
                 row("queued", "pending", long),
                 row("other", "sent", long, purpose = GroupBackfill.RECONCILE_PURPOSE),
+                row("held", "sent", long),
             )
         )
 
-        assertEquals(2, repository.requeueStaleNegentropySynchronizeRequests(GroupBackfill.SAME_SECOND_PURPOSE, olderThan = now - kotlin.time.Duration.parse("10m")))
+        assertEquals(
+            2,
+            repository.requeueStaleNegentropySynchronizeRequests(
+                GroupBackfill.SAME_SECOND_PURPOSE,
+                olderThan = now - kotlin.time.Duration.parse("10m"),
+                excluding = setOf("held"),
+            ),
+        )
 
         assertEquals(
             mapOf(
@@ -143,9 +172,14 @@ class NegentropySettlementJvmTest {
                 "refused" to NegentropySettlement.UNRESOLVED,
                 "queued" to "pending",
                 "other" to "sent",
+                "held" to "sent",
             ),
             dao.getAll().associate { it.id to it.status },
         )
+
+        // Once nothing holds it, it goes back like the rest: the usual sweep, with nothing live.
+        assertEquals(1, repository.requeueStaleNegentropySynchronizeRequests(GroupBackfill.SAME_SECOND_PURPOSE, olderThan = now - kotlin.time.Duration.parse("10m")))
+        assertEquals("pending", dao.getAll().single { it.id == "held" }.status)
     }
 
     /**
@@ -173,5 +207,51 @@ class NegentropySettlementJvmTest {
         val row = dao.getAll().single { it.id == "claimed" }
         assertEquals("sent", row.status)
         assertEquals(claimedAt.epochSeconds, row.updatedAt.epochSeconds, "its timestamps are the claim's, as stored")
+    }
+
+    /**
+     * A crowded second sits claimed from the moment its row is taken until its exchange has a
+     * subscription slot, and a backlog can keep it waiting past the sweep's window. The sweep used to
+     * put such a row back to pending under the exchange still waiting for it, and the pump opened a
+     * second one beside it on the same subscription id: whichever closed first closed both.
+     */
+    @Test
+    fun `the sweep leaves a crowded second whose exchange is still waiting for a slot`() = runBlocking {
+        val repository = DatabaseNostrRepository(db, CoroutineScope(Dispatchers.Default))
+        val dao = db.negentropySynchronizeRequestDao()
+        dao.insert(listOf(second(id = "waiting", status = "pending")))
+        val key = PrivateKey(ByteVector32("04".repeat(32)))
+        val dir = kotlin.io.path.createTempDirectory("negentropy-sweep").toFile()
+        val identity = Identity.readOnly(
+            id = key.publicKey().xOnly().toWalletId(),
+            nostrPublicKey = key.nostrPublicKeyHex(),
+            userPrefs = UserPrefs(PreferenceDataStoreFactory.createWithPath { dir.resolve("u.preferences_pb").path.toPath() }),
+            internalPrefs = InternalPrefs(PreferenceDataStoreFactory.createWithPath { dir.resolve("i.preferences_pb").path.toPath() }),
+        )
+        val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val engine = SynchronizationEngine(
+            activeIdentityStateFlow = MutableStateFlow(identity),
+            nostrRepository = repository,
+            chatRepository = ChatRepository.NO_OP_CHAT_REPOSITORY,
+            relayRepository = object : RelayRepository {
+                override suspend fun observePublicKeyRelays(publicKey: String): Flow<List<mobi.giza.compose.database.model.Relay>> = flowOf(emptyList())
+            },
+            scope = engineScope,
+        )
+        val waiting = CompletableDeferred<String>()
+        val never = CompletableDeferred<Unit>()
+        engine.beforeSubscriptionSlotForTest = { id -> waiting.complete(id); never.await() }
+        try {
+            assertEquals("waiting", withTimeout(20.seconds) { waiting.await() })
+            assertEquals("sent", dao.getAll().single().status, "claimed")
+
+            // However long it has waited, a sweep now finds it held by an exchange of this process.
+            assertEquals(0, engine.requeueStaleSameSecond(olderThan = kotlin.time.Clock.System.now() + 1.hours))
+
+            assertEquals("sent", dao.getAll().single().status)
+        } finally {
+            engineScope.cancel()
+            dir.deleteRecursively()
+        }
     }
 }

@@ -1692,8 +1692,16 @@ class DatabaseNostrRepository(
         )
     }
 
-    override suspend fun requeueStaleNegentropySynchronizeRequests(purpose: String, olderThan: kotlin.time.Instant): Int =
-        database.negentropySynchronizeRequestDao().requeueStale(purpose = purpose, cutoff = olderThan, now = Clock.System.now())
+    override suspend fun requeueStaleNegentropySynchronizeRequests(
+        purpose: String,
+        olderThan: kotlin.time.Instant,
+        excluding: Set<String>,
+    ): Int = database.negentropySynchronizeRequestDao().requeueStale(
+        purpose = purpose,
+        cutoff = olderThan,
+        now = Clock.System.now(),
+        excluding = excluding.toList(),
+    )
 
     override suspend fun negentropySynchronizeRequestSettled(
         negentropySynchronizeRequest: mobi.giza.compose.database.model.NegentropySynchronizeRequest,

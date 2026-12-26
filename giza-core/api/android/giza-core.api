@@ -1997,7 +1997,7 @@ public abstract interface class mobi/giza/compose/database/dao/NegentropySynchro
 	public abstract fun observeNegentropySynchronizeRequestByPurposeAndStatusCount (Ljava/lang/String;Ljava/util/List;)Lkotlinx/coroutines/flow/Flow;
 	public abstract fun observeNegentropySynchronizeRequestsByStatus (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public abstract fun observeNegentropySynchronizeRequestsByStatusFor (Ljava/lang/String;Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
-	public abstract fun requeueStale (Ljava/lang/String;Lkotlin/time/Instant;Lkotlin/time/Instant;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun requeueStale (Ljava/lang/String;Lkotlin/time/Instant;Lkotlin/time/Instant;Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun setStatus (Ljava/lang/String;Ljava/lang/String;Lkotlin/time/Instant;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun upsert (Lmobi/giza/compose/database/model/NegentropySynchronizeRequest;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 }
@@ -6745,7 +6745,7 @@ public final class mobi/giza/compose/database/repository/DatabaseNostrRepository
 	public fun requeueFailedBroadcastNostrEventRequests (Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun requeueFailedBroadcastNostrEventRequestsReturningIds (Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun requeueStaleBroadcastNostrEventRequests (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
-	public fun requeueStaleNegentropySynchronizeRequests (Ljava/lang/String;Lkotlin/time/Instant;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun requeueStaleNegentropySynchronizeRequests (Ljava/lang/String;Lkotlin/time/Instant;Ljava/util/Set;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun requeueStaleSentSynchronizeNostrEventRequests (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun rescheduleBroadcastNostrEventRequests (Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun resetSentSynchronizeNostrEventRequestToPending (Lmobi/giza/compose/database/model/SynchronizeNostrEventRequest;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -16206,7 +16206,8 @@ public abstract interface class mobi/giza/compose/repository/NostrRepository {
 	public fun requeueFailedBroadcastNostrEventRequests (Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun requeueFailedBroadcastNostrEventRequestsReturningIds (Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun requeueStaleBroadcastNostrEventRequests (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
-	public fun requeueStaleNegentropySynchronizeRequests (Ljava/lang/String;Lkotlin/time/Instant;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun requeueStaleNegentropySynchronizeRequests (Ljava/lang/String;Lkotlin/time/Instant;Ljava/util/Set;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun requeueStaleNegentropySynchronizeRequests$default (Lmobi/giza/compose/repository/NostrRepository;Ljava/lang/String;Lkotlin/time/Instant;Ljava/util/Set;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public fun requeueStaleSentSynchronizeNostrEventRequests (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun rescheduleBroadcastNostrEventRequests (Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun resetSentSynchronizeNostrEventRequestToPending (Lmobi/giza/compose/database/model/SynchronizeNostrEventRequest;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -16259,7 +16260,8 @@ public final class mobi/giza/compose/repository/NostrRepository$DefaultImpls {
 	public static synthetic fun registerLinkPreviewPublish$default (Lmobi/giza/compose/repository/NostrRepository;Ljava/lang/String;Lkotlinx/coroutines/Job;JLkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public static fun requeueFailedBroadcastNostrEventRequests (Lmobi/giza/compose/repository/NostrRepository;Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static fun requeueFailedBroadcastNostrEventRequestsReturningIds (Lmobi/giza/compose/repository/NostrRepository;Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
-	public static fun requeueStaleNegentropySynchronizeRequests (Lmobi/giza/compose/repository/NostrRepository;Ljava/lang/String;Lkotlin/time/Instant;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static fun requeueStaleNegentropySynchronizeRequests (Lmobi/giza/compose/repository/NostrRepository;Ljava/lang/String;Lkotlin/time/Instant;Ljava/util/Set;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun requeueStaleNegentropySynchronizeRequests$default (Lmobi/giza/compose/repository/NostrRepository;Ljava/lang/String;Lkotlin/time/Instant;Ljava/util/Set;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public static fun requeueStaleSentSynchronizeNostrEventRequests (Lmobi/giza/compose/repository/NostrRepository;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static fun resetSentSynchronizeNostrEventRequestToPending (Lmobi/giza/compose/repository/NostrRepository;Lmobi/giza/compose/database/model/SynchronizeNostrEventRequest;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun saveSearchQuery$default (Lmobi/giza/compose/repository/NostrRepository;Ljava/lang/String;[Lmobi/giza/compose/database/model/types/SynchronizationFilter;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;

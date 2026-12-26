@@ -63,6 +63,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.timeout
 import kotlinx.coroutines.flow.transformWhile
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.NonCancellable
@@ -141,6 +142,15 @@ class SynchronizationEngine(
 
     internal var beforeLinkPreviewRegisterForTest: (suspend (Long) -> Unit)? = null
     internal var afterBroadcastWorkerExitForTest: ((Long) -> Unit)? = null
+    internal var beforeSubscriptionSlotForTest: (suspend (String) -> Unit)? = null
+
+    /**
+     * The crowded seconds whose exchange this process has claimed and not finished: waiting for a
+     * [subscriptionSlots] permit or running. Their rows read `sent` and age from the claim, so a
+     * backlog can carry one past the sweep's window while it is still on its way. The sweep leaves
+     * these alone, since a second exchange on the same subscription id would close the first.
+     */
+    private val liveSameSecond = MutableStateFlow<Set<String>>(emptySet())
 
     companion object {
         private const val TAG = "SynchronizationEngine"
@@ -200,9 +210,9 @@ class SynchronizationEngine(
         private val SAME_SECOND_SWEEP_INTERVAL = 5.minutes
 
         /**
-         * How long a crowded second's reconciliation may sit claimed before it counts as cut off:
-         * well past [SUBSCRIPTION_TIMEOUT], so an exchange still running -- or waiting for a slot --
-         * is not started a second time beside itself.
+         * How long a crowded second's reconciliation may sit claimed, with no exchange of this
+         * process holding it ([liveSameSecond]), before it is asked again: well past
+         * [SUBSCRIPTION_TIMEOUT], so a relay that keeps timing out is not asked at the sweep's pace.
          */
         private val SAME_SECOND_STALE_AFTER = 10.minutes
 
@@ -322,10 +332,9 @@ class SynchronizationEngine(
                             nostrRepository.requeueStaleSentSynchronizeNostrEventRequests()
                             // A crowded second's reconciliation cut off by the last run: the only
                             // record of what is past the relay's cap in that second (NegentropySettlement).
-                            nostrRepository.requeueStaleNegentropySynchronizeRequests(
-                                GroupBackfill.SAME_SECOND_PURPOSE,
-                                olderThan = kotlin.time.Clock.System.now(),
-                            )
+                            // Timestamps are stored to the second, so the cut-off is the next one: a row
+                            // claimed in the same second as this start is the last run's too.
+                            requeueStaleSameSecond(olderThan = kotlin.time.Clock.System.now() + 1.seconds)
                             true
                         } catch (e: CancellationException) {
                             throw e
@@ -717,8 +726,6 @@ class SynchronizationEngine(
                         )
                         logger.d("negOpenCmd: ${negOpenCmd.initialMessage}")
 
-                        nostrRepository.negentropySynchronizeRequestProcessed(negentropySynchronizeRequest)
-
                         // The ids we hold, for deciding which of the relay's "you have what I
                         // don't" answers we can actually broadcast. A set, because reconcile() can
                         // report thousands of them and this used to be a list scan per id — and
@@ -732,7 +739,10 @@ class SynchronizationEngine(
                         // keeps; an event a relay sends on the exchange itself -- NIP-77 has none --
                         // is left for those, so settling never waits on a save that can fail quietly.
                         val sameSecond = negentropySynchronizeRequest.purpose == GroupBackfill.SAME_SECOND_PURPOSE
-                        launch(Dispatchers.IO) {
+                        // Built before the claim and started after it, so it is in [liveSameSecond]
+                        // the moment its row reads `sent`.
+                        val exchange = launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+                          beforeSubscriptionSlotForTest?.invoke(negentropySynchronizeRequest.id)
                           subscriptionSlots.withPermit {
                             val negCloseCmd = NegCloseCmd(
                                 subId = negentropySynchronizeRequest.uuid,
@@ -928,6 +938,21 @@ class SynchronizationEngine(
                             }
                           }
                         }
+                        // A crowded second is live from before its claim until its exchange's job is
+                        // done, however that ends -- cancelled before it ever started included -- so
+                        // the sweep never puts it back under an exchange still waiting for a slot.
+                        if (sameSecond) {
+                            val id = negentropySynchronizeRequest.id
+                            liveSameSecond.update { live -> live + id }
+                            exchange.invokeOnCompletion { liveSameSecond.update { live -> live - id } }
+                        }
+                        try {
+                            nostrRepository.negentropySynchronizeRequestProcessed(negentropySynchronizeRequest)
+                        } catch (t: Throwable) {
+                            exchange.cancel()
+                            throw t
+                        }
+                        exchange.start()
 
                         logger.i("After launch")
                     }
@@ -972,6 +997,14 @@ class SynchronizationEngine(
 
     private fun Char.isHex() = this in '0'..'9' || this in 'a'..'f' || this in 'A'..'F'
 
+    /** Puts back the crowded seconds unmoved since [olderThan], but for those an exchange of this process holds. */
+    internal suspend fun requeueStaleSameSecond(olderThan: kotlin.time.Instant): Int =
+        nostrRepository.requeueStaleNegentropySynchronizeRequests(
+            GroupBackfill.SAME_SECOND_PURPOSE,
+            olderThan = olderThan,
+            excluding = liveSameSecond.value,
+        )
+
     /**
      * Puts a crowded second's reconciliation back to pending once it has sat neither pending nor
      * settled for longer than any exchange lasts (NegentropySettlement). It is the only record of the
@@ -987,10 +1020,7 @@ class SynchronizationEngine(
         while (currentCoroutineContext().isActive) {
             delay(SAME_SECOND_SWEEP_INTERVAL)
             try {
-                val requeued = nostrRepository.requeueStaleNegentropySynchronizeRequests(
-                    GroupBackfill.SAME_SECOND_PURPOSE,
-                    olderThan = kotlin.time.Clock.System.now() - SAME_SECOND_STALE_AFTER,
-                )
+                val requeued = requeueStaleSameSecond(olderThan = kotlin.time.Clock.System.now() - SAME_SECOND_STALE_AFTER)
                 if (requeued > 0) logger.i("Reconciling $requeued crowded second(s) again")
             } catch (e: CancellationException) {
                 throw e

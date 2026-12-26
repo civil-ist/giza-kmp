@@ -42,12 +42,16 @@ interface NegentropySynchronizeRequestDao {
     @Query("SELECT * FROM NegentropySynchronizeRequest")
     suspend fun getAll(): List<NegentropySynchronizeRequest>
 
-    /** Puts [purpose]'s requests that are neither pending nor settled, and unmoved since [cutoff], back to pending. */
+    /**
+     * Puts [purpose]'s requests that are neither pending nor settled, and unmoved since [cutoff], back
+     * to pending, but for the [excluding] ones still held by an exchange.
+     */
     @Query(
         "UPDATE NegentropySynchronizeRequest SET status = 'pending', updatedAt = :now " +
-            "WHERE purpose = :purpose AND status NOT IN ('pending', 'complete', 'unresolved') AND updatedAt < :cutoff"
+            "WHERE purpose = :purpose AND status NOT IN ('pending', 'complete', 'unresolved') AND updatedAt < :cutoff " +
+            "AND id NOT IN (:excluding)"
     )
-    suspend fun requeueStale(purpose: String, cutoff: Instant, now: Instant): Int
+    suspend fun requeueStale(purpose: String, cutoff: Instant, now: Instant, excluding: List<String>): Int
 
     @Query("UPDATE NegentropySynchronizeRequest SET status = :status, updatedAt = :updatedAt WHERE id = :id")
     suspend fun setStatus(id: String, status: String, updatedAt: Instant)

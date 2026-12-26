@@ -224,9 +224,14 @@ interface NostrRepository {
      * moved since [olderThan], back to pending. A request sits at `sent` from the moment its exchange
      * opens, so one still there long after any exchange would have ended was cut off part-way. Only
      * for a purpose whose requests are settled when they finish ([negentropySynchronizeRequestSettled]):
-     * for the others `sent` is where they end.
+     * for the others `sent` is where they end. The [excluding] ones are left: an exchange still holds
+     * them, waiting for a slot or running.
      */
-    suspend fun requeueStaleNegentropySynchronizeRequests(purpose: String, olderThan: kotlin.time.Instant): Int = 0
+    suspend fun requeueStaleNegentropySynchronizeRequests(
+        purpose: String,
+        olderThan: kotlin.time.Instant,
+        excluding: Set<String> = emptySet(),
+    ): Int = 0
 
     /** Records how a negentropy exchange ended, as `complete` or `unresolved`. */
     suspend fun negentropySynchronizeRequestSettled(
