@@ -20,6 +20,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import mobi.giza.compose.AppLifecycle
 import mobi.giza.compose.GizaRuntime
+import mobi.giza.compose.LegacyPreferenceCarryOver
 import mobi.giza.compose.identity.DefaultIdentity
 import mobi.giza.compose.identity.Identity
 
@@ -108,9 +109,20 @@ class StayConnectedService : Service() {
         private const val PREFERENCES = "giza_background"
         private const val KEY_STAY_CONNECTED = "stay_connected"
 
-        /** Whether the user turned it on. A device's choice, not a profile's. */
-        fun isOn(context: Context): Boolean =
-            context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).getBoolean(KEY_STAY_CONNECTED, false)
+        /**
+         * Whether the user turned it on. A device's choice, not a profile's.
+         *
+         * A host whose earlier release kept the choice in a file of another name lists it in
+         * `HostLegacyNames.androidBackgroundPreferences`, and the choice is carried over once
+         * rather than silently reset to off.
+         */
+        fun isOn(context: Context): Boolean = LegacyPreferenceCarryOver.read(
+            files = SharedPreferenceFiles(context),
+            file = PREFERENCES,
+            legacyFiles = GizaRuntime.current()?.host?.legacyNames?.androidBackgroundPreferences.orEmpty(),
+            key = KEY_STAY_CONNECTED,
+            default = false,
+        )
 
         fun set(context: Context, on: Boolean) {
             context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).edit().putBoolean(KEY_STAY_CONNECTED, on).apply()
@@ -124,6 +136,18 @@ class StayConnectedService : Service() {
 
         fun stop(context: Context) {
             context.stopService(Intent(context, StayConnectedService::class.java))
+        }
+    }
+
+    private class SharedPreferenceFiles(private val context: Context) : LegacyPreferenceCarryOver.BooleanFiles {
+        override fun get(file: String, key: String): Boolean? {
+            val prefs = context.getSharedPreferences(file, Context.MODE_PRIVATE)
+            return if (prefs.contains(key)) prefs.getBoolean(key, false) else null
+        }
+
+        override fun put(file: String, key: String, value: Boolean) {
+            // commit, not apply: the carried-over value is on disk before anything reads the file again.
+            context.getSharedPreferences(file, Context.MODE_PRIVATE).edit().putBoolean(key, value).commit()
         }
     }
 }

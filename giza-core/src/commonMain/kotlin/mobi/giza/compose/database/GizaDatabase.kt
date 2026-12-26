@@ -1056,6 +1056,14 @@ abstract class GizaDatabase: RoomDatabase() {
             }
         }
 
+    /**
+     * The owners a host's earlier releases wrote this database's marker rows under, besides the
+     * library's own ([mobi.giza.compose.HostLegacyNames]). Attached by whoever opens the database,
+     * before it is handed to anything else; none for a database a test or Giza opened.
+     */
+    @kotlin.concurrent.Volatile
+    internal var hostLegacyNames: mobi.giza.compose.HostLegacyNames = mobi.giza.compose.HostLegacyNames.NONE
+
     internal lateinit var secretCipherHolder: DatabaseSecretCipherHolder
         private set
 

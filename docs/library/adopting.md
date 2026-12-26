@@ -64,6 +64,15 @@ val CivilistHost = GizaHost(
 )
 ```
 
+A host whose standalone releases respelled one of the library's internal on-disk names with its own
+brand passes the old spellings as `legacyNames = HostLegacyNames(…)`, so an upgraded install keeps
+honouring them: `desktopProfileLockFileNames` are locked beside `.giza-profile.lock` (pass
+`host.legacyNames` to `DesktopProfileLock.acquire`), `walScrubMarkerOwners` and
+`revokedLinkPreviewOwners` are read beside the library's `aux.db` markers, and
+`androidBackgroundPreferences` carries the stay-connected choice over once. civil.ist 0.1.0's are
+`.civilist-profile.lock`, `__civilist_wal_scrub__`, `__civilist_revoked_link_preview__` and
+`civilist_background`. Giza's are empty, and so are those of a host that never respelled any.
+
 `desktopDataDirName` is load-bearing. civil.ist's is `civilist`, Mantra's `mantra`, and Curare's
 `curated`, which is also Bennu's: that clash is older than the library, and Curare's host keeps the name.
 

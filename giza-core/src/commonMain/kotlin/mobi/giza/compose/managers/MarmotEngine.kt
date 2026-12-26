@@ -754,7 +754,7 @@ class MarmotEngine(
         check(scrubbed) {
             "WAL truncate checkpoint did not complete for left room $routingId"
         }
-        database.marmotDeviceGroupBlobDao().delete(PENDING_WAL_SCRUB_OWNER, PENDING_WAL_SCRUB_NAME)
+        clearPendingWalScrubMarkers()
         pendingDurableWalScrubChecked = true
         beforeLeaveIsolatedSubscriptionSyncForTest?.invoke(routingId)
         manager?.subscriptionManager?.syncWithGroupManager(groupManager.activeGroupIds())
@@ -766,16 +766,37 @@ class MarmotEngine(
     }
 
     internal suspend fun flushPendingDurableWalScrubIfNeeded(): Boolean {
-        if (database.marmotDeviceGroupBlobDao().get(PENDING_WAL_SCRUB_OWNER, PENDING_WAL_SCRUB_NAME) == null) {
+        if (!hasPendingWalScrubMarker()) {
             pendingDurableWalScrubChecked = true
             return true
         }
         val scrubbed = scrubIsolatedLeaveForTest?.invoke(PENDING_WAL_SCRUB_NAME)
             ?: database.scrubFreedPagesVerified()
         if (!scrubbed) return false
-        database.marmotDeviceGroupBlobDao().delete(PENDING_WAL_SCRUB_OWNER, PENDING_WAL_SCRUB_NAME)
+        clearPendingWalScrubMarkers()
         pendingDurableWalScrubChecked = true
         return true
+    }
+
+    /**
+     * Whether a verified scrub is owed: a marker under the library's owner, or under one an
+     * earlier release of the host wrote it with ([mobi.giza.compose.HostLegacyNames.walScrubMarkerOwners]).
+     */
+    private suspend fun hasPendingWalScrubMarker(): Boolean {
+        val dao = database.marmotDeviceGroupBlobDao()
+        if (dao.get(PENDING_WAL_SCRUB_OWNER, PENDING_WAL_SCRUB_NAME) != null) return true
+        return database.hostLegacyNames.walScrubMarkerOwners.any { owner ->
+            dao.get(owner, PENDING_WAL_SCRUB_NAME) != null
+        }
+    }
+
+    /** Only once the verified scrub has succeeded: every marker, the library's and the host's old ones. */
+    private suspend fun clearPendingWalScrubMarkers() {
+        val dao = database.marmotDeviceGroupBlobDao()
+        database.hostLegacyNames.walScrubMarkerOwners.forEach { owner ->
+            dao.delete(owner, PENDING_WAL_SCRUB_NAME)
+        }
+        dao.delete(PENDING_WAL_SCRUB_OWNER, PENDING_WAL_SCRUB_NAME)
     }
 
     private suspend fun syncSubscriptionsAfterLazyRestore(routingId: HexKey) {

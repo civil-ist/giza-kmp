@@ -66,8 +66,8 @@ public final class mobi/giza/compose/GizaGlobal {
 }
 
 public final class mobi/giza/compose/GizaHost {
-	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V
-	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lmobi/giza/compose/HostLegacyNames;)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lmobi/giza/compose/HostLegacyNames;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun component1 ()Ljava/lang/String;
 	public final fun component2 ()Ljava/lang/String;
 	public final fun component3 ()Ljava/lang/String;
@@ -76,8 +76,9 @@ public final class mobi/giza/compose/GizaHost {
 	public final fun component6 ()Ljava/lang/String;
 	public final fun component7 ()Ljava/lang/String;
 	public final fun component8 ()Ljava/lang/String;
-	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Lmobi/giza/compose/GizaHost;
-	public static synthetic fun copy$default (Lmobi/giza/compose/GizaHost;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Lmobi/giza/compose/GizaHost;
+	public final fun component9 ()Lmobi/giza/compose/HostLegacyNames;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lmobi/giza/compose/HostLegacyNames;)Lmobi/giza/compose/GizaHost;
+	public static synthetic fun copy$default (Lmobi/giza/compose/GizaHost;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lmobi/giza/compose/HostLegacyNames;ILjava/lang/Object;)Lmobi/giza/compose/GizaHost;
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getAppName ()Ljava/lang/String;
 	public final fun getClientTag ()Ljava/lang/String;
@@ -85,6 +86,7 @@ public final class mobi/giza/compose/GizaHost {
 	public final fun getDmRelayEnvVar ()Ljava/lang/String;
 	public final fun getDmRelayOverrides ()Ljava/lang/String;
 	public final fun getKeyPackageClientName ()Ljava/lang/String;
+	public final fun getLegacyNames ()Lmobi/giza/compose/HostLegacyNames;
 	public final fun getRemoteSignerClientName ()Ljava/lang/String;
 	public final fun getRemoteSignerClientUrl ()Ljava/lang/String;
 	public fun hashCode ()I
@@ -141,6 +143,30 @@ public final class mobi/giza/compose/GizaRuntime {
 public final class mobi/giza/compose/GizaRuntime$Companion {
 	public final fun current ()Lmobi/giza/compose/GizaRuntime;
 	public final fun getOrCreate (Lkotlin/jvm/functions/Function0;)Lmobi/giza/compose/GizaRuntime;
+}
+
+public final class mobi/giza/compose/HostLegacyNames {
+	public static final field Companion Lmobi/giza/compose/HostLegacyNames$Companion;
+	public fun <init> ()V
+	public fun <init> (Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;)V
+	public synthetic fun <init> (Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/util/List;
+	public final fun component2 ()Ljava/util/List;
+	public final fun component3 ()Ljava/util/List;
+	public final fun component4 ()Ljava/util/List;
+	public final fun copy (Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;)Lmobi/giza/compose/HostLegacyNames;
+	public static synthetic fun copy$default (Lmobi/giza/compose/HostLegacyNames;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;ILjava/lang/Object;)Lmobi/giza/compose/HostLegacyNames;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAndroidBackgroundPreferences ()Ljava/util/List;
+	public final fun getDesktopProfileLockFileNames ()Ljava/util/List;
+	public final fun getRevokedLinkPreviewOwners ()Ljava/util/List;
+	public final fun getWalScrubMarkerOwners ()Ljava/util/List;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/HostLegacyNames$Companion {
+	public final fun getNONE ()Lmobi/giza/compose/HostLegacyNames;
 }
 
 public abstract interface class mobi/giza/compose/Platform {
@@ -8491,7 +8517,8 @@ public final class mobi/giza/compose/managers/AdminGovernance$AdminDevice {
 }
 
 public final class mobi/giza/compose/managers/AuxDatabaseManager {
-	public fun <init> (Lmobi/giza/compose/GizaGlobal;)V
+	public fun <init> (Lmobi/giza/compose/GizaGlobal;Lmobi/giza/compose/HostLegacyNames;)V
+	public synthetic fun <init> (Lmobi/giza/compose/GizaGlobal;Lmobi/giza/compose/HostLegacyNames;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun getAuxDatabase ()Lmobi/giza/compose/database/GizaDatabase;
 	public final fun getInMemoryAuxDatabase ()Lmobi/giza/compose/database/GizaDatabase;
 }

@@ -83,7 +83,7 @@ import kotlin.system.exitProcess
 fun main() {
     val rawAppDir = defaultAppDataDir(GizaAppHost.desktopDataDirName)
     val profileLock = try {
-        DesktopProfileLock.acquire(rawAppDir)
+        DesktopProfileLock.acquire(rawAppDir, GizaAppHost.legacyNames)
     } catch (e: IllegalStateException) {
         System.err.println(e.message ?: "Giza is already running for $rawAppDir")
         exitProcess(1)
