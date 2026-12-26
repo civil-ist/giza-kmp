@@ -1136,6 +1136,10 @@ class DeviceGroupRouter(
                             // Transient reload failure on an evicted active room: keep pending add and retry on next pass.
                             needsMoreWork = true
                         } else {
+                            // `loadGroupInStateTransitionLocked` returns null only when the room is absent from
+                            // persisted storage or quarantined (`UnreadableMlsGroupStateException` /
+                            // `MalformedSenderRatchetException`); transient reload errors throw and set
+                            // `restoreFailed = true` above so they retry instead of dropping.
                             logger.w(
                                 "Dropping stale confirmed PendingSiblingAdd ${pending.obligationId.take(8)}… " +
                                     "for ${pending.routingId.take(8)}… (room left, sibling removed, or leaf absent)",
@@ -1478,7 +1482,6 @@ class DeviceGroupRouter(
                     if (pendingOutboundAppEvents.keys.any { it.startsWith(invPrefix) }) return@forEach
                     val listed = ArrayList<String>()
                     var closed = 0L
-                    var producerListedCount = 0
                     for (chatId in activeGroupIds) {
                         if (chatId.equals(deviceGroupId, ignoreCase = true)) continue
                         val g = engine.groupManager.getGroup(chatId) ?: continue
@@ -1499,11 +1502,9 @@ class DeviceGroupRouter(
                             accountLeaves = accountClaims.size,
                             holdsNewDevice = DeviceTagV1.Claim.Device(target.slot) in accountClaims,
                         )
-                        if (place == MarmotDeviceGroupManager.InventoryPlace.LISTED) {
-                            producerListedCount++
-                        }
-                        val state = runCatching { MarmotGroupState.fromExtensions(ext) }.getOrNull()
-                        if (state == null || !state.isCurrentProfile || state.isDisbanded) continue
+                        // Match `MarmotDeviceGroupManager.chatInventory` bit-for-bit: iterate all active groups
+                        // excluding `deviceGroupId` without filtering `MarmotGroupState` so producer-only changes
+                        // (e.g., disbanded rooms) bump the fingerprint and advisory inventory revision.
                         when (place) {
                             MarmotDeviceGroupManager.InventoryPlace.LISTED -> listed += g.groupId.toHexKey()
                             MarmotDeviceGroupManager.InventoryPlace.CLOSED -> closed++
@@ -1511,7 +1512,7 @@ class DeviceGroupRouter(
                     }
                     val fingerprint = "$ref:${listed.sorted().joinToString(",")}:$closed"
                     if (lastInventoryFingerprint[target.slot] != fingerprint) {
-                        val listedChatCount = inventoryListedCountOverrideForTest ?: producerListedCount
+                        val listedChatCount = inventoryListedCountOverrideForTest ?: listed.size
                         val estimatedPages = estimateInventoryPages(listedChatCount)
                         if (!hasOutboundAppEventCapacityLocked(estimatedPages)) {
                             if (estimatedPages <= MAX_PENDING_OUTBOUND_APP_EVENTS) {

@@ -1740,6 +1740,11 @@ class DeviceGroupRoomSyncJvmTest {
             a.engine.recoverRejectedCommit(obligationBytes = m9Bytes, commitEventId = pending.carrierId),
             "Old relay echo after M9 expiry must NOT recover the expired AddSibling commit",
         )
+        assertEquals(
+            MarmotEngine.CommitApplyOutcome.NOT_APPLICABLE,
+            a.engine.recoverRejectedCommit(obligationBytes = m9Bytes, commitEventId = null),
+            "Old relay echo with null commitEventId after M9 expiry must NOT recover the expired AddSibling commit",
+        )
         val postExpiryAdds = a.stores.loadPendingSiblingAdds()
         assertTrue(
             postExpiryAdds.none { it.obligationId.equals(pending.obligationId, ignoreCase = true) },
@@ -2024,6 +2029,158 @@ class DeviceGroupRoomSyncJvmTest {
             assertTrue(b.engine.groupManager.getGroup(routingId)?.isLocalMember() == true)
         } finally {
             routedStore.beforeLoadSenderRatchetForTest = null
+            a.router.beforeFinalizePendingSiblingAddTransitionForTest = null
+        }
+    }
+
+    @Test
+    fun expireM9PendingSiblingAddNoOpsWhenCommitAlreadyConfirmed() = runBlocking<Unit> {
+        val account = KeyPair()
+        val a = Device(account)
+        val b = Device(account)
+        a.engine.deviceGroupRoomSyncBaseDelayMsForTest = 600_000L
+        b.engine.deviceGroupRoomSyncBaseDelayMsForTest = 600_000L
+        a.engine.ensureRestored()
+        b.engine.ensureRestored()
+        pairDevicesOverSas(a, b, label = "ConfirmedNoOp Phone")
+        b.groups.topUpSiblings(b.now).forEach { ev -> a.router.onGroupEvent(ev.signedEvent) }
+
+        val dana = MarmotStandIn()
+        val (_, routingId) = createGovernedRoomForDevice(a, dana, accountDevices = true)
+
+        a.publishInterceptor = { event ->
+            (event as? GroupEvent)?.groupId()?.equals(routingId, ignoreCase = true) != true
+        }
+        a.router.syncRooms()
+        val pending = a.stores.loadPendingSiblingAdds().single()
+        val m9Bytes = assertNotNull(a.engine.pendingObligationBytes(pending.obligationId, pending.carrierId))
+        val row = assertNotNull(a.db.marmotCommitResultDao().getMarmotCommitRequestById(pending.carrierId))
+        val confirmedAt = Instant.fromEpochSeconds(a.now)
+        a.db.marmotCommitResultDao().upsert(
+            row.copy(
+                rejectedObligationBytes = m9Bytes,
+                confirmedAt = confirmedAt,
+                deletedAt = null,
+            ),
+        )
+
+        val expired = a.stores.expireM9PendingSiblingAdd(
+            obligationId = pending.obligationId,
+            carrierId = pending.carrierId,
+            expiredAt = Instant.fromEpochSeconds(a.now + 120L),
+        )
+        assertFalse(expired, "expireM9PendingSiblingAdd must return false when commit is already confirmed")
+        val rowAfter = assertNotNull(a.db.marmotCommitResultDao().getMarmotCommitRequestById(pending.carrierId))
+        assertEquals(confirmedAt, rowAfter.confirmedAt)
+        assertNull(rowAfter.deletedAt)
+        assertContentEquals(m9Bytes, rowAfter.rejectedObligationBytes)
+        assertEquals(listOf(pending), a.stores.loadPendingSiblingAdds())
+    }
+
+    @Test
+    fun producerOnlyInventoryChangeUpdatesFingerprintAndBumpsRevision() = runBlocking<Unit> {
+        val account = KeyPair()
+        val a = Device(account)
+        val b = Device(account)
+        a.engine.deviceGroupRoomSyncBaseDelayMsForTest = 600_000L
+        b.engine.deviceGroupRoomSyncBaseDelayMsForTest = 600_000L
+        a.engine.ensureRestored()
+        b.engine.ensureRestored()
+        pairDevicesOverSas(a, b, label = "DisbandedFingerprint Tablet")
+        val bSlot = b.groups.trust().ownSlot.lowercase()
+
+        // Settle baseline inventory (rev 1) and deliver to B.
+        a.router.syncRooms()
+        val baselineRev = assertNotNull(a.stores.loadInventoryRevisions()[bSlot])
+        var cursor = drainDeviceGroupEventsBetween(a, 0, b)
+
+        // Create an AccountDevicesV1 room and immediately disband it so it is filtered out by
+        // MarmotGroupState.isDisbanded yet still included by MarmotDeviceGroupManager.chatInventory.
+        val disbandedPeer = KeyPair()
+        val disbandedKp = seedPeerProfileAndCurrentKeyPackage(a.db, disbandedPeer, "PeerDisbandedFP")
+        val disbandedRoomId = a.db.marmotOutboundDao().createMlsDirectMessageChatRoom(
+            name = "FP Disbanded Room",
+            creator = account,
+            peerPublicKey = disbandedPeer.pubKey.toHexKey(),
+            peerKeyPackage = disbandedKp,
+        )
+        val disbandedRoutingId = assertNotNull(a.db.chatRoomDao().findChatRoomById(disbandedRoomId)).routingId
+        a.manager.disbandGroup(disbandedRoutingId, listOf(NormalizedRelayUrl("wss://relay.invalid")))
+        val disbandedGroup = assertNotNull(a.engine.groupManager.getGroup(disbandedRoutingId))
+        assertTrue(MarmotGroupState.fromExtensions(disbandedGroup.view().extensions).isDisbanded)
+        assertTrue(disbandedRoutingId in a.engine.groupManager.activeGroupIds())
+
+        val ackedBefore = a.acked.size
+        a.router.syncRooms()
+        val updatedRev = assertNotNull(a.stores.loadInventoryRevisions()[bSlot])
+        assertEquals(
+            baselineRev + 1L,
+            updatedRev,
+            "Producer-only disbanded active room must change fingerprint and bump advisory inventory revision",
+        )
+        assertTrue(a.acked.size > ackedBefore, "Bumped inventory revision must be published")
+        drainDeviceGroupEventsBetween(a, cursor, b)
+    }
+
+    @Test
+    fun reconcileDropsConfirmedPendingSiblingAddWhenEvictedRoomPersistedStateIsUnreadable() = runBlocking<Unit> {
+        val account = KeyPair()
+        val a = Device(account)
+        val b = Device(account)
+        a.engine.deviceGroupRoomSyncBaseDelayMsForTest = 600_000L
+        b.engine.deviceGroupRoomSyncBaseDelayMsForTest = 600_000L
+        a.engine.ensureRestored()
+        b.engine.ensureRestored()
+        pairDevicesOverSas(a, b, label = "UnreadableEvicted Phone")
+        b.groups.topUpSiblings(b.now).forEach { ev -> a.router.onGroupEvent(ev.signedEvent) }
+
+        val dana = MarmotStandIn()
+        val (_, routingId) = createGovernedRoomForDevice(a, dana, accountDevices = true)
+
+        a.publishInterceptor = { event ->
+            (event as? GroupEvent)?.groupId()?.equals(routingId, ignoreCase = true) != true
+        }
+        a.router.syncRooms()
+        val pending = a.stores.loadPendingSiblingAdds().single()
+
+        val finalizeBlocked = AtomicBoolean(false)
+        a.router.beforeFinalizePendingSiblingAddTransitionForTest = {
+            a.router.beforeFinalizePendingSiblingAddTransitionForTest = null
+            finalizeBlocked.set(true)
+            throw IllegalStateException("simulated pre-finalize failure")
+        }
+        val outcome = a.engine.confirmPublished(pending.obligationId, pending.carrierId)
+        assertEquals(MarmotEngine.CommitApplyOutcome.APPLIED, outcome)
+        withTimeout(5_000L) {
+            while (!finalizeBlocked.get()) {
+                delay(10L)
+            }
+        }
+        a.engine.awaitDrained()
+
+        val aRestarted = Device(account, database = a.db, now = a.now + 60L)
+        aRestarted.engine.deviceGroupRoomSyncBaseDelayMsForTest = 600_000L
+        aRestarted.engine.ensureRestored()
+        try {
+            kotlinx.coroutines.withContext(RoutedMlsGroupStateStore.InMemoryEvictionContext(routingId)) {
+                aRestarted.engine.groupManager.removeGroupState(routingId)
+            }
+            assertNull(aRestarted.engine.groupManager.getGroup(routingId))
+            val chatRoomId = assertNotNull(aRestarted.db.marmotRoutingDao().chatRoomIdFor(routingId))
+            val existingRoom = assertNotNull(aRestarted.db.chatRoomDao().findChatRoomById(chatRoomId))
+            aRestarted.db.chatRoomDao().upsert(
+                existingRoom.chatRoom.copy(mlsGroupState = "dead"),
+            )
+
+            aRestarted.router.syncRooms()
+            assertNull(aRestarted.engine.groupManager.getGroup(routingId))
+            assertTrue(
+                aRestarted.stores.loadPendingSiblingAdds().none {
+                    it.obligationId.equals(pending.obligationId, ignoreCase = true)
+                },
+                "Confirmed PendingSiblingAdd must be dropped when evicted room state is unreadable/quarantined",
+            )
+        } finally {
             a.router.beforeFinalizePendingSiblingAddTransitionForTest = null
         }
     }
