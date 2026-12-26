@@ -1829,7 +1829,8 @@ class DeviceGroupStores(
     ): Boolean {
         checkActive()
         val target = obligationId.lowercase()
-        return database.withMonotonicStateAdvance(
+        var clearedRejectedObligation = false
+        val changed = database.withMonotonicStateAdvance(
             shouldAdvance = { it },
         ) {
             pendingSiblingAddsMutex.withLock {
@@ -1837,7 +1838,7 @@ class DeviceGroupStores(
                 val commitDao = database.marmotCommitResultDao()
                 val row = commitDao.getMarmotCommitRequestById(carrierId)
                 if (row?.confirmedAt != null) return@withLock false
-                var changed = false
+                var txChanged = false
                 if (row != null && row.rejectedObligationBytes != null) {
                     commitDao.upsert(
                         row.copy(
@@ -1846,7 +1847,8 @@ class DeviceGroupStores(
                             updatedAt = expiredAt,
                         ),
                     )
-                    changed = true
+                    clearedRejectedObligation = true
+                    txChanged = true
                 }
                 val current = loadPendingSiblingAdds()
                 val remaining = current.filterNot { it.obligationId.equals(target, ignoreCase = true) }
@@ -1859,11 +1861,15 @@ class DeviceGroupStores(
                             MarmotDeviceGroupBlob(owner, PENDING_SIBLING_ADDS, encodePendingSiblingAdds(remaining)),
                         )
                     }
-                    changed = true
+                    txChanged = true
                 }
-                changed
+                txChanged
             }
         }
+        if (clearedRejectedObligation) {
+            database.scrubFreedPages()
+        }
+        return changed
     }
 
     internal suspend fun clearPendingSiblingAdds() {

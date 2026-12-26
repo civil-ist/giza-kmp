@@ -1938,4 +1938,93 @@ class DeviceGroupRoomSyncJvmTest {
         )
         assertEquals(256, a.stores.loadPendingOutboundAppEvents().size)
     }
+
+    @Test
+    fun autonomousEvictedGroupRecoveryHandlesThrowOnceRestoreFailureAndFinalizesPendingAdd() = runBlocking<Unit> {
+        val account = KeyPair()
+        val a = Device(account)
+        val b = Device(account)
+        a.engine.deviceGroupRoomSyncBaseDelayMsForTest = 600_000L
+        b.engine.deviceGroupRoomSyncBaseDelayMsForTest = 600_000L
+        a.engine.ensureRestored()
+        b.engine.ensureRestored()
+        pairDevicesOverSas(a, b, label = "EvictedRecovery Phone")
+        b.groups.topUpSiblings(b.now).forEach { ev -> a.router.onGroupEvent(ev.signedEvent) }
+        val dgId = assertNotNull(a.groups.deviceGroupNostrId())
+
+        val dana = MarmotStandIn()
+        val (_, routingId) = createGovernedRoomForDevice(a, dana, accountDevices = true)
+
+        // Defer room publish so PendingSiblingAdd stays durable without finalizing.
+        a.publishInterceptor = { event ->
+            (event as? GroupEvent)?.groupId()?.equals(routingId, ignoreCase = true) != true
+        }
+        a.router.syncRooms()
+        val pending = a.stores.loadPendingSiblingAdds().single()
+
+        // Prevent confirmPublished's async confirmCallback from finalizing immediately so PendingSiblingAdd
+        // remains durable and confirmed while we simulate post-eviction recovery.
+        val finalizeBlocked = AtomicBoolean(false)
+        a.router.beforeFinalizePendingSiblingAddTransitionForTest = {
+            a.router.beforeFinalizePendingSiblingAddTransitionForTest = null
+            finalizeBlocked.set(true)
+            throw IllegalStateException("simulated pre-finalize failure")
+        }
+        val outcome = a.engine.confirmPublished(pending.obligationId, pending.carrierId)
+        assertEquals(MarmotEngine.CommitApplyOutcome.APPLIED, outcome)
+        withTimeout(5_000L) {
+            while (!finalizeBlocked.get()) {
+                delay(10L)
+            }
+        }
+        a.engine.awaitDrained()
+
+        // Cold-restart engine, then evict ONLY the in-memory live group (matching MarmotEngine.evictRejectedMaterializations)
+        // while persisted MLS state and confirmed PendingSiblingAdd remain intact.
+        val aRestarted = Device(account, database = a.db, now = a.now + 60L)
+        aRestarted.engine.deviceGroupRoomSyncBaseDelayMsForTest = 50L
+        aRestarted.engine.ensureRestored()
+        val routedStore = aRestarted.engine.store as RoutedMlsGroupStateStore
+        val throwOnceFired = AtomicBoolean(false)
+        try {
+            routedStore.beforeLoadSenderRatchetForTest = { gid ->
+                if (gid.equals(routingId, ignoreCase = true) && throwOnceFired.compareAndSet(false, true)) {
+                    routedStore.beforeLoadSenderRatchetForTest = null
+                    throw IllegalStateException("simulated transient restore failure")
+                }
+            }
+            kotlinx.coroutines.withContext(RoutedMlsGroupStateStore.InMemoryEvictionContext(routingId)) {
+                aRestarted.engine.groupManager.removeGroupState(routingId)
+            }
+            assertNull(aRestarted.engine.groupManager.getGroup(routingId))
+            assertNotNull(aRestarted.engine.store.load(routingId), "In-memory eviction must preserve persisted MLS state")
+            assertEquals(pending.obligationId, aRestarted.stores.loadPendingSiblingAdds().single().obligationId)
+
+            var cursor = aRestarted.acked.size
+            // Trigger autonomous pump directly with NO manual groupFor(routingId) call.
+            aRestarted.engine.scheduleDeviceGroupRoomSyncPump(aRestarted.router)
+
+            withTimeout(5_000L) {
+                while (b.engine.groupManager.getGroup(routingId)?.isLocalMember() != true) {
+                    cursor = drainDeviceGroupEventsBetween(aRestarted, cursor, b)
+                    delay(20L)
+                }
+            }
+
+            assertTrue(throwOnceFired.get(), "Expected throw-once restore failure to fire on first retry")
+            assertNotNull(aRestarted.engine.groupManager.getGroup(routingId), "Evicted room must be reloaded autonomously")
+            assertTrue(aRestarted.stores.loadPendingSiblingAdds().isEmpty(), "PendingSiblingAdd must finalize after reload")
+            assertTrue(
+                aRestarted.stores.privateKeyPackages.load()?.repairs.orEmpty().any {
+                    it.chat.equals(routingId, ignoreCase = true) &&
+                        it.ref.equals(pending.keyPackageRef, ignoreCase = true)
+                },
+                "Expected Repair record after autonomous reload and finalization",
+            )
+            assertTrue(b.engine.groupManager.getGroup(routingId)?.isLocalMember() == true)
+        } finally {
+            routedStore.beforeLoadSenderRatchetForTest = null
+            a.router.beforeFinalizePendingSiblingAddTransitionForTest = null
+        }
+    }
 }

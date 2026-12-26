@@ -1097,17 +1097,27 @@ class DeviceGroupRouter(
                     stores.removePendingSiblingAdd(pending.obligationId)
                 }
                 commitRow?.confirmedAt != null -> {
-                    var liveGroupMissing = false
+                    var restoreFailed = false
                     val liveMatches = engine.withStateTransition {
                         val deviceGroup = engine.groupManager.getGroup(deviceGroupId)
                             ?: return@withStateTransition false
                         val roster = DeviceRosterRules.rosterOf(deviceGroup.view().extensions)
                             ?: return@withStateTransition false
-                        val liveGroup = engine.groupManager.getGroup(pending.routingId)
-                        if (liveGroup == null) {
-                            liveGroupMissing = true
-                            return@withStateTransition false
-                        }
+                        val liveGroup = engine.groupManager.getGroup(pending.routingId) ?: try {
+                            engine.loadGroupInStateTransitionLocked(pending.routingId)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
+                            throw e
+                        } catch (t: Throwable) {
+                            restoreFailed = true
+                            logger.w(
+                                "Failed reloading evicted room ${pending.routingId.take(8)}… for " +
+                                    "PendingSiblingAdd ${pending.obligationId.take(8)}…; retrying: ${t.message}",
+                                t,
+                            )
+                            null
+                        } ?: return@withStateTransition false
                         if (!liveGroup.isLocalMember()) return@withStateTransition false
                         val siblingEligible = roster.devices.any { d ->
                             d.slot.equals(pending.slot, ignoreCase = true) &&
@@ -1122,10 +1132,8 @@ class DeviceGroupRouter(
                         }
                     }
                     if (!liveMatches) {
-                        if (liveGroupMissing &&
-                            (engine.store as? RoutedMlsGroupStateStore)?.activeOwnRoomExists(pending.routingId) == true
-                        ) {
-                            // Room still exists on disk but isn't loaded into groupManager yet; defer rather than drop.
+                        if (restoreFailed) {
+                            // Transient reload failure on an evicted active room: keep pending add and retry on next pass.
                             needsMoreWork = true
                         } else {
                             logger.w(

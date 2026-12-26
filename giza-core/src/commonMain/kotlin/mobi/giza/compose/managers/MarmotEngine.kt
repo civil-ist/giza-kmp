@@ -1786,6 +1786,32 @@ class MarmotEngine(
         }
     }
 
+    internal suspend fun loadGroupInStateTransitionLocked(routingId: HexKey): MlsGroup? {
+        if (isIsolatedMalformedGroup(routingId)) return null
+        groupManager.getGroup(routingId)?.let { cached ->
+            if (pendingLazySubscriptionSync) {
+                syncSubscriptionsAfterLazyRestore(routingId)
+            }
+            return cached
+        }
+        val loadedBytes = try {
+            loadValidatedGroupState(routingId)
+        } catch (e: UnreadableMlsGroupStateException) {
+            markUnreadableStateGroup(routingId, e)
+            return null
+        }
+        if (loadedBytes == null) return null
+        clearUnreadableStateGroup(routingId)
+        try {
+            restoreGroupFromStore(routingId)
+        } catch (e: MalformedSenderRatchetException) {
+            isolateMalformedGroup(routingId, e)
+            return null
+        }
+        syncSubscriptionsAfterLazyRestore(routingId)
+        return groupManager.getGroup(routingId)
+    }
+
     suspend fun groupFor(routingId: HexKey): MlsGroup? {
         ensureRestored()
         if (isIsolatedMalformedGroup(routingId)) return null
@@ -1793,29 +1819,7 @@ class MarmotEngine(
             groupManager.getGroup(routingId)?.let { return it }
         }
         return withStateTransitionLock {
-            if (isIsolatedMalformedGroup(routingId)) return@withStateTransitionLock null
-            groupManager.getGroup(routingId)?.let { cached ->
-                if (pendingLazySubscriptionSync) {
-                    syncSubscriptionsAfterLazyRestore(routingId)
-                }
-                return@withStateTransitionLock cached
-            }
-            val loadedBytes = try {
-                loadValidatedGroupState(routingId)
-            } catch (e: UnreadableMlsGroupStateException) {
-                markUnreadableStateGroup(routingId, e)
-                return@withStateTransitionLock null
-            }
-            if (loadedBytes == null) return@withStateTransitionLock null
-            clearUnreadableStateGroup(routingId)
-            try {
-                restoreGroupFromStore(routingId)
-            } catch (e: MalformedSenderRatchetException) {
-                isolateMalformedGroup(routingId, e)
-                return@withStateTransitionLock null
-            }
-            syncSubscriptionsAfterLazyRestore(routingId)
-            groupManager.getGroup(routingId)
+            loadGroupInStateTransitionLocked(routingId)
         }
     }
 
