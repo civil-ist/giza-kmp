@@ -146,6 +146,8 @@ abstract class NostrDao(
     internal var autoReplayCandidatesForTest: ((List<HexKey>) -> Unit)? = null
     /** Runs inside a legacy room's cache lock, before the event is read. */
     internal var insideLegacyGroupLockForTest: (suspend (String) -> Unit)? = null
+    /** Runs before a legacy room's event takes the writer connection, holding neither it nor the lock. */
+    internal var beforeLegacyWriterForTest: (suspend (String) -> Unit)? = null
 
     val profileEventKinds = arrayOf(
         MetadataEvent.KIND,
@@ -1919,12 +1921,12 @@ abstract class NostrDao(
 
     private suspend fun indexLegacyMarmotGroupEvent(
         groupEvent: GroupEvent,
-        localChatRoom: LocalChatRoom,
+        roomAsRead: LocalChatRoom,
         activeKeyPair: KeyPair,
         hostKeySeed: ByteArray? = null,
         signer: NostrSigner? = null,
     ): IndexGroupEventOutcome {
-        val chatRoomId = localChatRoom.chatRoom.id
+        val chatRoomId = roomAsRead.chatRoom.id
         var pending: PendingMarmotDirectMessage? = null
         var epochAdvanced = false
 
@@ -1944,7 +1946,15 @@ abstract class NostrDao(
         // the app stopped. A connection rather than a transaction, so what
         // commits and what rolls back is what it was: inside a store's
         // transaction this is the connection it already holds.
+        beforeLegacyWriterForTest?.invoke(chatRoomId)
         val handled = database.useWriterConnection {
+            // The room is read again now the writer is held. A reindex or a
+            // publish read it before, and a send can commit between the two:
+            // carried in, that earlier state is not what the cache last wrote, so
+            // the cache rebuilt from it and saved it over the send's -- winding
+            // the sender's ratchet back to a generation it had already used.
+            val localChatRoom = database.chatRoomDao().findChatRoomById(chatRoomId)
+                ?: throw MarmotMissingChatGroupException("Couldn't find chatRoom for ${groupEvent.id}")
             MlsGroupCache.withGroup(
                 chatRoomId = chatRoomId,
                 storedStateHex = localChatRoom.chatRoom.mlsGroupState,

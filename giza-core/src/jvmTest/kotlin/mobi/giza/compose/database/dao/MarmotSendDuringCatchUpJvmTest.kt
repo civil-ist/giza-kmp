@@ -66,6 +66,7 @@ class MarmotSendDuringCatchUpJvmTest {
     @AfterTest
     fun closeDb() {
         db.nostrDao().insideLegacyGroupLockForTest = null
+        db.nostrDao().beforeLegacyWriterForTest = null
         db.close()
     }
 
@@ -253,5 +254,43 @@ class MarmotSendDuringCatchUpJvmTest {
         assertEquals(listOf("bob 0"), bobsLinesAliceRead())
         val decrypted = bob.decrypt(GroupEventEncryption.decrypt(sent.encryptedContent(), bob.exporterSecret()))
         assertEquals("alice 0", assertNotNull(MarmotAppEvent.decodeOrNull(decrypted.content.decodeToString())).content)
+    }
+
+    /**
+     * A send that lands between a reindex reading the room and the reindex taking the writer. The
+     * reindex used to carry the room it read first -- state S0 -- into the cache, which found its own
+     * S1 and took the mismatch for another writer: it rebuilt from S0 and saved that over S1, and the
+     * next send encrypted at the generation the first already had. Bob reads one of the two.
+     */
+    @Test
+    fun `a send between a reindex reading the room and writing it is not wound back`() = runBlocking {
+        val room = seedRoom()
+        val unread = bobSays("bob 0")
+        db.nostrEventDao().upsert(
+            NostrEvent(
+                id = unread.id, pubKey = unread.pubKey, kind = unread.kind, tags = unread.tags,
+                content = unread.content, sig = unread.sig, createdAt = Instant.fromEpochSeconds(unread.createdAt),
+            )
+        )
+
+        val sendScope = CoroutineScope(Dispatchers.Default)
+        var first: GroupEvent? = null
+        db.nostrDao().beforeLegacyWriterForTest = { chatRoomId ->
+            if (chatRoomId == roomId && first == null) {
+                // The reindex has read the room and holds neither the writer nor the lock.
+                first = sendScope.async { aliceSendsFrom(room) }.await()
+            }
+        }
+
+        val report = withTimeout(30.seconds) { db.nostrDao().reindexMarmotGroupEvents(roomId, alice) }
+        val second = aliceSendsFrom(room)
+
+        assertEquals(0, report.failed)
+        assertEquals(listOf("bob 0"), bobsLinesAliceRead())
+        val read = listOf(assertNotNull(first), second).map { event ->
+            val decrypted = bob.decrypt(GroupEventEncryption.decrypt(event.encryptedContent(), bob.exporterSecret()))
+            assertNotNull(MarmotAppEvent.decodeOrNull(decrypted.content.decodeToString())).content
+        }
+        assertEquals(listOf("alice 0", "alice 1"), read)
     }
 }
