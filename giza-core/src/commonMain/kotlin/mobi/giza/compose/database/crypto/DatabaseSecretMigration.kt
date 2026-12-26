@@ -396,10 +396,11 @@ class DatabaseSecretCipherHolder(
                             val finalPostHex = committedPostHex ?: ephemeralCommittedFrostDigestHex
                             ephemeralCommittedFrostDigestHex = finalPostHex
                             ephemeralStagedFrostDigestHex = null
-                            if (shouldAdvance(res) || advanceCtx.advanceRequested) {
+                            val advanceEpoch = shouldAdvance(res) || advanceCtx.advanceRequested
+                            if (advanceEpoch) {
                                 committedStateEpoch += 1L
                             }
-                            if (requireVerifiedScrubBeforeFinalize || advanceCtx.verifiedScrubRequested) {
+                            if (advanceEpoch && (requireVerifiedScrubBeforeFinalize || advanceCtx.verifiedScrubRequested)) {
                                 verifyWalTruncateAndVacuumUnderWriterLock(transactor)
                             }
                             res
@@ -567,7 +568,7 @@ class DatabaseSecretCipherHolder(
                         result
                     }
                     // Only reached after SQLite COMMIT succeeded without throwing.
-                    if (requireVerifiedScrubBeforeFinalize || advanceCtx.verifiedScrubRequested) {
+                    if (shouldFinalizeEpoch && (requireVerifiedScrubBeforeFinalize || advanceCtx.verifiedScrubRequested)) {
                         // Keep platform in pending [C, C+1] (do NOT retire C) until verified WAL
                         // truncation + VACUUM + WAL truncation complete. If an active reader blocks
                         // truncation or the process crashes here, platform stays [C, C+1] with

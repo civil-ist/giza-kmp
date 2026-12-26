@@ -133,6 +133,7 @@ class MarmotEngine(
     private val pendingPostTxRoomRearms = hashMapOf<HexKey, Long>()
     private var postTxRoomRearmSeq = 0L
     private val roomForgetGenerations = hashMapOf<HexKey, Long>()
+    private val inFlightOrdinaryRoomSaves = hashMapOf<HexKey, Int>()
     private var roomForgetSeq = 0L
     internal var deviceGroupRoomSyncBaseDelayMsForTest: Long = DEVICE_GROUP_ROOM_SYNC_BASE_DELAY_MS
     private var pendingDeviceGroupContinuationJob: Job? = null
@@ -180,8 +181,8 @@ class MarmotEngine(
                 it.migrateMisfiledOrdinaryGroup(routingId, stateBytes)
             },
         ).also { routed ->
-            routed.readRoomForgetGeneration = ::currentRoomForgetGeneration
-            routed.onOrdinaryRoomStateSaved = ::onOrdinaryRoomStateSaved
+            routed.beginOrdinaryRoomSave = ::beginOrdinaryRoomSave
+            routed.finishOrdinaryRoomSave = ::finishOrdinaryRoomSave
             routed.onOrdinaryRoomStateDeleted = ::forgetKnownOrdinaryRoom
         }
     } ?: roomStore
@@ -753,7 +754,7 @@ class MarmotEngine(
         check(scrubbed) {
             "WAL truncate checkpoint did not complete for left room $routingId"
         }
-        database.marmotDeviceGroupBlobDao().delete(PENDING_WAL_SCRUB_OWNER, PENDING_WAL_SCRUB_NAME)
+        clearPendingWalScrubMarkers()
         pendingDurableWalScrubChecked = true
         beforeLeaveIsolatedSubscriptionSyncForTest?.invoke(routingId)
         manager?.subscriptionManager?.syncWithGroupManager(groupManager.activeGroupIds())
@@ -765,16 +766,37 @@ class MarmotEngine(
     }
 
     internal suspend fun flushPendingDurableWalScrubIfNeeded(): Boolean {
-        if (database.marmotDeviceGroupBlobDao().get(PENDING_WAL_SCRUB_OWNER, PENDING_WAL_SCRUB_NAME) == null) {
+        if (!hasPendingWalScrubMarker()) {
             pendingDurableWalScrubChecked = true
             return true
         }
         val scrubbed = scrubIsolatedLeaveForTest?.invoke(PENDING_WAL_SCRUB_NAME)
             ?: database.scrubFreedPagesVerified()
         if (!scrubbed) return false
-        database.marmotDeviceGroupBlobDao().delete(PENDING_WAL_SCRUB_OWNER, PENDING_WAL_SCRUB_NAME)
+        clearPendingWalScrubMarkers()
         pendingDurableWalScrubChecked = true
         return true
+    }
+
+    /**
+     * Whether a verified scrub is owed: a marker under the library's owner, or under one an
+     * earlier release of the host wrote it with ([mobi.giza.compose.HostLegacyNames.walScrubMarkerOwners]).
+     */
+    private suspend fun hasPendingWalScrubMarker(): Boolean {
+        val dao = database.marmotDeviceGroupBlobDao()
+        if (dao.get(PENDING_WAL_SCRUB_OWNER, PENDING_WAL_SCRUB_NAME) != null) return true
+        return database.hostLegacyNames.walScrubMarkerOwners.any { owner ->
+            dao.get(owner, PENDING_WAL_SCRUB_NAME) != null
+        }
+    }
+
+    /** Only once the verified scrub has succeeded: every marker, the library's and the host's old ones. */
+    private suspend fun clearPendingWalScrubMarkers() {
+        val dao = database.marmotDeviceGroupBlobDao()
+        database.hostLegacyNames.walScrubMarkerOwners.forEach { owner ->
+            dao.delete(owner, PENDING_WAL_SCRUB_NAME)
+        }
+        dao.delete(PENDING_WAL_SCRUB_OWNER, PENDING_WAL_SCRUB_NAME)
     }
 
     private suspend fun syncSubscriptionsAfterLazyRestore(routingId: HexKey) {
@@ -907,6 +929,7 @@ class MarmotEngine(
             knownOrdinaryRoomIds.clear()
             pendingPostTxRoomRearms.clear()
             roomForgetGenerations.clear()
+            inFlightOrdinaryRoomSaves.clear()
             pendingDeviceGroupContinuationRearm = false
             convergenceSettlerRearm = false
             disbandRecoveryRetryRearm = false
@@ -939,6 +962,7 @@ class MarmotEngine(
             knownOrdinaryRoomIds.clear()
             pendingPostTxRoomRearms.clear()
             roomForgetGenerations.clear()
+            inFlightOrdinaryRoomSaves.clear()
             pendingDeviceGroupContinuationRearm = false
             convergenceSettlerRearm = false
             disbandRecoveryRetryRearm = false
@@ -1296,8 +1320,22 @@ class MarmotEngine(
      *
      * Runs inside [scope] so [awaitDrained] and [cancelForWipe] cleanly cancel and join it.
      */
-    internal fun currentRoomForgetGeneration(routingId: String): Long = lifecycleLock.withLock {
-        roomForgetGenerations[routingId.lowercase()] ?: 0L
+    internal fun roomForgetGenerationsSizeForTest(): Int = lifecycleLock.withLock {
+        roomForgetGenerations.size
+    }
+
+    internal fun beginOrdinaryRoomSave(routingId: String): Long {
+        val normalized = routingId.lowercase()
+        return lifecycleLock.withLock {
+            inFlightOrdinaryRoomSaves[normalized] = (inFlightOrdinaryRoomSaves[normalized] ?: 0) + 1
+            roomForgetGenerations[normalized] ?: 0L
+        }
+    }
+
+    private fun pruneRoomForgetGenerationIfIdleLocked(normalized: HexKey) {
+        if ((inFlightOrdinaryRoomSaves[normalized] ?: 0) == 0 && normalized !in pendingPostTxRoomRearms) {
+            roomForgetGenerations.remove(normalized)
+        }
     }
 
     internal fun forgetKnownOrdinaryRoom(routingId: String) {
@@ -1305,21 +1343,50 @@ class MarmotEngine(
         lifecycleLock.withLock {
             knownOrdinaryRoomIds.remove(normalized)
             pendingPostTxRoomRearms.remove(normalized)
-            roomForgetGenerations[normalized] = ++roomForgetSeq
+            if ((inFlightOrdinaryRoomSaves[normalized] ?: 0) > 0) {
+                roomForgetGenerations[normalized] = ++roomForgetSeq
+            } else {
+                roomForgetGenerations.remove(normalized)
+            }
         }
     }
 
-    private fun onOrdinaryRoomStateSaved(routingId: String, inOuterTx: Boolean, preSaveForgetGen: Long) {
+    private fun finishOrdinaryRoomSave(
+        routingId: String,
+        savedOrdinaryRoom: Boolean,
+        inOuterTx: Boolean,
+        preSaveForgetGen: Long,
+    ) {
         val normalized = routingId.lowercase()
+        if (!savedOrdinaryRoom) {
+            lifecycleLock.withLock {
+                val remaining = (inFlightOrdinaryRoomSaves[normalized] ?: 0) - 1
+                if (remaining > 0) {
+                    inFlightOrdinaryRoomSaves[normalized] = remaining
+                } else {
+                    inFlightOrdinaryRoomSaves.remove(normalized)
+                }
+                pruneRoomForgetGenerationIfIdleLocked(normalized)
+            }
+            return
+        }
         if (!inOuterTx) {
             val shouldArm = lifecycleLock.withLock {
+                val remaining = (inFlightOrdinaryRoomSaves[normalized] ?: 0) - 1
+                if (remaining > 0) {
+                    inFlightOrdinaryRoomSaves[normalized] = remaining
+                } else {
+                    inFlightOrdinaryRoomSaves.remove(normalized)
+                }
                 val currentGen = roomForgetGenerations[normalized] ?: 0L
-                if (currentGen != preSaveForgetGen) {
+                val arm = if (currentGen != preSaveForgetGen) {
                     false
                 } else {
                     val isNew = knownOrdinaryRoomIds.add(normalized)
                     isNew && postRestoreComplete && active && initializedRouter != null
                 }
+                pruneRoomForgetGenerationIfIdleLocked(normalized)
+                arm
             }
             if (shouldArm) {
                 scheduleDeviceGroupRoomSyncPump()
@@ -1328,11 +1395,18 @@ class MarmotEngine(
         }
         var token = 0L
         val shouldLaunch = lifecycleLock.withLock {
+            val remaining = (inFlightOrdinaryRoomSaves[normalized] ?: 0) - 1
+            if (remaining > 0) {
+                inFlightOrdinaryRoomSaves[normalized] = remaining
+            } else {
+                inFlightOrdinaryRoomSaves.remove(normalized)
+            }
             val currentGen = roomForgetGenerations[normalized] ?: 0L
             if (currentGen != preSaveForgetGen ||
                 !postRestoreComplete || !active || initializedRouter == null ||
                 normalized in knownOrdinaryRoomIds || normalized in pendingPostTxRoomRearms
             ) {
+                pruneRoomForgetGenerationIfIdleLocked(normalized)
                 false
             } else {
                 token = ++postTxRoomRearmSeq
@@ -1364,6 +1438,7 @@ class MarmotEngine(
                         pendingPostTxRoomRearms.remove(normalized)
                     }
                     val genMatches = (roomForgetGenerations[normalized] ?: 0L) == preSaveForgetGen
+                    pruneRoomForgetGenerationIfIdleLocked(normalized)
                     when {
                         !tokenMatches || !genMatches || !postRestoreComplete || !active || initializedRouter == null -> false
                         committed -> {
@@ -1387,6 +1462,7 @@ class MarmotEngine(
                 if (pendingPostTxRoomRearms[normalized] == token) {
                     pendingPostTxRoomRearms.remove(normalized)
                 }
+                pruneRoomForgetGenerationIfIdleLocked(normalized)
             }
         }
     }
@@ -1731,6 +1807,32 @@ class MarmotEngine(
         }
     }
 
+    internal suspend fun loadGroupInStateTransitionLocked(routingId: HexKey): MlsGroup? {
+        if (isIsolatedMalformedGroup(routingId)) return null
+        groupManager.getGroup(routingId)?.let { cached ->
+            if (pendingLazySubscriptionSync) {
+                syncSubscriptionsAfterLazyRestore(routingId)
+            }
+            return cached
+        }
+        val loadedBytes = try {
+            loadValidatedGroupState(routingId)
+        } catch (e: UnreadableMlsGroupStateException) {
+            markUnreadableStateGroup(routingId, e)
+            return null
+        }
+        if (loadedBytes == null) return null
+        clearUnreadableStateGroup(routingId)
+        try {
+            restoreGroupFromStore(routingId)
+        } catch (e: MalformedSenderRatchetException) {
+            isolateMalformedGroup(routingId, e)
+            return null
+        }
+        syncSubscriptionsAfterLazyRestore(routingId)
+        return groupManager.getGroup(routingId)
+    }
+
     suspend fun groupFor(routingId: HexKey): MlsGroup? {
         ensureRestored()
         if (isIsolatedMalformedGroup(routingId)) return null
@@ -1738,29 +1840,7 @@ class MarmotEngine(
             groupManager.getGroup(routingId)?.let { return it }
         }
         return withStateTransitionLock {
-            if (isIsolatedMalformedGroup(routingId)) return@withStateTransitionLock null
-            groupManager.getGroup(routingId)?.let { cached ->
-                if (pendingLazySubscriptionSync) {
-                    syncSubscriptionsAfterLazyRestore(routingId)
-                }
-                return@withStateTransitionLock cached
-            }
-            val loadedBytes = try {
-                loadValidatedGroupState(routingId)
-            } catch (e: UnreadableMlsGroupStateException) {
-                markUnreadableStateGroup(routingId, e)
-                return@withStateTransitionLock null
-            }
-            if (loadedBytes == null) return@withStateTransitionLock null
-            clearUnreadableStateGroup(routingId)
-            try {
-                restoreGroupFromStore(routingId)
-            } catch (e: MalformedSenderRatchetException) {
-                isolateMalformedGroup(routingId, e)
-                return@withStateTransitionLock null
-            }
-            syncSubscriptionsAfterLazyRestore(routingId)
-            groupManager.getGroup(routingId)
+            loadGroupInStateTransitionLocked(routingId)
         }
     }
 
@@ -2321,6 +2401,7 @@ class MarmotEngine(
         commitEventId: HexKey? = null,
         resolveFromGateOnUnrecoverable: Boolean,
         preserveStateOnUnrecoverable: Boolean = false,
+        rejectExpiredUnconfirmed: Boolean = false,
     ): MarmotPublishObligation? {
         val priorExporterSecret = runCatching {
             MlsGroup.restore(obligation.priorState, MarmotGroupPolicy).exporterSecret()
@@ -2335,6 +2416,13 @@ class MarmotEngine(
                 "Refusing cross-commit obligation match for event ${commitEventId?.take(8)}… " +
                     "sharing legacy obligation ${obligation.obligationId.take(8)}…",
             )
+            return null
+        }
+        if (rejectExpiredUnconfirmed &&
+            commitRow != null &&
+            commitRow.confirmedAt == null &&
+            commitRow.deletedAt != null
+        ) {
             return null
         }
         val exporterSecret = commitRow?.preCommitExporterSecret?.takeIf { it.isNotEmpty() }
@@ -2760,6 +2848,7 @@ class MarmotEngine(
                 obligation = rawObligation,
                 commitEventId = commitEventId,
                 resolveFromGateOnUnrecoverable = false,
+                rejectExpiredUnconfirmed = true,
             ) ?: return@withStateTransitionLockContext (CommitApplyOutcome.NOT_APPLICABLE to null)
             val group = groupFor(obligation.groupId)
                 ?: return@withStateTransitionLockContext (CommitApplyOutcome.NOT_APPLICABLE to null)

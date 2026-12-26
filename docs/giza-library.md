@@ -185,6 +185,7 @@ and a few screens edit them. So the surface is small, and each part has a host t
 | `topLevelDestinations` | the navigation bar's items, the library's three by default | Mantra: projects. Curare: lists |
 | `SeedAccess` | read-only access to a profile's seed, for a host wallet (D9) | Curare, Mantra |
 | `GizaTheme(schemes = …)` | six colour schemes from the host. Everything else comes from the library (D14) | all |
+| `GizaUiExtensions.qrLogo` | the mark in the middle of the app's QR codes (`HostQrLogo`), or none | civil.ist: its braces |
 
 Nothing on this list is speculative. A seam that no host is waiting for waits until one is.
 

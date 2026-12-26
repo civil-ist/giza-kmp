@@ -64,6 +64,15 @@ val CivilistHost = GizaHost(
 )
 ```
 
+A host whose standalone releases respelled one of the library's internal on-disk names with its own
+brand passes the old spellings as `legacyNames = HostLegacyNames(…)`, so an upgraded install keeps
+honouring them: `desktopProfileLockFileNames` are locked beside `.giza-profile.lock` (pass
+`host.legacyNames` to `DesktopProfileLock.acquire`), `walScrubMarkerOwners` and
+`revokedLinkPreviewOwners` are read beside the library's `aux.db` markers, and
+`androidBackgroundPreferences` carries the stay-connected choice over once. civil.ist 0.1.0's are
+`.civilist-profile.lock`, `__civilist_wal_scrub__`, `__civilist_revoked_link_preview__` and
+`civilist_background`. Giza's are empty, and so are those of a host that never respelled any.
+
 `desktopDataDirName` is load-bearing. civil.ist's is `civilist`, Mantra's `mantra`, and Curare's
 `curated`, which is also Bennu's: that clash is older than the library, and Curare's host keeps the name.
 
@@ -110,8 +119,17 @@ GizaApp(navController, runtime, ui = GizaUiExtensions(colorSchemes = CivilistCol
   `topLevelDestinations` adds items after Messages, Search and Profile.
 - **Colours:** `GizaColorSchemes`, the six schemes and the brand pair. Spacing, type, shape and motion
   stay the library's (D14).
+- **QR mark:** `GizaUiExtensions.qrLogo` is the mark in the middle of every QR code, a `HostQrLogo`
+  (a painter, and the colour behind it, the brand pair's by default). Null draws codes with none.
+  Left alone, a host's codes carry the library's mark.
 - **Data of its own** goes in the host's own database. The library's database takes no host tables
-  (D4).
+  (D4). `GizaExtensions(lifecycle = HostLifecycleHooks)` keeps it in step with a forgotten profile
+  or a wipe. `HostDatabaseKeyFiles` gives the host the at-rest primitives `aux.db`'s key is kept with
+  -- the key-directory lock, the platform key store's AEAD, durable writes, no-follow reads -- so a
+  host DEK is protected the same way without a copy of the code. The host seals under the library's
+  wrapping key (`HostDatabaseKeyFiles.HOST_WRAPPING_KEY`) and keeps its DEK apart by a file name and an
+  AAD domain of its own; a key name of its own, or a file named like the library's, is refused.
+  civil.ist's register of assets is the first to use it.
 
 ### 5. Checks the host runs
 
