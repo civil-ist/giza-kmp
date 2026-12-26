@@ -78,9 +78,26 @@ abstract class DisappearingDao {
     @Query(
         "SELECT MIN(expiresAt) FROM (" +
             "SELECT expiresAt FROM GiftWrapPayload WHERE expiresAt IS NOT NULL " +
-            "UNION ALL SELECT expiresAt FROM GroupDmMessage WHERE expiresAt IS NOT NULL)"
+            "UNION ALL SELECT expiresAt FROM GroupDmMessage WHERE expiresAt IS NOT NULL " +
+            "UNION ALL SELECT expiresAt FROM ChatMessage WHERE messageType = 'voiceCall' AND expiresAt IS NOT NULL " +
+            "AND giftWrapPayloadId IS NULL AND marmotGroupEventId IS NULL AND marmotInnerEventId IS NULL)"
     )
     abstract fun observeNextPayloadExpiry(): Flow<Instant?>
+
+    /**
+     * A call's line in its conversation (docs/p2p-voice-calls.md, D7) is written on this device and
+     * carried by no wrap, so no payload's cascade takes it: it goes by its own expiry. `voiceCall`
+     * is [mobi.giza.compose.database.model.ChatMessage.TYPE_VOICE_CALL]; only a line linked to
+     * nothing is taken, so this never reaches a line a payload or group message still owns.
+     */
+    @Query(
+        "SELECT id FROM ChatMessage WHERE messageType = 'voiceCall' AND expiresAt IS NOT NULL AND expiresAt <= :now " +
+            "AND giftWrapPayloadId IS NULL AND marmotGroupEventId IS NULL AND marmotInnerEventId IS NULL"
+    )
+    abstract suspend fun dueCallLines(now: Instant): List<Long>
+
+    @Query("DELETE FROM ChatMessage WHERE id IN (:ids)")
+    abstract suspend fun deleteLines(ids: List<Long>): Int
 
     @Query("SELECT id FROM ChatMessage WHERE giftWrapPayloadId = :payloadId")
     abstract suspend fun linesOf(payloadId: HexKey): List<Long>

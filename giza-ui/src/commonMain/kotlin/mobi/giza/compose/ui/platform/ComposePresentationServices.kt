@@ -1,11 +1,18 @@
 package mobi.giza.compose.ui.platform
 
 import mobi.giza.compose.PresentationServices
+import mobi.giza.compose.calls.CallStrings
 import mobi.giza.compose.nostr.media.ImageHints
 import mobi.giza.compose.notifications.NotificationChannelNames
 import mobi.giza.compose.notifications.NotificationStrings
 import mobi.giza.compose.resources.Res
 import mobi.giza.compose.resources.action_mark_read
+import mobi.giza.compose.resources.call_answer
+import mobi.giza.compose.resources.call_channel
+import mobi.giza.compose.resources.call_decline
+import mobi.giza.compose.resources.call_hang_up
+import mobi.giza.compose.resources.call_incoming
+import mobi.giza.compose.resources.call_ongoing
 import mobi.giza.compose.resources.stay_connected_channel
 import mobi.giza.compose.resources.stay_connected_notification
 import mobi.giza.compose.resources.action_reply
@@ -58,4 +65,13 @@ object ComposePresentationServices : PresentationServices {
 
     override suspend fun stayConnectedStrings(): Pair<String, String> =
         getString(Res.string.stay_connected_channel) to getString(Res.string.stay_connected_notification)
+
+    override suspend fun callStrings(): CallStrings = CallStrings(
+        channelName = getString(Res.string.call_channel),
+        incoming = getString(Res.string.call_incoming),
+        ongoing = getString(Res.string.call_ongoing),
+        answer = getString(Res.string.call_answer),
+        decline = getString(Res.string.call_decline),
+        hangUp = getString(Res.string.call_hang_up),
+    )
 }

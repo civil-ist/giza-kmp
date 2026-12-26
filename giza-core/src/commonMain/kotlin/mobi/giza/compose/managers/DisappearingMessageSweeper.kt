@@ -87,6 +87,12 @@ object DisappearingMessageSweeper {
         val expiredInboxWraps = database.groupInboxDao().deleteExpiredWraps(now - GroupInboxWrapLimits().recoveryWindow)
         if (expiredInboxWraps > 0) database.scrubFreedPages()
         val expiredReactions = dao.deleteExpiredChatReactions(now)
+        // A call's line, which no wrap carries (docs/p2p-voice-calls.md, D7).
+        val callLines = dao.dueCallLines(now)
+        if (callLines.isNotEmpty()) {
+            dao.deleteLines(callLines)
+            messageIds += callLines
+        }
         // A confederation's signing rounds, kept while their attempt runs and for the signing floor
         // when this device holds none for them (docs/confederation-room-removal.md, Phase 1).
         val heard = database.confederationCeremonyDao().sweepHeard(now - DisappearingMessages.SIGNING_FLOOR.seconds)
@@ -102,7 +108,7 @@ object DisappearingMessageSweeper {
         if (ceremonyHeard > 0) logger.i { "Forgot $ceremonyHeard confederation key ceremony message(s)" }
         if (pruned > 0) logger.i { "Evicted $pruned confederation key ceremony row(s) over the storage budget" }
         val swept = Swept(
-            payloads = payloads + groupMessages + expiredReactions,
+            payloads = payloads + groupMessages + expiredReactions + callLines.size,
             wraps = dao.deleteDueUnlinkedWraps(now),
             tombstones = dao.pruneTombstones(now),
             messageIds = messageIds,

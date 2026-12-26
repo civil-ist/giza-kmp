@@ -103,6 +103,13 @@ object DisappearingMessages {
      */
     private val PEER_SIGNAL_KINDS: Set<Kind> = setOf(PeerSignals.KIND)
 
+    /**
+     * NIP-AC's call events (docs/p2p-voice-calls.md, D7) travel in ephemeral wraps and carry their
+     * own expiry, minutes ahead; this floor covers one that somehow lacks it, or a fallback ever
+     * sent stored. A call's offer is dead in a minute, and its candidates name network addresses.
+     */
+    private val CALL_SIGNAL_KINDS: Set<Kind> = mobi.giza.compose.nostr.call.CallSignals.KINDS
+
     /** Hidden pairing and coordination expires on relays; confirmed-link trust stays in encrypted local storage. */
     private val DEVICE_PROTOCOL_KINDS: Set<Kind> =
         (MarmotDevicePairingKinds.ALL + MarmotDeviceGroupKinds.ALL + GroupEvent.KIND + DeliveryReceipt.KIND).toSet()
@@ -134,6 +141,7 @@ object DisappearingMessages {
         in STATEMENT_KINDS -> ExpiryClass.Protocol(ConfederationKinds.MAX_EXPIRY_SECONDS)
         in ConfederationKinds.CHANGE_KINDS -> ExpiryClass.Protocol(ConfederationKinds.MAX_CHANGE_EXPIRY_SECONDS)
         in PEER_SIGNAL_KINDS -> ExpiryClass.Protocol(PeerSignals.LIFETIME_SECONDS)
+        in CALL_SIGNAL_KINDS -> ExpiryClass.Protocol(mobi.giza.compose.nostr.call.CallSignals.LIFETIME_SECONDS)
         else -> extensions.kinds[kind]?.expiry ?: ExpiryClass.Protocol(UNCLASSIFIED_FLOOR, classified = false)
     }
 

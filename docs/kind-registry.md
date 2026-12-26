@@ -39,10 +39,11 @@ three places:
 | 30420–30428 | stored secrets | inner | `nostr/storedsecret/StoredSecretEvents.kt` |
 | 30430 | delivery receipt | inner | `nostr/DeliveryReceipt.kt` |
 | 21059, 25100 | WebTorrent peer signals | relay (ephemeral) | `nostr/media/PeerSignals.kt` |
+| 25050–25055 | NIP-AC call events ([nips#2301](https://github.com/nostr-protocol/nips/pull/2301)): a NIP's, with quartz's constants, read by the library | relay (ephemeral, in 21059) | `nostr/call/CallSignals.kt` |
 | 31980, 31981 | group bunker policy | relay | `bunker/GroupBunkerPolicy.kt` |
 
 The reserved bands for D8 are **9430–9439, 30310–30349, 30350–30366, 30370–30439, 31980–31989** and
-the two peer-signal kinds. They are code now, in `KindRegistry`, and `KindRegistryJvmTest` fails when
+the two peer-signal kinds, with NIP-AC's six call kinds beside them. They are code now, in `KindRegistry`, and `KindRegistryJvmTest` fails when
 the library declares a kind outside them. 30350–30366 is the retired group Lightning wallet
 (`RetiredKinds.GROUP_LIGHTNING`), and 30331–30337 inside the second band the retired member and group
 wallets: none of them is free, because a Bennu peer still sends them. What is free near the library is

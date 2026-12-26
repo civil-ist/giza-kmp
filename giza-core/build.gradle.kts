@@ -1,3 +1,5 @@
+import java.net.URI
+import java.security.MessageDigest
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 /**
@@ -32,6 +34,62 @@ val skikoHostTarget: String = run {
     "$osName-$arch"
 }
 
+/** webrtc-java's natives for the machine building: linux-x86_64, macos-aarch64, windows-x86_64... */
+val webrtcJavaHostClassifier: String = run {
+    val os = org.gradle.internal.os.OperatingSystem.current()
+    val osName = when {
+        os.isMacOsX -> "macos"
+        os.isWindows -> "windows"
+        else -> "linux"
+    }
+    val arch = when (System.getProperty("os.arch")) {
+        "aarch64", "arm64" -> "aarch64"
+        else -> "x86_64"
+    }
+    "$osName-$arch"
+}
+
+/**
+ * iOS voice calls (docs/p2p-voice-calls.md, iOS): the binding to stasel/WebRTC's xcframework is
+ * compiled only with `-Pgiza.ios.webrtc=true`, and only on a Mac. Off, iOS builds compile the
+ * stand-in that offers no calls, so nothing changes for a build that does not ask.
+ */
+val iosWebRtc: Boolean = providers.gradleProperty("giza.ios.webrtc").orNull?.toBoolean() == true
+val iosWebRtcDir = layout.buildDirectory.dir("webrtc-ios")
+val iosWebRtcUrl = "https://github.com/stasel/WebRTC/releases/download/159.0.0/WebRTC-M159.xcframework.zip"
+/** The checksum stasel's Package.swift pins for that zip. */
+val iosWebRtcSha256 = "34c3be7fbb40818e1f56215d58998811771692c8324d4583a1237ecc6fbaffa7"
+
+val fetchIosWebRtc = tasks.register("fetchIosWebRtc") {
+    description = "Downloads stasel/WebRTC M159 for iOS calls and checks its SHA-256."
+    val out = iosWebRtcDir
+    outputs.dir(out)
+    doLast {
+        fun sha256(file: File): String = MessageDigest.getInstance("SHA-256").let { digest ->
+            file.inputStream().use { input ->
+                val buffer = ByteArray(1 shl 16)
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    digest.update(buffer, 0, read)
+                }
+            }
+            digest.digest().joinToString("") { "%02x".format(it) }
+        }
+        val dir = out.get().asFile.apply { mkdirs() }
+        val zip = File(dir, "WebRTC-M159.xcframework.zip")
+        if (!zip.isFile || sha256(zip) != iosWebRtcSha256) {
+            URI(iosWebRtcUrl).toURL().openStream().use { input -> zip.outputStream().use { input.copyTo(it) } }
+        }
+        val actual = sha256(zip)
+        check(actual == iosWebRtcSha256) { "WebRTC-M159.xcframework.zip has SHA-256 $actual, not $iosWebRtcSha256" }
+        project.copy {
+            from(project.zipTree(zip))
+            into(dir)
+        }
+    }
+}
+
 kotlin {
     compilerOptions {
         freeCompilerArgs.add("-Xexpect-actual-classes")
@@ -54,8 +112,15 @@ kotlin {
     // The same mac-only gate as composeApp's: secp256k1-kmp's cinterop, down the composite chain,
     // leaves no ios variant of lightning-kmp-app on a linux or windows host.
     if (org.gradle.internal.os.OperatingSystem.current().isMacOsX) {
-        iosArm64()
-        iosSimulatorArm64()
+        listOf(iosArm64(), iosSimulatorArm64()).forEach { target ->
+            if (iosWebRtc) {
+                val slice = if (target.name == "iosArm64") "ios-arm64" else "ios-x86_64_arm64-simulator"
+                target.compilations.getByName("main").cinterops.create("webrtc") {
+                    definitionFile.set(project.file("src/nativeInterop/cinterop/webrtc.def"))
+                    compilerOpts("-F${iosWebRtcDir.get().asFile}/WebRTC.xcframework/$slice")
+                }
+            }
+        }
     }
 
     jvm()
@@ -70,6 +135,9 @@ kotlin {
             // The periodic background sync (docs/notifications-and-background-sync.md, Phase 10).
             implementation(libs.androidx.work.runtime)
             implementation(libs.sqldelight.android.driver)
+            // libwebrtc for voice calls (docs/p2p-voice-calls.md, D2).
+            implementation(libs.webrtc.sdk.android)
+            implementation(libs.androidx.core.telecom)
         }
         commonMain.dependencies {
             api(projects.gizaMarmotCore)
@@ -131,8 +199,16 @@ kotlin {
             // Argon2id for the desktop keystore bootstrap.
             implementation(libs.bouncycastle.prov)
             implementation(libs.sqldelight.sqlite.driver)
+            // libwebrtc for voice calls (docs/p2p-voice-calls.md, D2): the API, and the natives
+            // for the OS a desktop package is built on, as each package is built on its own OS.
+            implementation(libs.webrtc.java)
+            implementation("dev.onvoid.webrtc:webrtc-java:${libs.versions.webrtcJava.get()}:$webrtcJavaHostClassifier")
         }
         if (org.gradle.internal.os.OperatingSystem.current().isMacOsX) {
+            // The WebRTC binding and CallKit, or the stand-in that offers no calls (see iosWebRtc).
+            iosMain {
+                kotlin.srcDir(if (iosWebRtc) "src/iosWebRtcMain/kotlin" else "src/iosNoWebRtcMain/kotlin")
+            }
             iosMain.dependencies {
                 implementation(libs.sqldelight.native.driver)
                 // CIO has no TLS on native; Darwin (NSURLSession) is the engine apple targets use.
@@ -253,3 +329,6 @@ publishing {
         }
     }
 }
+
+// The xcframework is there before cinterop reads its headers (iOS calls, opt-in).
+tasks.matching { it.name.startsWith("cinteropWebrtc") }.configureEach { dependsOn(fetchIosWebRtc) }

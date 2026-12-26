@@ -113,6 +113,10 @@ data class LocalChatRoom(
             }
         }
 
+        if (lastChatMessage.messageType == ChatMessage.TYPE_VOICE_CALL) {
+            return mobi.giza.compose.calls.CallLines.previewText(lastChatMessage.content)
+        }
+
         if (lastChatMessage.messageType == ChatMessage.TYPE_AGENT_APPROVAL) {
             val summary = mobi.giza.compose.nostr.AgentApprovals.previewText(lastChatMessage.content)
             return "${nameFor(lastChatMessage.senderPublicKey)}: $summary"

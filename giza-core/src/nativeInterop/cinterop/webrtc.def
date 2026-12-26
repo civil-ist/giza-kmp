@@ -1,0 +1,6 @@
+# stasel/WebRTC's xcframework, M159 (docs/p2p-voice-calls.md, iOS). Compiled only with
+# -Pgiza.ios.webrtc=true; fetchIosWebRtc downloads it and checks its SHA-256 first. The framework
+# is linked by the app's Xcode target, which embeds it, since ComposeApp is a static framework.
+language = Objective-C
+modules = WebRTC
+linkerOpts = -framework WebRTC

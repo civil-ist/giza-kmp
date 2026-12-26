@@ -338,6 +338,15 @@ class RemoteSignerPool(
             30394,
             30395,
             30399,
+            // NIP-AC voice calls: offer, answer, ICE candidate, hangup, reject, renegotiate
+            // (docs/p2p-voice-calls.md). Each candidate is signed, so a prompt per kind would ring
+            // a dozen times a call.
+            25050,
+            25051,
+            25052,
+            25053,
+            25054,
+            25055,
         )
 
         /**

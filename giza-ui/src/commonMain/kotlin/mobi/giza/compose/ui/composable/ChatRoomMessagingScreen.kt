@@ -217,6 +217,8 @@ fun ChatRoomMessagingScreen(
     transfers: mobi.giza.compose.nostr.media.AttachmentTransfers? = remember {
         GizaRuntime.current()?.media
     },
+    /** Voice calls (docs/p2p-voice-calls.md, Phase 5); none in a preview. */
+    calls: mobi.giza.compose.calls.Calls? = remember { GizaRuntime.current()?.calls },
 ) {
     val chatRoomMessagingViewModel: ChatRoomMessagingViewModel = viewModel(
         factory = ChatRoomMessagingViewModel.factory(
@@ -325,6 +327,23 @@ fun ChatRoomMessagingScreen(
                                         }
                                     },
                                     actions = {
+                                        // A one-to-one NIP-17 conversation can be called (D6): not a
+                                        // group, not notes to self.
+                                        val room = chatRoomDetailUIState.localChatRoom
+                                        val callPeer = remember(room) {
+                                            if (room.chatRoom.mlsGroupState != null || room.isNotesToSelf) {
+                                                null
+                                            } else {
+                                                room.accountParticipants
+                                                    .map { it.participant.participantPublicKey }
+                                                    .filter { it != room.chatRoom.userPublicKey }
+                                                    .distinct()
+                                                    .singleOrNull()
+                                            }
+                                        }
+                                        if (calls != null && callPeer != null) {
+                                            mobi.giza.compose.ui.composable.calls.CallButton(calls, callPeer)
+                                        }
                                         if (activeThread == null || showSideBySideThread) {
                                             IconButton(
                                                 onClick = {
