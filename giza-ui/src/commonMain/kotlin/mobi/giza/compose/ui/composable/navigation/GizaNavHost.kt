@@ -567,6 +567,7 @@ fun GizaNavHost(
         }
     }
 
+    androidx.compose.foundation.layout.Box(modifier = Modifier.fillMaxSize()) {
     ProvideSigningCapability(sovereignWalletViewModel.activeIdentity) {
     GizaNavigationSuite(
         navController = navController,
@@ -1966,6 +1967,9 @@ fun GizaNavHost(
             }
         }
     }
+    }
+    // A call, over whatever is showing (docs/p2p-voice-calls.md, Phase 5).
+    mobi.giza.compose.ui.composable.calls.CallOverlay(runtime.calls, nameOf = runtime::callerName)
     }
 
 }

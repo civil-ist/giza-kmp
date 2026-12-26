@@ -1564,4 +1564,21 @@
     <string name="call_answer">Answer</string>
     <string name="call_decline">Decline</string>
     <string name="call_hang_up">Hang up</string>
+    <string name="call_start">Start a voice call</string>
+    <string name="call_calling">Calling…</string>
+    <string name="call_connecting">Connecting…</string>
+    <string name="call_mute">Mute</string>
+    <string name="call_speaker">Speaker</string>
+    <string name="call_ended">Call ended</string>
+    <string name="call_declined">Declined</string>
+    <string name="call_busy">Busy on another call</string>
+    <string name="call_no_answer">No answer</string>
+    <string name="call_answered_elsewhere">Answered on another device</string>
+    <string name="call_declined_elsewhere">Declined on another device</string>
+    <string name="call_unreachable">Could not reach them directly from this network</string>
+    <string name="call_could_not_start">The call could not start</string>
+    <string name="call_microphone_needed">Calls need the microphone</string>
+    <string name="call_notice_title">Before you call</string>
+    <string name="call_notice_body">The person you call can see your network addresses: your public IP address, and the addresses of your device on the networks it is on. The STUN server that tells your device its public address sees that one too.</string>
+    <string name="call_notice_continue">Continue</string>
 </resources>
