@@ -55,7 +55,7 @@ under an older one (constraint 5).
 ```kotlin
 val CivilistHost = GizaHost(
     appName = "civil.ist",
-    clientTag = "civilist",
+    clientTag = "civil.ist",          // the standalone app's UserAgent.CLIENT_NAME
     keyPackageClientName = "civilist",
     remoteSignerClientName = "civil.ist",
     remoteSignerClientUrl = "https://civil.ist",
@@ -133,27 +133,19 @@ describe, which is not built yet.
 
 ## The canary (Phase 6)
 
-Once a host builds on the library, giza-kmp's CI should build that host against each PR. A job of this
-shape, one per adopted host:
+Once a host builds on the library, giza-kmp's CI builds that host against each PR, so a change
+that breaks a host fails before the host bumps. `host-canary-civilist` in `ci.yml` is civil.ist's:
+it checks out civil.ist's `civilist` branch, puts this PR's checkout in its `giza-kmp/` (with the
+nested submodules), copies `gradle/magpie.lock` and `gradle/libs.versions.toml` across as a bump
+would, and runs
 
-```yaml
-  host-canary-civilist:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with: { repository: civil-ist/civilist-kmp, submodules: recursive }
-      - name: Point the host's giza-kmp at this PR
-        run: |
-          git -C giza-kmp fetch origin ${{ github.event.pull_request.head.sha }}
-          git -C giza-kmp checkout ${{ github.event.pull_request.head.sha }}
-          git -C giza-kmp submodule update --init --recursive
-      - uses: actions/setup-java@v4
-        with: { distribution: temurin, java-version: '21' }
-      - run: ./gradlew :composeApp:compileDebugKotlinAndroid :composeApp:jvmTest
+```bash
+./gradlew :composeApp:compileDebugKotlinAndroid :composeApp:jvmTest
 ```
 
-It is not in `ci.yml` yet, because no host builds on the library yet. Adding it is the first step of
-Phase 7.
+there, which includes civil.ist's test that a v65 `aux.db` migrates through this PR's migrations.
+Until civil.ist's default branch has the `giza-kmp` submodule, the job finds nothing to build and
+passes. Curare and Mantra get a job of the same shape when they adopt.
 
 ## The public surface
 
