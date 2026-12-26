@@ -44,8 +44,8 @@ Gradle's daemon has to run on Java 21. [gradle/gradle-daemon-jvm.properties](gra
 makes Gradle pick it whatever `java` is on the path. In Android Studio, set Settings → Build,
 Execution, Deployment → Build Tools → Gradle → Gradle JDK to 21 as well.
 
-Clone with submodules. The app builds against `lightning-kmp-app` as a composite build, and that
-repository nests its own builds down to `secp256k1-kmp`:
+Clone with submodules. The app builds against `lightning-kmp-app` and `libtorrent-kmp` as composite
+builds, and `lightning-kmp-app` nests its own builds down to `secp256k1-kmp`:
 
 ```bash
 git clone --recursive https://code.sigidli.com/giza.mobi/giza-kmp.git
@@ -57,11 +57,11 @@ In an existing clone, or in a git worktree, which does not get submodules automa
 git submodule update --init --recursive
 ```
 
-Each of the five nested Gradle builds needs a `local.properties` that points at the Android SDK.
+Each of the six Gradle builds needs a `local.properties` that points at the Android SDK.
 The file is gitignored, so create it in each one:
 
 ```bash
-for d in . lightning-kmp-app \
+for d in . libtorrent-kmp lightning-kmp-app \
          lightning-kmp-app/experimental/lightning-kmp \
          lightning-kmp-app/experimental/lightning-kmp/experimental/bitcoin-kmp \
          lightning-kmp-app/experimental/lightning-kmp/experimental/bitcoin-kmp/experimental/secp256k1-kmp; do
@@ -81,8 +81,10 @@ packaged.
 ## Checking your work
 
 ```bash
-./gradlew :composeApp:compileDebugKotlinAndroid :composeApp:jvmTest
+./gradlew :giza-core:compileDebugKotlinAndroid :giza-ui:compileDebugKotlinAndroid :composeApp:compileDebugKotlinAndroid :giza-core:jvmTest :giza-ui:jvmTest :composeApp:jvmTest
 ```
+
+Most tests live in `giza-core` (the engine) and `giza-ui` (the screens), not `composeApp`.
 
 ```bash
 ./gradlew check
