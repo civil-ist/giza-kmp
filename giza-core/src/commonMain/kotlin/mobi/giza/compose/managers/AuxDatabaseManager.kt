@@ -1,18 +1,21 @@
 package mobi.giza.compose.managers
 
+import mobi.giza.compose.HostLegacyNames
 import mobi.giza.compose.database.builder.PlatformDatabaseBuilder
 import mobi.giza.compose.database.builder.getRoomDatabase
 import mobi.giza.compose.security.DatabaseSecretKeySource
 
 class AuxDatabaseManager(
-    gizaGlobal: mobi.giza.compose.GizaGlobal
+    gizaGlobal: mobi.giza.compose.GizaGlobal,
+    /** The marker owners the host's earlier releases used in `aux.db` (`GizaHost.legacyNames`). */
+    private val legacyNames: HostLegacyNames = HostLegacyNames.NONE,
 ) {
     val auxDatabase by lazy {
         val config = PlatformDatabaseBuilder.getPersistentDatabaseConfig(gizaGlobal.platformContext)
         getRoomDatabase(
             builder = config.builder,
             secretKeySource = DatabaseSecretKeySource.PlatformKeyStore(config.keyDirectory),
-        )
+        ).also { it.hostLegacyNames = legacyNames }
     }
 
     /**

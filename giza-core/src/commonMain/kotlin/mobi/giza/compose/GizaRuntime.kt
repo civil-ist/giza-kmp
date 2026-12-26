@@ -247,7 +247,7 @@ class GizaRuntime(
         manager
     }
 
-    val auxDatabaseManager: AuxDatabaseManager = AuxDatabaseManager(gizaGlobal)
+    val auxDatabaseManager: AuxDatabaseManager = AuxDatabaseManager(gizaGlobal, host.legacyNames)
 
     val nostrRepository: DatabaseNostrRepository by lazy {
         DatabaseNostrRepository(

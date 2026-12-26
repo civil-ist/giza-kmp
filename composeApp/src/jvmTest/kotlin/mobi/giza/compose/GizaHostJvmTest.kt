@@ -70,5 +70,7 @@ class GizaHostJvmTest {
         assertEquals("Giza", GizaAppHost.remoteSignerClientName)
         assertEquals("https://giza.mobi", GizaAppHost.remoteSignerClientUrl)
         assertEquals("giza", GizaAppHost.desktopDataDirName)
+        // Giza never spelled its on-disk names any other way, so it honours no older ones.
+        assertEquals(HostLegacyNames.NONE, GizaAppHost.legacyNames)
     }
 }
