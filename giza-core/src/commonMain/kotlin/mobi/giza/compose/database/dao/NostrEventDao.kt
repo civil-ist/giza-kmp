@@ -19,6 +19,10 @@ import kotlin.time.Instant
 
 @Dao
 interface NostrEventDao {
+    /** Which of [authors] this device holds an event of [kind] from, kept current (Curare's fix). */
+    @Query("SELECT DISTINCT pubKey FROM NostrEvent WHERE kind = :kind AND pubKey IN (:authors)")
+    fun observeAuthorsWithKind(kind: Int, authors: List<String>): kotlinx.coroutines.flow.Flow<List<String>>
+
     @Transaction
     @Query("SELECT * FROM NostrEvent WHERE kind in (:kinds) ORDER BY createdAt DESC")
     fun  observeNostrEvents(kinds: Array<Kind>): Flow<List<mobi.giza.compose.database.model.intermdiate.LocalNostrEvent>>

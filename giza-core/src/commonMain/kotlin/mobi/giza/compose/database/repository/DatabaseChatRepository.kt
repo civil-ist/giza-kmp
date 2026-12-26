@@ -850,6 +850,11 @@ class DatabaseChatRepository(
         return null
     }
 
+    override fun observeChatMessageRelayListAuthors(publicKeys: List<HexKey>): kotlinx.coroutines.flow.Flow<Set<HexKey>> =
+        database.nostrEventDao()
+            .observeAuthorsWithKind(DmRelayListEvent.KIND, publicKeys)
+            .map { it.toSet() }
+
     override suspend fun getChatMessageRelayForPublicKey(publicKey: HexKey): DmRelayListEvent? {
         val candidates = database.nostrEventDao().getNostrEventsByPublicKeyAndKind(
             publicKey = publicKey.lowercase(),

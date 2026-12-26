@@ -280,6 +280,13 @@ interface ChatRepository {
 
     suspend fun getChatMessageRelayForPublicKey(publicKey: HexKey): DmRelayListEvent?
 
+    /**
+     * Which of [publicKeys] this device holds a chat message relay list (kind 10050) for, re-emitted
+     * as lists arrive. Empty by default, for a repository that keeps none.
+     */
+    fun observeChatMessageRelayListAuthors(publicKeys: List<HexKey>): kotlinx.coroutines.flow.Flow<Set<HexKey>> =
+        kotlinx.coroutines.flow.flowOf(emptySet())
+
     fun observeDmRelaysForPublicKey(publicKey: HexKey): Flow<List<NormalizedRelayUrl>> =
         kotlinx.coroutines.flow.flowOf(mobi.giza.compose.nostr.Relays.DefaultDMRelayList)
 
