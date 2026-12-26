@@ -1869,9 +1869,9 @@ class DeviceGroupRoomSyncJvmTest {
         // Settle baseline heartbeat, pq-seed, and rev-1 inventory before creating rooms.
         a.router.syncRooms()
 
-        // Create 128 active current-profile AccountDevicesV1 rooms (1 page if producer matched router filter)
-        // PLUS 1 active DISBANDED AccountDevicesV1 room that the router filters out but marmot-kmp 3.8.0
-        // chatInventory still includes -> actual producer output is 2 pages.
+        // Create 128 active current-profile AccountDevicesV1 rooms
+        // PLUS 1 active DISBANDED AccountDevicesV1 room — both the router inventory fingerprint/preflight
+        // and marmot-kmp 3.8.0 chatInventory include it -> actual producer output is 2 pages.
         repeat(LinkChatInventory.PAGE_SIZE) { idx ->
             val peer = KeyPair()
             val peerKp = seedPeerProfileAndCurrentKeyPackage(a.db, peer, "PeerDI$idx")
