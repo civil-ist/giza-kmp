@@ -14,62 +14,98 @@ import androidx.core.content.ContextCompat
 import co.touchlab.kermit.Logger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import mobi.giza.compose.GizaRuntime
 import mobi.giza.compose.calls.CallState
+import mobi.giza.compose.calls.CallStrings
 
 /**
  * Keeps a call alive while the app is in the background: a foreground service of type
  * `phoneCall|microphone`, with an ongoing call notification and Hang up. docs/p2p-voice-calls.md,
  * D5. It stops itself when the call ends.
+ *
+ * Android requires `startForeground` of a service started with `startForegroundService`, even one
+ * that finds nothing to do: a call can end between the request and the start. So the notification
+ * is built from what [start] was handed -- nothing on the main thread waits on the database -- the
+ * service goes to the foreground first, and only then looks at whether there is still a call.
  */
 class CallService : Service() {
     private val logger = Logger.withTag("CallService")
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private var watcher: Job? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val runtime = GizaRuntime.current() ?: run { stopSelf(); return START_NOT_STICKY }
-        val state = runtime.calls.state.value as? CallState.Active ?: run { stopSelf(); return START_NOT_STICKY }
-        val words = runBlocking { runtime.presentation.callStrings() }
-        val name = runBlocking { runtime.callerName(state.peer) }
-        AndroidCallRinger.ensureChannel(this, words)
-
-        val caller = Person.Builder().setName(name).build()
-        val hangUp = CallActionReceiver.pendingIntent(this, CallActionReceiver.ACTION_HANG_UP)
-        val open = PendingIntent.getActivity(
-            this, 0, runtime.gizaGlobal.platformContext.launchIntent(),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        )
-        val notification = NotificationCompat.Builder(this, AndroidCallRinger.CHANNEL)
-            .setSmallIcon(runtime.gizaGlobal.platformContext.notificationIcon)
-            .setContentTitle(name)
-            .setContentText(words.ongoing)
-            .setCategory(NotificationCompat.CATEGORY_CALL)
-            .setOngoing(true)
-            .setContentIntent(open)
-            .setStyle(NotificationCompat.CallStyle.forOngoingCall(caller, hangUp))
-            .addPerson(caller)
-            .build()
-        try {
-            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, foregroundTypes())
-        } catch (e: Exception) {
-            // Android refuses a microphone service started from the background without a user
-            // action; the call goes on while the app is in front.
-            logger.w(throwable = e) { "the call could not hold a foreground service" }
-            stopSelf()
+        val words = lastWords
+        val name = intent?.getStringExtra(EXTRA_NAME) ?: lastName ?: applicationInfo.loadLabel(packageManager).toString()
+        val callId = intent?.getStringExtra(EXTRA_CALL_ID)
+        if (words != null) AndroidCallRinger.ensureChannel(this, words) else ensureFallbackChannel()
+        if (!goForeground(name, words, callId)) {
+            stopSelf(startId)
             return START_NOT_STICKY
         }
-        scope.launch {
+        val runtime = GizaRuntime.current()
+        if (runtime == null || runtime.calls.state.value !is CallState.Active) {
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+        watcher?.cancel()
+        watcher = scope.launch {
             runtime.calls.state.first { it !is CallState.Active }
             stopSelf()
         }
         return START_NOT_STICKY
+    }
+
+    private fun goForeground(name: String, words: CallStrings?, callId: String?): Boolean {
+        val caller = Person.Builder().setName(name).build()
+        val hangUp = CallActionReceiver.pendingIntent(this, CallActionReceiver.ACTION_HANG_UP, callId)
+        val launch = packageManager.getLaunchIntentForPackage(packageName)
+        val builder = NotificationCompat.Builder(this, AndroidCallRinger.CHANNEL)
+            .setSmallIcon(GizaRuntime.current()?.gizaGlobal?.platformContext?.notificationIcon ?: applicationInfo.icon)
+            .setContentTitle(name)
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setOngoing(true)
+            .setStyle(NotificationCompat.CallStyle.forOngoingCall(caller, hangUp))
+            .addPerson(caller)
+        words?.let { builder.setContentText(it.ongoing) }
+        launch?.let {
+            builder.setContentIntent(PendingIntent.getActivity(this, 0, it, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+        }
+        val notification = builder.build()
+        for (types in foregroundTypes()) {
+            try {
+                ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, types)
+                return true
+            } catch (e: Exception) {
+                // Android refuses a microphone service started from the background without a user
+                // action; a phone-call service alone still keeps the call, and the app in front
+                // keeps the microphone.
+                logger.w(throwable = e) { "the call could not hold a foreground service of type $types" }
+            }
+        }
+        return false
+    }
+
+    private fun ensureFallbackChannel() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val manager = getSystemService(android.app.NotificationManager::class.java) ?: return
+        if (manager.getNotificationChannel(AndroidCallRinger.CHANNEL) != null) return
+        manager.createNotificationChannel(
+            android.app.NotificationChannel(
+                AndroidCallRinger.CHANNEL,
+                applicationInfo.loadLabel(packageManager),
+                android.app.NotificationManager.IMPORTANCE_HIGH,
+            ).apply {
+                setSound(null, null)
+                enableVibration(false)
+            },
+        )
     }
 
     override fun onDestroy() {
@@ -77,18 +113,38 @@ class CallService : Service() {
         super.onDestroy()
     }
 
-    private fun foregroundTypes(): Int = when {
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R ->
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL
-        else -> 0
+    /** The types to try, most first: with the microphone, then the call alone. */
+    private fun foregroundTypes(): List<Int> = when {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> listOf(
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL,
+        )
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> listOf(ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL)
+        else -> listOf(0)
     }
 
     companion object {
         private const val NOTIFICATION_ID = 42
+        private const val EXTRA_NAME = "mobi.giza.calls.NAME"
+        private const val EXTRA_CALL_ID = "mobi.giza.calls.CALL_ID"
 
-        fun start(context: Context) {
-            runCatching { ContextCompat.startForegroundService(context, Intent(context, CallService::class.java)) }
+        @Volatile private var lastWords: CallStrings? = null
+        @Volatile private var lastName: String? = null
+
+        /** Keeps the words for the next notification, so the service never has to look them up. */
+        internal fun remember(words: CallStrings) {
+            lastWords = words
+        }
+
+        /**
+         * Starts the service for the call [callId]. [name] is the other person as the user knows
+         * them; null keeps the last one given, for a start that has no time to look it up.
+         */
+        fun start(context: Context, callId: String, name: String? = null) {
+            if (name != null) lastName = name
+            val intent = Intent(context, CallService::class.java).putExtra(EXTRA_CALL_ID, callId)
+            name?.let { intent.putExtra(EXTRA_NAME, it) }
+            runCatching { ContextCompat.startForegroundService(context, intent) }
                 .onFailure { Logger.withTag("CallService").w(throwable = it) { "could not start" } }
         }
     }

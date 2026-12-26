@@ -42,7 +42,7 @@ public final class mobi/giza/android/calls/CallActionReceiver : android/content/
 }
 
 public final class mobi/giza/android/calls/CallActionReceiver$Companion {
-	public final fun pendingIntent (Landroid/content/Context;Ljava/lang/String;)Landroid/app/PendingIntent;
+	public final fun pendingIntent (Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)Landroid/app/PendingIntent;
 }
 
 public final class mobi/giza/android/calls/CallAnswerActivity : android/app/Activity {
@@ -63,7 +63,8 @@ public final class mobi/giza/android/calls/CallService : android/app/Service {
 }
 
 public final class mobi/giza/android/calls/CallService$Companion {
-	public final fun start (Landroid/content/Context;)V
+	public final fun start (Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)V
+	public static synthetic fun start$default (Lmobi/giza/android/calls/CallService$Companion;Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)V
 }
 
 public final class mobi/giza/android/calls/TelecomCallBridge {
@@ -769,6 +770,7 @@ public final class mobi/giza/compose/calls/CallLines {
 	public final fun formatDuration (J)Ljava/lang/String;
 	public final fun lineOf (Lmobi/giza/compose/calls/CallRecord;)Lmobi/giza/compose/calls/CallLines$Line;
 	public final fun previewText (Ljava/lang/String;)Ljava/lang/String;
+	public final fun roomOf (Lmobi/giza/compose/database/GizaDatabase;Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun write (Lmobi/giza/compose/database/GizaDatabase;Ljava/lang/String;Ljava/lang/String;Lmobi/giza/compose/calls/CallRecord;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 }
 
@@ -1492,8 +1494,17 @@ public final class mobi/giza/compose/database/dao/BroadcastNostrEventRequestDao$
 
 public abstract interface class mobi/giza/compose/database/dao/CallPreferencesDao {
 	public abstract fun get (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun insertDefaults (Lmobi/giza/compose/database/model/CallPreferences;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun observe (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
-	public abstract fun upsert (Lmobi/giza/compose/database/model/CallPreferences;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun setServers (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun setWhoCanCall (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun updateServers (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun updateWhoCanCall (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
+public final class mobi/giza/compose/database/dao/CallPreferencesDao$DefaultImpls {
+	public static fun setServers (Lmobi/giza/compose/database/dao/CallPreferencesDao;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static fun setWhoCanCall (Lmobi/giza/compose/database/dao/CallPreferencesDao;Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 }
 
 public abstract interface class mobi/giza/compose/database/dao/ChatAttachmentDao {
@@ -1823,11 +1834,13 @@ public abstract class mobi/giza/compose/database/dao/DisappearingDao {
 	public abstract fun deleteExpiredChatReactions (Lkotlin/time/Instant;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun deleteExpiredInboxMessages (Lkotlin/time/Instant;Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun deleteExpiredInboxPublications (Lkotlin/time/Instant;Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun deleteLines (Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun deletePayload (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun deleteSealsOf (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun deleteWrapOfSeal (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun deleteWrapsOf (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun dropOnArrival (Ljava/lang/String;Lkotlin/time/Instant;Lkotlin/time/Instant;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun dueCallLines (Lkotlin/time/Instant;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun duePayloads (Lkotlin/time/Instant;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun getDefault (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun getRoomOverride (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;

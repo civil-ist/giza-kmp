@@ -20,7 +20,7 @@ class CallSettingsStore(private val database: GizaDatabase) {
 
     suspend fun setWhoCanCall(userPublicKey: HexKey, who: String) {
         require(who == CallPreferences.WHO_CHATS || who == CallPreferences.WHO_NOBODY) { "not a choice: $who" }
-        database.callPreferencesDao().upsert(get(userPublicKey).copy(whoCanCall = who))
+        database.callPreferencesDao().setWhoCanCall(userPublicKey, who)
     }
 
     /**
@@ -42,13 +42,12 @@ class CallSettingsStore(private val database: GizaDatabase) {
             turnCredential = turnCredential.ifEmpty { null },
         )
         CallSettings.check(servers)?.let { return it }
-        database.callPreferencesDao().upsert(
-            get(userPublicKey).copy(
-                stunServer = servers.stun,
-                turnServer = servers.turn,
-                turnUsername = servers.turn?.let { servers.turnUsername },
-                turnCredential = servers.turn?.let { servers.turnCredential },
-            ),
+        database.callPreferencesDao().setServers(
+            userPublicKey,
+            stun = servers.stun,
+            turn = servers.turn,
+            turnUsername = servers.turn?.let { servers.turnUsername },
+            turnCredential = servers.turn?.let { servers.turnCredential },
         )
         return null
     }

@@ -115,7 +115,8 @@ class CallPreferencesMigrationJvmTest {
             assertEquals(CallPreferences.WHO_CHATS, store.observe(user).first().whoCanCall)
             store.setWhoCanCall(user, CallPreferences.WHO_NOBODY)
             assertEquals(CallPreferences.WHO_NOBODY, assertNotNull(database.callPreferencesDao().get(user)).whoCanCall)
-            assertNotNull(database.chatRoomDao(), "the rows already there are still there")
+            assertNotNull(database.chatRoomDao().getChatRoomByIdIncludingDeleted(roomId), "the room already there is still there")
+            assertNotNull(database.profileDao().getProfileByPublicKey(user), "and so is the profile")
         } finally {
             database.close()
         }

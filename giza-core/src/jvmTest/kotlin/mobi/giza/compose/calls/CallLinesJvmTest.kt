@@ -12,8 +12,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Instant
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
@@ -21,7 +20,7 @@ import mobi.giza.compose.database.model.ChatMessage
 import mobi.giza.compose.database.model.NostrEvent
 import mobi.giza.compose.database.model.Profile
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
-import mobi.giza.compose.database.repository.DatabaseChatRepository
+import mobi.giza.compose.managers.DisappearingMessageSweeper
 import mobi.giza.compose.nostr.DisappearingMessages.DAY
 import mobi.giza.compose.notifications.NotificationClassifier
 
@@ -36,7 +35,6 @@ class CallLinesJvmTest {
     private val user = KeyPair().pubKey.toHexKey()
     private val alice = KeyPair().pubKey.toHexKey()
     private val startedAt = 1_800_000_000L
-    private val repository = DatabaseChatRepository(database = db, scope = CoroutineScope(Dispatchers.Unconfined))
 
     private suspend fun seedProfile(publicKey: String) {
         val nostrEventId = publicKey.take(63) + "f"
@@ -69,8 +67,9 @@ class CallLinesJvmTest {
         assertFalse(db.chatMessageDao().hasAnyOfType(ChatMessage.TYPE_VOICE_CALL))
 
         // The room the runtime finds for the call's peer is the conversation it was made from.
-        val found = repository.findDirectMessageRoom(user, alice)?.chatRoom?.id
+        val found = CallLines.roomOf(db, user, alice)
         assertEquals(room.chatRoom.id, found)
+        assertNull(CallLines.roomOf(db, alice, user), "another identity's view of the same pair is not this one's room")
         assertNotNull(CallLines.write(db, user, found, record(outgoing = true, reason = EndReason.HANGUP, duration = 125)))
 
         val line = lineIn(room)
@@ -101,6 +100,24 @@ class CallLinesJvmTest {
         assertTrue(CallLines.lineOf(record(outgoing = false, reason = EndReason.PEER_HANGUP)).missed)
         assertFalse(CallLines.lineOf(record(outgoing = false, reason = EndReason.REJECTED)).missed)
         assertFalse(CallLines.lineOf(record(outgoing = true, reason = EndReason.TIMEOUT)).missed)
+    }
+
+    @Test
+    fun `a call's line disappears at its expiry, though no wrap carried it`() = runBlocking {
+        val room = room()
+        CallLines.write(db, user, room.chatRoom.id, record(outgoing = true, reason = EndReason.HANGUP, duration = 60))
+        val line = lineIn(room)
+        val expiry = assertNotNull(line.expiresAt)
+        assertEquals(expiry, db.disappearingDao().observeNextPayloadExpiry().first(), "the sweeper wakes for it")
+
+        val early = DisappearingMessageSweeper.sweep(db, { _, _ -> true }, now = Instant.fromEpochSeconds(expiry.epochSeconds - 1))
+        assertFalse(line.id in early.messageIds)
+        assertTrue(db.chatMessageDao().hasAnyOfType(ChatMessage.TYPE_VOICE_CALL))
+
+        val swept = DisappearingMessageSweeper.sweep(db, { _, _ -> true }, now = expiry)
+        assertTrue(line.id in swept.messageIds)
+        assertFalse(db.chatMessageDao().hasAnyOfType(ChatMessage.TYPE_VOICE_CALL))
+        assertNull(db.disappearingDao().observeNextPayloadExpiry().first())
     }
 
     @Test

@@ -18,6 +18,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.Person
 import androidx.core.content.ContextCompat
 import co.touchlab.kermit.Logger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
@@ -48,27 +49,40 @@ class AndroidCallRinger(private val platformContext: PlatformContext) : CallRing
         launch { TelecomCallBridge.follow(context, calls, nameOf) }
         try {
             calls.state.collect { state ->
-                when (state) {
-                    is CallState.Incoming -> {
-                        val words = strings()
-                        ensureChannel(context, words)
-                        post(state, nameOf(state.peer), words)
-                        startRinging()
-                    }
-                    is CallState.Offering, is CallState.Connecting, is CallState.Connected -> {
-                        stopRinging()
-                        cancelIncoming()
-                        CallService.start(context)
-                    }
-                    else -> {
-                        stopRinging()
-                        cancelIncoming()
-                    }
+                // A ringer that fails -- no vibrator, a refused notification -- must not stop calls.
+                try {
+                    onState(state, nameOf, strings)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    logger.w(throwable = e) { "could not show the call" }
                 }
             }
         } finally {
             stopRinging()
             cancelIncoming()
+        }
+    }
+
+    private suspend fun onState(state: CallState, nameOf: suspend (HexKey) -> String, strings: suspend () -> CallStrings) {
+        when (state) {
+            is CallState.Incoming -> {
+                val words = strings()
+                CallService.remember(words)
+                ensureChannel(context, words)
+                post(state, nameOf(state.peer), words)
+                startRinging()
+            }
+            is CallState.Offering, is CallState.Connecting, is CallState.Connected -> {
+                stopRinging()
+                cancelIncoming()
+                CallService.remember(strings())
+                CallService.start(context, state.callId, nameOf(state.peer))
+            }
+            else -> {
+                stopRinging()
+                cancelIncoming()
+            }
         }
     }
 
@@ -87,7 +101,7 @@ class AndroidCallRinger(private val platformContext: PlatformContext) : CallRing
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val decline = CallActionReceiver.pendingIntent(context, CallActionReceiver.ACTION_DECLINE)
+        val decline = CallActionReceiver.pendingIntent(context, CallActionReceiver.ACTION_DECLINE, state.callId)
         val open = PendingIntent.getActivity(
             context, REQUEST_OPEN, platformContext.launchIntent().addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,

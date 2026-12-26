@@ -8,6 +8,8 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -386,5 +388,78 @@ class CallManagerJvmTest {
         assertTrue(h.engine.mutedNow)
         assertTrue(h.manager.muted.value)
         assertEquals(AudioRoute.SPEAKER, h.engine.route)
+    }
+
+    // ---- review of #177: out-of-order signals, cancellation, the hangup race ------------------
+
+    @Test
+    fun `a peer's hangup that arrives before its offer keeps the offer from ringing`() = runTest {
+        val h = harness()
+        h.manager.onSignal(signal(CallSignal.Type.HANGUP))
+        ringing(h)
+        assertEquals(CallState.Idle, h.state)
+    }
+
+    @Test
+    fun `a stranger's hangup does not silence somebody else's call`() = runTest {
+        val h = harness()
+        h.manager.onSignal(signal(CallSignal.Type.HANGUP, from = other))
+        ringing(h)
+        assertIs<CallState.Incoming>(h.state)
+    }
+
+    @Test
+    fun `an answer or decline from another device before the offer keeps it from ringing`() = runTest {
+        for (type in listOf(CallSignal.Type.ANSWER, CallSignal.Type.REJECT)) {
+            val h = harness()
+            h.manager.onSignal(signal(type, from = me, to = setOf(peer, me)))
+            ringing(h)
+            assertEquals(CallState.Idle, h.state, "$type first")
+        }
+    }
+
+    @Test
+    fun `a call start cancelled while WebRTC describes closes the peer and releases the engine`() = runTest {
+        val h = harness()
+        h.engine.describeGate = CompletableDeferred()
+        val starting = backgroundScope.launch { h.manager.startCall(peer) }
+        runCurrent()
+        starting.cancel()
+        runCurrent()
+        assertTrue(h.engine.last.closed)
+        assertEquals(1, h.engine.disposed)
+        assertEquals(CallState.Idle, h.state)
+        assertTrue(h.sent.isEmpty())
+        h.engine.describeGate = null
+        assertTrue(h.manager.startCall(peer), "the next call starts")
+    }
+
+    @Test
+    fun `an answer cancelled while WebRTC describes releases the engine and keeps ringing`() = runTest {
+        val h = harness()
+        ringing(h)
+        h.engine.describeGate = CompletableDeferred()
+        val answering = backgroundScope.launch { h.manager.accept() }
+        runCurrent()
+        answering.cancel()
+        runCurrent()
+        assertTrue(h.engine.last.closed)
+        assertEquals(1, h.engine.disposed)
+        assertIs<CallState.Incoming>(h.state)
+        h.engine.describeGate = null
+        h.manager.accept()
+        runCurrent()
+        assertIs<CallState.Connecting>(h.state)
+    }
+
+    @Test
+    fun `hanging up a ringing call declines it to this person's devices too`() = runTest {
+        val h = harness()
+        ringing(h)
+        h.manager.hangup()
+        runCurrent()
+        assertEquals(EndReason.REJECTED, (h.state as CallState.Ended).reason)
+        assertEquals(setOf(peer, me), h.sentOf(CallSignal.Type.REJECT).single().wrapTo)
+        assertTrue(h.sentOf(CallSignal.Type.HANGUP).isEmpty())
     }
 }

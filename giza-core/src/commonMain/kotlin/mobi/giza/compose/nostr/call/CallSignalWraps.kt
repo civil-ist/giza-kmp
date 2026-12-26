@@ -80,7 +80,8 @@ object CallSignalWraps {
         if (!inner.verify()) return null
         if (inner.content.encodeToByteArray().size > CallSignals.MAX_CONTENT_BYTES) return null
 
-        val callId = inner.tags.firstOrNull { it.size >= 2 && it[0] == CallSignals.CALL_ID_TAG }?.get(1) ?: return null
+        // One call id and at most one call type: an event naming two is ambiguous, and refused.
+        val callId = inner.tags.singleOrNull { it.size >= 2 && it[0] == CallSignals.CALL_ID_TAG }?.get(1) ?: return null
         if (!CallSignals.isValidCallId(callId)) return null
 
         val recipients = inner.tags.filter { it.size >= 2 && it[0] == "p" }.map { it[1].lowercase() }.toSet()
@@ -89,7 +90,9 @@ object CallSignalWraps {
         val self = me.lowercase()
         if (self !in recipients && sender != self) return null
 
-        val callType = inner.tags.firstOrNull { it.size >= 2 && it[0] == CallSignals.CALL_TYPE_TAG }?.get(1)
+        val callTypeTags = inner.tags.filter { it.size >= 2 && it[0] == CallSignals.CALL_TYPE_TAG }
+        if (callTypeTags.size > 1) return null
+        val callType = callTypeTags.firstOrNull()?.get(1)
             ?.let { value -> CallType.entries.firstOrNull { it.value == value } }
         if (type == CallSignal.Type.OFFER && callType == null) return null
         if (type == CallSignal.Type.ICE_CANDIDATE && CallSignals.decodeCandidate(inner.content) == null) return null

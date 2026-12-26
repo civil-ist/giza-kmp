@@ -35,6 +35,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -92,8 +93,11 @@ private object CallNotice {
 
 /**
  * Asks for what a call needs before it starts or is answered -- the notice, before this device's
- * first call, then the microphone, and on Android 17 the local network its candidates use -- and
- * runs [action] if all is well.
+ * first call, then the microphone -- and runs [action] if all is well.
+ *
+ * On Android 17 the local network is asked for once the microphone's answer is in, never beside
+ * it: Android drops a second permission dialog requested while one is showing. It is advisory --
+ * without it a call loses only its candidates on the same network, and goes on over STUN.
  */
 @Composable
 private fun rememberCallGate(calls: Calls): (action: () -> Unit) -> Unit {
@@ -104,9 +108,15 @@ private fun rememberCallGate(calls: Calls): (action: () -> Unit) -> Unit {
     val microphoneNeeded = stringResource(Res.string.call_microphone_needed)
     var pending by remember { mutableStateOf<(() -> Unit)?>(null) }
 
-    fun proceed(action: () -> Unit) {
-        if (!localNetwork.granted) localNetwork.request()
-        microphone.request { granted -> if (granted) action() else notify(microphoneNeeded) }
+    val proceed by rememberUpdatedState { action: () -> Unit ->
+        microphone.request { granted ->
+            if (granted) {
+                if (!localNetwork.granted) localNetwork.request()
+                action()
+            } else {
+                notify(microphoneNeeded)
+            }
+        }
     }
 
     pending?.let { action ->

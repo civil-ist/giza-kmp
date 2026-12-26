@@ -85,6 +85,8 @@ class CallRuntime(
             if (identity == null || signer == null) {
                 _available.value = false
                 _state.value = CallState.Idle
+                _muted.value = false
+                _held.value = false
                 return@collectLatest
             }
             runAs(identity.nostrPublicKey, signer)
@@ -133,6 +135,8 @@ class CallRuntime(
                 _available.value = false
                 runCatching { started.hangup() }
                 _state.value = CallState.Idle
+                _muted.value = false
+                _held.value = false
             }
         }
     }

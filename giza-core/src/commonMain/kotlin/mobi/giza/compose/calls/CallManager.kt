@@ -38,6 +38,11 @@ import mobi.giza.compose.nostr.call.CallSignals
  *   wrapped to [me]; a device still ringing that receives its own key's answer stops, as
  *   [EndReason.ANSWERED_ELSEWHERE]. The user's own candidates and hangups are always ignored.
  * - **A dead call stays dead.** Its id is remembered, so a relay replaying its offer cannot ring.
+ *   So is one ended before its offer got here: relays deliver out of order, and a peer's hangup,
+ *   or this person's answer or decline from another device, can come first. A peer's hangup
+ *   buries only that peer's offer, so a stranger cannot silence somebody else's call.
+ * - **A cancelled start leaves nothing open.** A caller's scope cancelled while WebRTC makes a
+ *   description closes the connection and releases the microphone before the cancellation goes on.
  *
  * Group calls (NIP-AC's mesh) are a later phase (D6): a group offer is not rung.
  */
@@ -104,6 +109,8 @@ class CallManager(
                 started.rtc = rtc
                 rtc.createOffer()
             } catch (e: CancellationException) {
+                abandonLocked(started)
+                session = null
                 throw e
             } catch (e: Throwable) {
                 logger.w(throwable = e) { "could not start a call" }
@@ -131,6 +138,9 @@ class CallManager(
                 flushPendingLocked(ringing)
                 sdp
             } catch (e: CancellationException) {
+                // Still ringing: the person can answer again.
+                abandonLocked(ringing)
+                ringing.remoteDescriptionSet = false
                 throw e
             } catch (e: Throwable) {
                 logger.w(throwable = e) { "could not answer ${ringing.callId.take(8)}" }
@@ -149,19 +159,26 @@ class CallManager(
         val out = mutex.withLock {
             val ringing = session?.takeIf { _state.value is CallState.Incoming } ?: return
             end(EndReason.REJECTED)
-            OutgoingCallSignal(CallSignal.Type.REJECT, ringing.callId, setOf(ringing.peer), setOf(ringing.peer, me), "")
+            rejectTo(ringing)
         }
         publish(out)
     }
 
     /** Ends the call, whatever state it is in; declines it if it is ringing. */
     suspend fun hangup() {
-        if (_state.value is CallState.Incoming) return reject()
         val out = mutex.withLock {
             val current = session ?: return
-            if (_state.value !is CallState.Active) return
-            end(EndReason.HANGUP)
-            hangupTo(current)
+            when (_state.value) {
+                is CallState.Incoming -> {
+                    end(EndReason.REJECTED)
+                    rejectTo(current)
+                }
+                is CallState.Active -> {
+                    end(EndReason.HANGUP)
+                    hangupTo(current)
+                }
+                else -> return
+            }
         }
         publish(out)
     }
@@ -192,7 +209,9 @@ class CallManager(
                 CallSignal.Type.ANSWER -> onAnswerLocked(signal, fromSelf)
                 CallSignal.Type.REJECT -> onRejectLocked(signal, fromSelf)
                 CallSignal.Type.HANGUP -> {
-                    if (!fromSelf && matchesLocked(signal)) end(EndReason.PEER_HANGUP)
+                    if (!fromSelf) {
+                        if (matchesLocked(signal)) end(EndReason.PEER_HANGUP) else buryLocked(peerKey(signal.callId, signal.sender))
+                    }
                     null
                 }
                 CallSignal.Type.ICE_CANDIDATE -> {
@@ -206,7 +225,7 @@ class CallManager(
     }
 
     private fun onOfferLocked(offer: CallSignal): OutgoingCallSignal? {
-        if (offer.callId in completedCallIds) return null
+        if (offer.callId in completedCallIds || peerKey(offer.callId, offer.sender) in completedCallIds) return null
         val current = _state.value
         if (current is CallState.Active) {
             if (current.callId == offer.callId) return null
@@ -234,8 +253,12 @@ class CallManager(
     }
 
     private suspend fun onAnswerLocked(answer: CallSignal, fromSelf: Boolean): OutgoingCallSignal? {
-        val current = session ?: return null
-        if (current.callId != answer.callId) return null
+        val current = session?.takeIf { it.callId == answer.callId }
+        if (current == null) {
+            // Another device answered a call whose offer has not reached this one yet.
+            if (fromSelf) buryLocked(answer.callId)
+            return null
+        }
         if (fromSelf) {
             // Another of this person's devices answered; only a device still ringing cares.
             if (_state.value is CallState.Incoming) end(EndReason.ANSWERED_ELSEWHERE)
@@ -260,8 +283,11 @@ class CallManager(
     }
 
     private fun onRejectLocked(reject: CallSignal, fromSelf: Boolean): OutgoingCallSignal? {
-        val current = session ?: return null
-        if (current.callId != reject.callId) return null
+        val current = session?.takeIf { it.callId == reject.callId }
+        if (current == null) {
+            if (fromSelf) buryLocked(reject.callId)
+            return null
+        }
         if (fromSelf) {
             if (_state.value is CallState.Incoming) end(EndReason.REJECTED_ELSEWHERE)
             return null
@@ -410,6 +436,25 @@ class CallManager(
         return current.callId == signal.callId && current.peer == signal.sender && _state.value is CallState.Active
     }
 
+    private fun rejectTo(current: Session) =
+        OutgoingCallSignal(CallSignal.Type.REJECT, current.callId, setOf(current.peer), setOf(current.peer, me), "")
+
+    /** Closes what a start or an answer opened, without ending the call: a cancelled caller. */
+    private fun abandonLocked(target: Session) {
+        target.rtc?.close()
+        target.rtc = null
+        engine.dispose()
+    }
+
+    /** Remembers a call as over, so its offer never rings: a call id, or a [peerKey]. */
+    private fun buryLocked(key: String) {
+        completedCallIds += key
+        while (completedCallIds.size > MAX_COMPLETED) completedCallIds.remove(completedCallIds.first())
+    }
+
+    /** A call id as one peer's, for a hangup that only that peer's offer should heed. */
+    private fun peerKey(callId: String, peer: HexKey) = "$callId/${peer.lowercase()}"
+
     private fun hangupTo(current: Session) =
         OutgoingCallSignal(CallSignal.Type.HANGUP, current.callId, setOf(current.peer), setOf(current.peer), "")
 
@@ -444,8 +489,7 @@ class CallManager(
         engine.dispose()
         _muted.value = false
         _held.value = false
-        completedCallIds += ended.callId
-        while (completedCallIds.size > MAX_COMPLETED) completedCallIds.remove(completedCallIds.first())
+        buryLocked(ended.callId)
         earlyCandidates.remove(ended.peer)
         _state.value = CallState.Ended(ended.callId, ended.peer, reason)
         logger.i { "call ${ended.callId.take(8)} ended: $reason" }
@@ -498,7 +542,7 @@ class CallManager(
         /** NIP-AC: an ended call is shown about two seconds, then the state is idle again. */
         val ENDED_DISPLAY: Duration = 2.seconds
 
-        private const val MAX_COMPLETED = 64
+        private const val MAX_COMPLETED = 256
         private const val MAX_EARLY_CANDIDATES = 64
         private const val MAX_EARLY_PEERS = 16
     }

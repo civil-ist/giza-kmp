@@ -78,9 +78,11 @@ goes:
 
 Nothing from either path is written to the `NostrEvent` table.
 
-**Who may call.** Only someone the user has a chat with: a NIP-17 room, or a fellow member of a
-Marmot group. An offer from anyone else, or from someone blocked, is dropped without ringing, just
-as a file offer from a non-member is dropped (`PeerSignalRouter.mayTalkAbout`). A normal user
+**Who may call.** Only someone the user has a one-to-one conversation with
+(`findDirectMessageRoom`). An offer from anyone else is dropped without ringing, just as a file
+offer from a non-member is dropped (`PeerSignalRouter.mayTalkAbout`). Fellow members of a Marmot
+group ring only once group calls do (D6); the app has no block list yet, so there is nobody
+blocked to drop. A normal user
 preference, not a flag, sets who can call: *people you chat with* (the default) or *nobody*.
 
 ### D2. The audio engine is libwebrtc, behind `CallMediaEngine` in `giza-core`
@@ -441,6 +443,34 @@ Amethyst does. And PushKit (open question 4), without which an iPhone rings only
   refuses to register, gets the calls as before.
 - **Desktop rings with the system alert sound,** not a notification. The window's call screen is
   what answers it.
+
+**From the review of #177.** Three reviewers read the branch at `d450d710`; what they found is fixed
+as follows.
+
+- A peer's hangup, or this person's answer or decline from another device, that overtakes its
+  offer on the relays now buries the call id, so the late offer never rings. A peer's hangup buries
+  only that peer's offer.
+- A start or an answer whose caller is cancelled while WebRTC makes a description closes the peer
+  and disposes the engine, so the microphone is released; a cancelled answer leaves the call ringing.
+- Call settings are written a column at a time, in a transaction, so a slow server save cannot put
+  back the "who can call" it read before the person chose nobody.
+- A call's line, which no wrap carries, is deleted at its expiry by the sweeper, which also wakes for it.
+- `CallService` goes to the foreground before anything else, falling back to a phone-call type
+  alone when Android refuses the microphone, and its notification is built from what it was handed,
+  so nothing on the main thread waits on the database. Answering from the notification runs in the
+  runtime's scope. Decline and Hang up carry their call's id.
+- The NIP-AC kinds are among the kinds a NIP-46 or NIP-55 signer is asked to approve up front.
+- On iOS, a call CallKit refuses configures and activates the audio session itself, even before the
+  engine's first call; the ringer invalidates its provider when it stops. Still never compiled.
+- Also: the ringer runs apart from calls, so a failure there leaves calls running. A hangup decides
+  between decline and hang up under the lock. An event with two call ids or call types is
+  refused. Mute and hold are reset when the identity changes. The local network is asked for after
+  the microphone, not beside it. A call rings, and leaves its line, only in the user's own unnamed
+  NIP-17 room with that person (`CallLines.roomOf`), the room whose app bar has the button.
+
+Not changed: a wrap is still opened by both the file and the call inbox (two decrypts, a second
+remote-signer request per wrap). Whether the call notice has been seen is still per device, not per
+identity.
 
 **What is left.**
 

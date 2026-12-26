@@ -16,6 +16,7 @@ import kotlin.concurrent.atomics.AtomicLong
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.concurrent.atomics.incrementAndFetch
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -24,6 +25,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
 import kotlin.time.Duration
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -427,7 +429,7 @@ class GizaRuntime(
             // Someone with a one-to-one room, unless this identity's settings say nobody (D1).
             mayRing = { me, caller ->
                 mobi.giza.compose.calls.CallSettings.ringsAtAll(callSettings.get(me)) &&
-                    chatRepository.findDirectMessageRoom(me, caller) != null
+                    mobi.giza.compose.calls.CallLines.roomOf(auxDatabaseManager.auxDatabase, me, caller) != null
             },
             // STUN, the default unless set, and TURN if the person set one (D4).
             iceServers = { me -> mobi.giza.compose.calls.CallSettings.iceServersOf(callSettings.get(me)) },
@@ -436,7 +438,7 @@ class GizaRuntime(
                 mobi.giza.compose.calls.CallLines.write(
                     database = auxDatabaseManager.auxDatabase,
                     me = me,
-                    room = chatRepository.findDirectMessageRoom(me, record.peer)?.chatRoom?.id,
+                    room = mobi.giza.compose.calls.CallLines.roomOf(auxDatabaseManager.auxDatabase, me, record.peer),
                     record = record,
                 )
             },
@@ -461,9 +463,20 @@ class GizaRuntime(
     /** [calls], running for whichever identity is active, and this platform ringing for them. Beside [files]. */
     val calling: Job by lazy {
         ioScope.launch {
-            launch { calls.run(activeIdentity) }
-            mobi.giza.compose.calls.platformCallRinger(gizaGlobal.platformContext)
-                .follow(calls, nameOf = ::callerName, strings = { presentation.callStrings() })
+            // Apart, so a ringer that fails never takes calls down with it.
+            supervisorScope {
+                launch { calls.run(activeIdentity) }
+                launch {
+                    try {
+                        mobi.giza.compose.calls.platformCallRinger(gizaGlobal.platformContext)
+                            .follow(calls, nameOf = ::callerName, strings = { presentation.callStrings() })
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        Logger.withTag("GizaRuntime").e(throwable = e) { "The call ringer stopped" }
+                    }
+                }
+            }
         }
     }
 

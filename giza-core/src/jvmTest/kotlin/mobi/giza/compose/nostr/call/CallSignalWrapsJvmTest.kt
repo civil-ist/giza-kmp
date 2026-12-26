@@ -183,6 +183,25 @@ class CallSignalWrapsJvmTest {
     }
 
     @Test
+    fun `an event with two call ids or two call types is ambiguous and dropped`() = runBlocking {
+        val twoIds = bob.sign<Event>(
+            createdAt,
+            CallAnswerEvent.KIND,
+            arrayOf(arrayOf("p", carol.pubKey), arrayOf("call-id", callId), arrayOf("call-id", "11111111-2222-3333-4444-555555555555")),
+            sdp,
+        )
+        assertNull(CallSignalWraps.open(CallSignalWraps.wrap(twoIds, carol.pubKey, createdAt), carol))
+
+        val twoTypes = bob.sign<Event>(
+            createdAt,
+            CallOfferEvent.KIND,
+            arrayOf(arrayOf("p", carol.pubKey), arrayOf("call-id", callId), arrayOf("call-type", "voice"), arrayOf("call-type", "video")),
+            sdp,
+        )
+        assertNull(CallSignalWraps.open(CallSignalWraps.wrap(twoTypes, carol.pubKey, createdAt), carol))
+    }
+
+    @Test
     fun `a file's peer signal is not a call, and a call is not a file's peer signal`() = runBlocking {
         val fileSignal = PeerSignal(PeerSignal.Type.OFFER, "d54c6fd2d929b4b17310323aec5d2c149dfc4b6e", "11".repeat(20), "22".repeat(20), "v=0\r\n")
         assertNull(CallSignalWraps.open(PeerSignalWraps.wrap(alice, bob.pubKey, fileSignal, createdAt), bob))

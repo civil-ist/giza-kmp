@@ -260,11 +260,11 @@ abstract class ChatMessageDao {
         unresolvedTypes: Collection<String>,
     ): Int
 
-    /** Writes the line and nothing else. Call [upsert], which also files its link preview. */
     /** Whether any line of [messageType] is on this device: a voice call before, say. */
     @Query("SELECT EXISTS(SELECT 1 FROM ChatMessage WHERE messageType = :messageType)")
     abstract suspend fun hasAnyOfType(messageType: String): Boolean
 
+    /** Writes the line and nothing else. Call [upsert], which also files its link preview. */
     @Upsert
     abstract suspend fun upsertRow(chatMessage: ChatMessage): Long
 

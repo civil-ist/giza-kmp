@@ -15,6 +15,7 @@ import platform.AVFAudio.AVAudioSessionPortOverrideSpeaker
 import platform.Foundation.NSError
 import platform.darwin.NSObject
 import WebRTC.RTCAudioSession
+import WebRTC.RTCAudioSessionConfiguration
 import WebRTC.RTCAudioSource
 import WebRTC.RTCAudioTrack
 import WebRTC.RTCConfiguration
@@ -129,15 +130,22 @@ class IosWebRtcCallMediaEngine : CallMediaEngine {
     }
 
     companion object {
+        private val logger = Logger.withTag("IosWebRtcCallMediaEngine")
         private var initialized = false
 
-        /** libwebrtc's TLS, once; and manual audio, so CallKit decides when audio runs. */
+        /** Whether the call under way runs its audio without CallKit, which refused it. */
+        private var withoutCallKit = false
+
+        /**
+         * libwebrtc's TLS, once; and manual audio, so CallKit decides when audio runs. A call
+         * CallKit refused before the engine started keeps its audio on: initializing must not undo it.
+         */
         private fun ensureInitialized() {
             if (initialized) return
             RTCInitializeSSL()
             RTCAudioSession.sharedInstance().apply {
                 useManualAudio = true
-                isAudioEnabled = false
+                isAudioEnabled = withoutCallKit
             }
             initialized = true
         }
@@ -158,9 +166,25 @@ class IosWebRtcCallMediaEngine : CallMediaEngine {
             }
         }
 
-        /** No CallKit for this call (it refused): WebRTC runs the session itself. */
+        /**
+         * No CallKit for this call (it refused, under Do Not Disturb or a Focus): no activation
+         * will come from CallKit, so the session is configured for a voice call and activated
+         * here, and deactivated when the call ends. Safe before the engine's first call.
+         */
         fun audioWithoutCallKit(enabled: Boolean) {
-            RTCAudioSession.sharedInstance().isAudioEnabled = enabled
+            if (!enabled && !withoutCallKit) return
+            withoutCallKit = enabled
+            ensureInitialized()
+            val session = RTCAudioSession.sharedInstance()
+            session.lockForConfiguration()
+            try {
+                if (!session.setConfiguration(RTCAudioSessionConfiguration.webRTCConfiguration(), active = enabled, error = null)) {
+                    logger.w { "the audio session could not be ${if (enabled) "activated" else "deactivated"} without CallKit" }
+                }
+            } finally {
+                session.unlockForConfiguration()
+            }
+            session.isAudioEnabled = enabled
         }
     }
 }

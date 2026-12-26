@@ -14,7 +14,7 @@ the paths explicitly named below wait for verified storage scrubbing.
 
 ### Room schema
 
-`GizaDatabase` is at **version 70**. The recent migrations are:
+`GizaDatabase` is at **version 73**. The recent migrations are:
 
 | Migration | What it adds |
 |---|---|
@@ -27,6 +27,8 @@ the paths explicitly named below wait for verified storage scrubbing.
 | 67→68 | `DeliveryReceiptSetting`, `DeliveryReceiptAsk` and `DeliveryReceiptOwed` for Marmot delivery receipts |
 | 68→69 | `ChatLinkPreview`: sender-provided link preview stored per rumor (`marmotInnerEventId` / `giftWrapPayloadId`) |
 | 69→70 | `ChatPreferences`: per-identity link preview preference and one-time notice dismissal |
+| 70→71 | `ChatAttachment` for files in chat, and `ChatRoom.blossomServerUrl` |
+| 71→72 | `MediaCleanup` and `TorrentCleanup`, and `ChatAttachment.blossomServer` / `removalStartedAt` (manual: `MIGRATION_71_72`) |
 | 72→73 | `CallPreferences`: per-identity who-can-call setting and STUN/TURN servers; the TURN credential is the relay's, kept as a setting, not a GZE-encrypted secret |
 
 Existing Group DM messages are enrolled into the v66 scrub ledger by the sweeper. The stored-secret

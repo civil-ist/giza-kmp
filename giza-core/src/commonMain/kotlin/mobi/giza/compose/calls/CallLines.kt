@@ -65,6 +65,25 @@ object CallLines {
     }
 
     /**
+     * The conversation a call with [peer] belongs to: [me]'s own NIP-17 room with just the two of
+     * them, still joined and unnamed -- the room whose app bar has the call button (D6). It
+     * decides whether an offer may ring (D1) and where the call's line goes. A Marmot group of two
+     * is not it, nor another identity's room with the same person on this device.
+     */
+    suspend fun roomOf(database: GizaDatabase, me: HexKey, peer: HexKey): String? {
+        val theTwoOfUs = setOf(me.lowercase(), peer.lowercase())
+        for (participant in database.participantDao().findParticipantByPublicKey(peer)) {
+            val local = database.chatRoomDao().findChatRoomById(participant.chatRoomId) ?: continue
+            val room = local.chatRoom
+            if (!room.userPublicKey.equals(me, ignoreCase = true)) continue
+            if (room.mlsGroupState != null || room.leftGroupAt != null || !room.subject.isNullOrBlank()) continue
+            if (local.localParticipants.map { it.participant.participantPublicKey.lowercase() }.toSet() != theTwoOfUs) continue
+            return room.id
+        }
+        return null
+    }
+
+    /**
      * Writes [record]'s line into [me]'s one-to-one room with the other person. Nothing when there
      * is no such room: a call is only placed from one or rung from someone with one (D1, D6).
      * Returns the row's id, or null.

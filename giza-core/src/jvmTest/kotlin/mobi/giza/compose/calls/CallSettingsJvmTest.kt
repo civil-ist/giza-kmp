@@ -7,6 +7,9 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import mobi.giza.compose.database.GizaDatabase
@@ -56,6 +59,23 @@ class CallSettingsJvmTest {
         val cleared = store.get(user)
         assertEquals(IceServer.DEFAULT_STUN, CallSettings.iceServersOf(cleared))
         assertNull(cleared.turnUsername, "no TURN server, so no credentials kept for it")
+    }
+
+    @Test
+    fun `saves in flight together keep each other's settings`() = runBlocking {
+        // Review of #177: a whole-row read-copy-write let a slow server save put back the
+        // "chats" it had read after the person chose nobody. Each setting now has its own column write.
+        repeat(20) { round ->
+            val who = if (round % 2 == 0) CallPreferences.WHO_NOBODY else CallPreferences.WHO_CHATS
+            val stun = "stun:stun$round.example.org"
+            listOf(
+                async(Dispatchers.Default) { store.setServers(user, stun, "", "", "") },
+                async(Dispatchers.Default) { store.setWhoCanCall(user, who) },
+            ).awaitAll()
+            val saved = store.get(user)
+            assertEquals(who, saved.whoCanCall, "round $round")
+            assertEquals(stun, saved.stunServer, "round $round")
+        }
     }
 
     @Test

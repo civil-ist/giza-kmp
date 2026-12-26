@@ -8,6 +8,7 @@ import kotlinx.cinterop.ObjCSignatureOverride
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import mobi.giza.compose.PlatformContext
@@ -65,66 +66,73 @@ class IosCallRinger : CallRinger {
         var current: Pair<String, NSUUID>? = null
         var connectedReported = false
 
-        calls.state.collect { state ->
-            when (state) {
-                is CallState.Incoming -> if (current?.first != state.callId) {
-                    val uuid = uuidFor(state.callId)
-                    current = state.callId to uuid
-                    connectedReported = false
-                    val name = nameOf(state.peer)
-                    val update = CXCallUpdate().apply {
-                        remoteHandle = CXHandle(CXHandleTypeGeneric, name)
-                        localizedCallerName = name
-                        hasVideo = false
-                        supportsHolding = true
-                        supportsGrouping = false
-                        supportsUngrouping = false
-                        supportsDTMF = false
-                    }
-                    provider.reportNewIncomingCallWithUUID(uuid, update) { error ->
-                        if (error != null) {
-                            // Do Not Disturb or Focus refused it: the app's own screen still rings.
-                            logger.i { "CallKit refused the incoming call: ${error.localizedDescription}" }
-                            IosWebRtcCallMediaEngine.audioWithoutCallKit(true)
+        try {
+            calls.state.collect { state ->
+                when (state) {
+                    is CallState.Incoming -> if (current?.first != state.callId) {
+                        val uuid = uuidFor(state.callId)
+                        current = state.callId to uuid
+                        connectedReported = false
+                        val name = nameOf(state.peer)
+                        val update = CXCallUpdate().apply {
+                            remoteHandle = CXHandle(CXHandleTypeGeneric, name)
+                            localizedCallerName = name
+                            hasVideo = false
+                            supportsHolding = true
+                            supportsGrouping = false
+                            supportsUngrouping = false
+                            supportsDTMF = false
+                        }
+                        provider.reportNewIncomingCallWithUUID(uuid, update) { error ->
+                            if (error != null) {
+                                // Do Not Disturb or Focus refused it: the app's own screen still rings.
+                                logger.i { "CallKit refused the incoming call: ${error.localizedDescription}" }
+                                IosWebRtcCallMediaEngine.audioWithoutCallKit(true)
+                            }
                         }
                     }
-                }
-                is CallState.Offering -> if (current?.first != state.callId) {
-                    val uuid = uuidFor(state.callId)
-                    current = state.callId to uuid
-                    connectedReported = false
-                    val handle = CXHandle(CXHandleTypeGeneric, nameOf(state.peer))
-                    val start = CXStartCallAction(uuid, handle).apply { video = false }
-                    controller.requestTransaction(CXTransaction(start)) { error ->
-                        if (error != null) {
-                            logger.i { "CallKit refused the outgoing call: ${error.localizedDescription}" }
-                            IosWebRtcCallMediaEngine.audioWithoutCallKit(true)
+                    is CallState.Offering -> if (current?.first != state.callId) {
+                        val uuid = uuidFor(state.callId)
+                        current = state.callId to uuid
+                        connectedReported = false
+                        val handle = CXHandle(CXHandleTypeGeneric, nameOf(state.peer))
+                        val start = CXStartCallAction(uuid, handle).apply { video = false }
+                        controller.requestTransaction(CXTransaction(start)) { error ->
+                            if (error != null) {
+                                logger.i { "CallKit refused the outgoing call: ${error.localizedDescription}" }
+                                IosWebRtcCallMediaEngine.audioWithoutCallKit(true)
+                            }
+                        }
+                        provider.reportOutgoingCallWithUUID(uuid, startedConnectingAtDate = NSDate())
+                    }
+                    is CallState.Connected -> {
+                        val (callId, uuid) = current ?: return@collect
+                        if (callId == state.callId && state.outgoing && !connectedReported) {
+                            provider.reportOutgoingCallWithUUID(uuid, connectedAtDate = NSDate())
+                            connectedReported = true
                         }
                     }
-                    provider.reportOutgoingCallWithUUID(uuid, startedConnectingAtDate = NSDate())
-                }
-                is CallState.Connected -> {
-                    val (callId, uuid) = current ?: return@collect
-                    if (callId == state.callId && state.outgoing && !connectedReported) {
-                        provider.reportOutgoingCallWithUUID(uuid, connectedAtDate = NSDate())
-                        connectedReported = true
+                    is CallState.Ended -> {
+                        val (callId, uuid) = current ?: return@collect
+                        if (callId != state.callId) return@collect
+                        current = null
+                        val reason = reasonFor(state.reason)
+                        if (reason != null) {
+                            provider.reportCallWithUUID(uuid, endedAtDate = NSDate(), reason = reason)
+                        } else {
+                            // This side ended it: an end action, so CallKit's own screen closes too.
+                            controller.requestTransaction(CXTransaction(CXEndCallAction(uuid))) { _ -> }
+                        }
+                        IosWebRtcCallMediaEngine.audioWithoutCallKit(false)
                     }
+                    else -> Unit
                 }
-                is CallState.Ended -> {
-                    val (callId, uuid) = current ?: return@collect
-                    if (callId != state.callId) return@collect
-                    current = null
-                    val reason = reasonFor(state.reason)
-                    if (reason != null) {
-                        provider.reportCallWithUUID(uuid, endedAtDate = NSDate(), reason = reason)
-                    } else {
-                        // This side ended it: an end action, so CallKit's own screen closes too.
-                        controller.requestTransaction(CXTransaction(CXEndCallAction(uuid))) { _ -> }
-                    }
-                    IosWebRtcCallMediaEngine.audioWithoutCallKit(false)
-                }
-                else -> Unit
             }
+        } finally {
+            // An identity change or shutdown: CallKit forgets this provider and its delegate's work stops.
+            provider.invalidate()
+            scope.cancel()
+            IosWebRtcCallMediaEngine.audioWithoutCallKit(false)
         }
     }
 
