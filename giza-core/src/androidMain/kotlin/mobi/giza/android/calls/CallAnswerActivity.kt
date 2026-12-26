@@ -22,18 +22,14 @@ class CallAnswerActivity : Activity() {
         super.onCreate(savedInstanceState)
         val runtime = GizaRuntime.current()
         val ringing = runtime?.calls?.state?.value as? CallState.Incoming
-        val callId = intent.getStringExtra(EXTRA_CALL_ID)
+        val callId = CallIntents.callIdOf(intent)
         val micAllowed = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        if (runtime != null && ringing != null && ringing.callId == callId && micAllowed) {
+        if (runtime != null && ringing != null && callId != null && ringing.callId == callId && micAllowed) {
             CallService.start(this, ringing.callId)
             // The runtime's scope, not this activity's: it finishes at once, and the answer must not go with it.
             runtime.ioScope.launch { runtime.calls.accept() }
         }
         runtime?.gizaGlobal?.platformContext?.launchIntent()?.let { startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
         finish()
-    }
-
-    companion object {
-        const val EXTRA_CALL_ID = "mobi.giza.calls.CALL_ID"
     }
 }

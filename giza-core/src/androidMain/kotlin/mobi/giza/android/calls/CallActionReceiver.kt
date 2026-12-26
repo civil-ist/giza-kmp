@@ -11,18 +11,18 @@ import mobi.giza.compose.GizaRuntime
 import mobi.giza.compose.calls.CallState
 
 /**
- * Decline and Hang up, from a call's notifications. docs/p2p-voice-calls.md, D5. Each carries the
- * id of the call it was posted for, so a tap that lands late cannot end the next call.
+ * Decline and Hang up, from a call's notifications. docs/p2p-voice-calls.md, D5. Each is bound to the
+ * call it was posted for ([CallIntents]); one with no call, or another call's, does nothing.
  */
 class CallActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val runtime = GizaRuntime.current() ?: return
-        val callId = intent.getStringExtra(EXTRA_CALL_ID)
+        val callId = CallIntents.callIdOf(intent) ?: return
         val pending = goAsync()
         CoroutineScope(Dispatchers.Default).launch {
             try {
                 val current = runtime.calls.state.value as? CallState.Active
-                if (current != null && (callId == null || current.callId == callId)) {
+                if (current?.callId == callId) {
                     when (intent.action) {
                         ACTION_DECLINE -> runtime.calls.reject()
                         ACTION_HANG_UP -> runtime.calls.hangup()
@@ -37,13 +37,12 @@ class CallActionReceiver : BroadcastReceiver() {
     companion object {
         const val ACTION_DECLINE = "mobi.giza.calls.DECLINE"
         const val ACTION_HANG_UP = "mobi.giza.calls.HANG_UP"
-        private const val EXTRA_CALL_ID = "mobi.giza.calls.CALL_ID"
 
-        fun pendingIntent(context: Context, action: String, callId: String?): PendingIntent = PendingIntent.getBroadcast(
+        fun pendingIntent(context: Context, action: String, callId: String): PendingIntent = PendingIntent.getBroadcast(
             context,
             action.hashCode(),
-            Intent(context, CallActionReceiver::class.java).setAction(action).putExtra(EXTRA_CALL_ID, callId),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            CallIntents.bind(Intent(context, CallActionReceiver::class.java).setAction(action), callId),
+            PendingIntent.FLAG_IMMUTABLE,
         )
     }
 }

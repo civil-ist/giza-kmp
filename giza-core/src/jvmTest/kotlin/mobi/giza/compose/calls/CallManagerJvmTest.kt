@@ -462,4 +462,33 @@ class CallManagerJvmTest {
         assertEquals(setOf(peer, me), h.sentOf(CallSignal.Type.REJECT).single().wrapTo)
         assertTrue(h.sentOf(CallSignal.Type.HANGUP).isEmpty())
     }
+
+    @Test
+    fun `an answer cancelled while candidates apply gives them all to the next answer`() = runTest {
+        val h = harness()
+        ringing(h)
+        h.manager.onSignal(signal(CallSignal.Type.ICE_CANDIDATE, content = CallSignals.encodeCandidate(candidate)))
+        h.manager.onSignal(signal(CallSignal.Type.ICE_CANDIDATE, content = CallSignals.encodeCandidate(candidate.copy(sdpMid = "1"))))
+        h.engine.candidateGate = CompletableDeferred()
+        val answering = backgroundScope.launch { h.manager.accept() }
+        runCurrent()
+        answering.cancel()
+        runCurrent()
+        assertIs<CallState.Incoming>(h.state)
+        h.engine.candidateGate = null
+        h.manager.accept()
+        assertEquals(2, h.engine.last.added.size)
+    }
+
+    @Test
+    fun `strangers' candidates cannot push out a ringing caller's`() = runTest {
+        val h = harness()
+        ringing(h)
+        h.manager.onSignal(signal(CallSignal.Type.ICE_CANDIDATE, content = CallSignals.encodeCandidate(candidate)))
+        repeat(40) { n ->
+            h.manager.onSignal(signal(CallSignal.Type.ICE_CANDIDATE, from = "%064x".format(1000 + n), content = CallSignals.encodeCandidate(candidate)))
+        }
+        h.manager.accept()
+        assertEquals(1, h.engine.last.added.size)
+    }
 }

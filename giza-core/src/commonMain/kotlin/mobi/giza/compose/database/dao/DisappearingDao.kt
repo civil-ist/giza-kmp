@@ -8,6 +8,7 @@ import androidx.room3.Transaction
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import kotlin.time.Instant
 import kotlinx.coroutines.flow.Flow
+import mobi.giza.compose.database.model.ChatMessage
 import mobi.giza.compose.database.model.DisappearingSetting
 import mobi.giza.compose.database.model.ExpiredGiftWrap
 import mobi.giza.compose.database.model.GiftWrapPayload
@@ -79,7 +80,7 @@ abstract class DisappearingDao {
         "SELECT MIN(expiresAt) FROM (" +
             "SELECT expiresAt FROM GiftWrapPayload WHERE expiresAt IS NOT NULL " +
             "UNION ALL SELECT expiresAt FROM GroupDmMessage WHERE expiresAt IS NOT NULL " +
-            "UNION ALL SELECT expiresAt FROM ChatMessage WHERE messageType = 'voiceCall' AND expiresAt IS NOT NULL " +
+            "UNION ALL SELECT expiresAt FROM ChatMessage WHERE messageType = '${ChatMessage.TYPE_VOICE_CALL}' AND expiresAt IS NOT NULL " +
             "AND giftWrapPayloadId IS NULL AND marmotGroupEventId IS NULL AND marmotInnerEventId IS NULL)"
     )
     abstract fun observeNextPayloadExpiry(): Flow<Instant?>
@@ -91,7 +92,7 @@ abstract class DisappearingDao {
      * nothing is taken, so this never reaches a line a payload or group message still owns.
      */
     @Query(
-        "SELECT id FROM ChatMessage WHERE messageType = 'voiceCall' AND expiresAt IS NOT NULL AND expiresAt <= :now " +
+        "SELECT id FROM ChatMessage WHERE messageType = '${ChatMessage.TYPE_VOICE_CALL}' AND expiresAt IS NOT NULL AND expiresAt <= :now " +
             "AND giftWrapPayloadId IS NULL AND marmotGroupEventId IS NULL AND marmotInnerEventId IS NULL"
     )
     abstract suspend fun dueCallLines(now: Instant): List<Long>

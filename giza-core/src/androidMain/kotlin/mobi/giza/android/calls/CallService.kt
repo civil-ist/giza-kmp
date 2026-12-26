@@ -42,15 +42,20 @@ class CallService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val words = lastWords
-        val name = intent?.getStringExtra(EXTRA_NAME) ?: lastName ?: applicationInfo.loadLabel(packageManager).toString()
-        val callId = intent?.getStringExtra(EXTRA_CALL_ID)
+        val runtime = GizaRuntime.current()
+        val active = runtime?.calls?.state?.value as? CallState.Active
+        // The call under way, not the one the start was for: a start for a call that has since
+        // given way to another must not put the old call's name and Hang up over the new one.
+        val callId = active?.callId ?: intent?.getStringExtra(EXTRA_CALL_ID)
+        val name = intent?.getStringExtra(EXTRA_NAME)?.takeIf { intent.getStringExtra(EXTRA_CALL_ID) == callId }
+            ?: lastName?.takeIf { it.first == callId }?.second
+            ?: applicationInfo.loadLabel(packageManager).toString()
         if (words != null) AndroidCallRinger.ensureChannel(this, words) else ensureFallbackChannel()
         if (!goForeground(name, words, callId)) {
             stopSelf(startId)
             return START_NOT_STICKY
         }
-        val runtime = GizaRuntime.current()
-        if (runtime == null || runtime.calls.state.value !is CallState.Active) {
+        if (runtime == null || active == null) {
             stopSelf(startId)
             return START_NOT_STICKY
         }
@@ -64,15 +69,17 @@ class CallService : Service() {
 
     private fun goForeground(name: String, words: CallStrings?, callId: String?): Boolean {
         val caller = Person.Builder().setName(name).build()
-        val hangUp = CallActionReceiver.pendingIntent(this, CallActionReceiver.ACTION_HANG_UP, callId)
         val launch = packageManager.getLaunchIntentForPackage(packageName)
         val builder = NotificationCompat.Builder(this, AndroidCallRinger.CHANNEL)
             .setSmallIcon(GizaRuntime.current()?.gizaGlobal?.platformContext?.notificationIcon ?: applicationInfo.icon)
             .setContentTitle(name)
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setOngoing(true)
-            .setStyle(NotificationCompat.CallStyle.forOngoingCall(caller, hangUp))
             .addPerson(caller)
+        // No call to hang up: the service is only going to the foreground, as it must, to stop.
+        callId?.let {
+            builder.setStyle(NotificationCompat.CallStyle.forOngoingCall(caller, CallActionReceiver.pendingIntent(this, CallActionReceiver.ACTION_HANG_UP, it)))
+        }
         words?.let { builder.setContentText(it.ongoing) }
         launch?.let {
             builder.setContentIntent(PendingIntent.getActivity(this, 0, it, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
@@ -129,19 +136,26 @@ class CallService : Service() {
         private const val EXTRA_CALL_ID = "mobi.giza.calls.CALL_ID"
 
         @Volatile private var lastWords: CallStrings? = null
-        @Volatile private var lastName: String? = null
+
+        /** A call id and the other person's name, as the user knows them. */
+        @Volatile private var lastName: Pair<String, String>? = null
 
         /** Keeps the words for the next notification, so the service never has to look them up. */
         internal fun remember(words: CallStrings) {
             lastWords = words
         }
 
+        /** Keeps [name] for [callId], for a start that has no time to look it up. */
+        internal fun remember(callId: String, name: String) {
+            lastName = callId to name
+        }
+
         /**
          * Starts the service for the call [callId]. [name] is the other person as the user knows
-         * them; null keeps the last one given, for a start that has no time to look it up.
+         * them; null uses the one remembered for this call, or the app's name.
          */
         fun start(context: Context, callId: String, name: String? = null) {
-            if (name != null) lastName = name
+            if (name != null) remember(callId, name)
             val intent = Intent(context, CallService::class.java).putExtra(EXTRA_CALL_ID, callId)
             name?.let { intent.putExtra(EXTRA_NAME, it) }
             runCatching { ContextCompat.startForegroundService(context, intent) }

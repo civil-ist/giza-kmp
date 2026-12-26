@@ -68,9 +68,11 @@ class AndroidCallRinger(private val platformContext: PlatformContext) : CallRing
         when (state) {
             is CallState.Incoming -> {
                 val words = strings()
+                val name = nameOf(state.peer)
                 CallService.remember(words)
+                CallService.remember(state.callId, name)
                 ensureChannel(context, words)
-                post(state, nameOf(state.peer), words)
+                post(state, name, words)
                 startRinging()
             }
             is CallState.Offering, is CallState.Connecting, is CallState.Connected -> {
@@ -97,9 +99,8 @@ class AndroidCallRinger(private val platformContext: PlatformContext) : CallRing
         val caller = Person.Builder().setName(name).setImportant(true).build()
         val answer = PendingIntent.getActivity(
             context, REQUEST_ANSWER,
-            Intent(context, CallAnswerActivity::class.java).putExtra(CallAnswerActivity.EXTRA_CALL_ID, state.callId)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            CallIntents.bind(Intent(context, CallAnswerActivity::class.java), state.callId).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            PendingIntent.FLAG_IMMUTABLE,
         )
         val decline = CallActionReceiver.pendingIntent(context, CallActionReceiver.ACTION_DECLINE, state.callId)
         val open = PendingIntent.getActivity(

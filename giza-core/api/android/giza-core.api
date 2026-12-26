@@ -46,12 +46,7 @@ public final class mobi/giza/android/calls/CallActionReceiver$Companion {
 }
 
 public final class mobi/giza/android/calls/CallAnswerActivity : android/app/Activity {
-	public static final field Companion Lmobi/giza/android/calls/CallAnswerActivity$Companion;
-	public static final field EXTRA_CALL_ID Ljava/lang/String;
 	public fun <init> ()V
-}
-
-public final class mobi/giza/android/calls/CallAnswerActivity$Companion {
 }
 
 public final class mobi/giza/android/calls/CallService : android/app/Service {
@@ -769,6 +764,7 @@ public final class mobi/giza/compose/calls/CallLines {
 	public final fun encode (Lmobi/giza/compose/calls/CallLines$Line;)Ljava/lang/String;
 	public final fun formatDuration (J)Ljava/lang/String;
 	public final fun lineOf (Lmobi/giza/compose/calls/CallRecord;)Lmobi/giza/compose/calls/CallLines$Line;
+	public final fun peerOf (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;)Ljava/lang/String;
 	public final fun previewText (Ljava/lang/String;)Ljava/lang/String;
 	public final fun roomOf (Lmobi/giza/compose/database/GizaDatabase;Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun write (Lmobi/giza/compose/database/GizaDatabase;Ljava/lang/String;Ljava/lang/String;Lmobi/giza/compose/calls/CallRecord;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;

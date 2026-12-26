@@ -87,7 +87,7 @@ class IosCallRinger : CallRinger {
                             if (error != null) {
                                 // Do Not Disturb or Focus refused it: the app's own screen still rings.
                                 logger.i { "CallKit refused the incoming call: ${error.localizedDescription}" }
-                                IosWebRtcCallMediaEngine.audioWithoutCallKit(true)
+                                audioWithoutCallKitIfStill(calls, state.callId)
                             }
                         }
                     }
@@ -100,7 +100,7 @@ class IosCallRinger : CallRinger {
                         controller.requestTransaction(CXTransaction(start)) { error ->
                             if (error != null) {
                                 logger.i { "CallKit refused the outgoing call: ${error.localizedDescription}" }
-                                IosWebRtcCallMediaEngine.audioWithoutCallKit(true)
+                                audioWithoutCallKitIfStill(calls, state.callId)
                             }
                         }
                         provider.reportOutgoingCallWithUUID(uuid, startedConnectingAtDate = NSDate())
@@ -137,6 +137,14 @@ class IosCallRinger : CallRinger {
     }
 
     /** NIP-AC's call id is a UUID; a client's that is not gets one of CallKit's own. */
+    /**
+     * Turns the audio on without CallKit, for a refusal that came while [callId] is still the call:
+     * a refusal that lands after the call ended must not leave the microphone's session active.
+     */
+    private fun audioWithoutCallKitIfStill(calls: Calls, callId: String) {
+        if ((calls.state.value as? CallState.Active)?.callId == callId) IosWebRtcCallMediaEngine.audioWithoutCallKit(true)
+    }
+
     private fun uuidFor(callId: String): NSUUID = NSUUID(uUIDString = callId) ?: NSUUID()
 
     /** How the call ended, as CallKit reports a call that this side did not end; null when it did. */

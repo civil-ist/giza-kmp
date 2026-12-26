@@ -327,20 +327,10 @@ fun ChatRoomMessagingScreen(
                                         }
                                     },
                                     actions = {
-                                        // A one-to-one NIP-17 conversation can be called (D6): not a
-                                        // group, not notes to self.
+                                        // A one-to-one NIP-17 conversation can be called (D6), by
+                                        // the same rule that lets the other side's offer ring.
                                         val room = chatRoomDetailUIState.localChatRoom
-                                        val callPeer = remember(room) {
-                                            if (room.chatRoom.mlsGroupState != null || room.isNotesToSelf) {
-                                                null
-                                            } else {
-                                                room.accountParticipants
-                                                    .map { it.participant.participantPublicKey }
-                                                    .filter { it != room.chatRoom.userPublicKey }
-                                                    .distinct()
-                                                    .singleOrNull()
-                                            }
-                                        }
+                                        val callPeer = remember(room) { mobi.giza.compose.calls.CallLines.peerOf(room) }
                                         if (calls != null && callPeer != null) {
                                             mobi.giza.compose.ui.composable.calls.CallButton(calls, callPeer)
                                         }

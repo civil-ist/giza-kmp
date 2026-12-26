@@ -14,11 +14,14 @@ class FakeCallMediaEngine(private val failToCreate: Boolean = false) : CallMedia
     /** When set, making a description waits for it: a test cancels the caller meanwhile. */
     var describeGate: CompletableDeferred<Unit>? = null
 
+    /** When set, applying a candidate waits for it. */
+    var candidateGate: CompletableDeferred<Unit>? = null
+
     val last: FakeRtcPeer get() = peers.last()
 
     override suspend fun createPeer(iceServers: List<IceServer>, listener: RtcPeerListener): RtcPeer {
         if (failToCreate) error("no microphone")
-        return FakeRtcPeer(peers.size, iceServers, listener, describeGate).also { peers += it }
+        return FakeRtcPeer(peers.size, iceServers, listener, describeGate, candidateGate).also { peers += it }
     }
 
     override fun setMuted(muted: Boolean) {
@@ -43,6 +46,7 @@ class FakeRtcPeer(
     val iceServers: List<IceServer>,
     val listener: RtcPeerListener,
     private val describeGate: CompletableDeferred<Unit>? = null,
+    private val candidateGate: CompletableDeferred<Unit>? = null,
 ) : RtcPeer {
     var remoteOffer: String? = null
     var remoteAnswer: String? = null
@@ -68,6 +72,7 @@ class FakeRtcPeer(
 
     override suspend fun addIceCandidate(candidate: CallSignals.IceCandidate) {
         check(hasRemote) { "WebRTC refuses a candidate before a remote description" }
+        candidateGate?.await()
         added += candidate
     }
 

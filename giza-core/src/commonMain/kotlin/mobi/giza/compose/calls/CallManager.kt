@@ -129,18 +129,25 @@ class CallManager(
     suspend fun accept() {
         val out = mutex.withLock {
             val ringing = session?.takeIf { _state.value is CallState.Incoming } ?: return
+            var held = emptyList<CallSignals.IceCandidate>()
             val answer = try {
                 val rtc = engine.createPeer(iceServers(), listenerFor(ringing.callId))
                 ringing.rtc = rtc
                 val sdp = rtc.createAnswer(ringing.remoteOffer!!)
                 ringing.remoteDescriptionSet = true
                 drainEarlyCandidatesLocked(ringing)
+                held = ringing.pendingCandidates.toList()
                 flushPendingLocked(ringing)
                 sdp
             } catch (e: CancellationException) {
-                // Still ringing: the person can answer again.
+                // Still ringing: the person can answer again, and the next connection needs every
+                // candidate this one was given. Nothing new arrives meanwhile: this holds the lock.
                 abandonLocked(ringing)
                 ringing.remoteDescriptionSet = false
+                if (held.isNotEmpty()) {
+                    ringing.pendingCandidates.clear()
+                    ringing.pendingCandidates += held
+                }
                 throw e
             } catch (e: Throwable) {
                 logger.w(throwable = e) { "could not answer ${ringing.callId.take(8)}" }
@@ -301,8 +308,14 @@ class CallManager(
     private suspend fun onRemoteCandidateLocked(signal: CallSignal) {
         val candidate = signal.iceCandidate() ?: return
         val current = session
-        if (current != null && current.callId == signal.callId && current.peer == signal.sender && current.rtc != null) {
-            if (current.remoteDescriptionSet) addCandidateLocked(current, candidate) else current.pendingCandidates += candidate
+        // The call's own peer: its candidates wait on the call, ringing or not, where a stranger's
+        // burst into the early buffer cannot push them out.
+        if (current != null && current.callId == signal.callId && current.peer == signal.sender) {
+            if (current.remoteDescriptionSet && current.rtc != null) {
+                addCandidateLocked(current, candidate)
+            } else if (current.pendingCandidates.size < MAX_EARLY_CANDIDATES) {
+                current.pendingCandidates += candidate
+            }
             return
         }
         if (signal.callId in completedCallIds) return

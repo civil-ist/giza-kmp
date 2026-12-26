@@ -7,6 +7,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.model.ChatMessage
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.database.repository.DisappearingSettingsStore
 import mobi.giza.compose.nostr.DisappearingMessages
 
@@ -65,20 +66,30 @@ object CallLines {
     }
 
     /**
-     * The conversation a call with [peer] belongs to: [me]'s own NIP-17 room with just the two of
-     * them, still joined and unnamed -- the room whose app bar has the call button (D6). It
-     * decides whether an offer may ring (D1) and where the call's line goes. A Marmot group of two
-     * is not it, nor another identity's room with the same person on this device.
+     * The person [room] is a call with, or null when it is not one: its owner's own NIP-17 room,
+     * still joined and unnamed, with just the owner and one other (D6). Both the call button and
+     * [roomOf] go by this, so a room that shows the button is one an offer may ring in.
+     */
+    fun peerOf(room: LocalChatRoom): HexKey? {
+        val chat = room.chatRoom
+        if (chat.mlsGroupState != null || chat.leftGroupAt != null || !chat.subject.isNullOrBlank() || room.isNotesToSelf) return null
+        val me = chat.userPublicKey.lowercase()
+        val keys = room.localParticipants.map { it.participant.participantPublicKey.lowercase() }.toSet()
+        if (me !in keys || keys.size != 2) return null
+        return keys.single { it != me }
+    }
+
+    /**
+     * The conversation a call with [peer] belongs to: [me]'s own room for which [peerOf] is
+     * [peer] -- the room whose app bar has the call button. It decides whether an offer may ring
+     * (D1) and where the call's line goes. A Marmot group of two is not it, nor another identity's
+     * room with the same person on this device.
      */
     suspend fun roomOf(database: GizaDatabase, me: HexKey, peer: HexKey): String? {
-        val theTwoOfUs = setOf(me.lowercase(), peer.lowercase())
         for (participant in database.participantDao().findParticipantByPublicKey(peer)) {
             val local = database.chatRoomDao().findChatRoomById(participant.chatRoomId) ?: continue
-            val room = local.chatRoom
-            if (!room.userPublicKey.equals(me, ignoreCase = true)) continue
-            if (room.mlsGroupState != null || room.leftGroupAt != null || !room.subject.isNullOrBlank()) continue
-            if (local.localParticipants.map { it.participant.participantPublicKey.lowercase() }.toSet() != theTwoOfUs) continue
-            return room.id
+            if (!local.chatRoom.userPublicKey.equals(me, ignoreCase = true)) continue
+            if (peerOf(local).equals(peer, ignoreCase = true)) return local.chatRoom.id
         }
         return null
     }

@@ -78,8 +78,8 @@ goes:
 
 Nothing from either path is written to the `NostrEvent` table.
 
-**Who may call.** Only someone the user has a one-to-one conversation with
-(`findDirectMessageRoom`). An offer from anyone else is dropped without ringing, just as a file
+**Who may call.** Only someone the user has a one-to-one conversation with: their own unnamed
+NIP-17 room with just that person (`CallLines.roomOf`), the rule that also shows the call button. An offer from anyone else is dropped without ringing, just as a file
 offer from a non-member is dropped (`PeerSignalRouter.mayTalkAbout`). Fellow members of a Marmot
 group ring only once group calls do (D6); the app has no block list yet, so there is nobody
 blocked to drop. A normal user
@@ -468,9 +468,24 @@ as follows.
   the microphone, not beside it. A call rings, and leaves its line, only in the user's own unnamed
   NIP-17 room with that person (`CallLines.roomOf`), the room whose app bar has the button.
 
+At `176e5584`, a second round:
+
+- Each call's Answer, Decline and Hang up carry the call id as the intent's data (`CallIntents`),
+  so every call's actions are their own PendingIntents: Android matches them without extras, and a
+  notification left from one call cannot come to act on the next. An action with no call does nothing.
+- `CallService` follows the call under way, not the one a late start was for, and remembers a name
+  with its call id, so the ongoing notification never shows the previous caller.
+- The ringing caller's candidates wait on the call itself, where strangers' candidates cannot push
+  them out, and an answer cancelled while they apply gives them all to the next answer.
+- The call button and `roomOf` share one rule (`CallLines.peerOf`): a named room of two shows no
+  button, since its offer would not ring.
+- On iOS, a CallKit refusal that lands after its call ended no longer turns the audio on.
+- The sweeper's SQL names `ChatMessage.TYPE_VOICE_CALL`, and deletes call lines in chunks.
+
 Not changed: a wrap is still opened by both the file and the call inbox (two decrypts, a second
 remote-signer request per wrap). Whether the call notice has been seen is still per device, not per
-identity.
+identity. `hasAnyOfType` has no index on `messageType`; it runs once per call start, and an index
+would cost a migration.
 
 **What is left.**
 

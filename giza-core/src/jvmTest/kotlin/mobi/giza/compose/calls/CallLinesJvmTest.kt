@@ -121,6 +121,17 @@ class CallLinesJvmTest {
     }
 
     @Test
+    fun `the call button shows exactly where an offer may ring`() = runBlocking {
+        val plain = room()
+        assertEquals(alice.lowercase(), CallLines.peerOf(plain))
+        assertEquals(plain.chatRoom.id, CallLines.roomOf(db, user, alice))
+        // A named room of two is a group to its members: neither the button nor the ring.
+        assertNull(CallLines.peerOf(plain.copy(chatRoom = plain.chatRoom.copy(subject = "Plans"))))
+        assertNull(CallLines.peerOf(plain.copy(chatRoom = plain.chatRoom.copy(leftGroupAt = Instant.fromEpochSeconds(startedAt)))))
+        assertNull(CallLines.peerOf(plain.copy(localParticipants = plain.localParticipants.filter { it.participant.participantPublicKey == user })))
+    }
+
+    @Test
     fun `no room, no line`() = runBlocking {
         assertNull(CallLines.write(db, user, null, record(outgoing = true, reason = EndReason.HANGUP)))
         assertFalse(db.chatMessageDao().hasAnyOfType(ChatMessage.TYPE_VOICE_CALL))

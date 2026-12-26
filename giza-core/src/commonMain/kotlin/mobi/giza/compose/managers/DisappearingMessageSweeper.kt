@@ -90,7 +90,8 @@ object DisappearingMessageSweeper {
         // A call's line, which no wrap carries (docs/p2p-voice-calls.md, D7).
         val callLines = dao.dueCallLines(now)
         if (callLines.isNotEmpty()) {
-            dao.deleteLines(callLines)
+            // In chunks, under SQLite's bound-parameter limit.
+            callLines.chunked(500).forEach { dao.deleteLines(it) }
             messageIds += callLines
         }
         // A confederation's signing rounds, kept while their attempt runs and for the signing floor
