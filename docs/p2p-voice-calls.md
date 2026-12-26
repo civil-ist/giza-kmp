@@ -85,7 +85,7 @@ preference, not a flag, sets who can call: *people you chat with* (the default) 
 
 | Platform | Build | Licence | Notes |
 |---|---|---|---|
-| Android | `io.getstream:stream-webrtc-android` | Apache-2.0 | Amethyst uses it. Its last release, 1.3.10, is from 2025-09-11, and Phase 0 checks which libwebrtc milestone it carries |
+| Android | `io.github.webrtc-sdk:android` | BSD-3 | 150.7871.10 (M150), published 2026-12-08. This is the build LiveKit and flutter-webrtc use. Amethyst's `stream-webrtc-android` was dropped because its last release, from 2025-09, is most likely M125 (Phase 0, check 2) |
 | iOS | stasel/WebRTC `.xcframework` | BSD-3, the WebRTC project's own licence (GitHub doesn't detect it) | 159.0.0, released 2026-12-11. Downloaded at build time with its SHA-256 pinned, and used through cinterop, as Amethyst does |
 | Desktop | `dev.onvoid.webrtc:webrtc-java` | Apache-2.0 | v1.0.2, on M158. Windows, macOS and Linux, on x64 and arm64, which covers the MSI. Amethyst has nothing here, so this is new ground |
 
@@ -234,6 +234,67 @@ inherits them. That is open question 3.
    doc.
 8. **Play policy.** Check that Giza qualifies for `USE_FULL_SCREEN_INTENT` and for a `phoneCall`
    foreground service.
+
+#### What Phase 0 found (2026-12-26)
+
+1. **There are two "NIP-AC" proposals, and the one that matters is
+   [nips#2301](https://github.com/nostr-protocol/nips/pull/2301) (Vitor Pamplona, open).**
+   quartz implements it, and its text settles D1:
+   - A call event is signed and wrapped directly in kind 21059. *"The seal layer (kind 13) is
+     NOT used"*, so a sealed variant would not be NIP-AC (open question 1).
+   - It says no `expiration` is needed. Adding one is still allowed.
+   - Clients MUST drop events older than 20 seconds, MUST de-duplicate by event id, and SHOULD
+     ring only for people the user follows. Giza uses people it has a chat with instead (D1).
+   - Ringing times out after 60 seconds. An offer that arrives during another call gets an
+     automatic reject with content `busy`.
+   - On accepting or rejecting, a device sends an extra copy addressed to its own key, so the
+     same person's other devices stop ringing.
+   - ICE candidates are buffered in two layers: globally, keyed by sender, and per session.
+   - When both sides renegotiate at once, the higher pubkey wins.
+   - It has test vectors: E1–E18, S1–S29, R1–R7, G1–G9, B1–B12, W1–W18 and I1–I10. Phases 1 and
+     2 test against them.
+
+   The other proposal, [nips#2461](https://github.com/nostr-protocol/nips/pull/2461), is general
+   peer-to-peer signalling with a kind-30600 endpoint list. It is not what Amethyst speaks.
+   Calling Amethyst for real waits for Phase 6.
+2. **`stream-webrtc-android` is stale.** 1.3.10, from 2025-09-11, is its last release on Maven
+   Central. GetStream's newest libwebrtc branch from before that date is `webrtc/m125`, from April
+   2024. Its `webrtc/m156` branch has no published AAR. **Giza uses `io.github.webrtc-sdk:android`
+   150.7871.10 instead.** It is BSD-3, has no dependencies, exposes the same `org.webrtc` API, and
+   was published 2026-12-08.
+3. **The two WebRTC stacks don't clash on Android or desktop.** Each `libjingle_peerconnection_so.so`
+   exports only `JNI_OnLoad` and its `Java_*` functions, with BoringSSL hidden inside it. webrtc-java's
+   library exports its own JNI helpers and no `SSL_`, `EVP_` or `CRYPTO_` symbols. Each loads as
+   its own library beside libtorrent's. iOS links statically, so it still needs a check on a Mac.
+   Sizes, uncompressed:
+
+   | Platform | Library size |
+   |---|---|
+   | Android arm64-v8a | 12.3 MB |
+   | Android armeabi-v7a | 6.8 MB |
+   | Android x86_64 | 16.2 MB |
+   | Linux x86_64 (`libwebrtc-java`) | 26.7 MB |
+
+   The webrtc-java jar for each OS is 8–11 MB.
+4. **Open.** Desktop packaging (the MSI and notarisation) needs those machines. Loading on Linux is
+   tested in Phase 3.
+5. **Open.** Needs a Mac.
+6. **Open, as for files.** Needs real relays and a person's go-ahead.
+7. **Open, as for files.** Needs other networks.
+8. **Play.** On Android 14 and later, Play grants `USE_FULL_SCREEN_INTENT` by default only to apps
+   whose core function is calling or alarms, and asks for a Play Console declaration (Play's
+   *Understanding foreground service and full-screen intent requirements*). Calling is a core
+   function once this ships. If the grant is refused, Giza asks the person for the permission and
+   falls back to a heads-up notification, which still rings. The `phoneCall` foreground service
+   type needs its own declaration.
+
+**Defaults taken for the open questions until the owner decides.**
+
+- **Question 1:** signed, because nips#2301 requires it.
+- **Question 2:** no missed-call note.
+- **Question 3:** calls are in the library. A host that doesn't want them removes the manifest
+  entries with `tools:node="remove"` and never starts `CallManager`.
+- **Question 4:** no PushKit.
 
 ### Phase 1: call setup
 
