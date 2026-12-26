@@ -142,15 +142,18 @@ class SynchronizationEngine(
 
     internal var beforeLinkPreviewRegisterForTest: (suspend (Long) -> Unit)? = null
     internal var afterBroadcastWorkerExitForTest: ((Long) -> Unit)? = null
-    internal var beforeSubscriptionSlotForTest: (suspend (String) -> Unit)? = null
+    internal var beforeSubscriptionSlotForTest: (suspend (mobi.giza.compose.database.model.NegentropySynchronizeRequest) -> Unit)? = null
+    internal var afterSameSecondExchangeForTest: ((String) -> Unit)? = null
 
     /**
-     * The crowded seconds whose exchange this process has claimed and not finished: waiting for a
-     * [subscriptionSlots] permit or running. Their rows read `sent` and age from the claim, so a
-     * backlog can carry one past the sweep's window while it is still on its way. The sweep leaves
-     * these alone, since a second exchange on the same subscription id would close the first.
+     * The crowded seconds whose exchange this process has claimed and not finished -- waiting for a
+     * [subscriptionSlots] permit or running -- with how many of them each has. Their rows read `sent`
+     * and age from the claim, so a backlog can carry one past the sweep's window while it is still on
+     * its way. The sweep leaves these alone, since a second exchange on the same subscription id would
+     * close the first. Counted, because a page retried meanwhile asks for the same second again, and
+     * the first of its two exchanges to end must not unmark the other.
      */
-    private val liveSameSecond = MutableStateFlow<Set<String>>(emptySet())
+    private val liveSameSecond = MutableStateFlow<Map<String, Int>>(emptyMap())
 
     companion object {
         private const val TAG = "SynchronizationEngine"
@@ -742,7 +745,7 @@ class SynchronizationEngine(
                         // Built before the claim and started after it, so it is in [liveSameSecond]
                         // the moment its row reads `sent`.
                         val exchange = launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
-                          beforeSubscriptionSlotForTest?.invoke(negentropySynchronizeRequest.id)
+                          beforeSubscriptionSlotForTest?.invoke(negentropySynchronizeRequest)
                           subscriptionSlots.withPermit {
                             val negCloseCmd = NegCloseCmd(
                                 subId = negentropySynchronizeRequest.uuid,
@@ -943,8 +946,14 @@ class SynchronizationEngine(
                         // the sweep never puts it back under an exchange still waiting for a slot.
                         if (sameSecond) {
                             val id = negentropySynchronizeRequest.id
-                            liveSameSecond.update { live -> live + id }
-                            exchange.invokeOnCompletion { liveSameSecond.update { live -> live - id } }
+                            liveSameSecond.update { live -> live + (id to (live[id] ?: 0) + 1) }
+                            exchange.invokeOnCompletion {
+                                liveSameSecond.update { live ->
+                                    val left = (live[id] ?: 0) - 1
+                                    if (left > 0) live + (id to left) else live - id
+                                }
+                                afterSameSecondExchangeForTest?.invoke(negentropySynchronizeRequest.uuid)
+                            }
                         }
                         try {
                             nostrRepository.negentropySynchronizeRequestProcessed(negentropySynchronizeRequest)
@@ -1002,7 +1011,7 @@ class SynchronizationEngine(
         nostrRepository.requeueStaleNegentropySynchronizeRequests(
             GroupBackfill.SAME_SECOND_PURPOSE,
             olderThan = olderThan,
-            excluding = liveSameSecond.value,
+            excluding = liveSameSecond.value.keys,
         )
 
     /**

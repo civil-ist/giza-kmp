@@ -53,6 +53,7 @@ interface NegentropySynchronizeRequestDao {
     )
     suspend fun requeueStale(purpose: String, cutoff: Instant, now: Instant, excluding: List<String>): Int
 
-    @Query("UPDATE NegentropySynchronizeRequest SET status = :status, updatedAt = :updatedAt WHERE id = :id")
-    suspend fun setStatus(id: String, status: String, updatedAt: Instant)
+    /** Sets the status of the attempt [uuid] names, and of nothing that asked for [id] again since. */
+    @Query("UPDATE NegentropySynchronizeRequest SET status = :status, updatedAt = :updatedAt WHERE id = :id AND uuid = :uuid")
+    suspend fun setStatus(id: String, uuid: String, status: String, updatedAt: Instant)
 }

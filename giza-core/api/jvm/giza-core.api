@@ -1963,7 +1963,7 @@ public abstract interface class mobi/giza/compose/database/dao/NegentropySynchro
 	public abstract fun observeNegentropySynchronizeRequestsByStatus (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public abstract fun observeNegentropySynchronizeRequestsByStatusFor (Ljava/lang/String;Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public abstract fun requeueStale (Ljava/lang/String;Lkotlin/time/Instant;Lkotlin/time/Instant;Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
-	public abstract fun setStatus (Ljava/lang/String;Ljava/lang/String;Lkotlin/time/Instant;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun setStatus (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/time/Instant;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun upsert (Lmobi/giza/compose/database/model/NegentropySynchronizeRequest;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 }
 

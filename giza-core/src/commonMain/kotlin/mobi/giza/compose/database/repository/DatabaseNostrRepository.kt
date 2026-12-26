@@ -1709,6 +1709,7 @@ class DatabaseNostrRepository(
     ) {
         database.negentropySynchronizeRequestDao().setStatus(
             id = negentropySynchronizeRequest.id,
+            uuid = negentropySynchronizeRequest.uuid,
             status = status,
             updatedAt = Clock.System.now(),
         )

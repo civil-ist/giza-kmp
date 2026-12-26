@@ -233,7 +233,10 @@ interface NostrRepository {
         excluding: Set<String> = emptySet(),
     ): Int = 0
 
-    /** Records how a negentropy exchange ended, as `complete` or `unresolved`. */
+    /**
+     * Records how a negentropy exchange ended, as `complete` or `unresolved`: on its own attempt only,
+     * so not over a row asked for again (a fresh uuid) since it was claimed.
+     */
     suspend fun negentropySynchronizeRequestSettled(
         negentropySynchronizeRequest: NegentropySynchronizeRequest,
         status: String,

@@ -6,6 +6,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.Channel
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
@@ -220,6 +223,81 @@ class NegentropySettlementJvmTest {
         val repository = DatabaseNostrRepository(db, CoroutineScope(Dispatchers.Default))
         val dao = db.negentropySynchronizeRequestDao()
         dao.insert(listOf(second(id = "waiting", status = "pending")))
+        val waiting = CompletableDeferred<String>()
+        val never = CompletableDeferred<Unit>()
+        withEngine(repository, beforeSlot = { request -> waiting.complete(request.id); never.await() }) { engine ->
+            assertEquals("waiting", withTimeout(20.seconds) { waiting.await() })
+            assertEquals("sent", dao.getAll().single().status, "claimed")
+
+            // However long it has waited, a sweep now finds it held by an exchange of this process.
+            assertEquals(0, engine.requeueStaleSameSecond(olderThan = kotlin.time.Clock.System.now() + 1.hours))
+
+            assertEquals("sent", dao.getAll().single().status)
+        }
+    }
+
+    /**
+     * A page retried while its crowded second's exchange is still waiting asks for that second again:
+     * the same row, pending under a fresh uuid, and a second exchange beside the first. The two used to
+     * share one mark, so the first to end unmarked the other, and the sweep could put its row back
+     * under it.
+     */
+    @Test
+    fun `a crowded second asked again while its first exchange waits stays held until both have ended`() = runBlocking {
+        val repository = DatabaseNostrRepository(db, CoroutineScope(Dispatchers.Default))
+        val dao = db.negentropySynchronizeRequestDao()
+        val first = second(id = "again", status = "pending")
+        dao.insert(listOf(first))
+        val arrived = Channel<String>(Channel.UNLIMITED)
+        val gates = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
+        fun gate(uuid: String) = gates.computeIfAbsent(uuid) { CompletableDeferred() }
+        val ended = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
+        fun end(uuid: String) = ended.computeIfAbsent(uuid) { CompletableDeferred() }
+        withEngine(
+            repository,
+            beforeSlot = { request -> arrived.send(request.uuid); gate(request.uuid).await() },
+            afterExchange = { uuid -> end(uuid).complete(Unit) },
+        ) { engine ->
+            assertEquals(first.uuid, withTimeout(20.seconds) { arrived.receive() })
+
+            val again = second(id = "again", status = "pending")
+            repository.queueNegentropySynchronizeRequest(listOf(again))
+            assertEquals(again.uuid, withTimeout(20.seconds) { arrived.receive() })
+
+            gate(first.uuid).completeExceptionally(CancellationException("the first exchange ends"))
+            withTimeout(20.seconds) { end(first.uuid).await() }
+
+            assertEquals(0, engine.requeueStaleSameSecond(olderThan = kotlin.time.Clock.System.now() + 1.hours))
+            assertEquals("sent" to again.uuid, dao.getAll().single().let { it.status to it.uuid })
+        }
+    }
+
+    /**
+     * Settling is the attempt's own: an exchange whose row was asked for again since its claim records
+     * nothing over the new attempt, which has its own exchange to settle it.
+     */
+    @Test
+    fun `an exchange settles only the attempt it was claimed for`() = runBlocking {
+        val repository = DatabaseNostrRepository(db, CoroutineScope(Dispatchers.Default))
+        val dao = db.negentropySynchronizeRequestDao()
+        val first = second(id = "again", status = "sent")
+        dao.insert(listOf(first))
+        val again = second(id = "again", status = "pending")
+        dao.insert(listOf(again))
+
+        NegentropySettlement.settle(repository, first, Outcome.SETTLED, followUpsQueued = true)
+        assertEquals("pending" to again.uuid, dao.getAll().single().let { it.status to it.uuid })
+
+        NegentropySettlement.settle(repository, again.copy(status = "sent"), Outcome.REFUSED, followUpsQueued = true)
+        assertEquals(NegentropySettlement.UNRESOLVED, dao.getAll().single().status)
+    }
+
+    private suspend fun withEngine(
+        repository: DatabaseNostrRepository,
+        beforeSlot: suspend (NegentropySynchronizeRequest) -> Unit,
+        afterExchange: (String) -> Unit = {},
+        block: suspend (SynchronizationEngine) -> Unit,
+    ) {
         val key = PrivateKey(ByteVector32("04".repeat(32)))
         val dir = kotlin.io.path.createTempDirectory("negentropy-sweep").toFile()
         val identity = Identity.readOnly(
@@ -229,8 +307,9 @@ class NegentropySettlementJvmTest {
             internalPrefs = InternalPrefs(PreferenceDataStoreFactory.createWithPath { dir.resolve("i.preferences_pb").path.toPath() }),
         )
         val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val activeIdentity = MutableStateFlow<Identity?>(null)
         val engine = SynchronizationEngine(
-            activeIdentityStateFlow = MutableStateFlow(identity),
+            activeIdentityStateFlow = activeIdentity,
             nostrRepository = repository,
             chatRepository = ChatRepository.NO_OP_CHAT_REPOSITORY,
             relayRepository = object : RelayRepository {
@@ -238,17 +317,12 @@ class NegentropySettlementJvmTest {
             },
             scope = engineScope,
         )
-        val waiting = CompletableDeferred<String>()
-        val never = CompletableDeferred<Unit>()
-        engine.beforeSubscriptionSlotForTest = { id -> waiting.complete(id); never.await() }
+        engine.beforeSubscriptionSlotForTest = beforeSlot
+        engine.afterSameSecondExchangeForTest = afterExchange
+        // Only now, so no exchange starts before the hooks are in place.
+        activeIdentity.value = identity
         try {
-            assertEquals("waiting", withTimeout(20.seconds) { waiting.await() })
-            assertEquals("sent", dao.getAll().single().status, "claimed")
-
-            // However long it has waited, a sweep now finds it held by an exchange of this process.
-            assertEquals(0, engine.requeueStaleSameSecond(olderThan = kotlin.time.Clock.System.now() + 1.hours))
-
-            assertEquals("sent", dao.getAll().single().status)
+            block(engine)
         } finally {
             engineScope.cancel()
             dir.deleteRecursively()
