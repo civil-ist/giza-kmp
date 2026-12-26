@@ -640,6 +640,16 @@ class LiveSubscriptionReconcileTest {
         assertTrue("chat" in purposes, "gift wraps should be reconciled")
         assertTrue("mlsMessages" in purposes, "group events should be reconciled")
 
+        // What lets a member away for longer than the live window catch up: the live subscription
+        // hands back only its newest events, so the reconciliation is what reaches a backlog older
+        // than that, and a limit or a `since` on it would put that backlog out of reach again
+        // (Curare's F5, docs/frost-round-robin-porting.md there).
+        nostr.queued.filter { it.purpose == "mlsMessages" }.forEach { request ->
+            assertEquals(null, request.synchronizationFilter.limit, "a group reconciliation is not a window")
+            assertEquals(null, request.synchronizationFilter.since, "a group reconciliation reaches the whole history")
+            assertEquals(listOf("group-a"), request.synchronizationFilter.tags?.get("h"))
+        }
+
         running.cancelAndJoin()
     }
 

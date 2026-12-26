@@ -474,7 +474,9 @@ data class ChatMessage(
          * [TYPE_FROST_DECLINED] line rather than from here: it settles only
          * the refuser's request, where these settle everybody's.
          */
-        val FROST_SETTLEMENTS = setOf(TYPE_FROST_COMPLETE, TYPE_FROST_FAILED)
+        // The signer set settles a request as the signature does (Curare's F1): it is the quorum's
+        // choice made, names only members who offered a nonce, and is never revised.
+        val FROST_SETTLEMENTS = setOf(TYPE_FROST_SIGNER_SET, TYPE_FROST_COMPLETE, TYPE_FROST_FAILED)
 
         /** Every signing line, for rendering them as system lines rather than bubbles. */
         val FROST_TYPES = setOf(

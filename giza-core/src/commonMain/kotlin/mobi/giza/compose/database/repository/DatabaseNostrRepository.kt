@@ -1692,6 +1692,28 @@ class DatabaseNostrRepository(
         )
     }
 
+    override suspend fun requeueStaleNegentropySynchronizeRequests(
+        purpose: String,
+        olderThan: kotlin.time.Instant,
+        excluding: Set<String>,
+    ): Int = database.negentropySynchronizeRequestDao().requeueStale(
+        purpose = purpose,
+        cutoff = olderThan,
+        now = Clock.System.now(),
+        excluding = excluding.toList(),
+    )
+
+    override suspend fun negentropySynchronizeRequestSettled(
+        negentropySynchronizeRequest: mobi.giza.compose.database.model.NegentropySynchronizeRequest,
+        status: String,
+    ) {
+        database.negentropySynchronizeRequestDao().setStatus(
+            id = negentropySynchronizeRequest.id,
+            status = status,
+            updatedAt = Clock.System.now(),
+        )
+    }
+
     override suspend fun saveBroadcastReceipt(broadcastNostrEventReceipt: mobi.giza.compose.database.model.BroadcastNostrEventReceipt) {
         database.broadcastNostrEventReceiptDao().upsert(
             broadcastNostrEventReceipt
@@ -2447,6 +2469,18 @@ class DatabaseNostrRepository(
         completeStoreOutcomeAfterUnlock(storeOutcome, nostrEvent, activeKeyPair, hostKeySeed, signer)
     }
 
+    /**
+     * Marks the request an event came in on as processed -- except a crowded second's, which its
+     * settling owns (NegentropySettlement). Written back whole, with the timestamps it had before it
+     * was claimed, it hid the request from the recovery that finds one cut off part-way.
+     */
+    private suspend fun markNegentropyRequestProcessed(
+        negentropySynchronizeRequest: mobi.giza.compose.database.model.NegentropySynchronizeRequest,
+    ) {
+        if (negentropySynchronizeRequest.purpose == mobi.giza.compose.nostr.GroupBackfill.SAME_SECOND_PURPOSE) return
+        database.negentropySynchronizeRequestDao().upsert(negentropySynchronizeRequest.copy(status = "processed"))
+    }
+
     override suspend fun saveNostrEvent(
         nostrEvent: NostrEvent,
         negentropySynchronizeRequest: mobi.giza.compose.database.model.NegentropySynchronizeRequest,
@@ -2455,7 +2489,7 @@ class DatabaseNostrRepository(
     ) {
         when (routeDeviceGroupEvent(nostrEvent, activeKeyPair)) {
             DeviceGroupRouteOutcome.CONSUMED -> {
-                database.negentropySynchronizeRequestDao().upsert(negentropySynchronizeRequest.copy(status = "processed"))
+                markNegentropyRequestProcessed(negentropySynchronizeRequest)
                 return
             }
             DeviceGroupRouteOutcome.DEFER_RETRY -> {
@@ -2504,11 +2538,7 @@ class DatabaseNostrRepository(
                     stored = true
                 }
 
-                database.negentropySynchronizeRequestDao().upsert(
-                    negentropySynchronizeRequest.copy(
-                        status = "processed"
-                    )
-                )
+                markNegentropyRequestProcessed(negentropySynchronizeRequest)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
@@ -2611,6 +2641,34 @@ class DatabaseNostrRepository(
             synchronizeNostrEventRequests.map { it.copy(ownerPublicKey = it.ownerPublicKey ?: owner) }
         )
     }
+
+    override suspend fun queueSynchronizeNostrEventIfAbsent(
+        synchronizeNostrEventRequests: List<mobi.giza.compose.database.model.SynchronizeNostrEventRequest>,
+    ) {
+        val owner = activeIdentity.value?.nostrPublicKey
+        database.synchronizeNostrEventRequestDao().insertIfAbsent(
+            synchronizeNostrEventRequests.map { it.copy(ownerPublicKey = it.ownerPublicKey ?: owner) }
+        )
+    }
+
+    override suspend fun newestGroupEventCreatedAt(groupId: HexKey, savedBefore: kotlin.time.Instant): kotlin.time.Instant? =
+        database.nostrEventDao().newestGroupEventCreatedAt(groupId, savedBefore)
+
+    override fun observeUnsentSyncCount(purpose: String): Flow<Int> = kotlinx.coroutines.flow.combine(
+        database.negentropySynchronizeRequestDao()
+            .observeNegentropySynchronizeRequestByPurposeAndStatusCount(purpose, listOf("pending")),
+        database.synchronizeNostrEventRequestDao()
+            .observeSynchronizeNostrEventRequestByPurposeAndStatusCount(purpose, listOf("pending", "sent")),
+    ) { reconciliations, fetches -> reconciliations + fetches }
+
+    override fun observeGroupEventCount(groupIds: List<HexKey>): Flow<Int> =
+        if (groupIds.isEmpty()) {
+            kotlinx.coroutines.flow.flowOf(0)
+        } else {
+            kotlinx.coroutines.flow.combine(
+                groupIds.distinct().map { database.nostrEventDao().observeGroupEventCount(it) }
+            ) { counts -> counts.sum() }
+        }
 
     override suspend fun queueNegentropySynchronizeRequest(negentropySynchronizeRequests: List<mobi.giza.compose.database.model.NegentropySynchronizeRequest>) {
         val owner = activeIdentity.value?.nostrPublicKey

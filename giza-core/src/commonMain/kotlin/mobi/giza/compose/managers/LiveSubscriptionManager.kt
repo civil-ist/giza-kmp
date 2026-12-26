@@ -533,7 +533,7 @@ class LiveSubscriptionManager(
                         relayURL = relayUrl,
                         synchronizationFilter = groupSynchronizationFilter,
                     ),
-                    purpose = "mlsMessages",
+                    purpose = mobi.giza.compose.nostr.GroupBackfill.RECONCILE_PURPOSE,
                     synchronizationFilter = groupSynchronizationFilter,
                     relayURL = relayUrl,
                     level = 0,

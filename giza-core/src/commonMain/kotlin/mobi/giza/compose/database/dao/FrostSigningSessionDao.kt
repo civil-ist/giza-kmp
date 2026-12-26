@@ -18,10 +18,10 @@ interface FrostSigningSessionDao {
     @Query("SELECT * FROM FrostSigningSession WHERE id = :sessionId")
     suspend fun getSessionById(sessionId: String): FrostSigningSession?
 
-    @Query("SELECT id FROM FrostSigningSession WHERE chatRoomId = :chatRoomId ORDER BY createdAt ASC")
+    @Query("SELECT id FROM FrostSigningSession WHERE chatRoomId = :chatRoomId ORDER BY createdAt ASC, id ASC")
     suspend fun getSessionIdsForChatRoom(chatRoomId: String): List<String>
 
-    @Query("SELECT id FROM FrostSigningSession WHERE userPublicKey = :userPublicKey AND stage = 'COMPLETE' ORDER BY createdAt ASC")
+    @Query("SELECT id FROM FrostSigningSession WHERE userPublicKey = :userPublicKey AND stage = 'COMPLETE' ORDER BY createdAt ASC, id ASC")
     suspend fun getCompletedSessionIdsForUser(userPublicKey: HexKey): List<String>
 
     @Query("SELECT * FROM FrostSigningSession WHERE id = :sessionId")
@@ -37,7 +37,7 @@ interface FrostSigningSessionDao {
      * the session rather than being fetched per row.
      */
     @Transaction
-    @Query("SELECT * FROM FrostSigningSession WHERE chatRoomId = :chatRoomId ORDER BY createdAt DESC")
+    @Query("SELECT * FROM FrostSigningSession WHERE chatRoomId = :chatRoomId ORDER BY createdAt DESC, id DESC")
     fun observeSessionsForChatRoom(chatRoomId: String): Flow<List<LocalFrostSigningSession>>
 
     /**
@@ -96,17 +96,17 @@ interface FrostSigningSessionDao {
         hostKeyKind: Kind,
     ): Flow<List<FrostSignerTally>>
 
-    @Query("SELECT * FROM FrostSigningSession WHERE chatRoomId = :chatRoomId ORDER BY createdAt DESC LIMIT 1")
+    @Query("SELECT * FROM FrostSigningSession WHERE chatRoomId = :chatRoomId ORDER BY createdAt DESC, id DESC LIMIT 1")
     suspend fun getLatestSessionForChatRoom(chatRoomId: String): FrostSigningSession?
 
-    @Query("SELECT * FROM FrostSigningSession WHERE chatRoomId = :chatRoomId ORDER BY createdAt DESC")
+    @Query("SELECT * FROM FrostSigningSession WHERE chatRoomId = :chatRoomId ORDER BY createdAt DESC, id DESC")
     suspend fun getSessionsForChatRoom(chatRoomId: String): List<FrostSigningSession>
 
     /** Sessions of one key still running: what a share rotation has to end. */
     /** Sessions still running that [userPublicKey]'s owner has neither approved nor declined. */
     @Query(
         "SELECT * FROM FrostSigningSession WHERE userPublicKey = :userPublicKey AND stage NOT IN ('COMPLETE', 'FAILED') " +
-            "AND signApprovedAt IS NULL AND signDeclinedAt IS NULL ORDER BY createdAt ASC"
+            "AND signApprovedAt IS NULL AND signDeclinedAt IS NULL ORDER BY createdAt ASC, id ASC"
     )
     suspend fun getOpenUnansweredSessionsFor(userPublicKey: HexKey): List<FrostSigningSession>
 

@@ -179,7 +179,11 @@ class ChronicleApplyJvmTest {
     private fun template(kind: Int, createdAt: Long, content: String, tags: Array<Array<String>> = emptyArray()) =
         EventTemplate<Event>(createdAt = createdAt, kind = kind, tags = tags, content = content)
 
-    private suspend fun seedRoom(db: GizaDatabase, user: String) {
+    /**
+     * A Marmot room, which is the only kind that holds signed work. Never decoded here: nothing under
+     * test encrypts, so any non-null state stands in for one.
+     */
+    private suspend fun seedRoom(db: GizaDatabase, user: String, mlsGroupState: String? = "00") {
         val nostrEventId = "c".repeat(63) + if (user == newMember) "1" else "2"
         db.nostrEventDao().upsert(
             NostrEvent(
@@ -198,7 +202,7 @@ class ChronicleApplyJvmTest {
                 userPublicKey = user,
                 subject = "Ekklesia",
                 description = null,
-                mlsGroupState = null,
+                mlsGroupState = mlsGroupState,
             )
         )
     }
@@ -933,5 +937,19 @@ class ChronicleApplyJvmTest {
 
         assertEquals(emptyList(), fingerprints(receiver))
         assertEquals(emptyList(), lines(receiver))
+    }
+
+    @Test
+    fun `a NIP-17 room never asks`() = runBlocking {
+        // Curare's fix: a NIP-17 room has no signed work and no group to put the request in.
+        seedRoom(receiver, newMember, mlsGroupState = null)
+
+        // With kinds to carry, as the tests above ask: Giza's production chronicle carries none
+        // (ChronicleKinds.NONE), so without them this would pass for the wrong reason.
+        assertFalse(ChronicleManager.requestIfEmpty(receiver, chatRoomId, newMember, kinds = TEST_KINDS))
+
+        assertEquals(0, queued(receiver, ChronicleRequestEvent.KIND).size)
+        assertEquals(emptyList(), receiver.chatMessageDao().getChatMessagesByChatRoomId(chatRoomId))
+        assertNull(receiver.chatRoomDao().findChatRoomById(chatRoomId)?.chatRoom?.chronicleRequestedAt)
     }
 }

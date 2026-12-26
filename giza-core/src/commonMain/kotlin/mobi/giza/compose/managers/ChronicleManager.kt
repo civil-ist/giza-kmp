@@ -163,6 +163,11 @@ object ChronicleManager {
         val chatRoom = database.chatRoomDao().findChatRoomById(chatRoomId)?.chatRoom ?: return false
         if (chatRoom.chronicleRequestedAt != null) return false
 
+        // A NIP-17 room has no signed work to ask about -- signing needs MLS state -- and no group to
+        // put the request in (Curare's fix). Asked anyway, the request sat on the queue failing
+        // MarmotMissingChatGroupException on every pass, under a transcript line saying it was sent.
+        if (chatRoom.mlsGroupState == null) return false
+
         val holdsWork = signedEventsOf(database, chatRoomId, kinds).isNotEmpty()
 
         if (holdsWork) return false

@@ -1164,6 +1164,7 @@ public abstract interface class mobi/giza/compose/database/dao/ChatRoomDao {
 	public abstract fun getChatRoomListByUserPublicKey (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun getMlsGroupState (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun isActiveRoomForOwner (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun nameIfUnnamed (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun observeByParentChatRoomId (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public abstract fun observeChatRoomListByUserPublicKey (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public abstract fun rekeyInitialGiftWrapPayloadId (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -1996,6 +1997,8 @@ public abstract interface class mobi/giza/compose/database/dao/NegentropySynchro
 	public abstract fun observeNegentropySynchronizeRequestByPurposeAndStatusCount (Ljava/lang/String;Ljava/util/List;)Lkotlinx/coroutines/flow/Flow;
 	public abstract fun observeNegentropySynchronizeRequestsByStatus (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public abstract fun observeNegentropySynchronizeRequestsByStatusFor (Ljava/lang/String;Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
+	public abstract fun requeueStale (Ljava/lang/String;Lkotlin/time/Instant;Lkotlin/time/Instant;Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun setStatus (Ljava/lang/String;Ljava/lang/String;Lkotlin/time/Instant;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun upsert (Lmobi/giza/compose/database/model/NegentropySynchronizeRequest;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 }
 
@@ -2057,9 +2060,12 @@ public abstract interface class mobi/giza/compose/database/dao/NostrEventDao {
 	public abstract fun getNostrEventsMatchingFilter (Landroidx/room3/RoomRawQuery;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun getPublicKeyMentionedNostrEvents ([Ljava/lang/Integer;Ljava/lang/String;Lkotlin/time/Instant;ILkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun insert (Lmobi/giza/compose/database/model/NostrEvent;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun newestGroupEventCreatedAt (Ljava/lang/String;Lkotlin/time/Instant;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun observeAuthoredNostrEvents ([Ljava/lang/Integer;[Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
+	public abstract fun observeAuthorsWithKind (ILjava/util/List;)Lkotlinx/coroutines/flow/Flow;
 	public abstract fun observeFilteredNostrEvents ([Ljava/lang/Integer;Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public abstract fun observeFilteredNostrEvents ([Ljava/lang/Integer;[Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
+	public abstract fun observeGroupEventCount (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public abstract fun observeNostrEventById (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public abstract fun observeNostrEventReplies ([Ljava/lang/Integer;Ljava/lang/String;Lkotlin/time/Instant;)Lkotlinx/coroutines/flow/Flow;
 	public abstract fun observeNostrEvents ([Ljava/lang/Integer;)Lkotlinx/coroutines/flow/Flow;
@@ -2309,6 +2315,7 @@ public abstract interface class mobi/giza/compose/database/dao/SynchronizeNostrE
 	public abstract fun getAll (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun getById (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun insert (Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun insertIfAbsent (Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun markCompleteIfSent (Ljava/lang/String;Ljava/lang/String;Lkotlin/time/Instant;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun markProcessedIfUnsettled (Ljava/lang/String;Lkotlin/time/Instant;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun markProcessedIfUnsettled$default (Lmobi/giza/compose/database/dao/SynchronizeNostrEventRequestDao;Ljava/lang/String;Lkotlin/time/Instant;Ljava/lang/String;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
@@ -6450,6 +6457,7 @@ public final class mobi/giza/compose/database/repository/DatabaseChatRepository 
 	public fun observeBlossomServersOf (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public fun observeChatAttachments (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public fun observeChatMessageListByChatRoomId (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun observeChatMessageRelayListAuthors (Ljava/util/List;)Lkotlinx/coroutines/flow/Flow;
 	public fun observeChatPreferences (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public fun observeChatReactionsByChatRoomId (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public fun observeChatRoomListByPublicKey (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -6581,7 +6589,8 @@ public final class mobi/giza/compose/database/repository/DatabaseDkgRepository$C
 
 public final class mobi/giza/compose/database/repository/DatabaseFrostSigningRepository : mobi/giza/compose/repository/FrostSigningRepository {
 	public static final field Companion Lmobi/giza/compose/database/repository/DatabaseFrostSigningRepository$Companion;
-	public fun <init> (Lmobi/giza/compose/database/GizaDatabase;Lkotlinx/coroutines/CoroutineScope;)V
+	public fun <init> (Lmobi/giza/compose/database/GizaDatabase;Lkotlinx/coroutines/CoroutineScope;Lkotlinx/coroutines/flow/StateFlow;)V
+	public synthetic fun <init> (Lmobi/giza/compose/database/GizaDatabase;Lkotlinx/coroutines/CoroutineScope;Lkotlinx/coroutines/flow/StateFlow;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public fun abortExternalSigning (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun approve (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun canSign (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -6704,6 +6713,9 @@ public final class mobi/giza/compose/database/repository/DatabaseNostrRepository
 	public fun isDeliveryReceiptBroadcastEnabled (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun markLinkPreviewBroadcastRevoked (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun negentropySynchronizeRequestProcessed (Lmobi/giza/compose/database/model/NegentropySynchronizeRequest;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun negentropySynchronizeRequestSettled (Lmobi/giza/compose/database/model/NegentropySynchronizeRequest;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun newestGroupEventCreatedAt (Ljava/lang/String;Lkotlin/time/Instant;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun observeGroupEventCount (Ljava/util/List;)Lkotlinx/coroutines/flow/Flow;
 	public fun observeLocalAccount (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun observeLocalNostrEventById (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun observeNostrEventsMatching (Lmobi/giza/compose/database/model/types/SynchronizationFilter;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -6719,11 +6731,13 @@ public final class mobi/giza/compose/database/repository/DatabaseNostrRepository
 	public fun observePublicKeyRelays (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun observeRelation (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun observeSynchronizeNostrEventRequestByPurposeAndStatusCount (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun observeUnsentSyncCount (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public fun observeUnsignedNostrEvents (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun prepareForgetLocalAccount (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun publishNostrEvent (Lmobi/giza/compose/database/model/UnsignedNostrEvent;Lmobi/giza/compose/database/model/NostrEvent;Ljava/util/List;Lcom/vitorpamplona/quartz/nip01Core/crypto/KeyPair;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun queueNegentropySynchronizeRequest (Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun queueSynchronizeNostrEvent (Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun queueSynchronizeNostrEventIfAbsent (Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun registerDeliveryReceiptPublish (Ljava/lang/String;Lkotlinx/coroutines/Job;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun registerLinkPreviewPublish (Ljava/lang/String;Lkotlinx/coroutines/Job;JLkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun removeRecentSearch (Lmobi/giza/compose/database/model/RecentSearch;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -6731,6 +6745,7 @@ public final class mobi/giza/compose/database/repository/DatabaseNostrRepository
 	public fun requeueFailedBroadcastNostrEventRequests (Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun requeueFailedBroadcastNostrEventRequestsReturningIds (Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun requeueStaleBroadcastNostrEventRequests (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun requeueStaleNegentropySynchronizeRequests (Ljava/lang/String;Lkotlin/time/Instant;Ljava/util/Set;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun requeueStaleSentSynchronizeNostrEventRequests (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun rescheduleBroadcastNostrEventRequests (Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun resetSentSynchronizeNostrEventRequestToPending (Lmobi/giza/compose/database/model/SynchronizeNostrEventRequest;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -9530,7 +9545,8 @@ public final class mobi/giza/compose/managers/FrostSigningManager {
 	public static synthetic fun proposeSigningBatch$default (Lmobi/giza/compose/managers/FrostSigningManager;Lmobi/giza/compose/database/GizaDatabase;Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/lang/String;Ljava/util/List;Lmobi/giza/compose/database/model/DkgSession;[[Ljava/lang/String;ZLkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public final fun resend (Lmobi/giza/compose/database/GizaDatabase;Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun resendAll (Lmobi/giza/compose/database/GizaDatabase;Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
-	public final fun resumeAnswered (Lmobi/giza/compose/database/GizaDatabase;Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun resumeAnswered (Lmobi/giza/compose/database/GizaDatabase;Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;[BLkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun resumeAnswered$default (Lmobi/giza/compose/managers/FrostSigningManager;Lmobi/giza/compose/database/GizaDatabase;Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;[BLkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public final fun resumeAt (Lmobi/giza/compose/database/GizaDatabase;Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/lang/String;ILkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun resumeCompleted (Lmobi/giza/compose/database/GizaDatabase;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun resumeInboxAnnouncements (Lmobi/giza/compose/database/GizaDatabase;Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -12489,6 +12505,26 @@ public final class mobi/giza/compose/nostr/FailedBroadcastRetryTracker$Companion
 	public final fun getBASE_RETRY_DELAY-UwyO8pc ()J
 	public final fun getMAX_RETRY_DELAY-UwyO8pc ()J
 	public final fun getRECONNECT_COOLDOWN-UwyO8pc ()J
+}
+
+public final class mobi/giza/compose/nostr/GroupBackfill {
+	public static final field INSTANCE Lmobi/giza/compose/nostr/GroupBackfill;
+	public static final field PAGE_LIMIT I
+	public static final field PURPOSE Ljava/lang/String;
+	public static final field RECONCILE_PURPOSE Ljava/lang/String;
+	public static final field RESYNC_PURPOSE Ljava/lang/String;
+	public final fun awaitQuiet-ck1zr5g (Lkotlinx/coroutines/flow/Flow;Lkotlinx/coroutines/flow/Flow;JJLkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun awaitQuiet-ck1zr5g$default (Lmobi/giza/compose/nostr/GroupBackfill;Lkotlinx/coroutines/flow/Flow;Lkotlinx/coroutines/flow/Flow;JJLkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+	public final fun firstPage (Lmobi/giza/compose/database/model/NegentropySynchronizeRequest;Lkotlin/time/Instant;)Lmobi/giza/compose/database/model/SynchronizeNostrEventRequest;
+	public final fun getCLOCK_SLACK-UwyO8pc ()J
+	public final fun getRESYNC_QUIET-UwyO8pc ()J
+	public final fun getRESYNC_TIMEOUT-UwyO8pc ()J
+	public final fun getSAVED_BEFORE_MARGIN-UwyO8pc ()J
+	public final fun groupIdsOf (Lmobi/giza/compose/database/model/NegentropySynchronizeRequest;)Ljava/util/List;
+	public final fun nextPage (Lmobi/giza/compose/database/model/SynchronizeNostrEventRequest;Ljava/util/List;)Lmobi/giza/compose/database/model/SynchronizeNostrEventRequest;
+	public final fun resyncRequests (Ljava/util/List;Ljava/util/List;Ljava/lang/String;)Ljava/util/List;
+	public final fun savedBefore (Lmobi/giza/compose/database/model/NegentropySynchronizeRequest;)Lkotlin/time/Instant;
+	public final fun watermark (Ljava/util/List;)Lkotlin/time/Instant;
 }
 
 public final class mobi/giza/compose/nostr/GroupEventProposal {
@@ -15634,6 +15670,7 @@ public abstract interface class mobi/giza/compose/repository/ChatRepository {
 	public fun observeBlossomServersOf (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public fun observeChatAttachments (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public abstract fun observeChatMessageListByChatRoomId (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun observeChatMessageRelayListAuthors (Ljava/util/List;)Lkotlinx/coroutines/flow/Flow;
 	public fun observeChatPreferences (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public fun observeChatReactionsByChatRoomId (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public abstract fun observeChatRoomListByPublicKey (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -15717,6 +15754,7 @@ public final class mobi/giza/compose/repository/ChatRepository$DefaultImpls {
 	public static fun memberConfederations (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static fun observeBlossomServersOf (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public static fun observeChatAttachments (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
+	public static fun observeChatMessageRelayListAuthors (Lmobi/giza/compose/repository/ChatRepository;Ljava/util/List;)Lkotlinx/coroutines/flow/Flow;
 	public static fun observeChatPreferences (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public static fun observeChatReactionsByChatRoomId (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public static fun observeDmRelaysForPublicKey (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
@@ -16135,6 +16173,9 @@ public abstract interface class mobi/giza/compose/repository/NostrRepository {
 	public fun isDeliveryReceiptBroadcastEnabled (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun markLinkPreviewBroadcastRevoked (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun negentropySynchronizeRequestProcessed (Lmobi/giza/compose/database/model/NegentropySynchronizeRequest;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun negentropySynchronizeRequestSettled (Lmobi/giza/compose/database/model/NegentropySynchronizeRequest;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun newestGroupEventCreatedAt (Ljava/lang/String;Lkotlin/time/Instant;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun observeGroupEventCount (Ljava/util/List;)Lkotlinx/coroutines/flow/Flow;
 	public abstract fun observeLocalAccount (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun observeLocalNostrEventById (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun observeNostrEventsMatching (Lmobi/giza/compose/database/model/types/SynchronizationFilter;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -16149,12 +16190,14 @@ public abstract interface class mobi/giza/compose/repository/NostrRepository {
 	public abstract fun observeProfileWithPublicKey (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun observeRelation (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun observeSynchronizeNostrEventRequestByPurposeAndStatusCount (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun observeUnsentSyncCount (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public abstract fun observeUnsignedNostrEvents (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun prepareForgetLocalAccount (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun publishNostrEvent (Lmobi/giza/compose/database/model/UnsignedNostrEvent;Lmobi/giza/compose/database/model/NostrEvent;Ljava/util/List;Lcom/vitorpamplona/quartz/nip01Core/crypto/KeyPair;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun publishNostrEvent$default (Lmobi/giza/compose/repository/NostrRepository;Lmobi/giza/compose/database/model/UnsignedNostrEvent;Lmobi/giza/compose/database/model/NostrEvent;Ljava/util/List;Lcom/vitorpamplona/quartz/nip01Core/crypto/KeyPair;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public abstract fun queueNegentropySynchronizeRequest (Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun queueSynchronizeNostrEvent (Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun queueSynchronizeNostrEventIfAbsent (Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun registerDeliveryReceiptPublish (Ljava/lang/String;Lkotlinx/coroutines/Job;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun registerLinkPreviewPublish (Ljava/lang/String;Lkotlinx/coroutines/Job;JLkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun registerLinkPreviewPublish$default (Lmobi/giza/compose/repository/NostrRepository;Ljava/lang/String;Lkotlinx/coroutines/Job;JLkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
@@ -16163,6 +16206,8 @@ public abstract interface class mobi/giza/compose/repository/NostrRepository {
 	public fun requeueFailedBroadcastNostrEventRequests (Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun requeueFailedBroadcastNostrEventRequestsReturningIds (Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun requeueStaleBroadcastNostrEventRequests (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun requeueStaleNegentropySynchronizeRequests (Ljava/lang/String;Lkotlin/time/Instant;Ljava/util/Set;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun requeueStaleNegentropySynchronizeRequests$default (Lmobi/giza/compose/repository/NostrRepository;Ljava/lang/String;Lkotlin/time/Instant;Ljava/util/Set;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public fun requeueStaleSentSynchronizeNostrEventRequests (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun rescheduleBroadcastNostrEventRequests (Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun resetSentSynchronizeNostrEventRequestToPending (Lmobi/giza/compose/database/model/SynchronizeNostrEventRequest;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -16202,14 +16247,21 @@ public final class mobi/giza/compose/repository/NostrRepository$DefaultImpls {
 	public static synthetic fun guardLinkPreviewSocketSend$default (Lmobi/giza/compose/repository/NostrRepository;Ljava/lang/String;JLkotlin/jvm/functions/Function1;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public static fun isDeliveryReceiptBroadcastEnabled (Lmobi/giza/compose/repository/NostrRepository;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static fun markLinkPreviewBroadcastRevoked (Lmobi/giza/compose/repository/NostrRepository;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static fun negentropySynchronizeRequestSettled (Lmobi/giza/compose/repository/NostrRepository;Lmobi/giza/compose/database/model/NegentropySynchronizeRequest;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static fun newestGroupEventCreatedAt (Lmobi/giza/compose/repository/NostrRepository;Ljava/lang/String;Lkotlin/time/Instant;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static fun observeGroupEventCount (Lmobi/giza/compose/repository/NostrRepository;Ljava/util/List;)Lkotlinx/coroutines/flow/Flow;
 	public static fun observePendingBroadcastHeadPerRelay (Lmobi/giza/compose/repository/NostrRepository;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static fun observeUnsentSyncCount (Lmobi/giza/compose/repository/NostrRepository;Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public static fun prepareForgetLocalAccount (Lmobi/giza/compose/repository/NostrRepository;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun publishNostrEvent$default (Lmobi/giza/compose/repository/NostrRepository;Lmobi/giza/compose/database/model/UnsignedNostrEvent;Lmobi/giza/compose/database/model/NostrEvent;Ljava/util/List;Lcom/vitorpamplona/quartz/nip01Core/crypto/KeyPair;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+	public static fun queueSynchronizeNostrEventIfAbsent (Lmobi/giza/compose/repository/NostrRepository;Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static fun registerDeliveryReceiptPublish (Lmobi/giza/compose/repository/NostrRepository;Ljava/lang/String;Lkotlinx/coroutines/Job;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static fun registerLinkPreviewPublish (Lmobi/giza/compose/repository/NostrRepository;Ljava/lang/String;Lkotlinx/coroutines/Job;JLkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun registerLinkPreviewPublish$default (Lmobi/giza/compose/repository/NostrRepository;Ljava/lang/String;Lkotlinx/coroutines/Job;JLkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public static fun requeueFailedBroadcastNostrEventRequests (Lmobi/giza/compose/repository/NostrRepository;Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static fun requeueFailedBroadcastNostrEventRequestsReturningIds (Lmobi/giza/compose/repository/NostrRepository;Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static fun requeueStaleNegentropySynchronizeRequests (Lmobi/giza/compose/repository/NostrRepository;Ljava/lang/String;Lkotlin/time/Instant;Ljava/util/Set;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun requeueStaleNegentropySynchronizeRequests$default (Lmobi/giza/compose/repository/NostrRepository;Ljava/lang/String;Lkotlin/time/Instant;Ljava/util/Set;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public static fun requeueStaleSentSynchronizeNostrEventRequests (Lmobi/giza/compose/repository/NostrRepository;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static fun resetSentSynchronizeNostrEventRequestToPending (Lmobi/giza/compose/repository/NostrRepository;Lmobi/giza/compose/database/model/SynchronizeNostrEventRequest;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun saveSearchQuery$default (Lmobi/giza/compose/repository/NostrRepository;Ljava/lang/String;[Lmobi/giza/compose/database/model/types/SynchronizationFilter;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;

@@ -219,6 +219,26 @@ interface NostrRepository {
 
     suspend fun negentropySynchronizeRequestProcessed(negentropySynchronizeRequest: NegentropySynchronizeRequest)
 
+    /**
+     * Puts the negentropy requests of [purpose] that are neither pending nor settled, and have not
+     * moved since [olderThan], back to pending. A request sits at `sent` from the moment its exchange
+     * opens, so one still there long after any exchange would have ended was cut off part-way. Only
+     * for a purpose whose requests are settled when they finish ([negentropySynchronizeRequestSettled]):
+     * for the others `sent` is where they end. The [excluding] ones are left: an exchange still holds
+     * them, waiting for a slot or running.
+     */
+    suspend fun requeueStaleNegentropySynchronizeRequests(
+        purpose: String,
+        olderThan: kotlin.time.Instant,
+        excluding: Set<String> = emptySet(),
+    ): Int = 0
+
+    /** Records how a negentropy exchange ended, as `complete` or `unresolved`. */
+    suspend fun negentropySynchronizeRequestSettled(
+        negentropySynchronizeRequest: NegentropySynchronizeRequest,
+        status: String,
+    ) = Unit
+
     suspend fun saveBroadcastReceipt(broadcastNostrEventReceipt: BroadcastNostrEventReceipt)
 
     /**
@@ -262,6 +282,31 @@ interface NostrRepository {
     suspend fun queueNegentropySynchronizeRequest(
         negentropySynchronizeRequests: List<NegentropySynchronizeRequest>
     )
+
+    /**
+     * Queues each of [synchronizeNostrEventRequests] whose id is not queued already, and leaves
+     * the rest as they are. For a request keyed on what it asks for -- a backfill's next page --
+     * queueing it twice is not a failure. Throws when the write itself fails.
+     */
+    suspend fun queueSynchronizeNostrEventIfAbsent(
+        synchronizeNostrEventRequests: List<SynchronizeNostrEventRequest>,
+    ) = queueSynchronizeNostrEvent(synchronizeNostrEventRequests)
+
+    /**
+     * The newest group event for [groupId] saved before [savedBefore], or null when there is none --
+     * see `GroupBackfill`. Null by default, for a repository that keeps none.
+     */
+    suspend fun newestGroupEventCreatedAt(groupId: HexKey, savedBefore: kotlin.time.Instant): kotlin.time.Instant? = null
+
+    /**
+     * How many requests queued under [purpose] are still waiting to go out, across both queues --
+     * reconciliations not yet opened and REQs not yet sent or still open. Zero by default, for a
+     * repository that queues nothing.
+     */
+    fun observeUnsentSyncCount(purpose: String): Flow<Int> = kotlinx.coroutines.flow.flowOf(0)
+
+    /** How many group events this device holds under any of [groupIds], kept current. */
+    fun observeGroupEventCount(groupIds: List<HexKey>): Flow<Int> = kotlinx.coroutines.flow.flowOf(0)
 
     suspend fun observeSynchronizeNostrEventRequestByPurposeAndStatusCount(purpose: String): Flow<Int>
 

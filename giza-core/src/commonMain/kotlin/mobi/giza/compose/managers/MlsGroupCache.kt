@@ -108,9 +108,11 @@ internal class LiveInstanceCache<T : Any>(
      * once would corrupt it. One lock per key rather than one overall, so a busy
      * key cannot hold up a quiet one.
      *
-     * Held across [block], which may touch the database. Safe here because a
-     * caller only ever takes this lock while it is already running -- it never
-     * waits on a resource the holder is itself waiting for.
+     * Held across [block], which may touch the database, so a caller takes the
+     * database's writer connection before this lock and never the other way
+     * round. One that took the lock first and the writer at its first write
+     * would wait on a send holding the writer and waiting on this lock, and
+     * with the writer pinned every write in the app would stop.
      */
     private val locks = mutableMapOf<String, Mutex>()
     private val locksGuard = Mutex()
