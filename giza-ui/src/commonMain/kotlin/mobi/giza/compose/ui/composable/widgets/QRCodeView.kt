@@ -14,15 +14,13 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import mobi.giza.compose.ui.theme.LocalExtendedColors
+import mobi.giza.compose.ui.extension.LocalQrLogo
 import io.github.alexzhirkevich.qrose.options.QrBrush
 import io.github.alexzhirkevich.qrose.options.QrLogoPadding
 import io.github.alexzhirkevich.qrose.options.QrLogoShape
 import io.github.alexzhirkevich.qrose.options.solid
 import io.github.alexzhirkevich.qrose.rememberQrCodePainter
-import org.jetbrains.compose.resources.painterResource
 import mobi.giza.compose.resources.Res
-import mobi.giza.compose.resources.compose_multiplatform
 import mobi.giza.compose.resources.qr_code
 import org.jetbrains.compose.resources.stringResource
 
@@ -78,12 +76,12 @@ fun QRCodeView(
         Color.Black
     }
 
-    val logoPainter = if (showLogo) {
+    // The host's mark (GizaUiExtensions.qrLogo), so a civil.ist code does not carry Giza's.
+    val hostLogo = LocalQrLogo.current
+    val logoPainter = if (showLogo && hostLogo != null) {
         QRCodeBackgroundPainter(
-            painter = painterResource(
-                Res.drawable.compose_multiplatform
-            ),
-            backgroundColor = LocalExtendedColors.current.bluePill.color,
+            painter = hostLogo.painter(),
+            backgroundColor = hostLogo.background(),
         )
     } else null
 
