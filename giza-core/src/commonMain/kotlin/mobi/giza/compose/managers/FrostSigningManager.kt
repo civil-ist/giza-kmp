@@ -178,6 +178,10 @@ object FrostSigningManager {
     internal var afterCompletionCommitForTest: (suspend (FrostSigningSession) -> Unit)? = null
     internal var beforeFailureCommitForTest: (suspend (FrostSigningSession) -> Unit)? = null
     internal var afterFailurePersistForTest: (() -> Unit)? = null
+    /** Runs once a proposal has been checked and found to name no session yet, before one is filed. */
+    internal var afterProposalUnknownForTest: (suspend (String) -> Unit)? = null
+    /** Runs as a proposal is about to wait on its session's lock. */
+    internal var beforeProposalLockForTest: (suspend (String) -> Unit)? = null
 
     private suspend fun <T> withSessionLock(sessionId: String, block: suspend () -> T): T {
         val entry = sessionLocksGuard.withLock {
@@ -493,9 +497,9 @@ object FrostSigningManager {
             logger.w("FROST payload ${innerEvent.id} has no session tag; dropping")
             return
         }
-        if (database.groupDmScrubJobDao().hasSigningSession(sessionId) &&
-            database.frostSigningSessionDao().getSessionById(sessionId) == null
-        ) {
+        // A proposal asks this under its session's lock, in [acceptProposal], where the answer
+        // cannot change before it is acted on.
+        if (innerEvent.kind != FrostSigningEvents.PROPOSAL && isScrubbedReplay(database, sessionId)) {
             logger.i("Signing session $sessionId carries an expired group message; ignoring its replayed proposal")
             return
         }
@@ -687,6 +691,45 @@ object FrostSigningManager {
         userPublicKey: HexKey,
         nostrPrivateKey: ByteArray? = null,
     ): FrostSigningSession? {
+        var recorded: FrostSigningSession? = null
+        beforeProposalLockForTest?.invoke(sessionId)
+        // Checked and filed as one step. The live copy of a proposal and a stored one being
+        // recovered could each find no session and each file one, the second over whatever the
+        // first had started -- its nonces, its approval. The writer before the session's lock, the
+        // order an arriving message already holds them in: its store is a transaction.
+        val session = database.useWriterConnection {
+            withSessionLock(sessionId) {
+                if (isScrubbedReplay(database, sessionId)) {
+                    logger.i("Signing session $sessionId carries an expired group message; ignoring its replayed proposal")
+                    null
+                } else {
+                    recordProposal(database, localChatRoom, innerEvent, sessionId, userPublicKey, nostrPrivateKey) { recorded = it }
+                }
+            }
+        }
+        // Outside the lock: a replayed message advances the session, which takes it.
+        recorded?.let { replayStoredMessages(database, localChatRoom, it) }
+        return session
+    }
+
+    private suspend fun isScrubbedReplay(database: GizaDatabase, sessionId: String): Boolean =
+        database.groupDmScrubJobDao().hasSigningSession(sessionId) &&
+            database.frostSigningSessionDao().getSessionById(sessionId) == null
+
+    /**
+     * [acceptProposal]'s check and filing, under the session's lock. [onRecorded] is handed a
+     * session just filed to be asked about, whose earlier messages are replayed once the lock is
+     * released.
+     */
+    private suspend fun recordProposal(
+        database: GizaDatabase,
+        localChatRoom: LocalChatRoom,
+        innerEvent: Event,
+        sessionId: String,
+        userPublicKey: HexKey,
+        nostrPrivateKey: ByteArray?,
+        onRecorded: (FrostSigningSession) -> Unit,
+    ): FrostSigningSession? {
         database.frostSigningSessionDao().getSessionById(sessionId)?.let { existing ->
             if (existing.chatRoomId != localChatRoom.chatRoom.id) {
                 logger.w("Signing proposal $sessionId arrived in room ${localChatRoom.chatRoom.id} but belongs to room ${existing.chatRoomId}; dropping")
@@ -712,6 +755,7 @@ object FrostSigningManager {
             }
             return existing
         }
+        afterProposalUnknownForTest?.invoke(sessionId)
 
         val dkgSessionId = FrostSigningEvents.parseKey(innerEvent.tags)
         if (dkgSessionId == null) {
@@ -964,7 +1008,7 @@ object FrostSigningManager {
                 "(${unsignedEvents.joinToString { it.id.take(8) }}); awaiting approval"
         )
 
-        replayStoredMessages(database, localChatRoom, session)
+        onRecorded(session)
 
         return session
     }
@@ -3629,13 +3673,19 @@ object FrostSigningManager {
      * Every open session has its stored messages filed first, answered or not --
      * filing publishes nothing -- and a stored proposal that never became a
      * session is accepted as an arriving one would be, which asks its owner.
+     * [nostrPrivateKey] is the key the inbound path hands an arriving one, for a message from
+     * the group, whose manifest it opens; without it that proposal is held as before.
      *
      * A refusal is an answer too, and resumes for the same reason: a device
      * killed between deciding and publishing says it on the next pass rather
      * than leaving the group waiting on a member who has already made up their
      * mind.
      */
-    suspend fun resumeAnswered(database: GizaDatabase, localChatRoom: LocalChatRoom) {
+    suspend fun resumeAnswered(
+        database: GizaDatabase,
+        localChatRoom: LocalChatRoom,
+        nostrPrivateKey: ByteArray? = null,
+    ) {
         val sessionIds = database.frostSigningSessionDao()
             .getSessionIdsForChatRoom(localChatRoom.chatRoom.id)
 
@@ -3645,7 +3695,7 @@ object FrostSigningManager {
         // returns before signing. Filing them again first is idempotent and publishes nothing.
         val storedMessages = storedSigningMessages(database, localChatRoom)
 
-        acceptStoredProposals(database, localChatRoom, storedMessages, known = sessionIds.toSet())
+        acceptStoredProposals(database, localChatRoom, storedMessages, known = sessionIds.toSet(), nostrPrivateKey = nostrPrivateKey)
 
         // Enumerate raw session IDs first and authenticate/filter/advance each session inside its
         // own catch so one tampered/corrupt session fails closed without halting healthy sessions.
@@ -3705,6 +3755,7 @@ object FrostSigningManager {
         localChatRoom: LocalChatRoom,
         storedMessages: List<Event>,
         known: Set<String>,
+        nostrPrivateKey: ByteArray?,
     ) {
         storedMessages
             .filter { it.kind == FrostSigningEvents.PROPOSAL }
@@ -3719,8 +3770,11 @@ object FrostSigningManager {
                         localChatRoom = localChatRoom,
                         innerEvent = proposal,
                         userPublicKey = localChatRoom.chatRoom.userPublicKey,
+                        nostrPrivateKey = nostrPrivateKey,
                     )
                 } catch (e: CancellationException) {
+                    throw e
+                } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
                     throw e
                 } catch (e: Throwable) {
                     logger.e("Stored proposal for session $sessionId could not be accepted; skipping", e)
