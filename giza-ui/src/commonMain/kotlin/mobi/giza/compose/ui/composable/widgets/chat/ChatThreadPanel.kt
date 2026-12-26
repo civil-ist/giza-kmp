@@ -43,6 +43,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -108,7 +109,8 @@ fun ChatThreadPanel(
     modifier: Modifier = Modifier,
 ) {
     val rootEventId = ChatThreads.normalizeEventIdOrNull(thread.root.chatMessage.marmotInnerEventId)
-    val threadTextFieldState = remember(rootEventId) { TextFieldState() }
+    // Saved, so a half-written reply survives a rotation (docs/thread-screen.md, Phase 1).
+    val threadTextFieldState = rememberSaveable(rootEventId, saver = TextFieldState.Saver) { TextFieldState() }
     val listState = rememberLazyListState()
     val clipboardManager = LocalClipboardManager.current
     val snackbarHostState = LocalSnackbarHostState.current

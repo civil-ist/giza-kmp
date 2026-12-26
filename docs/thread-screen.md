@@ -4,7 +4,8 @@ A plan to give a message thread a screen of its own: its own app bar and back bu
 whether by the button, the system gesture, the iOS edge swipe or Esc on the desktop, returns to the
 room's messages where the reader left them. Today it takes them out of the room.
 
-Written against `6145b84e` on 2026-12-26. **Not built.**
+Written against `6145b84e` on 2026-12-26. Being built on `claude/message-thread-detail-nav-49edc0`, one commit
+per phase, with each phase's record below it.
 
 ## Where Giza is today
 
@@ -112,6 +113,14 @@ Tests:
   `SavedStateHandle`.
 
 Visible change: the side-by-side switch moves from 760dp of local width to the D4 breakpoints.
+
+**Built.** No view model in the app uses `SavedStateHandle`, and the pane's store owner would need
+checking on every platform, so the open thread is mirrored in a `rememberSaveable` held above
+`ScreenStateTransition` in `ChatRoomMessagingScreen`. The view model stays the truth while it lives.
+`ChatThreadRestoreJvmTest` throws the view models away with the composition, as a process death
+does, and fails without the mirror. It saves and restores through its own `SaveableStateRegistry`,
+because `StateRestorationTester` is not implemented on the desktop. `ThreadFixture` is the room
+with one thread that the later phases' tests use too.
 
 ### Phase 2: the thread becomes a screen
 

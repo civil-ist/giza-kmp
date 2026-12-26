@@ -10,7 +10,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -96,7 +95,6 @@ import androidx.compose.ui.platform.testTag
 import mobi.giza.compose.ui.composable.widgets.UiTestTags
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import mobi.giza.compose.nostr.ChatMentions
 import mobi.giza.compose.nostr.ChatReplies
@@ -186,6 +184,10 @@ import mobi.giza.compose.ui.composable.widgets.LocalSnackbarHostState
 import mobi.giza.compose.ui.composable.widgets.NavigateBackButton
 import mobi.giza.compose.ui.composable.widgets.rememberNotifier
 import mobi.giza.compose.ui.theme.readableContent
+import mobi.giza.compose.ui.theme.ThreadLayout
+import mobi.giza.compose.ui.theme.breakpoint
+import mobi.giza.compose.ui.theme.threadLayoutFor
+import androidx.compose.runtime.saveable.rememberSaveable
 import mobi.giza.compose.ui.composable.widgets.ScreenStateTransition
 import mobi.giza.compose.ui.theme.ConformancePreviews
 
@@ -237,6 +239,12 @@ fun ChatRoomMessagingScreen(
         chatRepository = chatRepository,
     )
 
+    // The open thread, kept across a process death (docs/thread-screen.md, Phase 1). The view
+    // model is the truth while it lives and survives a rotation by itself; this is only what
+    // the next one starts from. Held here, above the state transition, because the loaded
+    // branch is composed afresh after a restore and would not find its saved value again.
+    var savedThreadRoot by rememberSaveable { mutableStateOf<String?>(null) }
+
     ScreenStateTransition(chatRoomMessagingViewModel.chatRoomMessagingUIState) { uiState ->
     when (val chatRoomDetailUIState = uiState) {
             is ChatRoomMessagingUIState.Error -> {
@@ -271,6 +279,12 @@ fun ChatRoomMessagingScreen(
                     chatMessageListViewModel.initiate()
                 }
 
+                LaunchedEffect(chatMessageListViewModel) {
+                    savedThreadRoot?.let(chatMessageListViewModel::openThread)
+                    snapshotFlow { chatMessageListViewModel.activeThreadRootEventId }
+                        .collect { savedThreadRoot = it }
+                }
+
                 val localNetworkPermission = rememberLocalNetworkPermission()
                 var requestedLocalNetworkForIncoming by remember { mutableStateOf(false) }
                 val hasActiveIncomingAttachment = chatMessageListViewModel.canSendFiles &&
@@ -296,12 +310,14 @@ fun ChatRoomMessagingScreen(
                     }
                 }
 
-                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                    val showSideBySideThread = maxWidth >= SideBySideThreadMinWidth
-                    val showRoomTopBar = shouldShowRoomTopBar(
-                        hasActiveThread = activeThread != null,
-                        availableWidth = maxWidth,
-                    )
+                Box(modifier = Modifier.fillMaxSize()) {
+                    // From the window, not this room's width (docs/thread-screen.md, D4). In the
+                    // home screen's pane the callback is null, and the list beside it is the way back.
+                    val showSideBySideThread = threadLayoutFor(
+                        breakpoint = MaterialTheme.breakpoint,
+                        isDetailPane = onNavigateBack == null,
+                    ) == ThreadLayout.Beside
+                    val showRoomTopBar = activeThread == null || showSideBySideThread
 
                     // Notes to self stay out of screenshots and the app switcher where the platform
                     // allows (docs/notes-to-self.md, D9).
@@ -1557,11 +1573,6 @@ internal fun rememberDismissKeyboard(): () -> Unit {
         }
     }
 }
-
-internal val SideBySideThreadMinWidth = 760.dp
-
-internal fun shouldShowRoomTopBar(hasActiveThread: Boolean, availableWidth: Dp): Boolean =
-    !hasActiveThread || availableWidth >= SideBySideThreadMinWidth
 
 /** Dismisses the keyboard on tapping blank/non-interactive transcript space. */
 internal fun Modifier.dismissKeyboardOnTap(

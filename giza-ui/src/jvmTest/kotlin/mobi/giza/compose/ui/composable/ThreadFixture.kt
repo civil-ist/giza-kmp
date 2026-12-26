@@ -1,0 +1,127 @@
+package mobi.giza.compose.ui.composable
+
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.test.ComposeUiTest
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.performClick
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
+import kotlin.time.Instant
+import mobi.giza.compose.database.model.ChatMessage
+import mobi.giza.compose.database.model.ChatRoom
+import mobi.giza.compose.database.model.intermdiate.LocalChatMessage
+import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.repository.ChatRepository
+import mobi.giza.compose.repository.DkgRepository
+import mobi.giza.compose.repository.FrostSigningRepository
+import mobi.giza.compose.repository.NostrRepository
+import mobi.giza.compose.ui.composable.widgets.ProvideSnackbarHost
+import mobi.giza.compose.ui.composable.widgets.UiTestTags
+import mobi.giza.compose.ui.theme.GizaTheme
+import mobi.giza.compose.ui.view.state.ChatRoomMessagingUIState
+
+/**
+ * A group room with one thread in it: a root and a reply (docs/thread-screen.md).
+ *
+ * The room is a Marmot group because only a group's messages can start a thread
+ * (`ChatThreads.canStartThread`). Its messages come from a repository that answers the
+ * transcript's one question and nothing else.
+ */
+internal object ThreadFixture {
+    const val ME = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    private const val BOB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    const val ROOM_ID = "7070707070707070707070707070707070707070707070707070707070707070"
+    const val ROOT_ID = "1111111111111111111111111111111111111111111111111111111111111111"
+    private const val REPLY_ID = "2222222222222222222222222222222222222222222222222222222222222222"
+
+    const val ROOT_TEXT = "Who has the minutes?"
+    const val REPLY_TEXT = "I have them here"
+
+    val room = LocalChatRoom(
+        chatRoom = ChatRoom(
+            id = ROOM_ID,
+            userPublicKey = ME,
+            subject = "Reading group",
+            description = null,
+            mlsGroupState = "state",
+        ),
+        localParticipants = emptyList(),
+    )
+
+    private fun message(id: Long, innerId: String, sender: String, content: String, threadRoot: String?) =
+        LocalChatMessage(
+            chatMessage = ChatMessage(
+                id = id,
+                senderPublicKey = sender,
+                isUserMessage = sender == ME,
+                giftWrapPayloadId = null,
+                marmotGroupEventId = null,
+                marmotInnerEventId = innerId,
+                chatRoomId = ROOM_ID,
+                content = content,
+                messageType = "message",
+                threadRootEventId = threadRoot,
+                createdAt = Instant.fromEpochSeconds(1_700_000_000L + id),
+            ),
+            profile = null,
+            chatMessageBroadcastNostrEventRequestRelation = null,
+            chatMessageBroadcastNostrEventReceiptRelation = null,
+            chatMessageNostrEventRelation = null,
+        )
+
+    val messages = listOf(
+        message(1, ROOT_ID, ME, ROOT_TEXT, threadRoot = null),
+        message(2, REPLY_ID, BOB, REPLY_TEXT, threadRoot = ROOT_ID),
+    )
+
+    val chatRepository = object : ChatRepository by ChatRepository.NO_OP_CHAT_REPOSITORY {
+        override suspend fun observeChatMessageListByChatRoomId(chatRoomId: String): Flow<List<LocalChatMessage>> =
+            flowOf(messages)
+    }
+
+    @Composable
+    fun Room(
+        onNavigateBack: (() -> Unit)?,
+        threadRootEventId: String? = null,
+    ) {
+        GizaTheme {
+            ProvideSnackbarHost {
+                ChatRoomMessagingScreen(
+                    activeUserPublicKey = ME,
+                    chatRoomId = ROOM_ID,
+                    relayHint = null,
+                    initialChatRoomMessagingUIState = ChatRoomMessagingUIState.Loaded(localChatRoom = room),
+                    nostrRepository = NostrRepository.NO_OP_NOSTR_REPOSITORY,
+                    chatRepository = chatRepository,
+                    frostSigningRepository = FrostSigningRepository.NO_OP_FROST_SIGNING_REPOSITORY,
+                    dkgRepository = DkgRepository.NO_OP_DKG_REPOSITORY,
+                    onNavigateToRouteAndPopUpInclusive = {},
+                    onNavigateToRoute = {},
+                    onNavigateBack = onNavigateBack,
+                    disappearingSettings = null,
+                    transfers = null,
+                )
+            }
+        }
+    }
+}
+
+/** Whether the thread's composer, and so the thread, is on screen. */
+@OptIn(ExperimentalTestApi::class)
+internal fun ComposeUiTest.threadIsOpen(): Boolean =
+    onAllNodes(hasTestTag(UiTestTags.THREAD_COMPOSER_INPUT)).fetchSemanticsNodes().isNotEmpty()
+
+/** Whether the room's own composer, and so its transcript, is on screen. */
+@OptIn(ExperimentalTestApi::class)
+internal fun ComposeUiTest.transcriptIsShown(): Boolean =
+    onAllNodes(hasTestTag(UiTestTags.CHAT_COMPOSER_INPUT)).fetchSemanticsNodes().isNotEmpty()
+
+/** Waits for the transcript to load, then opens the thread from its reply count. */
+@OptIn(ExperimentalTestApi::class)
+internal fun ComposeUiTest.openFixtureThread() {
+    waitUntil(timeoutMillis = 5_000) { onAllNodes(hasText("1 reply", substring = true)).fetchSemanticsNodes().isNotEmpty() }
+    onNode(hasText("1 reply", substring = true)).performClick()
+    waitUntil(timeoutMillis = 5_000) { threadIsOpen() }
+}
