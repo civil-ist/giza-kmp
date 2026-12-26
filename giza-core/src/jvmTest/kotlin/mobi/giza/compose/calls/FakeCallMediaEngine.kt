@@ -1,0 +1,63 @@
+package mobi.giza.compose.calls
+
+import mobi.giza.compose.nostr.call.CallSignals
+
+/** A [CallMediaEngine] with no WebRTC under it: it records what [CallManager] asks of it. */
+class FakeCallMediaEngine(private val failToCreate: Boolean = false) : CallMediaEngine {
+    val peers = mutableListOf<FakeRtcPeer>()
+    var disposed = 0
+    var mutedNow = false
+    var route: AudioRoute? = null
+
+    val last: FakeRtcPeer get() = peers.last()
+
+    override suspend fun createPeer(iceServers: List<IceServer>, listener: RtcPeerListener): RtcPeer {
+        if (failToCreate) error("no microphone")
+        return FakeRtcPeer(peers.size, iceServers, listener).also { peers += it }
+    }
+
+    override fun setMuted(muted: Boolean) {
+        mutedNow = muted
+    }
+
+    override fun setAudioRoute(route: AudioRoute) {
+        this.route = route
+    }
+
+    override fun dispose() {
+        disposed++
+    }
+}
+
+class FakeRtcPeer(
+    private val index: Int,
+    val iceServers: List<IceServer>,
+    val listener: RtcPeerListener,
+) : RtcPeer {
+    var remoteOffer: String? = null
+    var remoteAnswer: String? = null
+    val added = mutableListOf<CallSignals.IceCandidate>()
+    var closed = false
+
+    private val hasRemote get() = remoteOffer != null || remoteAnswer != null
+
+    override suspend fun createOffer(): String = "offer-$index"
+
+    override suspend fun createAnswer(remoteOffer: String): String {
+        this.remoteOffer = remoteOffer
+        return "answer-$index"
+    }
+
+    override suspend fun setRemoteAnswer(sdp: String) {
+        remoteAnswer = sdp
+    }
+
+    override suspend fun addIceCandidate(candidate: CallSignals.IceCandidate) {
+        check(hasRemote) { "WebRTC refuses a candidate before a remote description" }
+        added += candidate
+    }
+
+    override fun close() {
+        closed = true
+    }
+}

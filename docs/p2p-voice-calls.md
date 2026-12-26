@@ -96,17 +96,23 @@ packets. Desktop gets echo cancellation the same way, which is the one thing D3 
 The interface, for voice only, is a narrower version of Amethyst's:
 
 ```kotlin
-interface CallMediaEngine {
-    fun initialize()                                   // opens the factory and the microphone track
-    fun createPeer(ice: List<IceServerSpec>, listener: RtcPeerListener): RtcPeer
+interface CallMediaEngine {                            // calls/CallMediaEngine.kt
+    suspend fun createPeer(iceServers: List<IceServer>, listener: RtcPeerListener): RtcPeer
     fun setMuted(muted: Boolean)
     fun setAudioRoute(route: AudioRoute)               // earpiece, speaker, wired, Bluetooth
-    fun dispose()
+    fun dispose()                                      // releases the microphone
+}
+interface RtcPeer {
+    suspend fun createOffer(): String
+    suspend fun createAnswer(remoteOffer: String): String
+    suspend fun setRemoteAnswer(sdp: String)
+    suspend fun addIceCandidate(candidate: CallSignals.IceCandidate)
+    fun close()
 }
 ```
 
 Each platform implements it in `giza-core`'s `androidMain`, `iosMain` or `jvmMain`.
-`CallManager` and `CallSession` sit above it in `commonMain`. They handle offers and answers,
+`CallManager` sits above it in `commonMain`. They handle offers and answers,
 ICE candidates sent as they're found, the ringing timeout, reject, hangup, two people calling
 each other at once, and an ICE restart when the network changes. They know nothing about
 libwebrtc. They are tested against a fake engine, with an injected clock or `runTest`, never
