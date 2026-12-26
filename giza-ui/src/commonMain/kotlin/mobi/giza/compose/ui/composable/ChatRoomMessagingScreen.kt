@@ -99,7 +99,10 @@ import androidx.compose.ui.unit.dp
 import mobi.giza.compose.nostr.ChatMentions
 import mobi.giza.compose.nostr.ChatReplies
 import mobi.giza.compose.nostr.ChatThreads
-import mobi.giza.compose.ui.composable.widgets.chat.ChatThreadPanel
+import mobi.giza.compose.ui.composable.widgets.chat.ChatThreadPane
+import mobi.giza.compose.ui.composable.widgets.chat.ChatThreadScreen
+import mobi.giza.compose.ui.theme.NavigationMotion
+import androidx.compose.animation.AnimatedContent
 import mobi.giza.compose.ui.composable.widgets.chat.mentionSpanStyle
 import mobi.giza.compose.ui.emoji.EmojiCatalog
 import mobi.giza.compose.ui.emoji.EmojiFontFamily
@@ -175,6 +178,7 @@ import mobi.giza.compose.resources.insert_emoji
 import mobi.giza.compose.resources.replying_to
 import mobi.giza.compose.resources.say_what_now
 import mobi.giza.compose.resources.search_messages
+import mobi.giza.compose.resources.chat_details
 import mobi.giza.compose.resources.private_message_to
 import mobi.giza.compose.resources.private_to
 import mobi.giza.compose.resources.promotion_accepted
@@ -317,77 +321,12 @@ fun ChatRoomMessagingScreen(
                         breakpoint = MaterialTheme.breakpoint,
                         isDetailPane = onNavigateBack == null,
                     ) == ThreadLayout.Beside
-                    val showRoomTopBar = activeThread == null || showSideBySideThread
 
                     // Notes to self stay out of screenshots and the app switcher where the platform
                     // allows (docs/notes-to-self.md, D9).
                     if (chatRoomDetailUIState.localChatRoom.isNotesToSelf) KeepOffScreenCaptures()
 
-                    Scaffold(
-                        modifier = Modifier.imePadding(),
-                        snackbarHost = { SnackbarHost(LocalSnackbarHostState.current) },
-                        topBar = {
-                            if (showRoomTopBar) {
-                                TopAppBar(
-                                    title = {
-                                        chatRoomDetailUIState.localChatRoom.RenderChatRoomTitleText()
-                                    },
-                                    navigationIcon = {
-                                        if (onNavigateBack != null) {
-                                            NavigateBackButton {
-                                                dismissKeyboard()
-                                                onNavigateBack()
-                                            }
-                                        }
-                                    },
-                                    actions = {
-                                        if (activeThread == null || showSideBySideThread) {
-                                            IconButton(
-                                                onClick = {
-                                                    if (chatMessageListViewModel.isSearchOpen) {
-                                                        chatMessageListViewModel.closeSearch()
-                                                    } else {
-                                                        chatMessageListViewModel.openSearch()
-                                                    }
-                                                }
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Default.Search,
-                                                    contentDescription = stringResource(Res.string.search_messages),
-                                                )
-                                            }
-                                        }
-                                        // A NIP-17 conversation's timer: an MLS room follows the group's own retention.
-                                        if (disappearingSettings != null && chatRoomDetailUIState.localChatRoom.chatRoom.mlsGroupState == null) {
-                                            DisappearingTimerAction(chatRoomId, activeUserPublicKey, disappearingSettings) {
-                                                dismissKeyboard()
-                                                onNavigateToRoute.invoke(DisappearingMessagesRoute(activeUserPublicKey, chatRoomId))
-                                            }
-                                        }
-                                        IconButton(
-                                            onClick = {
-                                                dismissKeyboard()
-                                                // Navigate to the invite user screen...
-                                                onNavigateToRoute.invoke(
-                                                    ChatRoomDetailRoute(
-                                                        chatRoomId = chatRoomId,
-                                                        activeUserPublicKey = activeUserPublicKey,
-                                                        relayHint = relayHint
-                                                    )
-                                                )
-                                            }
-                                        ) {
-                                            Icon(
-                                                Icons.Default.MoreVert,
-                                                contentDescription = "View details..."
-                                            )
-                                        }
-                                    }
-                                )
-                            }
-                        }
-                    ) { innerPadding ->
-
+                    // Above the switch below, so both the room and its thread can show them.
                     val notify = rememberNotifier(rememberCoroutineScope())
                     val promotionAccepted = stringResource(Res.string.promotion_accepted)
                     val renderMainChannel: @Composable (Modifier) -> Unit = { paneModifier ->
@@ -543,25 +482,98 @@ fun ChatRoomMessagingScreen(
                         }
                     }
 
-                    Box(
-                        modifier = Modifier
-                            .padding(innerPadding)
-                            .consumeWindowInsets(innerPadding)
-                            .fillMaxSize()
-                    ) {
-                        when {
-                            activeThread == null -> {
-                                renderMainChannel(Modifier.readableContent().fillMaxSize())
+                    // A thread on its own screen where the window is too narrow for it to sit
+                    // beside the transcript (docs/thread-screen.md, D1). Keyed by its root, so a
+                    // new reply updates it in place, and moving like a pushed route.
+                    val fullScreenThread = activeThread.takeIf { !showSideBySideThread }
+                    AnimatedContent(
+                        targetState = fullScreenThread,
+                        contentKey = { thread -> thread?.root?.chatMessage?.id },
+                        transitionSpec = NavigationMotion.level { _, target -> target != null },
+                        label = "thread",
+                    ) { thread ->
+                    if (thread != null) {
+                        ChatThreadScreen(
+                            viewModel = chatMessageListViewModel,
+                            activeUserPublicKey = activeUserPublicKey,
+                            thread = thread,
+                            onNavigateBack = chatMessageListViewModel::closeThread,
+                        )
+                    } else {
+                        Scaffold(
+                            modifier = Modifier.imePadding(),
+                            snackbarHost = { SnackbarHost(LocalSnackbarHostState.current) },
+                            topBar = {
+                                TopAppBar(
+                                    title = {
+                                        chatRoomDetailUIState.localChatRoom.RenderChatRoomTitleText()
+                                    },
+                                    navigationIcon = {
+                                        if (onNavigateBack != null) {
+                                            NavigateBackButton {
+                                                dismissKeyboard()
+                                                onNavigateBack()
+                                            }
+                                        }
+                                    },
+                                    actions = {
+                                        IconButton(
+                                            onClick = {
+                                                if (chatMessageListViewModel.isSearchOpen) {
+                                                    chatMessageListViewModel.closeSearch()
+                                                } else {
+                                                    chatMessageListViewModel.openSearch()
+                                                }
+                                            }
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Search,
+                                                contentDescription = stringResource(Res.string.search_messages),
+                                            )
+                                        }
+                                        // A NIP-17 conversation's timer: an MLS room follows the group's own retention.
+                                        if (disappearingSettings != null && chatRoomDetailUIState.localChatRoom.chatRoom.mlsGroupState == null) {
+                                            DisappearingTimerAction(chatRoomId, activeUserPublicKey, disappearingSettings) {
+                                                dismissKeyboard()
+                                                onNavigateToRoute.invoke(DisappearingMessagesRoute(activeUserPublicKey, chatRoomId))
+                                            }
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                dismissKeyboard()
+                                                // Navigate to the invite user screen...
+                                                onNavigateToRoute.invoke(
+                                                    ChatRoomDetailRoute(
+                                                        chatRoomId = chatRoomId,
+                                                        activeUserPublicKey = activeUserPublicKey,
+                                                        relayHint = relayHint
+                                                    )
+                                                )
+                                            }
+                                        ) {
+                                            Icon(
+                                                Icons.Default.MoreVert,
+                                                contentDescription = stringResource(Res.string.chat_details)
+                                            )
+                                        }
+                                    }
+                                )
                             }
-                            showSideBySideThread -> {
+                        ) { innerPadding ->
+                        Box(
+                            modifier = Modifier
+                                .padding(innerPadding)
+                                .consumeWindowInsets(innerPadding)
+                                .fillMaxSize()
+                        ) {
+                            if (activeThread != null && showSideBySideThread) {
                                 Row(modifier = Modifier.fillMaxSize()) {
                                     renderMainChannel(Modifier.weight(1f).fillMaxHeight())
                                     VerticalDivider()
-                                    ChatThreadPanel(
+                                    ChatThreadPane(
                                         viewModel = chatMessageListViewModel,
                                         activeUserPublicKey = activeUserPublicKey,
                                         thread = activeThread,
-                                        compactMode = false,
                                         onClose = chatMessageListViewModel::closeThread,
                                         modifier = Modifier
                                             .weight(0.75f)
@@ -569,18 +581,12 @@ fun ChatRoomMessagingScreen(
                                             .fillMaxHeight(),
                                     )
                                 }
-                            }
-                            else -> {
-                                ChatThreadPanel(
-                                    viewModel = chatMessageListViewModel,
-                                    activeUserPublicKey = activeUserPublicKey,
-                                    thread = activeThread,
-                                    compactMode = true,
-                                    onClose = chatMessageListViewModel::closeThread,
-                                    modifier = Modifier.readableContent().fillMaxSize(),
-                                )
+                            } else {
+                                renderMainChannel(Modifier.readableContent().fillMaxSize())
                             }
                         }
+                        }
+                    }
                     }
 
                     val reactionErrorNotice = stringResource(Res.string.could_not_update_reaction)
@@ -624,7 +630,6 @@ fun ChatRoomMessagingScreen(
                             onDismiss = chatMessageListViewModel::closeReactionEmojiPicker,
                         )
                     }
-                }
                 }
             }
             ChatRoomMessagingUIState.Loading -> {

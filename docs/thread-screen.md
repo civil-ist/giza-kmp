@@ -153,6 +153,16 @@ Tests:
 - Extend `NavigateBackButtonJvmTest` so the room screen with a thread open still has exactly one
   back button.
 
+**Built.** `ChatThreadPanel` became three parts: `ChatThreadContent`, `ChatThreadPane` (the X
+header) and `ChatThreadScreen`. They stay in `ChatThreadPanel.kt` to keep the diff readable. The
+switch is an `AnimatedContent` keyed by the thread's root, so a new reply updates the screen in
+place. It moves with `NavigationMotion.level`, the same push and pop the `NavHost` uses, made
+generic over the state for this. The sheets stayed in the room screen's loaded branch, already
+outside both screens, so step 4 needed no new composable. The room's details button now reads
+`chat_details` ("Details"). `ChatThreadScreenJvmTest` covers one back button on a phone, the pane
+at 1000dp for a pushed room, and the full screen in the home pane at the same width. That last
+case, and not `NavigateBackButtonJvmTest`, is where "exactly one back button" is checked.
+
 ### Phase 3: back returns to the messages
 
 1. Declare `org.jetbrains.androidx.navigationevent:navigationevent-compose` in the catalogue.

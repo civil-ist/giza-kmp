@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -21,7 +23,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.outlined.AddReaction
@@ -35,6 +36,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -88,6 +93,8 @@ import mobi.giza.compose.ui.composable.dismissKeyboardOnTap
 import mobi.giza.compose.ui.composable.rememberDismissKeyboard
 import mobi.giza.compose.ui.composable.widgets.Decorative
 import mobi.giza.compose.ui.composable.widgets.LocalSnackbarHostState
+import mobi.giza.compose.ui.composable.widgets.NavigateBackButton
+import mobi.giza.compose.ui.theme.readableContent
 import mobi.giza.compose.ui.composable.widgets.VerticalLazyListScrollbar
 import mobi.giza.compose.ui.composable.widgets.rememberNotifier
 import mobi.giza.compose.ui.composable.widgets.profile.ProfileColor
@@ -96,16 +103,133 @@ import mobi.giza.compose.ui.view.model.ChatMessageListViewModel
 import org.jetbrains.compose.resources.stringResource
 
 /**
- * Slack-style thread view showing a root group message pinned at the top, its
- * chronological replies with a Desktop scrollbar, and a full mention-aware composer.
+ * A thread as a screen of its own (docs/thread-screen.md, D1): where the window is too narrow
+ * for it to sit beside the transcript, it takes the room's place with an app bar and a way
+ * back. Back -- the button, the system's, Esc -- closes the thread, and the room is under it.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ChatThreadPanel(
+fun ChatThreadScreen(
     viewModel: ChatMessageListViewModel,
     activeUserPublicKey: HexKey,
     thread: ChatThreads.ThreadData,
-    compactMode: Boolean,
+    onNavigateBack: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val dismissKeyboard = rememberDismissKeyboard()
+    Scaffold(
+        modifier = modifier.imePadding(),
+        snackbarHost = { SnackbarHost(LocalSnackbarHostState.current) },
+        topBar = {
+            TopAppBar(
+                title = { ThreadTitle(thread) },
+                navigationIcon = {
+                    NavigateBackButton {
+                        dismissKeyboard()
+                        onNavigateBack()
+                    }
+                },
+            )
+        },
+    ) { innerPadding ->
+        ChatThreadContent(
+            viewModel = viewModel,
+            activeUserPublicKey = activeUserPublicKey,
+            thread = thread,
+            modifier = Modifier
+                .padding(innerPadding)
+                .consumeWindowInsets(innerPadding)
+                .readableContent()
+                .fillMaxSize(),
+        )
+    }
+}
+
+/**
+ * A thread beside the room's transcript, where the window has room for both (D4). It closes
+ * with an X rather than a back arrow: nothing was left to get here.
+ */
+@Composable
+fun ChatThreadPane(
+    viewModel: ChatMessageListViewModel,
+    activeUserPublicKey: HexKey,
+    thread: ChatThreads.ThreadData,
     onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val dismissKeyboard = rememberDismissKeyboard()
+    Surface(
+        modifier = modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.surface,
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(
+                        horizontal = MaterialTheme.spacing.space100,
+                        vertical = MaterialTheme.spacing.space75,
+                    ),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.space75),
+            ) {
+                Box(modifier = Modifier.weight(1f)) { ThreadTitle(thread) }
+                IconButton(onClick = {
+                    dismissKeyboard()
+                    onClose()
+                }) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = stringResource(Res.string.close_thread),
+                    )
+                }
+            }
+            HorizontalDivider()
+            ChatThreadContent(
+                viewModel = viewModel,
+                activeUserPublicKey = activeUserPublicKey,
+                thread = thread,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            )
+        }
+    }
+}
+
+/** "Thread", and how many replies it has. The same in the app bar and in the pane's header. */
+@Composable
+private fun ThreadTitle(thread: ChatThreads.ThreadData) {
+    Column {
+        Text(
+            text = stringResource(Res.string.thread_title),
+            style = MaterialTheme.typography.titleMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (thread.replyCount > 0 || thread.noticeCount > 0) {
+            val replyLabel = when {
+                thread.replyCount == 1 -> stringResource(Res.string.thread_one_reply)
+                thread.replyCount > 1 -> stringResource(Res.string.thread_n_replies, thread.replyCount)
+                thread.noticeCount == 1 -> stringResource(Res.string.thread_one_status_update)
+                else -> stringResource(Res.string.thread_n_status_updates, thread.noticeCount)
+            }
+            Text(
+                text = replyLabel,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+/**
+ * A thread's body, with no header: the root message pinned at the top, its chronological
+ * replies with a desktop scrollbar, and a full mention-aware composer.
+ */
+@Composable
+fun ChatThreadContent(
+    viewModel: ChatMessageListViewModel,
+    activeUserPublicKey: HexKey,
+    thread: ChatThreads.ThreadData,
     modifier: Modifier = Modifier,
 ) {
     val rootEventId = ChatThreads.normalizeEventIdOrNull(thread.root.chatMessage.marmotInnerEventId)
@@ -187,238 +311,175 @@ fun ChatThreadPanel(
         }
     }
 
-    Surface(
-        modifier = modifier.fillMaxSize(),
-        color = MaterialTheme.colorScheme.surface,
-    ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            // Thread header bar
-            Row(
+    Column(modifier = modifier) {
+        // Root message + chronological replies
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .dismissKeyboardOnTap(dismissKeyboard),
+        ) {
+            LazyColumn(
+                state = listState,
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(
-                        horizontal = MaterialTheme.spacing.space100,
-                        vertical = MaterialTheme.spacing.space75,
-                    ),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.space75),
+                    .fillMaxSize()
+                    .padding(horizontal = MaterialTheme.spacing.space125),
+                verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.space100),
             ) {
-                if (compactMode) {
-                    IconButton(onClick = {
-                        dismissKeyboard()
-                        onClose()
-                    }) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = stringResource(Res.string.close_thread),
-                        )
-                    }
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = stringResource(Res.string.thread_title),
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                item(key = "thread-root") {
+                    Spacer(modifier = Modifier.height(MaterialTheme.spacing.space100))
+                    ThreadMessageCard(
+                        localChatMessage = thread.root,
+                        viewModel = viewModel,
+                        isRoot = true,
+                        onCopy = { copyMessage(thread.root) },
+                        onReactionError = { notify(reactionErrorNotice) },
                     )
-                    if (thread.replyCount > 0 || thread.noticeCount > 0) {
-                        val replyLabel = when {
+                    Spacer(modifier = Modifier.height(MaterialTheme.spacing.space100))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.space100),
+                    ) {
+                        val dividerLabel = when {
                             thread.replyCount == 1 -> stringResource(Res.string.thread_one_reply)
                             thread.replyCount > 1 -> stringResource(Res.string.thread_n_replies, thread.replyCount)
                             thread.noticeCount == 1 -> stringResource(Res.string.thread_one_status_update)
-                            else -> stringResource(Res.string.thread_n_status_updates, thread.noticeCount)
+                            thread.noticeCount > 1 -> stringResource(Res.string.thread_n_status_updates, thread.noticeCount)
+                            else -> stringResource(Res.string.thread_no_replies_yet)
                         }
                         Text(
-                            text = replyLabel,
+                            text = dividerLabel,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        HorizontalDivider(modifier = Modifier.weight(1f))
                     }
                 }
-                if (!compactMode) {
-                    IconButton(onClick = {
-                        dismissKeyboard()
-                        onClose()
-                    }) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = stringResource(Res.string.close_thread),
-                        )
-                    }
-                }
-            }
 
-            HorizontalDivider()
-
-            // Root message + chronological replies
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .dismissKeyboardOnTap(dismissKeyboard),
-            ) {
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = MaterialTheme.spacing.space125),
-                    verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.space100),
-                ) {
-                    item(key = "thread-root") {
-                        Spacer(modifier = Modifier.height(MaterialTheme.spacing.space100))
-                        ThreadMessageCard(
-                            localChatMessage = thread.root,
-                            viewModel = viewModel,
-                            isRoot = true,
-                            onCopy = { copyMessage(thread.root) },
-                            onReactionError = { notify(reactionErrorNotice) },
-                        )
-                        Spacer(modifier = Modifier.height(MaterialTheme.spacing.space100))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.space100),
-                        ) {
-                            val dividerLabel = when {
-                                thread.replyCount == 1 -> stringResource(Res.string.thread_one_reply)
-                                thread.replyCount > 1 -> stringResource(Res.string.thread_n_replies, thread.replyCount)
-                                thread.noticeCount == 1 -> stringResource(Res.string.thread_one_status_update)
-                                thread.noticeCount > 1 -> stringResource(Res.string.thread_n_status_updates, thread.noticeCount)
-                                else -> stringResource(Res.string.thread_no_replies_yet)
-                            }
-                            Text(
-                                text = dividerLabel,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                items(
+                    items = collapsedReplies,
+                    key = { it.stableKey },
+                ) { entry ->
+                    when (entry) {
+                        is AgentNotices.TranscriptDisplayEntry.AgentNoticeRun -> {
+                            val expanded = expandedNoticeRuns[entry.stableKey] == true
+                            AgentNoticeRunRow(
+                                run = entry,
+                                expanded = expanded,
+                                newestFirst = false,
+                                onToggle = {
+                                    expandedNoticeRuns[entry.stableKey] = !expanded
+                                },
                             )
-                            HorizontalDivider(modifier = Modifier.weight(1f))
                         }
-                    }
-
-                    items(
-                        items = collapsedReplies,
-                        key = { it.stableKey },
-                    ) { entry ->
-                        when (entry) {
-                            is AgentNotices.TranscriptDisplayEntry.AgentNoticeRun -> {
-                                val expanded = expandedNoticeRuns[entry.stableKey] == true
-                                AgentNoticeRunRow(
-                                    run = entry,
-                                    expanded = expanded,
-                                    newestFirst = false,
-                                    onToggle = {
-                                        expandedNoticeRuns[entry.stableKey] = !expanded
-                                    },
-                                )
+                        is AgentNotices.TranscriptDisplayEntry.Single -> {
+                            val reply = entry.message
+                            val approvalRequest = if (reply.chatMessage.messageType == ChatMessage.TYPE_AGENT_APPROVAL) {
+                                AgentApprovals.decodeRequestOrNull(reply.chatMessage.content)
+                            } else {
+                                null
                             }
-                            is AgentNotices.TranscriptDisplayEntry.Single -> {
-                                val reply = entry.message
-                                val approvalRequest = if (reply.chatMessage.messageType == ChatMessage.TYPE_AGENT_APPROVAL) {
-                                    AgentApprovals.decodeRequestOrNull(reply.chatMessage.content)
-                                } else {
-                                    null
+                            when {
+                                approvalRequest != null -> {
+                                    val resolution = AgentApprovals.resolutionFor(
+                                        promptMessage = reply,
+                                        request = approvalRequest,
+                                        decisions = approvalDecisions,
+                                        nowEpochSec = nowEpochSec,
+                                    )
+                                    AgentApprovalCard(
+                                        localChatMessage = reply,
+                                        request = approvalRequest,
+                                        resolution = resolution,
+                                        onDecide = { choice ->
+                                            viewModel.sendAgentApprovalDecision(
+                                                promptMessage = reply,
+                                                request = approvalRequest,
+                                                choice = choice,
+                                            )
+                                        },
+                                    )
                                 }
-                                when {
-                                    approvalRequest != null -> {
-                                        val resolution = AgentApprovals.resolutionFor(
-                                            promptMessage = reply,
-                                            request = approvalRequest,
-                                            decisions = approvalDecisions,
-                                            nowEpochSec = nowEpochSec,
-                                        )
-                                        AgentApprovalCard(
-                                            localChatMessage = reply,
-                                            request = approvalRequest,
-                                            resolution = resolution,
-                                            onDecide = { choice ->
-                                                viewModel.sendAgentApprovalDecision(
-                                                    promptMessage = reply,
-                                                    request = approvalRequest,
-                                                    choice = choice,
-                                                )
-                                            },
-                                        )
-                                    }
-                                    reply.chatMessage.messageType in ChatMessage.AGENT_NOTICE_TYPES ||
-                                        reply.chatMessage.messageType == ChatMessage.TYPE_AGENT_APPROVAL_REPLY -> {
-                                        RitualNotice(
-                                            localChatMessage = reply,
-                                            isAnswered = true,
-                                            isSettled = true,
-                                            onClick = null,
-                                            opens = null,
-                                        )
-                                    }
-                                    else -> {
-                                        ThreadMessageCard(
-                                            localChatMessage = reply,
-                                            viewModel = viewModel,
-                                            isRoot = false,
-                                            onCopy = { copyMessage(reply) },
-                                            onReactionError = { notify(reactionErrorNotice) },
-                                        )
-                                    }
+                                reply.chatMessage.messageType in ChatMessage.AGENT_NOTICE_TYPES ||
+                                    reply.chatMessage.messageType == ChatMessage.TYPE_AGENT_APPROVAL_REPLY -> {
+                                    RitualNotice(
+                                        localChatMessage = reply,
+                                        isAnswered = true,
+                                        isSettled = true,
+                                        onClick = null,
+                                        opens = null,
+                                    )
+                                }
+                                else -> {
+                                    ThreadMessageCard(
+                                        localChatMessage = reply,
+                                        viewModel = viewModel,
+                                        isRoot = false,
+                                        onCopy = { copyMessage(reply) },
+                                        onReactionError = { notify(reactionErrorNotice) },
+                                    )
                                 }
                             }
                         }
-                    }
-
-                    item(key = "thread-bottom-spacer") {
-                        Spacer(modifier = Modifier.height(MaterialTheme.spacing.space100))
                     }
                 }
 
-                VerticalLazyListScrollbar(
-                    listState = listState,
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .fillMaxHeight(),
-                )
+                item(key = "thread-bottom-spacer") {
+                    Spacer(modifier = Modifier.height(MaterialTheme.spacing.space100))
+                }
             }
 
-            // Pinned pending approvals strip above the thread composer (never buried in scrollback)
-            if (pendingInThread.isNotEmpty()) {
-                PendingApprovalStrip(
-                    pending = pendingInThread,
-                    onOpenItem = { item ->
-                        val targetIdx = collapsedReplies.indexOfFirst { it.stableKey == item.message.chatMessage.id }
-                        if (targetIdx >= 0) {
-                            coroutineScope.launch {
-                                listState.animateScrollToItem(targetIdx + 1)
-                            }
+            VerticalLazyListScrollbar(
+                listState = listState,
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .fillMaxHeight(),
+            )
+        }
+
+        // Pinned pending approvals strip above the thread composer (never buried in scrollback)
+        if (pendingInThread.isNotEmpty()) {
+            PendingApprovalStrip(
+                pending = pendingInThread,
+                onOpenItem = { item ->
+                    val targetIdx = collapsedReplies.indexOfFirst { it.stableKey == item.message.chatMessage.id }
+                    if (targetIdx >= 0) {
+                        coroutineScope.launch {
+                            listState.animateScrollToItem(targetIdx + 1)
                         }
-                    },
-                    onDeny = { item ->
-                        viewModel.sendAgentApprovalDecision(
-                            promptMessage = item.message,
-                            request = item.request,
-                            choice = AgentApprovals.ApprovalChoice.DENY,
-                        )
-                    },
-                )
-            }
+                    }
+                },
+                onDeny = { item ->
+                    viewModel.sendAgentApprovalDecision(
+                        promptMessage = item.message,
+                        request = item.request,
+                        choice = AgentApprovals.ApprovalChoice.DENY,
+                    )
+                },
+            )
+        }
 
-            // Thread reply composer (full @mention picker, pills, paste auto-resolve, Enter-to-send)
-            if (rootEventId != null) {
-                ChatMessageComposer(
-                    viewModel = viewModel,
-                    activeUserPublicKey = activeUserPublicKey,
-                    textFieldState = threadTextFieldState,
-                    linkPreviews = viewModel.threadLinkPreviewComposer,
-                    threadRootEventId = rootEventId,
-                    directMessageRecipient = null,
-                    placeholderText = stringResource(Res.string.thread_reply_placeholder),
-                    onSend = {
-                        viewModel.sendThreadReply(
-                            rootEventId = rootEventId,
-                            textFieldState = threadTextFieldState,
-                        )
-                    },
-                    inputTestTag = UiTestTags.THREAD_COMPOSER_INPUT,
-                    sendTestTag = UiTestTags.THREAD_SEND_BUTTON,
-                    emojiTestTag = UiTestTags.THREAD_EMOJI_BUTTON,
-                )
-            }
+        // Thread reply composer (full @mention picker, pills, paste auto-resolve, Enter-to-send)
+        if (rootEventId != null) {
+            ChatMessageComposer(
+                viewModel = viewModel,
+                activeUserPublicKey = activeUserPublicKey,
+                textFieldState = threadTextFieldState,
+                linkPreviews = viewModel.threadLinkPreviewComposer,
+                threadRootEventId = rootEventId,
+                directMessageRecipient = null,
+                placeholderText = stringResource(Res.string.thread_reply_placeholder),
+                onSend = {
+                    viewModel.sendThreadReply(
+                        rootEventId = rootEventId,
+                        textFieldState = threadTextFieldState,
+                    )
+                },
+                inputTestTag = UiTestTags.THREAD_COMPOSER_INPUT,
+                sendTestTag = UiTestTags.THREAD_SEND_BUTTON,
+                emojiTestTag = UiTestTags.THREAD_EMOJI_BUTTON,
+            )
         }
     }
 }
