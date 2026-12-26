@@ -9,6 +9,7 @@ import com.vitorpamplona.marmot.client.MarmotManager
 import com.vitorpamplona.marmot.client.MarmotPublisher
 import com.vitorpamplona.marmot.client.ingestWelcome
 import com.vitorpamplona.marmot.features.deviceGroup.DeviceGroupWork
+import com.vitorpamplona.marmot.features.deviceGroup.LinkChatInventory
 import com.vitorpamplona.marmot.features.deviceGroup.PrivateKeyPackages
 import com.vitorpamplona.marmot.mip00KeyPackages.KeyPackageUtils
 import com.vitorpamplona.mls.tree.Credential
@@ -38,8 +39,10 @@ import kotlin.time.Instant
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -83,6 +86,7 @@ class DeviceGroupRoomSyncJvmTest {
         database: GizaDatabase? = null,
         defaultLabel: () -> String = { "Desktop" },
         bindToDatabase: Boolean = true,
+        private val engineScope: CoroutineScope? = null,
     ) {
         val db = (database ?: getRoomDatabase(Room.inMemoryDatabaseBuilder<GizaDatabase>())).also { databases += it }
         val owner = keys.pubKey.toHexKey()
@@ -105,6 +109,7 @@ class DeviceGroupRoomSyncJvmTest {
 
         private fun buildEngine(dbInstance: GizaDatabase): MarmotEngine = MarmotEngine(
             database = dbInstance,
+            scope = engineScope ?: CoroutineScope(SupervisorJob() + Dispatchers.Default),
             deviceStores = stores,
             managerFactory = { store, obligations ->
                 MarmotManager(
@@ -1061,11 +1066,15 @@ class DeviceGroupRoomSyncJvmTest {
         val pendingM9 = assertNotNull(pendingByRoom[routingId1.lowercase()])
         val pendingSuperseded = assertNotNull(pendingByRoom[routingId2.lowercase()])
 
-        // Case A (M9 soft-discard): obligation removed, but MarmotCommitResult retains rejectedObligationBytes.
-        a.db.marmotPublishObligationDao().delete(pendingM9.obligationId)
+        // Case A (M9 soft-discard): snapshot real pending obligation bytes before deleting obligation
+        // so recovery executes real MarmotEngine.recoverRejectedCommit and installs the sibling leaf.
+        val m9ObligationBytes = assertNotNull(
+            a.engine.pendingObligationBytes(pendingM9.obligationId, pendingM9.carrierId),
+        )
         val m9Row = assertNotNull(a.db.marmotCommitResultDao().getMarmotCommitRequestById(pendingM9.carrierId))
+        a.engine.discardRejected(pendingM9.obligationId)
         a.db.marmotCommitResultDao().upsert(
-            m9Row.copy(rejectedObligationBytes = byteArrayOf(1, 2, 3), confirmedAt = null, deletedAt = null),
+            m9Row.copy(rejectedObligationBytes = m9ObligationBytes, confirmedAt = null, deletedAt = null),
         )
 
         // Case B (superseded): deletedAt != null with confirmedAt == null -> must drop without creating Repair.
@@ -1085,14 +1094,13 @@ class DeviceGroupRoomSyncJvmTest {
             it.chat.equals(routingId2, ignoreCase = true)
         })
 
-        // Simulate M9 echo confirmation on the retained commit -> reconciliation finalizes it and creates Repair.
-        a.db.marmotCommitResultDao().upsert(
-            m9Row.copy(
-                rejectedObligationBytes = null,
-                confirmedAt = Instant.fromEpochSeconds(a.now),
-                deletedAt = null,
-            ),
+        // Simulate M9 echo recovery on the retained commit -> installs real MLS state (with sibling leaf)
+        // and sets confirmedAt; reconciliation then finalizes it and creates Repair.
+        val recovered = a.engine.recoverRejectedCommit(
+            obligationBytes = m9ObligationBytes,
+            commitEventId = pendingM9.carrierId,
         )
+        assertEquals(MarmotEngine.CommitApplyOutcome.APPLIED, recovered)
         a.router.syncRooms()
         assertTrue(pendingM9.obligationId.lowercase() !in a.stores.loadPendingSiblingAdds().map { it.obligationId.lowercase() })
         assertTrue(a.stores.privateKeyPackages.load()!!.repairs.any {
@@ -1428,14 +1436,20 @@ class DeviceGroupRoomSyncJvmTest {
         val encodedState = assertNotNull(a.engine.store.load(routingId))
         val routedStore = a.engine.store as RoutedMlsGroupStateStore
 
-        val staleGen = a.engine.currentRoomForgetGeneration(routingId)
+        val staleGen = routedStore.beginOrdinaryRoomSave!!.invoke(routingId)
         a.db.chatRoomDao().upsert(localRoom.chatRoom.copy(leftGroupAt = Instant.fromEpochSeconds(a.now)))
         a.engine.forgetKnownOrdinaryRoom(routingId)
+        assertEquals(1, a.engine.roomForgetGenerationsSizeForTest(), "In-flight save must retain forget generation")
         a.router.syncRooms()
         delay(60L)
 
         // Simulate a stale non-outer save callback arriving after forgetKnownOrdinaryRoom bumped generation.
-        routedStore.onOrdinaryRoomStateSaved?.invoke(routingId, false, staleGen)
+        routedStore.finishOrdinaryRoomSave!!.invoke(routingId, true, false, staleGen)
+        assertEquals(0, a.engine.roomForgetGenerationsSizeForTest(), "Forget generation must be pruned once save settles")
+
+        // An idle forgetKnownOrdinaryRoom must not retain any entry in roomForgetGenerations.
+        a.engine.forgetKnownOrdinaryRoom(routingId)
+        assertEquals(0, a.engine.roomForgetGenerationsSizeForTest(), "Idle forget must not retain generation entry")
 
         // Reopen and perform a real save outside tx; because the stale callback was ignored,
         // the room is still unlatched and the idle pump must re-arm and admit sibling B.
@@ -1454,12 +1468,16 @@ class DeviceGroupRoomSyncJvmTest {
 
     @Test
     fun oversizedInventory257PagesDefersBeforeEncryptionWithoutAdvancingSenderRatchet() = runBlocking<Unit> {
-        // Exact boundary checks matching LinkChatInventory.PAGE_SIZE = 128 without clamping to 256.
+        // Exact boundary checks matching LinkChatInventory.PAGE_SIZE without clamping to 256.
         assertEquals(1, DeviceGroupRouter.estimateInventoryPages(0))
-        assertEquals(1, DeviceGroupRouter.estimateInventoryPages(128))
-        assertEquals(2, DeviceGroupRouter.estimateInventoryPages(129))
-        assertEquals(256, DeviceGroupRouter.estimateInventoryPages(32_768))
-        assertEquals(257, DeviceGroupRouter.estimateInventoryPages(32_769))
+        assertEquals(1, DeviceGroupRouter.estimateInventoryPages(LinkChatInventory.PAGE_SIZE))
+        assertEquals(2, DeviceGroupRouter.estimateInventoryPages(LinkChatInventory.PAGE_SIZE + 1))
+        assertEquals(
+            256,
+            List(256 * LinkChatInventory.PAGE_SIZE) { it }.chunked(LinkChatInventory.PAGE_SIZE).size,
+        )
+        assertEquals(256, DeviceGroupRouter.estimateInventoryPages(256 * LinkChatInventory.PAGE_SIZE))
+        assertEquals(257, DeviceGroupRouter.estimateInventoryPages(256 * LinkChatInventory.PAGE_SIZE + 1))
 
         val account = KeyPair()
         val a = Device(account)
@@ -1481,8 +1499,8 @@ class DeviceGroupRoomSyncJvmTest {
         val ratchetBefore = a.stores.mls.loadSenderRatchet(dgId)
         val ackedBefore = a.acked.size
 
-        // 32,769 ordinary groups -> 257 pages (> 256 cap): must defer BEFORE chatInventory encryption.
-        a.router.inventoryGroupCountOverrideForTest = 32_769
+        // 32,769 listed chats -> 257 pages (> 256 cap): must defer BEFORE chatInventory encryption.
+        a.router.inventoryListedCountOverrideForTest = 256 * LinkChatInventory.PAGE_SIZE + 1
         a.router.syncRooms()
         assertEquals(ackedBefore, a.acked.size, "257-page inventory must not publish any outbound event")
         assertTrue(
@@ -1496,16 +1514,21 @@ class DeviceGroupRoomSyncJvmTest {
             "257-page deferral must not advance device-group sender ratchet",
         )
 
-        // 32,768 ordinary groups -> 256 pages (fits in empty 256-slot outbox): inventory publishes cleanly.
-        a.router.inventoryGroupCountOverrideForTest = 32_768
+        // 32,768 listed chats -> 256 pages (fits in empty 256-slot outbox): inventory publishes cleanly.
+        a.router.inventoryListedCountOverrideForTest = 256 * LinkChatInventory.PAGE_SIZE
         a.router.syncRooms()
         assertTrue(a.acked.size > ackedBefore, "256-page inventory must fit and publish cleanly")
     }
 
     @Test
     fun asyncConfirmCallbackRetiringDuringWithStateTransitionDoesNotLeakUncaughtException() = runBlocking<Unit> {
+        val uncaught = CopyOnWriteArrayList<Throwable>()
+        val scopedHandler = CoroutineExceptionHandler { _, throwable ->
+            uncaught.add(throwable)
+        }
+        val scopedEngineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default + scopedHandler)
         val account = KeyPair()
-        val a = Device(account)
+        val a = Device(account, engineScope = scopedEngineScope)
         val b = Device(account)
         a.engine.deviceGroupRoomSyncBaseDelayMsForTest = 600_000L
         b.engine.deviceGroupRoomSyncBaseDelayMsForTest = 600_000L
@@ -1533,21 +1556,14 @@ class DeviceGroupRoomSyncJvmTest {
         val pending = a.stores.loadPendingSiblingAdds().single()
         assertEquals(assertNotNull(capturedCarrierId), pending.carrierId)
 
-        val uncaught = CopyOnWriteArrayList<Throwable>()
-        val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
         val retiredDuringFinalize = AtomicBoolean(false)
-        Thread.setDefaultUncaughtExceptionHandler { _, throwable ->
-            uncaught.add(throwable)
-        }
         try {
-            a.engine.afterStateTransitionEntryCheckForTest = {
-                if (Thread.currentThread().stackTrace.any { it.methodName.contains("finalizePendingSiblingAdd") }) {
-                    a.engine.afterStateTransitionEntryCheckForTest = null
-                    retiredDuringFinalize.set(true)
-                    // Flip active = false right before stateTransitionMutex.withLock { check(active) }
-                    // throws IllegalStateException("The profile's Marmot engine has been retired").
-                    a.engine.cancelForWipe()
-                }
+            a.router.beforeFinalizePendingSiblingAddTransitionForTest = {
+                a.router.beforeFinalizePendingSiblingAddTransitionForTest = null
+                retiredDuringFinalize.set(true)
+                // Flip active = false right before engine.withStateTransition throws
+                // IllegalStateException("The profile's Marmot engine has been retired").
+                a.engine.cancelForWipe()
             }
             val outcome = a.engine.confirmPublished(pending.obligationId, pending.carrierId)
             assertEquals(MarmotEngine.CommitApplyOutcome.APPLIED, outcome)
@@ -1559,7 +1575,7 @@ class DeviceGroupRoomSyncJvmTest {
             }
             a.engine.awaitDrained()
 
-            assertTrue(retiredDuringFinalize.get(), "Expected finalizePendingSiblingAdd to hit the retirement hook")
+            assertTrue(retiredDuringFinalize.get(), "Expected finalizePendingSiblingAddLocked to hit retirement hook")
             assertTrue(
                 uncaught.isEmpty(),
                 "Expected no uncaught exception from retired async confirmCallback, got: $uncaught",
@@ -1571,8 +1587,201 @@ class DeviceGroupRoomSyncJvmTest {
                 "Durable PendingSiblingAdd must remain persisted for reconciliation on next startup",
             )
         } finally {
-            a.engine.afterStateTransitionEntryCheckForTest = null
-            Thread.setDefaultUncaughtExceptionHandler(previousHandler)
+            a.router.beforeFinalizePendingSiblingAddTransitionForTest = null
         }
+    }
+
+    @Test
+    fun reconcileDropsConfirmedPendingAddWhenSiblingLeafIsAbsentOrRoomLeft() = runBlocking<Unit> {
+        val account = KeyPair()
+        val a = Device(account)
+        val b = Device(account)
+        a.engine.deviceGroupRoomSyncBaseDelayMsForTest = 600_000L
+        b.engine.deviceGroupRoomSyncBaseDelayMsForTest = 600_000L
+        a.engine.ensureRestored()
+        b.engine.ensureRestored()
+        pairDevicesOverSas(a, b, label = "StaleLeaf Phone")
+        b.groups.topUpSiblings(b.now).forEach { ev -> a.router.onGroupEvent(ev.signedEvent) }
+
+        val dana = MarmotStandIn()
+        val (_, routingId) = createGovernedRoomForDevice(a, dana, accountDevices = true)
+
+        a.publishInterceptor = { event ->
+            (event as? GroupEvent)?.groupId()?.equals(routingId, ignoreCase = true) != true
+        }
+        a.router.syncRooms()
+        val pending = a.stores.loadPendingSiblingAdds().single()
+
+        // Mark commitRow confirmed WITHOUT applying the commit into the live MLS group
+        // so the sibling leaf is absent from live group state during reconciliation.
+        a.db.marmotPublishObligationDao().delete(pending.obligationId)
+        val row = assertNotNull(a.db.marmotCommitResultDao().getMarmotCommitRequestById(pending.carrierId))
+        a.db.marmotCommitResultDao().upsert(
+            row.copy(confirmedAt = Instant.fromEpochSeconds(a.now), deletedAt = null),
+        )
+
+        a.router.syncRooms()
+        assertTrue(
+            a.stores.loadPendingSiblingAdds().none {
+                it.obligationId.equals(pending.obligationId, ignoreCase = true)
+            },
+            "Confirmed PendingSiblingAdd without live sibling leaf must be dropped",
+        )
+        assertTrue(
+            a.stores.privateKeyPackages.load()?.repairs.orEmpty().none {
+                it.chat.equals(routingId, ignoreCase = true) && it.ref.equals(pending.keyPackageRef, ignoreCase = true)
+            },
+            "Dropped stale PendingSiblingAdd must not emit Repair or SiblingWelcome",
+        )
+    }
+
+    @Test
+    fun reconcilePrunesExpiredM9PendingSiblingAddAfterAgeBound() = runBlocking<Unit> {
+        val account = KeyPair()
+        val a = Device(account)
+        val b = Device(account)
+        a.engine.deviceGroupRoomSyncBaseDelayMsForTest = 600_000L
+        b.engine.deviceGroupRoomSyncBaseDelayMsForTest = 600_000L
+        a.engine.ensureRestored()
+        b.engine.ensureRestored()
+        pairDevicesOverSas(a, b, label = "AgeBound Phone")
+        b.groups.topUpSiblings(b.now).forEach { ev -> a.router.onGroupEvent(ev.signedEvent) }
+
+        val dana = MarmotStandIn()
+        val (_, routingId) = createGovernedRoomForDevice(a, dana, accountDevices = true)
+
+        a.publishInterceptor = { event ->
+            (event as? GroupEvent)?.groupId()?.equals(routingId, ignoreCase = true) != true
+        }
+        a.router.syncRooms()
+        val pending = a.stores.loadPendingSiblingAdds().single()
+        val m9Bytes = assertNotNull(a.engine.pendingObligationBytes(pending.obligationId, pending.carrierId))
+        val row = assertNotNull(a.db.marmotCommitResultDao().getMarmotCommitRequestById(pending.carrierId))
+        a.engine.discardRejected(pending.obligationId)
+        a.db.marmotCommitResultDao().upsert(
+            row.copy(rejectedObligationBytes = m9Bytes, confirmedAt = null, deletedAt = null),
+        )
+
+        val baseCreatedAt = pending.createdAt
+        // Clock skew backwards must retain M9 entry.
+        a.now = baseCreatedAt - 60L
+        a.router.syncRooms()
+        assertTrue(a.stores.loadPendingSiblingAdds().any { it.obligationId.equals(pending.obligationId, ignoreCase = true) })
+
+        // Just before age bound must retain M9 entry.
+        a.now = baseCreatedAt + DeviceGroupRouter.MAX_M9_PENDING_SIBLING_ADD_AGE_SECONDS - 1L
+        a.router.syncRooms()
+        assertTrue(a.stores.loadPendingSiblingAdds().any { it.obligationId.equals(pending.obligationId, ignoreCase = true) })
+
+        // At age bound must prune expired M9 entry and allow a fresh AddSibling on subsequent sync.
+        b.groups.topUpSiblings(b.now).forEach { ev -> a.router.onGroupEvent(ev.signedEvent) }
+        a.now = baseCreatedAt + DeviceGroupRouter.MAX_M9_PENDING_SIBLING_ADD_AGE_SECONDS
+        a.router.syncRooms()
+        val postExpiryAdds = a.stores.loadPendingSiblingAdds()
+        assertTrue(
+            postExpiryAdds.none { it.obligationId.equals(pending.obligationId, ignoreCase = true) },
+            "Expired M9 PendingSiblingAdd must be pruned at age bound",
+        )
+        assertEquals(1, postExpiryAdds.size, "Expected a fresh AddSibling to be planned once expired M9 entry is pruned")
+        val freshPending = postExpiryAdds.single()
+        // Publish and confirm the fresh commit -> reconciliation finalizes cleanly.
+        val freshEvent = a.db.nostrEventDao().getNostrEventById(freshPending.carrierId)
+        assertNotNull(freshEvent)
+        val freshOutcome = a.engine.confirmPublished(freshPending.obligationId, freshPending.carrierId)
+        assertEquals(MarmotEngine.CommitApplyOutcome.APPLIED, freshOutcome)
+        a.publishInterceptor = null
+        a.router.syncRooms()
+        assertTrue(
+            a.stores.loadPendingSiblingAdds().isEmpty(),
+            "Fresh sibling add after M9 expiration should complete cleanly",
+        )
+    }
+
+    @Test
+    fun realMultiPageInventoryPaginationEnforcesExactOutboxCapAndIgnoresClosedRooms() = runBlocking<Unit> {
+        val account = KeyPair()
+        val a = Device(account)
+        val b = Device(account)
+        a.engine.deviceGroupRoomSyncBaseDelayMsForTest = 600_000L
+        b.engine.deviceGroupRoomSyncBaseDelayMsForTest = 600_000L
+        a.engine.ensureRestored()
+        b.engine.ensureRestored()
+        pairDevicesOverSas(a, b, label = "MultiPage Tablet")
+        val dgId = assertNotNull(a.groups.deviceGroupNostrId())
+        val bSlot = b.groups.trust().ownSlot.lowercase()
+
+        // Settle baseline heartbeat, pq-seed, and initial inventory (rev 1) before filling the outbox
+        // so the 255-slot test specifically checks chatInventory deferral without heartbeat taking slot 256.
+        a.router.syncRooms()
+
+        // Create 129 real LISTED AccountDevicesV1 rooms (2 real pages at PAGE_SIZE = 128)
+        // plus 1 real CLOSED non-AccountDevicesV1 room.
+        val listedCount = LinkChatInventory.PAGE_SIZE + 1
+        repeat(listedCount) { idx ->
+            val peer = KeyPair()
+            val peerKp = seedPeerProfileAndCurrentKeyPackage(a.db, peer, "PeerMP$idx")
+            a.db.marmotOutboundDao().createMlsDirectMessageChatRoom(
+                name = "MP Room $idx",
+                creator = account,
+                peerPublicKey = peer.pubKey.toHexKey(),
+                peerKeyPackage = peerKp,
+            )
+        }
+        val dana = MarmotStandIn()
+        createGovernedRoomForDevice(a, dana, accountDevices = false)
+
+        val dummyRumor = RumorAssembler.assembleRumor<Event>(
+            pubKey = a.owner,
+            ev = eventTemplate<Event>(kind = 463, description = "filler", createdAt = a.now) {},
+        )
+        val dummyEventJson = a.manager.buildGroupMessage(dgId, dummyRumor).signedEvent.toJson()
+
+        // Pause publishing so we can inspect exact queued pages without draining the outbox.
+        a.allowAck = false
+
+        // Fill to 255 slots (1 free < 2 real pages), including the kp-req logical key so
+        // requestKeyPackages does not claim slot 256 and mask chatInventory's capacity check.
+        val invPrefix = "inventory:$bSlot:"
+        val dgCipherSuiteId = assertNotNull(a.engine.groupManager.getGroup(dgId)).cipherSuite.id
+        val fillers255 = listOf(
+            PersistedOutboundAppEvent(logicalKey = "kp-req:$bSlot:$dgCipherSuiteId", eventJson = dummyEventJson),
+        ) + (0 until 254).map { idx ->
+            PersistedOutboundAppEvent(logicalKey = "filler:$idx", eventJson = dummyEventJson)
+        }
+        a.stores.savePendingOutboundAppEvents(fillers255)
+
+        // Force fresh router instance so pendingOutboundAppEvents loads from the 255 persisted fillers.
+        val router255 = DeviceGroupRouter(a.engine, a.db, a.engine.manager!!.publisher, a.stores, { "Desktop" }) { a.now }
+        val mlsBefore = assertNotNull(a.stores.mls.load(dgId))
+        val ratchetBefore = a.stores.mls.loadSenderRatchet(dgId)
+        router255.syncRooms()
+        assertTrue(
+            a.stores.loadPendingOutboundAppEvents().none { it.logicalKey.startsWith(invPrefix) },
+            "2-page inventory must defer when only 1 outbox slot is free",
+        )
+        assertEquals(255, a.stores.loadPendingOutboundAppEvents().size, "Deferred sync must not enqueue any event")
+        assertContentEquals(mlsBefore, a.stores.mls.load(dgId), "Deferred 2-page inventory must not mutate MLS state")
+        assertContentEquals(
+            ratchetBefore,
+            a.stores.mls.loadSenderRatchet(dgId),
+            "Deferred 2-page inventory must not advance sender ratchet",
+        )
+
+        // Drop 1 filler -> 254 occupied (2 free == exact 2 real encrypted pages).
+        val fillers254 = fillers255.take(254)
+        a.stores.savePendingOutboundAppEvents(fillers254)
+        val router254 = DeviceGroupRouter(a.engine, a.db, a.engine.manager.publisher, a.stores, { "Desktop" }) { a.now }
+        router254.syncRooms()
+
+        val queuedInvKeys = a.stores.loadPendingOutboundAppEvents()
+            .map { it.logicalKey }
+            .filter { it.startsWith(invPrefix) }
+            .sorted()
+        assertEquals(
+            listOf("${invPrefix}0", "${invPrefix}1"),
+            queuedInvKeys,
+            "129 LISTED rooms (+1 CLOSED room) must enqueue exactly 2 real inventory pages",
+        )
+        assertEquals(256, a.stores.loadPendingOutboundAppEvents().size, "254 fillers + 2 real pages must fill all 256 slots")
     }
 }

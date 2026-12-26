@@ -26,8 +26,9 @@ class RoutedMlsGroupStateStore(
     private val onMigrateMisfiledRoom: (suspend (routingId: String, stateBytes: ByteArray) -> Boolean)? = null,
 ) : EngineMlsGroupStateStore {
     @kotlin.concurrent.Volatile
-    internal var readRoomForgetGeneration: ((routingId: String) -> Long)? = null
-    internal var onOrdinaryRoomStateSaved: ((routingId: String, inOuterTx: Boolean, preSaveForgetGen: Long) -> Unit)? = null
+    internal var beginOrdinaryRoomSave: ((routingId: String) -> Long)? = null
+    @kotlin.concurrent.Volatile
+    internal var finishOrdinaryRoomSave: ((routingId: String, savedOrdinaryRoom: Boolean, inOuterTx: Boolean, preSaveForgetGen: Long) -> Unit)? = null
     internal var onOrdinaryRoomStateDeleted: ((routingId: String) -> Unit)? = null
 
     internal class WelcomeMaterializationContext : AbstractCoroutineContextElement(Key) {
@@ -236,23 +237,27 @@ class RoutedMlsGroupStateStore(
         var savedOrdinaryRoom = false
         var inOuterTx = false
         var preSaveForgetGen = 0L
+        var saveTracked = false
+        var commitCompleted = false
         try {
             beforeEnterStorePersistForTest?.invoke(nostrGroupId)
             withStateMutationLock {
-                preSaveForgetGen = readRoomForgetGeneration?.invoke(nostrGroupId) ?: 0L
+                preSaveForgetGen = beginOrdinaryRoomSave?.invoke(nostrGroupId)?.also { saveTracked = true } ?: 0L
                 savedOrdinaryRoom = saveUnlocked(nostrGroupId, state, advanceRollbackEpoch)
                 if (savedOrdinaryRoom) {
                     inOuterTx = database.useWriterConnection { it.inTransaction() }
                 }
             }
+            commitCompleted = true
         } catch (t: Throwable) {
             if (!SiblingRoomMaterializer.isDeviceGroupMlsState(state)) {
                 recordRejectedMaterialization(nostrGroupId, forceEvict = false)
             }
             throw t
-        }
-        if (savedOrdinaryRoom) {
-            onOrdinaryRoomStateSaved?.invoke(nostrGroupId, inOuterTx, preSaveForgetGen)
+        } finally {
+            if (saveTracked) {
+                finishOrdinaryRoomSave?.invoke(nostrGroupId, savedOrdinaryRoom && commitCompleted, inOuterTx, preSaveForgetGen)
+            }
         }
     }
 
@@ -265,25 +270,31 @@ class RoutedMlsGroupStateStore(
         var savedOrdinaryRoom = false
         var inOuterTx = false
         var preSaveForgetGen = 0L
-        val didSidecar = withStateMutationLock {
-            preSaveForgetGen = readRoomForgetGeneration?.invoke(nostrGroupId) ?: 0L
-            val sidecar = database.withMonotonicStateAdvance(
-                shouldAdvance = { didSidecar -> advanceRollbackEpoch || didSidecar },
-            ) {
-                val didSidecar = beforeSaveInTransaction()
-                afterSidecarBeforeMlsSaveForTest?.invoke(nostrGroupId)
-                savedOrdinaryRoom = saveUnlocked(nostrGroupId, state, advanceRollbackEpoch)
-                didSidecar
+        var saveTracked = false
+        var commitCompleted = false
+        return try {
+            val didSidecar = withStateMutationLock {
+                preSaveForgetGen = beginOrdinaryRoomSave?.invoke(nostrGroupId)?.also { saveTracked = true } ?: 0L
+                val sidecar = database.withMonotonicStateAdvance(
+                    shouldAdvance = { didSidecar -> advanceRollbackEpoch || didSidecar },
+                ) {
+                    val didSidecar = beforeSaveInTransaction()
+                    afterSidecarBeforeMlsSaveForTest?.invoke(nostrGroupId)
+                    savedOrdinaryRoom = saveUnlocked(nostrGroupId, state, advanceRollbackEpoch)
+                    didSidecar
+                }
+                if (savedOrdinaryRoom) {
+                    inOuterTx = database.useWriterConnection { it.inTransaction() }
+                }
+                sidecar
             }
-            if (savedOrdinaryRoom) {
-                inOuterTx = database.useWriterConnection { it.inTransaction() }
+            commitCompleted = true
+            didSidecar
+        } finally {
+            if (saveTracked) {
+                finishOrdinaryRoomSave?.invoke(nostrGroupId, savedOrdinaryRoom && commitCompleted, inOuterTx, preSaveForgetGen)
             }
-            sidecar
         }
-        if (savedOrdinaryRoom) {
-            onOrdinaryRoomStateSaved?.invoke(nostrGroupId, inOuterTx, preSaveForgetGen)
-        }
-        return didSidecar
     }
 
     private suspend fun saveUnlocked(nostrGroupId: String, state: ByteArray, advanceRollbackEpoch: Boolean): Boolean {
