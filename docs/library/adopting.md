@@ -110,6 +110,9 @@ GizaApp(navController, runtime, ui = GizaUiExtensions(colorSchemes = CivilistCol
   `topLevelDestinations` adds items after Messages, Search and Profile.
 - **Colours:** `GizaColorSchemes`, the six schemes and the brand pair. Spacing, type, shape and motion
   stay the library's (D14).
+- **QR mark:** `GizaUiExtensions.qrLogo` is the mark in the middle of every QR code, a `HostQrLogo`
+  (a painter, and the colour behind it, the brand pair's by default). Null draws codes with none.
+  Left alone, a host's codes carry the library's mark.
 - **Data of its own** goes in the host's own database. The library's database takes no host tables
   (D4).
 
