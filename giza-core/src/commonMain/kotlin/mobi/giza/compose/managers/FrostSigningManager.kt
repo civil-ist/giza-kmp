@@ -420,6 +420,9 @@ object FrostSigningManager {
         StoredSecretRefusal.of(database, ceremony, unsignedEvents, localChatRoom.chatRoom.id)?.let { throw IllegalStateException(it) }
 
         val sessionId = RandomInstance.bytes(32).toHex()
+        // One second for the row and the proposal it publishes (Curare's F2): every receiver dates its
+        // session by the proposal's created_at, so the proposer's list sorts the same as theirs.
+        val proposedAt = Instant.fromEpochSeconds(Clock.System.now().epochSeconds)
 
         val session = FrostSigningSession(
             id = sessionId,
@@ -436,7 +439,8 @@ object FrostSigningManager {
             generation = shares.generation,
             // Interactive human proposals agree on submission; external NIP-46 bunker
             // proposals leave signApprovedAt null so the bunker host must explicitly approve.
-            signApprovedAt = if (autoApproveCoordinator) Clock.System.now() else null
+            signApprovedAt = if (autoApproveCoordinator) proposedAt else null,
+            createdAt = proposedAt,
         )
         database.frostSigningSessionDao().upsertSessionAndItems(session, itemsOver(sessionId, unsignedEvents))
         announceStarted(database, session)
@@ -453,7 +457,8 @@ object FrostSigningManager {
             kind = FrostSigningEvents.PROPOSAL,
             content = FrostSigningEvents.encodeProposal(unsignedEvents),
             includeKey = true,
-            extraTags = proposalTags
+            extraTags = proposalTags,
+            at = proposedAt,
         )
 
         advance(database, localChatRoom, sessionId)
@@ -633,7 +638,11 @@ object FrostSigningManager {
         participantCount = participantCount,
         signerId = signerId,
         derivationPath = path?.let(SharedKeyDerivation::formatPath),
-        generation = generation
+        generation = generation,
+        // Dated by the proposal, not by its arrival, which differs on every device and in a backlog
+        // ties to the second (Curare's F2). Capped at now, so a proposal from the future cannot sit
+        // above everything after it.
+        createdAt = minOf(Instant.fromEpochSeconds(innerEvent.createdAt), Clock.System.now()),
     )
 
     private fun isCrossRoomDealtKey(
@@ -4043,7 +4052,9 @@ object FrostSigningManager {
         includeKey: Boolean = false,
         signerIds: List<Int>? = null,
         silentMembers: List<HexKey>? = null,
-        extraTags: Array<Array<String>> = emptyArray()
+        extraTags: Array<Array<String>> = emptyArray(),
+        /** The first `created_at` the id search tries; a proposal passes its row's (Curare's F2). */
+        at: Instant = Clock.System.now(),
     ): Boolean {
         val sessionTags = FrostSigningEvents.assembleTags(
             sessionId = session.id,
@@ -4087,7 +4098,7 @@ object FrostSigningManager {
         suspend fun stamped(at: Long): Array<Array<String>> =
             if (isMarmotRoom) tags else store.stamp(localChatRoom.chatRoom.id, session.userPublicKey, kind, at, tags)
 
-        var createdAt = Clock.System.now().epochSeconds
+        var createdAt = at.epochSeconds
         var rumorTags = stamped(createdAt)
         var id = EventHasher.hashId(
             pubKey = session.userPublicKey,
