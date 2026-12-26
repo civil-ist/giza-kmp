@@ -118,6 +118,8 @@ class DatabaseNostrRepository(
     private val database: mobi.giza.compose.database.GizaDatabase,
     private val scope: CoroutineScope,
     private val activeIdentity: StateFlow<Identity?> = MutableStateFlow(null),
+    private val lifecycleHooks: mobi.giza.compose.extension.HostLifecycleHooks =
+        mobi.giza.compose.extension.HostLifecycleHooks.NONE,
 ): mobi.giza.compose.repository.NostrRepository, mobi.giza.compose.repository.RelayRepository {
     companion object {
         const val TAG = "DatabaseNostrRepository"
@@ -476,9 +478,15 @@ class DatabaseNostrRepository(
         saveUnsignedNostrEvents(events.filterNot { it.kind == MetadataEvent.KIND })
     }
 
+    override suspend fun prepareForgetLocalAccount(publicKey: HexKey) {
+        lifecycleHooks.prepareForgetOwner(publicKey)
+    }
+
     override suspend fun forgetLocalAccount(publicKey: HexKey) {
         logger.d("forgetLocalAccount: $publicKey")
+        lifecycleHooks.prepareForgetOwner(publicKey)
         database.unsignedNostrEventDao().deleteAllForPublicKey(publicKey)
+        lifecycleHooks.forgetOwner(publicKey)
     }
 
     /**
@@ -747,7 +755,9 @@ class DatabaseNostrRepository(
     }
 
     override suspend fun wipeDatabase() {
+        lifecycleHooks.prepareWipeData()
         database.wipeData()
+        lifecycleHooks.wipeData()
     }
 
     override suspend fun publishNostrEvent(

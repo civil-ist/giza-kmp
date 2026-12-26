@@ -66,6 +66,7 @@ import mobi.giza.compose.ui.composable.navigation.routes.ShareProfileRoute
 import mobi.giza.compose.ui.composable.widgets.Decorative
 import mobi.giza.compose.ui.composable.widgets.LoadingDataIndicator
 import mobi.giza.compose.ui.composable.widgets.profile.ProfileAvatar
+import mobi.giza.compose.ui.extension.HostProfileAction
 import mobi.giza.compose.ui.view.model.ActiveProfileViewModel
 import mobi.giza.compose.ui.view.state.ActiveProfileUIState
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
@@ -119,6 +120,8 @@ fun ActiveProfileScreen(
     nostrRepository: NostrRepository,
     hasLocalSecret: Boolean = true,
     pendingDeviceLinks: Int = 0,
+    hostProfileActions: List<HostProfileAction> = emptyList(),
+    onNavigateToHostRoute: (Any) -> Unit = {},
     // Sign out is real for a read-only identity only -- there is nothing on the device
     // to lose -- and these are what it takes. Null where the screen is composed without
     // an identity to sign out of (previews, tests), in which case the button keeps its
@@ -376,6 +379,30 @@ fun ActiveProfileScreen(
                                     Text(stringResource(Res.string.key_recovery))
                                 }
                             }
+
+                            hostProfileActions
+                                .filter { !it.requiresSigning || canSign }
+                                .forEach { action ->
+                                    item(key = "host_profile_action_${action.key}") {
+                                        TextButton(
+                                            modifier = Modifier.testTag("host_profile_action_${action.key}"),
+                                            onClick = {
+                                                onNavigateToHostRoute(action.route(activeUserPublicKey))
+                                            }
+                                        ) {
+                                            Icon(
+                                                action.icon,
+                                                contentDescription = Decorative
+                                            )
+
+                                            Spacer(
+                                                modifier = Modifier.width(MaterialTheme.spacing.space125)
+                                            )
+
+                                            Text(action.label())
+                                        }
+                                    }
+                                }
 
                             // A profile that cannot sign can open nothing, so is told about
                             // nothing. docs/notifications-and-background-sync.md, Phase 7.

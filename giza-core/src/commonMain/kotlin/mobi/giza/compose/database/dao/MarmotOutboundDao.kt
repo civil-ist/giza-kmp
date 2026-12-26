@@ -1760,17 +1760,20 @@ abstract class MarmotOutboundDao(
         mlsGroup: MlsGroup,
         marmotInnerEvent: MarmotInnerEvent,
         nostrSignerSync: NostrSignerSync
-    ): GroupEvent = sendWithLinkPreviewRetry(
-        marmotInnerEvent,
-        NostrSignerInternal(nostrSignerSync.keyPair),
-    ) { candidate, preWrapped ->
-        encryptAndSendMarmotInnerEvent(
-            localChatRoom = localChatRoom,
-            mlsGroup = mlsGroup,
-            marmotInnerEvent = candidate,
-            senderPublicKey = nostrSignerSync.pubKey,
-            preWrappedDirectMessage = preWrapped,
-        )
+    ): GroupEvent {
+        mobi.giza.compose.extension.HostExtensions.current.refuseLocalOnly(marmotInnerEvent.kind, "a Marmot message")
+        return sendWithLinkPreviewRetry(
+            marmotInnerEvent,
+            NostrSignerInternal(nostrSignerSync.keyPair),
+        ) { candidate, preWrapped ->
+            encryptAndSendMarmotInnerEvent(
+                localChatRoom = localChatRoom,
+                mlsGroup = mlsGroup,
+                marmotInnerEvent = candidate,
+                senderPublicKey = nostrSignerSync.pubKey,
+                preWrappedDirectMessage = preWrapped,
+            )
+        }
     }
 
     internal suspend fun sendWithLinkPreviewRetry(
@@ -1778,6 +1781,7 @@ abstract class MarmotOutboundDao(
         signer: NostrSigner,
         sendAttempt: suspend (candidate: MarmotInnerEvent, preWrappedDirectMessage: GiftWrapEvent?) -> GroupEvent,
     ): GroupEvent {
+        mobi.giza.compose.extension.HostExtensions.current.refuseLocalOnly(marmotInnerEvent.kind, "a Marmot message")
         var candidate = resolveInnerEventBeforeWrap(marmotInnerEvent, signer.pubKey)
             ?: throw LinkPreviewAlreadySentException()
         for (attempt in 0 until 2) {
@@ -1894,14 +1898,18 @@ abstract class MarmotOutboundDao(
         marmotInnerEvent: MarmotInnerEvent,
         senderPublicKey: HexKey,
         preWrappedDirectMessage: GiftWrapEvent? = null,
-    ): GroupEvent = runWithGateRollbackOnFailure {
-        encryptAndSendMarmotInnerEventTx(
-            localChatRoom = localChatRoom,
-            mlsGroup = mlsGroup,
-            marmotInnerEvent = marmotInnerEvent,
-            senderPublicKey = senderPublicKey,
-            preWrappedDirectMessage = preWrappedDirectMessage,
-        )
+    ): GroupEvent {
+        // A host kind that stays on the device is never put in a group message.
+        mobi.giza.compose.extension.HostExtensions.current.refuseLocalOnly(marmotInnerEvent.kind, "a Marmot message")
+        return runWithGateRollbackOnFailure {
+            encryptAndSendMarmotInnerEventTx(
+                localChatRoom = localChatRoom,
+                mlsGroup = mlsGroup,
+                marmotInnerEvent = marmotInnerEvent,
+                senderPublicKey = senderPublicKey,
+                preWrappedDirectMessage = preWrappedDirectMessage,
+            )
+        }
     }
 
     @Transaction
@@ -1913,6 +1921,8 @@ abstract class MarmotOutboundDao(
         preWrappedDirectMessage: GiftWrapEvent? = null,
         beforeDeliveryReceiptCreation: suspend () -> Unit = {},
     ): GroupEvent {
+        // Guard the transaction entry point itself so direct callers cannot bypass the wrappers.
+        mobi.giza.compose.extension.HostExtensions.current.refuseLocalOnly(marmotInnerEvent.kind, "a Marmot message")
         if (marmotInnerEvent.kind == DeliveryReceipt.KIND) {
             // This check shares the write transaction with outbound event creation. An opt-out
             // therefore commits either before this guard (cancel) or after the send (too late to

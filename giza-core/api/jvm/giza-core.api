@@ -29,19 +29,24 @@ public final class mobi/giza/compose/GizaGlobal {
 }
 
 public final class mobi/giza/compose/GizaHost {
-	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun component1 ()Ljava/lang/String;
 	public final fun component2 ()Ljava/lang/String;
 	public final fun component3 ()Ljava/lang/String;
 	public final fun component4 ()Ljava/lang/String;
 	public final fun component5 ()Ljava/lang/String;
 	public final fun component6 ()Ljava/lang/String;
-	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Lmobi/giza/compose/GizaHost;
-	public static synthetic fun copy$default (Lmobi/giza/compose/GizaHost;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Lmobi/giza/compose/GizaHost;
+	public final fun component7 ()Ljava/lang/String;
+	public final fun component8 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Lmobi/giza/compose/GizaHost;
+	public static synthetic fun copy$default (Lmobi/giza/compose/GizaHost;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Lmobi/giza/compose/GizaHost;
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getAppName ()Ljava/lang/String;
 	public final fun getClientTag ()Ljava/lang/String;
 	public final fun getDesktopDataDirName ()Ljava/lang/String;
+	public final fun getDmRelayEnvVar ()Ljava/lang/String;
+	public final fun getDmRelayOverrides ()Ljava/lang/String;
 	public final fun getKeyPackageClientName ()Ljava/lang/String;
 	public final fun getRemoteSignerClientName ()Ljava/lang/String;
 	public final fun getRemoteSignerClientUrl ()Ljava/lang/String;
@@ -6641,8 +6646,8 @@ public final class mobi/giza/compose/database/repository/DatabaseMarmotRepositor
 public final class mobi/giza/compose/database/repository/DatabaseNostrRepository : mobi/giza/compose/repository/NostrRepository, mobi/giza/compose/repository/RelayRepository {
 	public static final field Companion Lmobi/giza/compose/database/repository/DatabaseNostrRepository$Companion;
 	public static final field TAG Ljava/lang/String;
-	public fun <init> (Lmobi/giza/compose/database/GizaDatabase;Lkotlinx/coroutines/CoroutineScope;Lkotlinx/coroutines/flow/StateFlow;)V
-	public synthetic fun <init> (Lmobi/giza/compose/database/GizaDatabase;Lkotlinx/coroutines/CoroutineScope;Lkotlinx/coroutines/flow/StateFlow;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (Lmobi/giza/compose/database/GizaDatabase;Lkotlinx/coroutines/CoroutineScope;Lkotlinx/coroutines/flow/StateFlow;Lmobi/giza/compose/extension/HostLifecycleHooks;)V
+	public synthetic fun <init> (Lmobi/giza/compose/database/GizaDatabase;Lkotlinx/coroutines/CoroutineScope;Lkotlinx/coroutines/flow/StateFlow;Lmobi/giza/compose/extension/HostLifecycleHooks;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public fun beginSynchronizeRequestTracking (Lmobi/giza/compose/database/model/SynchronizeNostrEventRequest;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun broadcastProcessed (Lmobi/giza/compose/database/model/BroadcastNostrEventRequest;Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun claimPendingBroadcastRequest (Lmobi/giza/compose/database/model/BroadcastNostrEventRequest;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -6680,6 +6685,7 @@ public final class mobi/giza/compose/database/repository/DatabaseNostrRepository
 	public fun observeRelation (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun observeSynchronizeNostrEventRequestByPurposeAndStatusCount (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun observeUnsignedNostrEvents (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun prepareForgetLocalAccount (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun publishNostrEvent (Lmobi/giza/compose/database/model/UnsignedNostrEvent;Lmobi/giza/compose/database/model/NostrEvent;Ljava/util/List;Lcom/vitorpamplona/quartz/nip01Core/crypto/KeyPair;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun queueNegentropySynchronizeRequest (Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun queueSynchronizeNostrEvent (Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -6813,6 +6819,12 @@ public final class mobi/giza/compose/exceptions/InvalidNostrPrivateKeyException 
 	public fun <init> ()V
 }
 
+public final class mobi/giza/compose/exceptions/LocalOnlyEventException : java/lang/IllegalStateException {
+	public fun <init> (ILjava/lang/String;)V
+	public final fun getKind ()I
+	public final fun getPath ()Ljava/lang/String;
+}
+
 public final class mobi/giza/compose/exceptions/MarmotCommitPendingException : java/lang/Exception {
 	public fun <init> ()V
 	public fun <init> (Ljava/lang/String;Ljava/lang/Throwable;)V
@@ -6933,10 +6945,13 @@ public final class mobi/giza/compose/exceptions/SigningRejectedException : mobi/
 public final class mobi/giza/compose/extension/GizaExtensions {
 	public static final field Companion Lmobi/giza/compose/extension/GizaExtensions$Companion;
 	public fun <init> ()V
-	public fun <init> (Ljava/util/List;)V
-	public synthetic fun <init> (Ljava/util/List;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (Ljava/util/List;Lmobi/giza/compose/extension/HostLifecycleHooks;)V
+	public synthetic fun <init> (Ljava/util/List;Lmobi/giza/compose/extension/HostLifecycleHooks;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun claims (I)Z
 	public final fun getKinds ()Ljava/util/Map;
+	public final fun getLifecycle ()Lmobi/giza/compose/extension/HostLifecycleHooks;
+	public final fun isLocalOnly (I)Z
+	public final fun refuseLocalOnly (ILjava/lang/String;)V
 }
 
 public final class mobi/giza/compose/extension/GizaExtensions$Companion {
@@ -6950,19 +6965,40 @@ public final class mobi/giza/compose/extension/HostExtensions {
 }
 
 public final class mobi/giza/compose/extension/HostKind {
-	public fun <init> (ILmobi/giza/compose/extension/ProposalCheck;Lmobi/giza/compose/nostr/DisappearingMessages$ExpiryClass;)V
-	public synthetic fun <init> (ILmobi/giza/compose/extension/ProposalCheck;Lmobi/giza/compose/nostr/DisappearingMessages$ExpiryClass;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (ILmobi/giza/compose/extension/ProposalCheck;Lmobi/giza/compose/nostr/DisappearingMessages$ExpiryClass;Z)V
+	public synthetic fun <init> (ILmobi/giza/compose/extension/ProposalCheck;Lmobi/giza/compose/nostr/DisappearingMessages$ExpiryClass;ZILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun component1 ()I
 	public final fun component2 ()Lmobi/giza/compose/extension/ProposalCheck;
 	public final fun component3 ()Lmobi/giza/compose/nostr/DisappearingMessages$ExpiryClass;
-	public final fun copy (ILmobi/giza/compose/extension/ProposalCheck;Lmobi/giza/compose/nostr/DisappearingMessages$ExpiryClass;)Lmobi/giza/compose/extension/HostKind;
-	public static synthetic fun copy$default (Lmobi/giza/compose/extension/HostKind;ILmobi/giza/compose/extension/ProposalCheck;Lmobi/giza/compose/nostr/DisappearingMessages$ExpiryClass;ILjava/lang/Object;)Lmobi/giza/compose/extension/HostKind;
+	public final fun component4 ()Z
+	public final fun copy (ILmobi/giza/compose/extension/ProposalCheck;Lmobi/giza/compose/nostr/DisappearingMessages$ExpiryClass;Z)Lmobi/giza/compose/extension/HostKind;
+	public static synthetic fun copy$default (Lmobi/giza/compose/extension/HostKind;ILmobi/giza/compose/extension/ProposalCheck;Lmobi/giza/compose/nostr/DisappearingMessages$ExpiryClass;ZILjava/lang/Object;)Lmobi/giza/compose/extension/HostKind;
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getCheck ()Lmobi/giza/compose/extension/ProposalCheck;
 	public final fun getExpiry ()Lmobi/giza/compose/nostr/DisappearingMessages$ExpiryClass;
 	public final fun getKind ()I
+	public final fun getLocalOnly ()Z
 	public fun hashCode ()I
 	public fun toString ()Ljava/lang/String;
+}
+
+public abstract interface class mobi/giza/compose/extension/HostLifecycleHooks {
+	public static final field Companion Lmobi/giza/compose/extension/HostLifecycleHooks$Companion;
+	public fun forgetOwner (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun prepareForgetOwner (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun prepareWipeData (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun wipeData (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
+public final class mobi/giza/compose/extension/HostLifecycleHooks$Companion {
+	public final fun getNONE ()Lmobi/giza/compose/extension/HostLifecycleHooks;
+}
+
+public final class mobi/giza/compose/extension/HostLifecycleHooks$DefaultImpls {
+	public static fun forgetOwner (Lmobi/giza/compose/extension/HostLifecycleHooks;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static fun prepareForgetOwner (Lmobi/giza/compose/extension/HostLifecycleHooks;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static fun prepareWipeData (Lmobi/giza/compose/extension/HostLifecycleHooks;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static fun wipeData (Lmobi/giza/compose/extension/HostLifecycleHooks;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 }
 
 public abstract interface class mobi/giza/compose/extension/ProposalCheck {
@@ -7643,7 +7679,8 @@ public final class mobi/giza/compose/identity/IdentityKt {
 
 public final class mobi/giza/compose/identity/IdentityWriter {
 	public static final field INSTANCE Lmobi/giza/compose/identity/IdentityWriter;
-	public final fun forgetNostrCredential (Lco/touchlab/kermit/Logger;Lfr/acinq/phoenix/PhoenixGlobal;Lfr/acinq/phoenix/data/WalletId;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun forgetNostrCredential (Lco/touchlab/kermit/Logger;Lfr/acinq/phoenix/PhoenixGlobal;Lfr/acinq/phoenix/data/WalletId;Ljava/lang/String;Lkotlin/jvm/functions/Function1;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun forgetNostrCredential$default (Lmobi/giza/compose/identity/IdentityWriter;Lco/touchlab/kermit/Logger;Lfr/acinq/phoenix/PhoenixGlobal;Lfr/acinq/phoenix/data/WalletId;Ljava/lang/String;Lkotlin/jvm/functions/Function1;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public final fun updateRemoteSignerRelays (Lco/touchlab/kermit/Logger;Lfr/acinq/phoenix/PhoenixGlobal;Ljava/lang/String;Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun writeMnemonic (Lco/touchlab/kermit/Logger;Lfr/acinq/phoenix/PhoenixGlobal;Lfr/acinq/phoenix/utils/preferences/GlobalPrefs;Lmobi/giza/compose/identity/WritingSeedState;Lkotlinx/coroutines/CoroutineScope;Ljava/util/List;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;ZZLfr/acinq/phoenix/data/ElectrumConfig$Custom;Lkotlin/jvm/functions/Function1;)V
 	public final fun writeNostrKey (Lco/touchlab/kermit/Logger;Lfr/acinq/phoenix/PhoenixGlobal;Lfr/acinq/phoenix/utils/preferences/GlobalPrefs;Lfr/acinq/bitcoin/PrivateKey;ZLfr/acinq/phoenix/data/ElectrumConfig$Custom;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -16054,6 +16091,7 @@ public abstract interface class mobi/giza/compose/repository/NostrRepository {
 	public abstract fun observeRelation (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun observeSynchronizeNostrEventRequestByPurposeAndStatusCount (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun observeUnsignedNostrEvents (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun prepareForgetLocalAccount (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun publishNostrEvent (Lmobi/giza/compose/database/model/UnsignedNostrEvent;Lmobi/giza/compose/database/model/NostrEvent;Ljava/util/List;Lcom/vitorpamplona/quartz/nip01Core/crypto/KeyPair;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun publishNostrEvent$default (Lmobi/giza/compose/repository/NostrRepository;Lmobi/giza/compose/database/model/UnsignedNostrEvent;Lmobi/giza/compose/database/model/NostrEvent;Ljava/util/List;Lcom/vitorpamplona/quartz/nip01Core/crypto/KeyPair;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public abstract fun queueNegentropySynchronizeRequest (Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -16106,6 +16144,7 @@ public final class mobi/giza/compose/repository/NostrRepository$DefaultImpls {
 	public static fun isDeliveryReceiptBroadcastEnabled (Lmobi/giza/compose/repository/NostrRepository;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static fun markLinkPreviewBroadcastRevoked (Lmobi/giza/compose/repository/NostrRepository;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static fun observePendingBroadcastHeadPerRelay (Lmobi/giza/compose/repository/NostrRepository;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static fun prepareForgetLocalAccount (Lmobi/giza/compose/repository/NostrRepository;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun publishNostrEvent$default (Lmobi/giza/compose/repository/NostrRepository;Lmobi/giza/compose/database/model/UnsignedNostrEvent;Lmobi/giza/compose/database/model/NostrEvent;Ljava/util/List;Lcom/vitorpamplona/quartz/nip01Core/crypto/KeyPair;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public static fun registerDeliveryReceiptPublish (Lmobi/giza/compose/repository/NostrRepository;Ljava/lang/String;Lkotlinx/coroutines/Job;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static fun registerLinkPreviewPublish (Lmobi/giza/compose/repository/NostrRepository;Ljava/lang/String;Lkotlinx/coroutines/Job;JLkotlin/coroutines/Continuation;)Ljava/lang/Object;

@@ -5,8 +5,11 @@ import com.vitorpamplona.quartz.nip01Core.relay.normalizer.RelayUrlNormalizer
 import com.vitorpamplona.quartz.nip28PublicChat.list.tags.ChannelTag
 import com.vitorpamplona.quartz.nip65RelayList.tags.AdvertisedRelayInfo
 import com.vitorpamplona.quartz.nip65RelayList.tags.AdvertisedRelayType
+import kotlin.concurrent.atomics.AtomicReference
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import mobi.giza.compose.getPlatform
 
+@OptIn(ExperimentalAtomicApi::class)
 object Relays {
     // Still on the mantra.press host four renames later -- Mantra to Curated, Curated
     // to Curare, Curare to Bennu, Bennu to Giza -- because this is a running relay, not a
@@ -62,14 +65,40 @@ object Relays {
             (overrides + ephemeral).distinct()
         }
 
-    private val dmRelayOverrides: List<NormalizedRelayUrl> =
+    private val envDmRelayOverrides: List<NormalizedRelayUrl> by lazy {
         parseDmRelayOverrides(getPlatform().env("GIZA_DM_RELAYS"))
+    }
 
-    val bootstrapInboxRelaySet = (dmRelayOverrides + listOf(ephemeral, damus, primal, mom, nos, bitcoiner, oxtr, yabu)).toSet()
-    val eventFinderRelaySet = (dmRelayOverrides + listOf(ephemeral, wine, damus, mom, primal, nos, bitcoiner, oxtr)).toSet()
-    val eventPublishRelaySet = (dmRelayOverrides + listOf(ephemeral, oxtr, damus, wine, mom, primal, nos, bitcoiner)).toSet()
+    private val hostDmRelayOverrides = AtomicReference<List<NormalizedRelayUrl>>(emptyList())
 
-    val negentropicRelaySet = (dmRelayOverrides + listOf(ephemeral, damus, yabu, oxtr, bitcoiner, nos)).toSet()
+    /**
+     * Installs host-supplied DM relay overrides (direct comma-separated string and/or an optional
+     * host-specific environment / Info.plist key) ahead of the library defaults.
+     */
+    internal fun installHostDmRelayOverrides(raw: String?, envVar: String? = null) {
+        val fromRaw = parseDmRelayOverrides(raw)
+        val fromEnv = envVar?.trim()?.takeIf { it.isNotEmpty() }
+            ?.let { parseDmRelayOverrides(getPlatform().env(it)) }
+            .orEmpty()
+        hostDmRelayOverrides.store((fromRaw + fromEnv).distinct())
+    }
+
+    internal fun resetHostDmRelayOverridesForTest() {
+        hostDmRelayOverrides.store(emptyList())
+    }
+
+    private val dmRelayOverrides: List<NormalizedRelayUrl>
+        get() = (hostDmRelayOverrides.load() + envDmRelayOverrides).distinct()
+
+    val bootstrapInboxRelaySet: Set<NormalizedRelayUrl>
+        get() = (dmRelayOverrides + listOf(ephemeral, damus, primal, mom, nos, bitcoiner, oxtr, yabu)).toSet()
+    val eventFinderRelaySet: Set<NormalizedRelayUrl>
+        get() = (dmRelayOverrides + listOf(ephemeral, wine, damus, mom, primal, nos, bitcoiner, oxtr)).toSet()
+    val eventPublishRelaySet: Set<NormalizedRelayUrl>
+        get() = (dmRelayOverrides + listOf(ephemeral, oxtr, damus, wine, mom, primal, nos, bitcoiner)).toSet()
+
+    val negentropicRelaySet: Set<NormalizedRelayUrl>
+        get() = (dmRelayOverrides + listOf(ephemeral, damus, yabu, oxtr, bitcoiner, nos)).toSet()
     val searchQuerableRelaySet = setOf(primal)
 
     val DefaultNIP65RelaySet = setOf(mom, nos, bitcoiner, wine)
@@ -83,9 +112,11 @@ object Relays {
 
     val DefaultGlobalRelays = listOf(wine, news)
 
-    val DefaultDMRelayList = resolveDefaultDmRelays(dmRelayOverrides)
+    val DefaultDMRelayList: List<NormalizedRelayUrl>
+        get() = resolveDefaultDmRelays(dmRelayOverrides)
 
-    val DefaultSearchRelayList = (dmRelayOverrides + listOf(ephemeral, wine, where, nostoday, antiprimal, ditto)).toSet()
+    val DefaultSearchRelayList: Set<NormalizedRelayUrl>
+        get() = (dmRelayOverrides + listOf(ephemeral, wine, where, nostoday, antiprimal, ditto)).toSet()
 
     val DefaultIndexerRelayList = setOf(purplepages, coracle, userkinds, yabu, nostr1)
 

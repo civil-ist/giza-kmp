@@ -68,6 +68,7 @@ class SovereignWalletViewModel(
     /** The runtime's pool, which knows the host's NIP-46 client name (docs/giza-library.md, Phase 3). */
     val remoteSignerPool: RemoteSignerPool,
     private val identityTransition: (Identity?) -> Unit = { activeIdentityState.value = it },
+    private val beforeForgetIdentity: suspend (HexKey) -> Unit = {},
 ): ViewModel() {
     private val log = Logger.withTag("SovereignWalletViewModel")
 
@@ -592,6 +593,7 @@ class SovereignWalletViewModel(
             phoenixGlobal = phoenixGlobal,
             id = identity.id,
             nostrPublicKey = identity.nostrPublicKey,
+            beforeDestructiveDelete = { beforeForgetIdentity(identity.nostrPublicKey) },
         )
         if (result is IdentityWriter.ForgetNostrCredentialResult.Forgotten) {
             hostKeySeedOverrides = hostKeySeedOverrides - identity.nostrPublicKey
@@ -621,6 +623,7 @@ class SovereignWalletViewModel(
             activeIdentityState: MutableStateFlow<Identity?> = MutableStateFlow(null),
             remoteSignerPool: RemoteSignerPool,
             identityTransition: (Identity?) -> Unit = { activeIdentityState.value = it },
+            beforeForgetIdentity: suspend (HexKey) -> Unit = {},
         ): ViewModelProvider.Factory = viewModelFactory {
             initializer {
                 SovereignWalletViewModel(
@@ -628,6 +631,7 @@ class SovereignWalletViewModel(
                     activeIdentityState = activeIdentityState,
                     remoteSignerPool = remoteSignerPool,
                     identityTransition = identityTransition,
+                    beforeForgetIdentity = beforeForgetIdentity,
                 )
             }
         }
