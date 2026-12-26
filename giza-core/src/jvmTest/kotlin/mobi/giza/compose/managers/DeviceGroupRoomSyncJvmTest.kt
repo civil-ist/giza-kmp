@@ -1,11 +1,15 @@
 package mobi.giza.compose.managers
 
 import androidx.room3.Room
+import androidx.room3.immediateTransaction
+import androidx.room3.useWriterConnection
 import com.vitorpamplona.marmot.GroupEventResult
 import com.vitorpamplona.marmot.appComponents.AccountDevicesV1
 import com.vitorpamplona.marmot.client.MarmotManager
 import com.vitorpamplona.marmot.client.MarmotPublisher
 import com.vitorpamplona.marmot.client.ingestWelcome
+import com.vitorpamplona.marmot.features.deviceGroup.DeviceGroupWork
+import com.vitorpamplona.marmot.features.deviceGroup.PrivateKeyPackages
 import com.vitorpamplona.marmot.mip00KeyPackages.KeyPackageUtils
 import com.vitorpamplona.mls.tree.Credential
 import com.vitorpamplona.quartz.marmot.mip00KeyPackages.KeyPackageEvent
@@ -972,5 +976,283 @@ class DeviceGroupRoomSyncJvmTest {
         assertTrue(aRestarted.acked.any { it.id == goodEvent.id }, "Healthy event must not be starved by timing-out head event")
         val remaining = aRestarted.stores.loadPendingOutboundAppEvents()
         assertEquals(listOf("test-bad"), remaining.map { it.logicalKey })
+    }
+
+    @Test
+    fun concurrentConfirmBeforeAddSiblingReturnsStillFinalizesAndDeliversWelcome() = runBlocking<Unit> {
+        val account = KeyPair()
+        val a = Device(account)
+        val b = Device(account)
+        a.engine.ensureRestored()
+        b.engine.ensureRestored()
+        pairDevicesOverSas(a, b, label = "Race Phone")
+        b.groups.topUpSiblings(b.now).forEach { ev -> a.router.onGroupEvent(ev.signedEvent) }
+
+        val dana = MarmotStandIn()
+        val (_, routingId) = createGovernedRoomForDevice(a, dana, accountDevices = true)
+
+        var simulatedWorkerRan = false
+        val cursor = a.acked.size
+        // Simulate the Room-observed broadcast worker confirming the commit *during* publisher.publish,
+        // so addSiblingToRoom's own engine.confirmPublished receives NOT_APPLICABLE.
+        a.publishInterceptor = { event ->
+            val gid = (event as? GroupEvent)?.groupId()?.lowercase()
+            if (!simulatedWorkerRan && gid == routingId.lowercase()) {
+                simulatedWorkerRan = true
+                val pending = a.stores.loadPendingSiblingAdds().single()
+                val outcome = a.engine.confirmPublished(pending.obligationId, event.id)
+                assertEquals(MarmotEngine.CommitApplyOutcome.APPLIED, outcome)
+                true
+            } else {
+                true
+            }
+        }
+        val pass = a.router.syncRooms()
+        assertTrue(simulatedWorkerRan)
+        assertTrue(pass.madeProgress)
+
+        // Wait for async launchEngineTask finalization without retiring a.engine (awaitDrained retires it).
+        withTimeout(5_000L) {
+            while (a.stores.loadPendingSiblingAdds().isNotEmpty()) {
+                delay(20L)
+            }
+        }
+        a.router.syncRooms()
+        var drainCursor = cursor
+        withTimeout(5_000L) {
+            while (b.engine.groupManager.getGroup(routingId)?.isLocalMember() != true) {
+                drainCursor = drainDeviceGroupEventsBetween(a, drainCursor, b)
+                delay(20L)
+            }
+        }
+        assertTrue(a.stores.loadPendingSiblingAdds().isEmpty())
+        assertTrue(a.stores.privateKeyPackages.load()!!.repairs.any {
+            it.chat.equals(routingId, ignoreCase = true)
+        })
+        assertTrue(b.engine.groupManager.getGroup(routingId)?.isLocalMember() == true)
+    }
+
+    @Test
+    fun reconcilePendingSiblingAddsHonorsM9RejectedRecoveryAndSkipsSupersededCommits() = runBlocking<Unit> {
+        val account = KeyPair()
+        val a = Device(account)
+        val b = Device(account)
+        a.engine.ensureRestored()
+        b.engine.ensureRestored()
+        pairDevicesOverSas(a, b, label = "M9 Phone")
+        b.groups.topUpSiblings(b.now).forEach { ev -> a.router.onGroupEvent(ev.signedEvent) }
+
+        val dana1 = MarmotStandIn()
+        val dana2 = MarmotStandIn()
+        val (_, routingId1) = createGovernedRoomForDevice(a, dana1, accountDevices = true)
+        a.db.unsignedNostrEventDao().deleteAllForPublicKey(a.owner)
+        val (_, routingId2) = createGovernedRoomForDevice(a, dana2, accountDevices = true)
+
+        a.publishInterceptor = { event ->
+            val gid = (event as? GroupEvent)?.groupId()?.lowercase()
+            if (gid == routingId1.lowercase() || gid == routingId2.lowercase()) false else true
+        }
+        a.router.syncRooms()
+        val pendingByRoom = a.stores.loadPendingSiblingAdds().associateBy { it.routingId.lowercase() }
+        val pendingM9 = assertNotNull(pendingByRoom[routingId1.lowercase()])
+        val pendingSuperseded = assertNotNull(pendingByRoom[routingId2.lowercase()])
+
+        // Case A (M9 soft-discard): obligation removed, but MarmotCommitResult retains rejectedObligationBytes.
+        a.db.marmotPublishObligationDao().delete(pendingM9.obligationId)
+        val m9Row = assertNotNull(a.db.marmotCommitResultDao().getMarmotCommitRequestById(pendingM9.carrierId))
+        a.db.marmotCommitResultDao().upsert(
+            m9Row.copy(rejectedObligationBytes = byteArrayOf(1, 2, 3), confirmedAt = null, deletedAt = null),
+        )
+
+        // Case B (superseded): deletedAt != null with confirmedAt == null -> must drop without creating Repair.
+        a.db.marmotPublishObligationDao().delete(pendingSuperseded.obligationId)
+        val supRow = assertNotNull(a.db.marmotCommitResultDao().getMarmotCommitRequestById(pendingSuperseded.carrierId))
+        a.db.marmotCommitResultDao().upsert(
+            supRow.copy(confirmedAt = null, deletedAt = Instant.fromEpochSeconds(a.now)),
+        )
+
+        // Keep both rooms unacked during reconciliation so routingId2 isn't finalized by a fresh commit.
+        a.router.syncRooms()
+
+        val remainingIds = a.stores.loadPendingSiblingAdds().map { it.obligationId.lowercase() }
+        assertTrue(pendingM9.obligationId.lowercase() in remainingIds, "M9-recoverable PendingSiblingAdd must be retained")
+        assertTrue(pendingSuperseded.obligationId.lowercase() !in remainingIds, "Superseded PendingSiblingAdd must be dropped")
+        assertTrue(a.stores.privateKeyPackages.load()!!.repairs.none {
+            it.chat.equals(routingId2, ignoreCase = true)
+        })
+
+        // Simulate M9 echo confirmation on the retained commit -> reconciliation finalizes it and creates Repair.
+        a.db.marmotCommitResultDao().upsert(
+            m9Row.copy(
+                rejectedObligationBytes = null,
+                confirmedAt = Instant.fromEpochSeconds(a.now),
+                deletedAt = null,
+            ),
+        )
+        a.router.syncRooms()
+        assertTrue(pendingM9.obligationId.lowercase() !in a.stores.loadPendingSiblingAdds().map { it.obligationId.lowercase() })
+        assertTrue(a.stores.privateKeyPackages.load()!!.repairs.any {
+            it.chat.equals(routingId1, ignoreCase = true) && it.ref.equals(pendingM9.keyPackageRef, ignoreCase = true)
+        })
+    }
+
+    @Test
+    fun fullAppOutboxDefersFinalizationAndRepairsWithoutAdvancingPublishedAt() = runBlocking<Unit> {
+        val account = KeyPair()
+        val peer = KeyPair()
+        val a = Device(account)
+        val b = Device(account)
+        a.engine.ensureRestored()
+        b.engine.ensureRestored()
+        pairDevicesOverSas(a, b, label = "Cap Phone")
+        b.groups.topUpSiblings(b.now).forEach { ev -> a.router.onGroupEvent(ev.signedEvent) }
+
+        val dgId = assertNotNull(a.groups.deviceGroupNostrId())
+        val peerKp = seedPeerProfileAndCurrentKeyPackage(a.db, peer, "PeerCap")
+        val roomId = a.db.marmotOutboundDao().createMlsDirectMessageChatRoom(
+            name = "Outbox Cap Room",
+            creator = account,
+            peerPublicKey = peer.pubKey.toHexKey(),
+            peerKeyPackage = peerKp,
+        )
+        val routingId = a.db.chatRoomDao().findChatRoomById(roomId)!!.routingId
+
+        // Stage and confirm an unfinalized PendingSiblingAdd by filling the app outbox first.
+        val dummyRumor = RumorAssembler.assembleRumor<Event>(
+            pubKey = a.owner,
+            ev = eventTemplate<Event>(kind = 463, description = "filler", createdAt = a.now) {},
+        )
+        val dummyEventJson = a.manager.buildGroupMessage(dgId, dummyRumor).signedEvent.toJson()
+        val fillers = (0 until 256).map { idx ->
+            PersistedOutboundAppEvent(logicalKey = "filler:$idx", eventJson = dummyEventJson)
+        }
+        // Hold room commit unacked so we get a PendingSiblingAdd, then confirm it while outbox is full.
+        a.publishInterceptor = { event ->
+            (event as? GroupEvent)?.groupId()?.equals(routingId, ignoreCase = true) != true
+        }
+        a.router.syncRooms()
+        val pending = a.stores.loadPendingSiblingAdds().single()
+        assertEquals(
+            MarmotEngine.CommitApplyOutcome.APPLIED,
+            a.engine.confirmPublished(pending.obligationId, pending.carrierId),
+        )
+
+        // Seed a full persisted outbox + an existing Repair due for re-broadcast, and cold-restart.
+        a.engine.awaitDrained()
+        val aRestarted = Device(account, database = a.db, now = a.now + 3600L)
+        aRestarted.engine.ensureRestored()
+        aRestarted.allowAck = false
+        val originalPublishedAt = a.now - 10_000L
+        aRestarted.stores.privateKeyPackages.save(
+            (aRestarted.stores.privateKeyPackages.load() ?: PrivateKeyPackages()).copy(
+                repairs = listOf(
+                    PrivateKeyPackages.Repair(
+                        toSlot = pending.slot,
+                        chat = routingId,
+                        ref = pending.keyPackageRef,
+                        notAfter = pending.keyPackageNotAfter,
+                        publishedAt = originalPublishedAt,
+                        content = "dummy-repair",
+                    ),
+                ),
+            ),
+        )
+        aRestarted.stores.savePendingOutboundAppEvents(fillers)
+
+        val pass = aRestarted.router.syncRooms()
+        assertTrue(pass.needsMoreWork, "Full outbox must report needsMoreWork")
+        assertTrue(
+            aRestarted.stores.loadPendingSiblingAdds().any { it.obligationId.equals(pending.obligationId, true) },
+            "PendingSiblingAdd must remain durable while outbox is full",
+        )
+        val afterRepair = aRestarted.stores.privateKeyPackages.load()!!.repairs.single {
+            it.chat.equals(routingId, true)
+        }
+        assertEquals(originalPublishedAt, afterRepair.publishedAt, "Repair.publishedAt must not advance when outbox is full")
+
+        // Drain fillers and confirm finalization now succeeds cleanly.
+        aRestarted.allowAck = true
+        aRestarted.stores.savePendingOutboundAppEvents(emptyList())
+        aRestarted.engine.awaitDrained()
+        val aDrained = Device(account, database = a.db, now = a.now + 3601L)
+        aDrained.engine.ensureRestored()
+        aDrained.router.syncRooms()
+        assertTrue(aDrained.stores.loadPendingSiblingAdds().isEmpty())
+    }
+
+    @Test
+    fun staleWorkSavePreservesNewerOwedAtInOverlay() = runBlocking<Unit> {
+        val account = KeyPair()
+        val a = Device(account)
+        a.engine.ensureRestored()
+        val slot = "a".repeat(64)
+        val chat = "b".repeat(64)
+
+        a.stores.recordOwedHistory(DeviceGroupWork.OwedHistory(chat = chat, slot = slot, owedAt = 500L))
+        // Saving a stale work snapshot carrying an older owedAt for the same (slot, chat) must keep 500L.
+        a.stores.work.save(DeviceGroupWork(owed = listOf(DeviceGroupWork.OwedHistory(chat = chat, slot = slot, owedAt = 100L))))
+
+        val persisted = assertNotNull(a.stores.work.load())
+        val entry = persisted.owed.single { it.slot.equals(slot, true) && it.chat.equals(chat, true) }
+        assertEquals(500L, entry.owedAt)
+    }
+
+    @Test
+    fun sameProcessLeaveAndRejoinRearmsIdlePumpAndRollbackDoesNotLatch() = runBlocking<Unit> {
+        val account = KeyPair()
+        val peer = KeyPair()
+        val a = Device(account)
+        val b = Device(account)
+        a.engine.deviceGroupRoomSyncBaseDelayMsForTest = 20L
+        a.engine.ensureRestored()
+        b.engine.ensureRestored()
+        pairDevicesOverSas(a, b, label = "Rejoin Tablet")
+
+        val peerKp = seedPeerProfileAndCurrentKeyPackage(a.db, peer, "PeerR")
+        val roomId = a.db.marmotOutboundDao().createMlsDirectMessageChatRoom(
+            name = "Rejoin Room",
+            creator = account,
+            peerPublicKey = peer.pubKey.toHexKey(),
+            peerKeyPackage = peerKp,
+        )
+        val localRoom = assertNotNull(a.db.chatRoomDao().findChatRoomById(roomId))
+        val routingId = localRoom.routingId
+        val encodedState = assertNotNull(a.engine.store.load(routingId))
+
+        // Simulate leaving the room so it is unlatched and the room-sync pass settles idle.
+        a.db.chatRoomDao().upsert(localRoom.chatRoom.copy(leftGroupAt = Instant.fromEpochSeconds(a.now)))
+        a.engine.forgetKnownOrdinaryRoom(routingId)
+        a.router.syncRooms()
+        delay(60L)
+
+        // Rolled-back outer tx save must NOT falsely latch routingId.
+        var rolledBack = false
+        try {
+            a.db.useWriterConnection { transactor ->
+                transactor.immediateTransaction {
+                    a.db.chatRoomDao().upsert(localRoom.chatRoom.copy(leftGroupAt = null))
+                    a.engine.store.save(routingId, encodedState)
+                    error("simulated outer tx rollback")
+                }
+            }
+        } catch (_: IllegalStateException) {
+            rolledBack = true
+        }
+        assertTrue(rolledBack)
+        // Wait briefly for post-tx barrier to observe committed == false without latching.
+        delay(80L)
+
+        // Now top up B's key packages, durably rejoin, and save outside tx: idle pump must re-arm and add B.
+        b.groups.topUpSiblings(b.now).forEach { ev -> a.router.onGroupEvent(ev.signedEvent) }
+        var cursor = a.acked.size
+        a.db.chatRoomDao().upsert(localRoom.chatRoom.copy(leftGroupAt = null))
+        a.engine.store.save(routingId, encodedState)
+        withTimeout(5_000L) {
+            while (b.engine.groupManager.getGroup(routingId)?.isLocalMember() != true) {
+                cursor = drainDeviceGroupEventsBetween(a, cursor, b)
+                delay(20L)
+            }
+        }
+        assertTrue(b.engine.groupManager.getGroup(routingId)?.isLocalMember() == true)
     }
 }

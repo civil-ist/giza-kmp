@@ -169,6 +169,7 @@ class DeviceGroupRouter(
     private val pendingOutboundAppEvents = linkedMapOf<String, PendingOutboundAppEvent>()
     private val deprioritizedOutboundAppEventIds = LinkedHashSet<HexKey>()
     private var pendingOutboundAppEventsLoaded = false
+    private var outboundAppEventsDirty = false
     private val lastKeyPackageRequestAt = hashMapOf<Pair<HexKey, Int>, Long>()
     private val lastInventoryRevision = hashMapOf<HexKey, Long>()
     private var inventoryRevisionsLoaded = false
@@ -957,30 +958,6 @@ class DeviceGroupRouter(
 
     internal suspend fun runBackgroundRoomSyncPass(): MarmotEngine.DeviceGroupRoomSyncPassResult = syncRooms()
 
-    internal suspend fun onGovernedCommitConfirmed(carrierId: HexKey) {
-        val now = clock()
-        val stores = deviceStores ?: return
-        val pending = stores.loadPendingSiblingAdds().firstOrNull {
-            it.carrierId.equals(carrierId, ignoreCase = true)
-        } ?: return
-        if (!finalizePendingSiblingAdd(pending.obligationId, now)) return
-        val shouldFlush = mutex.withLock {
-            if (!engine.isActive) {
-                false
-            } else {
-                val r = clock()
-                var recoveryError = flushPendingHistoryDeliveriesLocked(r)
-                recoveryError = deliverOwedHistoryLocked(r) || recoveryError
-                recoveryError = flushPendingHistoryDeliveriesLocked(r) || recoveryError
-                refreshSnapshotLocked(historyRecoveryError = recoveryError)
-                groups.peekOutbox().isNotEmpty() || pendingOutboundAppEvents.isNotEmpty()
-            }
-        }
-        if (shouldFlush) {
-            flushDeviceGroupOutboxInternal()
-        }
-    }
-
     private suspend fun finalizePendingSiblingAdd(obligationId: HexKey, now: Long): Boolean {
         val stores = deviceStores ?: return false
         return mutex.withLock {
@@ -999,7 +976,13 @@ class DeviceGroupRouter(
         now: Long,
     ): Boolean {
         val stores = deviceStores ?: return false
-        engine.withStateTransition {
+        ensurePendingOutboundAppEventsLoadedLocked()
+        val swKey = "sw:${pending.obligationId.lowercase()}"
+        if (!canEnqueueOutboundAppEventLocked(swKey)) {
+            logger.w("Outbound device-group app event queue full (${pendingOutboundAppEvents.size}); deferring $swKey")
+            return false
+        }
+        val enqueued = engine.withStateTransition {
             val kpStore = stores.privateKeyPackages
             val kps = kpStore.load() ?: PrivateKeyPackages()
             val alreadyUsed = kps.used.any { it.ref.equals(pending.keyPackageRef, ignoreCase = true) }
@@ -1034,6 +1017,23 @@ class DeviceGroupRouter(
                     relays = swRelays,
                 ).content()
             }
+            if (swKey !in pendingOutboundAppEvents) {
+                if (!canEnqueueOutboundAppEventLocked(swKey)) {
+                    logger.w("Outbound device-group app event queue full (${pendingOutboundAppEvents.size}); deferring $swKey")
+                    return@withStateTransition false
+                }
+                val rumor = RumorAssembler.assembleRumor<Event>(
+                    pubKey = manager.signer.pubKey,
+                    ev = eventTemplate<Event>(
+                        kind = MarmotDeviceGroupKinds.SIBLING_WELCOME,
+                        description = content,
+                        createdAt = now,
+                    ) {},
+                )
+                if (!enqueueOutboundAppEventLocked(swKey, manager.buildGroupMessage(deviceGroupId, rumor).signedEvent)) {
+                    return@withStateTransition false
+                }
+            }
             val updatedRepairs = if (existingRepair != null) {
                 kps.repairs.filter { now < it.notAfter }
             } else {
@@ -1056,19 +1056,9 @@ class DeviceGroupRouter(
                     ),
                 )
             }
-            val swKey = "sw:${pending.obligationId.lowercase()}"
-            if (swKey !in pendingOutboundAppEvents) {
-                val rumor = RumorAssembler.assembleRumor<Event>(
-                    pubKey = manager.signer.pubKey,
-                    ev = eventTemplate<Event>(
-                        kind = MarmotDeviceGroupKinds.SIBLING_WELCOME,
-                        description = content,
-                        createdAt = now,
-                    ) {},
-                )
-                enqueueOutboundAppEventLocked(swKey, manager.buildGroupMessage(deviceGroupId, rumor).signedEvent)
-            }
+            true
         }
+        if (!enqueued) return false
         persistPendingOutboundAppEventsLocked()
         stores.recordOwedHistory(
             DeviceGroupWork.OwedHistory(
@@ -1100,32 +1090,29 @@ class DeviceGroupRouter(
         var needsMoreWork = false
         for (pending in pendingAdds) {
             if (!engine.isActive) break
-            if (pending.obligationId.lowercase() in activeObligationIds) {
-                needsMoreWork = true
-                continue
-            }
-            val group = engine.groupManager.getGroup(pending.routingId)
-            val siblingClaimed = if (group != null && group.isLocalMember()) {
-                val view = group.view()
-                (0 until view.leafCount).any { idx ->
-                    val leaf = view.leafNode(idx) ?: return@any false
-                    if (!view.memberIdentityHex(idx).equals(ownPubKey, ignoreCase = true)) {
-                        false
+            val commitRow = database.marmotCommitResultDao().getMarmotCommitRequestById(pending.carrierId)
+            when {
+                commitRow?.confirmedAt != null -> {
+                    if (finalizePendingSiblingAddLocked(pending, deviceGroupId, now)) {
+                        madeProgress = true
                     } else {
-                        DeviceTagV1.read(leaf, roster, deviceCipherSuite) == DeviceTagV1.Claim.Device(pending.slot)
+                        needsMoreWork = true
                     }
                 }
-            } else {
-                false
-            }
-            if (siblingClaimed) {
-                if (finalizePendingSiblingAddLocked(pending, deviceGroupId, now)) {
-                    madeProgress = true
+                commitRow?.deletedAt != null -> {
+                    // Permanently superseded or discarded; never finalize invalid superseded welcomeBytes.
+                    stores.removePendingSiblingAdd(pending.obligationId)
                 }
-            } else {
-                // Obligation was discarded/superseded or room was left; drop pending entry
-                // while keeping the KeyPackage ref in `used` so MLS single-use is never violated.
-                stores.removePendingSiblingAdd(pending.obligationId)
+                pending.obligationId.lowercase() in activeObligationIds -> {
+                    needsMoreWork = true
+                }
+                commitRow != null && commitRow.rejectedObligationBytes != null -> {
+                    // Soft-discarded after relay rejection; retain for M9 exact-match echo recovery.
+                }
+                else -> {
+                    // Obligation is gone and commit is neither confirmed nor M9-recoverable.
+                    stores.removePendingSiblingAdd(pending.obligationId)
+                }
             }
         }
         return madeProgress to needsMoreWork
@@ -1137,16 +1124,15 @@ class DeviceGroupRouter(
         if (stores != null) {
             stores.loadPendingOutboundAppEvents().forEach { persisted ->
                 val signed = Event.fromJsonOrNull(persisted.eventJson) as? GroupEvent ?: return@forEach
-                pendingOutboundAppEvents.putIfAbsent(
-                    persisted.logicalKey,
-                    PendingOutboundAppEvent(
+                if (persisted.logicalKey !in pendingOutboundAppEvents) {
+                    pendingOutboundAppEvents[persisted.logicalKey] = PendingOutboundAppEvent(
                         logicalKey = persisted.logicalKey,
                         signedEvent = signed,
                         ackKind = persisted.ackKind,
                         ackSlot = persisted.ackSlot,
                         ackTimestamp = persisted.ackTimestamp,
-                    ),
-                )
+                    )
+                }
             }
         }
         pendingOutboundAppEventsLoaded = true
@@ -1165,7 +1151,14 @@ class DeviceGroupRouter(
                 )
             },
         )
+        outboundAppEventsDirty = false
     }
+
+    private fun canEnqueueOutboundAppEventLocked(logicalKey: String): Boolean =
+        logicalKey in pendingOutboundAppEvents || pendingOutboundAppEvents.size < MAX_PENDING_OUTBOUND_APP_EVENTS
+
+    private fun hasOutboundAppEventCapacityLocked(needed: Int): Boolean =
+        pendingOutboundAppEvents.size + needed.coerceAtLeast(0) <= MAX_PENDING_OUTBOUND_APP_EVENTS
 
     private fun enqueueOutboundAppEventLocked(
         logicalKey: String,
@@ -1174,7 +1167,7 @@ class DeviceGroupRouter(
         ackSlot: HexKey = "",
         ackTimestamp: Long = 0L,
     ): Boolean {
-        if (logicalKey !in pendingOutboundAppEvents && pendingOutboundAppEvents.size >= MAX_PENDING_OUTBOUND_APP_EVENTS) {
+        if (!canEnqueueOutboundAppEventLocked(logicalKey)) {
             logger.w("Outbound device-group app event queue full (${pendingOutboundAppEvents.size}); deferring $logicalKey")
             return false
         }
@@ -1185,6 +1178,7 @@ class DeviceGroupRouter(
             ackSlot = ackSlot,
             ackTimestamp = ackTimestamp,
         )
+        outboundAppEventsDirty = true
         return true
     }
 
@@ -1195,6 +1189,7 @@ class DeviceGroupRouter(
     ): Boolean {
         val logicalKey = "kp-req:${slot.lowercase()}:${suite.id}"
         if (logicalKey in pendingOutboundAppEvents) return false
+        if (!canEnqueueOutboundAppEventLocked(logicalKey)) return false
         val key = slot.lowercase() to suite.id
         val lastAt = lastKeyPackageRequestAt[key]
         if (lastAt != null && now - lastAt < KEY_PACKAGE_REQUEST_MIN_INTERVAL_SECS) {
@@ -1333,36 +1328,6 @@ class DeviceGroupRouter(
         )
 
         return engine.withStateTransition {
-            if (pendingOutboundAppEvents.keys.none { it.startsWith("pq-seed:") }) {
-                groups.accountPqSeedSendsDue(now).forEach { send ->
-                    enqueueOutboundAppEventLocked(
-                        logicalKey = "pq-seed:${send.slot.lowercase()}",
-                        signedEvent = send.event.signedEvent,
-                        ackKind = DeviceGroupStores.OUTBOUND_APP_ACK_PQ_SEED,
-                        ackSlot = send.slot,
-                        ackTimestamp = now,
-                    )
-                }
-            }
-            if ("heartbeat" !in pendingOutboundAppEvents) {
-                groups.heartbeatDue(now)?.let { hb ->
-                    enqueueOutboundAppEventLocked(
-                        logicalKey = "heartbeat",
-                        signedEvent = hb.signedEvent,
-                        ackKind = DeviceGroupStores.OUTBOUND_APP_ACK_HEARTBEAT,
-                        ackTimestamp = now,
-                    )
-                }
-            }
-            groups.topUpSiblings(now).forEach { handOff ->
-                enqueueOutboundAppEventLocked("topup:${handOff.signedEvent.id.lowercase()}", handOff.signedEvent)
-            }
-            if (pendingOutboundAppEvents.keys.none { it.startsWith("sw-repair:") }) {
-                groups.siblingWelcomeRepairs(now).forEach { repair ->
-                    enqueueOutboundAppEventLocked("sw-repair:${repair.signedEvent.id.lowercase()}", repair.signedEvent)
-                }
-            }
-
             val deviceGroup = engine.groupManager.getGroup(deviceGroupId) ?: return@withStateTransition null
             val deviceView = deviceGroup.view()
             val madeSlots = (0 until deviceView.leafCount).mapNotNullTo(HashSet()) { idx ->
@@ -1376,6 +1341,64 @@ class DeviceGroupRouter(
                     trust.approvals.none { it.slot == d.slot && it.outcome != DeviceGroupTrust.Outcome.MADE }
             }
             val activeGroupIds = engine.groupManager.activeGroupIds().toSet()
+
+            var outboxDeferred = false
+            if (pendingOutboundAppEvents.keys.none { it.startsWith("pq-seed:") }) {
+                if (hasOutboundAppEventCapacityLocked(roster.devices.size)) {
+                    groups.accountPqSeedSendsDue(now).forEach { send ->
+                        if (!enqueueOutboundAppEventLocked(
+                                logicalKey = "pq-seed:${send.slot.lowercase()}",
+                                signedEvent = send.event.signedEvent,
+                                ackKind = DeviceGroupStores.OUTBOUND_APP_ACK_PQ_SEED,
+                                ackSlot = send.slot,
+                                ackTimestamp = now,
+                            )
+                        ) {
+                            outboxDeferred = true
+                        }
+                    }
+                } else {
+                    outboxDeferred = true
+                }
+            }
+            if ("heartbeat" !in pendingOutboundAppEvents) {
+                if (canEnqueueOutboundAppEventLocked("heartbeat")) {
+                    groups.heartbeatDue(now)?.let { hb ->
+                        if (!enqueueOutboundAppEventLocked(
+                                logicalKey = "heartbeat",
+                                signedEvent = hb.signedEvent,
+                                ackKind = DeviceGroupStores.OUTBOUND_APP_ACK_HEARTBEAT,
+                                ackTimestamp = now,
+                            )
+                        ) {
+                            outboxDeferred = true
+                        }
+                    }
+                } else {
+                    outboxDeferred = true
+                }
+            }
+            if (hasOutboundAppEventCapacityLocked(roster.devices.size.coerceAtLeast(1))) {
+                groups.topUpSiblings(now).forEach { handOff ->
+                    if (!enqueueOutboundAppEventLocked("topup:${handOff.signedEvent.id.lowercase()}", handOff.signedEvent)) {
+                        outboxDeferred = true
+                    }
+                }
+            } else {
+                outboxDeferred = true
+            }
+            val pendingRepairCount = deviceStores?.privateKeyPackages?.load()?.repairs?.size ?: 0
+            if (pendingRepairCount > 0 && pendingOutboundAppEvents.keys.none { it.startsWith("sw-repair:") }) {
+                if (hasOutboundAppEventCapacityLocked(pendingRepairCount)) {
+                    groups.siblingWelcomeRepairs(now).forEach { repair ->
+                        if (!enqueueOutboundAppEventLocked("sw-repair:${repair.signedEvent.id.lowercase()}", repair.signedEvent)) {
+                            outboxDeferred = true
+                        }
+                    }
+                } else {
+                    outboxDeferred = true
+                }
+            }
 
             val inventoryUpdatesToPersist = ArrayList<Pair<HexKey, Long>>()
             // Publish or refresh post-link inventory for devices this device approved.
@@ -1422,19 +1445,30 @@ class DeviceGroupRouter(
                     }
                     val fingerprint = "$ref:${listed.sorted().joinToString(",")}:$closed"
                     if (lastInventoryFingerprint[target.slot] != fingerprint) {
+                        if (!hasOutboundAppEventCapacityLocked(1)) {
+                            outboxDeferred = true
+                            return@forEach
+                        }
                         val nextRev = (lastInventoryRevision[target.slot] ?: 0L) + 1L
                         val invEvents = groups.chatInventory(target.slot, nextRev, now)
                         if (invEvents.isNotEmpty()) {
+                            val addedKeys = ArrayList<String>()
                             var queuedAll = true
                             invEvents.forEachIndexed { idx, ev ->
-                                if (!enqueueOutboundAppEventLocked("$invPrefix$idx", ev.signedEvent)) {
+                                val key = "$invPrefix$idx"
+                                if (!enqueueOutboundAppEventLocked(key, ev.signedEvent)) {
                                     queuedAll = false
+                                } else {
+                                    addedKeys += key
                                 }
                             }
                             if (queuedAll) {
                                 lastInventoryRevision[target.slot] = nextRev
                                 lastInventoryFingerprint[target.slot] = fingerprint
                                 inventoryUpdatesToPersist += target.slot to nextRev
+                            } else {
+                                addedKeys.forEach { pendingOutboundAppEvents.remove(it) }
+                                outboxDeferred = true
                             }
                         }
                     }
@@ -1442,7 +1476,7 @@ class DeviceGroupRouter(
 
             val smallState = groups.smallState()
             val operations = ArrayList<PlannedRoomSyncOp>()
-            var needsMoreWork = roomLoadFailed || reconciledNeedsMoreWork
+            var needsMoreWork = roomLoadFailed || reconciledNeedsMoreWork || outboxDeferred
             var retagsPlanned = 0
 
             val fallbackRelayUrls = relays().map { it.url }
@@ -1453,7 +1487,10 @@ class DeviceGroupRouter(
             for (local in rooms) {
                 val room = local.chatRoom
                 if (!room.userPublicKey.equals(ownPubKey, ignoreCase = true)) continue
-                if (room.leftGroupAt != null) continue
+                if (room.leftGroupAt != null) {
+                    engine.forgetKnownOrdinaryRoom(local.routingId)
+                    continue
+                }
                 val routingId = local.routingId
                 if (routingId.lowercase() in knownDeviceGroupIds || room.id.lowercase() in knownDeviceGroupIds) continue
                 val group = engine.groupManager.getGroup(routingId) ?: continue
@@ -1591,7 +1628,9 @@ class DeviceGroupRouter(
                 needsMoreWork = needsMoreWork,
             ) to inventoryUpdatesToPersist
         }?.let { (plan, inventoryUpdates) ->
-            persistPendingOutboundAppEventsLocked()
+            if (outboundAppEventsDirty) {
+                persistPendingOutboundAppEventsLocked()
+            }
             inventoryUpdates.forEach { (slot, rev) ->
                 deviceStores?.saveInventoryRevision(slot, rev)
             }
@@ -1680,8 +1719,12 @@ class DeviceGroupRouter(
         val confirmCallback: suspend () -> Unit = {
             val oblId = persistedObligationId
             if (oblId != null) {
-                finalizePendingSiblingAdd(oblId, clock())
-                engine.scheduleDeviceGroupRoomSyncPump(this)
+                // PendingSiblingAdd is durable; dispatch asynchronously to preserve
+                // the documented lock order (DeviceGroupRouter.mutex -> sideEffectsMutex).
+                engine.launchEngineTask {
+                    finalizePendingSiblingAdd(oblId, clock())
+                    engine.scheduleDeviceGroupRoomSyncPump(this@DeviceGroupRouter)
+                }
             }
         }
 
@@ -1790,8 +1833,19 @@ class DeviceGroupRouter(
                 true
             }
             MarmotEngine.CommitApplyOutcome.NOT_APPLICABLE -> {
-                stores.removePendingSiblingAdd(obligationId)
-                false
+                val commitRow = database.marmotCommitResultDao().getMarmotCommitRequestById(signedEvent.id)
+                when {
+                    commitRow?.confirmedAt != null && commitRow.deletedAt == null -> {
+                        // A concurrent broadcast worker already confirmed the commit first.
+                        finalizePendingSiblingAdd(obligationId, now)
+                        true
+                    }
+                    commitRow?.deletedAt != null -> {
+                        stores.removePendingSiblingAdd(obligationId)
+                        false
+                    }
+                    else -> false // Leave durable entry for reconcilePendingSiblingAddsLocked.
+                }
             }
         }
     }
@@ -2184,6 +2238,7 @@ class DeviceGroupRouter(
             pendingOutboundAppEvents.clear()
             deprioritizedOutboundAppEventIds.clear()
             pendingOutboundAppEventsLoaded = false
+            outboundAppEventsDirty = false
             lastKeyPackageRequestAt.clear()
             lastInventoryRevision.clear()
             inventoryRevisionsLoaded = false
@@ -2944,6 +2999,11 @@ class DeviceGroupRouter(
         kpStore: com.vitorpamplona.marmot.features.deviceGroup.PrivateKeyPackageStore?,
         ref: HexKey,
     ) {
+        val stores = deviceStores
+        if (stores != null) {
+            stores.consumeIssuedKeyPackage(ref)
+            return
+        }
         if (kpStore == null) return
         val current = kpStore.load() ?: PrivateKeyPackages()
         val remaining = current.issued.filterNot { it.ref == ref }

@@ -130,6 +130,7 @@ class MarmotEngine(
     private var deviceGroupRoomSyncJob: Job? = null
     private var deviceGroupRoomSyncRescheduleRequested = false
     private val knownOrdinaryRoomIds = hashSetOf<HexKey>()
+    private val pendingPostTxRoomRearms = hashSetOf<HexKey>()
     internal var deviceGroupRoomSyncBaseDelayMsForTest: Long = DEVICE_GROUP_ROOM_SYNC_BASE_DELAY_MS
     private var pendingDeviceGroupContinuationJob: Job? = null
     private var pendingDeviceGroupContinuationRearm = false
@@ -177,6 +178,7 @@ class MarmotEngine(
             },
         ).also { routed ->
             routed.onOrdinaryRoomStateSaved = ::onOrdinaryRoomStateSaved
+            routed.onOrdinaryRoomStateDeleted = ::forgetKnownOrdinaryRoom
         }
     } ?: roomStore
     private val obligationStore = RoomPublishObligationStore(database) { active }
@@ -796,6 +798,7 @@ class MarmotEngine(
                     }
                 }
                 finishPostCommitIsolatedLeave(routingId)
+                forgetKnownOrdinaryRoom(routingId)
                 return@withStateTransitionLock true
             }
             val isIsolated = isIsolatedMalformedGroup(routingId)
@@ -860,6 +863,7 @@ class MarmotEngine(
                 performAtomicLeave()
             }
             finishPostCommitIsolatedLeave(routingId)
+            forgetKnownOrdinaryRoom(routingId)
             true
         }
     }
@@ -897,6 +901,7 @@ class MarmotEngine(
             deviceGroupRoomSyncJob?.cancel()
             deviceGroupRoomSyncJob = null
             knownOrdinaryRoomIds.clear()
+            pendingPostTxRoomRearms.clear()
             pendingDeviceGroupContinuationRearm = false
             convergenceSettlerRearm = false
             disbandRecoveryRetryRearm = false
@@ -927,6 +932,7 @@ class MarmotEngine(
             deviceGroupRoomSyncJob?.cancel()
             deviceGroupRoomSyncJob = null
             knownOrdinaryRoomIds.clear()
+            pendingPostTxRoomRearms.clear()
             pendingDeviceGroupContinuationRearm = false
             convergenceSettlerRearm = false
             disbandRecoveryRetryRearm = false
@@ -1284,13 +1290,67 @@ class MarmotEngine(
      *
      * Runs inside [scope] so [awaitDrained] and [cancelForWipe] cleanly cancel and join it.
      */
-    private fun onOrdinaryRoomStateSaved(routingId: HexKey) {
-        val shouldArm = lifecycleLock.withLock {
-            val isNew = knownOrdinaryRoomIds.add(routingId.lowercase())
-            isNew && postRestoreComplete && active && (initializedRouter != null || deviceGroupRouter != null)
+    internal fun forgetKnownOrdinaryRoom(routingId: String) {
+        val normalized = routingId.lowercase()
+        lifecycleLock.withLock {
+            knownOrdinaryRoomIds.remove(normalized)
+            pendingPostTxRoomRearms.remove(normalized)
         }
-        if (shouldArm) {
-            scheduleDeviceGroupRoomSyncPump()
+    }
+
+    private fun onOrdinaryRoomStateSaved(routingId: String, inOuterTx: Boolean) {
+        val normalized = routingId.lowercase()
+        if (!inOuterTx) {
+            val shouldArm = lifecycleLock.withLock {
+                val isNew = knownOrdinaryRoomIds.add(normalized)
+                isNew && postRestoreComplete && active && initializedRouter != null
+            }
+            if (shouldArm) {
+                scheduleDeviceGroupRoomSyncPump()
+            }
+            return
+        }
+        val shouldLaunch = lifecycleLock.withLock {
+            postRestoreComplete &&
+                active &&
+                initializedRouter != null &&
+                normalized !in knownOrdinaryRoomIds &&
+                pendingPostTxRoomRearms.add(normalized)
+        }
+        if (!shouldLaunch) return
+        val launched = launchEngineTask {
+            var committed = false
+            try {
+                // Wait for the outer writer transaction to commit or roll back.
+                database.useWriterConnection { transactor ->
+                    check(!transactor.inTransaction()) {
+                        "Post-tx room-sync rearm unexpectedly entered an active transaction"
+                    }
+                }
+                committed = (store as? RoutedMlsGroupStateStore)?.activeOwnRoomExists(routingId) == true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                logger.w("Post-tx room-sync rearm check failed for ${routingId.take(8)}…: ${t.message}", t)
+            } finally {
+                val shouldArm = lifecycleLock.withLock {
+                    pendingPostTxRoomRearms.remove(normalized)
+                    if (committed && postRestoreComplete && active && initializedRouter != null) {
+                        knownOrdinaryRoomIds.add(normalized)
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (shouldArm) {
+                    scheduleDeviceGroupRoomSyncPump()
+                }
+            }
+        }
+        if (launched == null) {
+            lifecycleLock.withLock {
+                pendingPostTxRoomRearms.remove(normalized)
+            }
         }
     }
 

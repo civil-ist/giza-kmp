@@ -1850,6 +1850,7 @@ class DatabaseChatRepository(
                 leftGroupAt = Clock.System.now()
             )
         )
+        database.marmotEngine.forgetKnownOrdinaryRoom(localChatRoom.routingId)
 
         // TODO: Process this in the notary...
         sendChatMessage(

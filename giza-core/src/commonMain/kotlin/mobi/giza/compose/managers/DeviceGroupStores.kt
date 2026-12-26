@@ -645,7 +645,8 @@ class DeviceGroupStores(
                     runCatching {
                         loadBlob(WORK)?.let { DeviceGroupWork.decode(it) }?.owed?.any {
                             it.slot.equals(normalized.slot, ignoreCase = true) &&
-                                it.chat.equals(normalized.chat, ignoreCase = true)
+                                it.chat.equals(normalized.chat, ignoreCase = true) &&
+                                it.owedAt >= normalized.owedAt
                         } == true
                     }.getOrDefault(false)
                 }
@@ -671,18 +672,20 @@ class DeviceGroupStores(
     }
 
     suspend fun flushPendingWorkSaveIfNeeded() {
-        checkActive()
-        val failedWork = pendingFailedWorkSave ?: return
-        beforeWorkSaveHookForTest?.invoke()
-        database.withMonotonicStateAdvance {
-            persistWorkWithOverflowLocked(failedWork)
+        workWriteMutex.withLock {
+            checkActive()
+            val failedWork = pendingFailedWorkSave ?: return@withLock
+            beforeWorkSaveHookForTest?.invoke()
+            database.withMonotonicStateAdvance {
+                persistWorkWithOverflowLocked(failedWork)
+            }
+            workStateLock.withLock {
+                pendingEvictedKeptDeliveries.clear()
+            }
+            pendingFailedWorkSave = null
+            lastFailedCapKept = null
+            lastWorkSaveFailure = null
         }
-        workStateLock.withLock {
-            pendingEvictedKeptDeliveries.clear()
-        }
-        pendingFailedWorkSave = null
-        lastFailedCapKept = null
-        lastWorkSaveFailure = null
     }
 
     suspend fun recordOverflowAttachmentKeys(newKeys: List<DeviceGroupWork.AttachmentKey>) {
@@ -744,7 +747,7 @@ class DeviceGroupStores(
         expectedRatchetEpoch: Long? = null,
         expectedApplicationGeneration: Int? = null,
         expectedHandshakeGeneration: Int? = null,
-    ) {
+    ) = workWriteMutex.withLock {
         checkActive()
         val stagedRatchet = senderRatchetBytes?.let { bytes ->
             requireNotNull(OwnSenderRatchet.decodeTlsOrNull(bytes)) {
@@ -896,12 +899,14 @@ class DeviceGroupStores(
             .toMutableList()
         for (item in extraOwed) {
             if (item in effectiveConsumed || item in preUnlinkOwed) continue
-            val alreadyPresent = filteredOwed.any {
+            val existingIdx = filteredOwed.indexOfFirst {
                 it.slot.equals(item.slot, ignoreCase = true) &&
                     it.chat.equals(item.chat, ignoreCase = true)
             }
-            if (!alreadyPresent) {
+            if (existingIdx < 0) {
                 filteredOwed += item
+            } else if (item.owedAt > filteredOwed[existingIdx].owedAt) {
+                filteredOwed[existingIdx] = item
             }
         }
         val filteredKept = work.kept.filterNot { it.hash.toHexKey() in preUnlinkKept }
@@ -1820,6 +1825,28 @@ class DeviceGroupStores(
                 checkActive()
                 if (loadBlob(PENDING_SIBLING_ADDS) == null) return@withLock false
                 database.marmotDeviceGroupBlobDao().deleteIgnoringOwnerCase(owner, PENDING_SIBLING_ADDS)
+                true
+            }
+        }
+    }
+
+    internal suspend fun consumeIssuedKeyPackage(ref: HexKey) {
+        checkActive()
+        database.withMonotonicStateAdvance(shouldAdvance = { it }) {
+            pendingSiblingAddsMutex.withLock {
+                checkActive()
+                val blobDao = database.marmotDeviceGroupBlobDao()
+                val kpBytes = blobDao.get(owner, PRIVATE_KEY_PACKAGES)?.bytes ?: return@withLock false
+                val current = PrivateKeyPackages.decode(kpBytes)
+                val remaining = current.issued.filterNot { it.ref.equals(ref, ignoreCase = true) }
+                if (remaining.size == current.issued.size) return@withLock false
+                blobDao.upsert(
+                    MarmotDeviceGroupBlob(
+                        owner,
+                        PRIVATE_KEY_PACKAGES,
+                        current.copy(issued = remaining).encode(),
+                    ),
+                )
                 true
             }
         }
