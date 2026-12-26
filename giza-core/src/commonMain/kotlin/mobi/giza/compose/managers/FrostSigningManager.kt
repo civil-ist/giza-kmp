@@ -1083,6 +1083,11 @@ object FrostSigningManager {
                     ?: return true
 
                 if (applyAggregate(database, session, signerIds, aggregated)) {
+                    // Here rather than left to [advance], which stops at the approval gate for a member
+                    // who never answered (Curare's F1). The set is fixed for everybody once it exists,
+                    // and a session left reading COLLECTING_NONCES would show that member a proposal
+                    // still short of members when it is already being signed.
+                    moveTo(database, session, FrostSigningStage.COLLECTING_PARTIAL_SIGNATURES)
                     announceStep(database, session, innerEvent.kind, innerEvent.pubKey)
                 }
             }
@@ -1427,7 +1432,13 @@ object FrostSigningManager {
             if (session.signApprovedAt == null) {
                 if (session.signDeclinedAt == null) {
                     val items = database.frostSigningSessionDao().getItems(session.id)
-                    if (inboxVerdictNow(database, localChatRoom, session, items) != InboxRefusal.Verdict.Pending) {
+                    // Asked only while there is a decision in it (Curare's F1). A member who has not
+                    // answered cannot be in a signer set, so one existing means it was settled without
+                    // them -- [isAwaitingApproval] reads the same thing.
+                    if (
+                        session.signerIdList() == null &&
+                        inboxVerdictNow(database, localChatRoom, session, items) != InboxRefusal.Verdict.Pending
+                    ) {
                         announceApprovalNeeded(database, session)
                     }
                 } else if (ownMessage(database, session, FrostSigningEvents.DECLINE) == null) {
@@ -3065,6 +3076,13 @@ object FrostSigningManager {
         // decision anyway would be offering two bad answers: a nonce nobody is
         // waiting for, or a refusal nobody is counting.
         if (items.isNotEmpty() && items.all { it.isSigned() }) return false
+
+        // The same, one stage earlier (Curare's F1). A signer set is written once and names only
+        // members who offered a nonce, so a set that leaves this member out is final: an approval
+        // now would publish a nonce nobody reads, and a refusal nobody counts. Asked anyway, the
+        // second three members of a 4-of-7 group approved proposals the first three had already
+        // taken to signers.
+        if (session.signerIdList()?.contains(session.signerId) == false) return false
 
         if (session.approvalRequestedAt == null && items.any {
             Event.fromJsonOrNull(it.unsignedEventJson)?.kind == InboxAnnouncement.KEY_KIND
