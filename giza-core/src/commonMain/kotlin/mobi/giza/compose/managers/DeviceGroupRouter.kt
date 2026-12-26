@@ -12,6 +12,7 @@ import com.vitorpamplona.marmot.appComponents.DeviceStatusV1
 import com.vitorpamplona.marmot.appComponents.DeviceTagV1
 import com.vitorpamplona.marmot.appComponents.EncryptedMediaV2
 import com.vitorpamplona.marmot.appComponents.MarmotGroupState
+import com.vitorpamplona.marmot.appComponents.NostrRoutingV1
 import com.vitorpamplona.marmot.appComponents.RosterOperationV1
 import com.vitorpamplona.marmot.appComponents.accountIdentityProof.AccountPqSeedUnavailableException
 import com.vitorpamplona.marmot.appComponents.accountIdentityProof.PeerPqKeyUnconfirmedException
@@ -28,8 +29,10 @@ import com.vitorpamplona.marmot.features.accountSync.HistoryBundles
 import com.vitorpamplona.marmot.features.accountSync.HistoryDelivery
 import com.vitorpamplona.marmot.features.accountSync.HistoryEvent
 import com.vitorpamplona.marmot.features.accountSync.HistoryKeys
+import com.vitorpamplona.marmot.features.accountSync.SmallStateItem
 import com.vitorpamplona.marmot.features.deviceGroup.DeviceGroupTrust
 import com.vitorpamplona.marmot.features.deviceGroup.DeviceGroupWork
+import com.vitorpamplona.marmot.features.deviceGroup.LinkChatInventory
 import com.vitorpamplona.marmot.features.deviceGroup.MarmotDeviceGroupKinds
 import com.vitorpamplona.marmot.features.deviceGroup.MarmotDeviceGroupManager
 import com.vitorpamplona.marmot.features.deviceGroup.PrivateKeyPackages
@@ -42,16 +45,20 @@ import com.vitorpamplona.marmot.features.devicePairing.PairingError
 import com.vitorpamplona.marmot.features.devicePairing.PairingException
 import com.vitorpamplona.marmot.features.devicePairing.PairingMessage
 import com.vitorpamplona.marmot.foundation.appEvents.MarmotAppEvent
+import com.vitorpamplona.marmot.groups.MarmotGroupPolicy
 import com.vitorpamplona.marmot.groups.MlsGroupManager
 import com.vitorpamplona.marmot.groups.MlsGroupStateStore
 import com.vitorpamplona.marmot.mip00KeyPackages.KeyPackageUtils
+import com.vitorpamplona.marmot.mip01Groups.MlsCiphersuite
 import com.vitorpamplona.marmot.mip03GroupMessages.GroupEventEncryption
 import com.vitorpamplona.marmot.protocolCore.GroupLifecycleState
 import com.vitorpamplona.mls.codec.TlsReader
+import com.vitorpamplona.mls.components.AppDataDictionary
 import com.vitorpamplona.mls.framing.ContentType
 import com.vitorpamplona.mls.framing.MlsMessage
 import com.vitorpamplona.mls.framing.PrivateMessage
 import com.vitorpamplona.mls.framing.WireFormat
+import com.vitorpamplona.mls.group.MlsGroup
 import com.vitorpamplona.mls.group.MlsGroupState
 import com.vitorpamplona.mls.group.OwnSenderRatchet
 import com.vitorpamplona.mls.messages.KeyPackageBundle
@@ -66,6 +73,8 @@ import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.EventHasher
 import com.vitorpamplona.quartz.nip01Core.relay.normalizer.NormalizedRelayUrl
 import com.vitorpamplona.quartz.nip01Core.relay.normalizer.RelayUrlNormalizer
+import com.vitorpamplona.quartz.nip01Core.signers.eventTemplate
+import com.vitorpamplona.quartz.nip59Giftwrap.rumors.RumorAssembler
 import com.vitorpamplona.quartz.nip59Giftwrap.wraps.GiftWrapEvent
 import com.vitorpamplona.quartz.utils.TimeUtils
 import kotlin.io.encoding.Base64
@@ -102,6 +111,9 @@ private const val TARGET_SUPPRESSION_THRESHOLD = 2
 private const val OUTBOX_RETRY_INITIAL_DELAY_MS = 2_000L
 private const val OUTBOX_RETRY_MAX_DELAY_MS = 60_000L
 private const val MAX_RETAINED_EPOCH_LEAF_SLOTS = 64
+private const val KEY_PACKAGE_REQUEST_MIN_INTERVAL_SECS = 60L
+private const val KEY_PACKAGE_TARGET_PER_SIBLING = 4
+private const val MAX_OWN_LEAF_RETAGS_PER_TICK = 2
 
 /** Production-path pairing and hidden-event routing for one engine and one account. */
 @OptIn(ExperimentalEncodingApi::class)
@@ -133,6 +145,13 @@ class DeviceGroupRouter(
     private val pendingRemovalSlots = hashSetOf<HexKey>()
     private val inMemoryPendingSiblingWelcomes = linkedMapOf<String, PendingSiblingWelcome>()
     private val inMemoryPendingAppEvents = linkedMapOf<String, PendingDeviceGroupAppEvent>()
+    private val outboundRoomSyncMutex = Mutex()
+    private val pendingOutboundAppEvents = linkedMapOf<HexKey, OutboundGroupEvent>()
+    private val pendingOutboundAppEventAckCallbacks = linkedMapOf<HexKey, suspend () -> Unit>()
+    private val lastKeyPackageRequestAt = hashMapOf<Pair<HexKey, Int>, Long>()
+    private val lastInventoryRevision = hashMapOf<HexKey, Long>()
+    private val lastInventoryFingerprint = hashMapOf<HexKey, String>()
+    private val pendingGovernedSiblingAdds = linkedMapOf<HexKey, PendingGovernedSiblingAdd>()
     private val epochLeafSlots = linkedMapOf<Long, Map<Int, HexKey>>()
     private var epochLeafSlotsGroupId: HexKey? = null
     private var epochLeafSlotsLoaded = false
@@ -721,6 +740,10 @@ class DeviceGroupRouter(
 
     /** Periodic maintenance: expires timed-out sessions/links, retries pending wraps/Welcomes/first commit. */
     suspend fun tick() {
+        tickInternal(armRoomSyncPump = true)
+    }
+
+    private suspend fun tickInternal(armRoomSyncPump: Boolean) {
         engine.ensureRestored()
         val shouldFlushOutbox = mutex.withLock {
             check(engine.isActive) { "The profile's Marmot engine has been retired" }
@@ -811,11 +834,734 @@ class DeviceGroupRouter(
             if (_state.value.historyStatus.hasPendingWork) {
                 engine.scheduleHistoryRecoveryPump(this)
             }
-            groups.peekOutbox().isNotEmpty()
+            val trustedGroupPresent = groups.deviceGroupNostrId() != null
+            (groups.peekOutbox().isNotEmpty() || pendingOutboundAppEvents.isNotEmpty()) to trustedGroupPresent
         }
-        if (shouldFlushOutbox) {
+        val (hasOutbox, trustedGroupPresent) = shouldFlushOutbox
+        if (hasOutbox) {
             flushDeviceGroupOutboxInternal()
         }
+        if (armRoomSyncPump && trustedGroupPresent) {
+            engine.scheduleDeviceGroupRoomSyncPump(this)
+        }
+    }
+
+    private data class PendingGovernedSiblingAdd(
+        val routingId: HexKey,
+        val mlsGroupIdHex: HexKey,
+        val slot: HexKey,
+        val held: PrivateKeyPackages.Held,
+        val welcomeBytes: ByteArray,
+        val relayUrls: List<String>,
+    )
+
+    private sealed interface PlannedRoomSyncOp {
+        val routingId: HexKey
+
+        data class AddSibling(
+            val localChatRoom: LocalChatRoom,
+            override val routingId: HexKey,
+            val mlsGroupIdHex: HexKey,
+            val slot: HexKey,
+            val isGoverned: Boolean,
+            val relayUrls: List<String>,
+            val siblingWelcomeRelays: List<String>,
+            val normalizedRelays: Set<NormalizedRelayUrl>,
+        ) : PlannedRoomSyncOp
+
+        data class RemoveLeaves(
+            val localChatRoom: LocalChatRoom,
+            override val routingId: HexKey,
+            val leafIndices: List<Int>,
+            val isGoverned: Boolean,
+            val relayUrls: List<String>,
+            val normalizedRelays: Set<NormalizedRelayUrl>,
+        ) : PlannedRoomSyncOp
+
+        data class RetagOwnLeaf(
+            val localChatRoom: LocalChatRoom,
+            override val routingId: HexKey,
+            val isGoverned: Boolean,
+            val relayUrls: List<String>,
+            val normalizedRelays: Set<NormalizedRelayUrl>,
+            val caps: com.vitorpamplona.mls.tree.Capabilities,
+            val extensions: List<Extension>,
+        ) : PlannedRoomSyncOp
+    }
+
+    private data class PlannedOutboundRoomSync(
+        val operations: List<PlannedRoomSyncOp>,
+        val hasAppEventsToFlush: Boolean,
+        val needsMoreWork: Boolean,
+        val queuedInitialEvents: Boolean,
+    )
+
+    internal suspend fun hasTrustedDeviceGroup(): Boolean = mutex.withLock {
+        engine.isActive && groups.deviceGroupNostrId() != null
+    }
+
+    internal suspend fun syncRooms(): MarmotEngine.DeviceGroupRoomSyncPassResult {
+        engine.ensureRestored()
+        val pass = runOutboundRoomSync(clock())
+        val hasAppOutbox = mutex.withLock {
+            engine.isActive && (groups.peekOutbox().isNotEmpty() || pendingOutboundAppEvents.isNotEmpty())
+        }
+        if (hasAppOutbox) {
+            flushDeviceGroupOutboxInternal()
+        }
+        val (hasRemainingOutbox, remainingHistoryWork) = mutex.withLock {
+            check(engine.isActive) { "The profile's Marmot engine has been retired" }
+            val now = clock()
+            var recoveryError = flushPendingHistoryDeliveriesLocked(now)
+            recoveryError = deliverOwedHistoryLocked(now) || recoveryError
+            recoveryError = flushPendingHistoryDeliveriesLocked(now) || recoveryError
+            recoveryError = importPendingHistoryLocked(now) || recoveryError
+            refreshSnapshotLocked(historyRecoveryError = recoveryError)
+            if (_state.value.historyStatus.hasPendingWork) {
+                engine.scheduleHistoryRecoveryPump(this)
+            }
+            val outboxRemaining = groups.peekOutbox().isNotEmpty() || pendingOutboundAppEvents.isNotEmpty()
+            outboxRemaining to (_state.value.historyStatus.hasPendingWork || recoveryError)
+        }
+        if (hasRemainingOutbox) {
+            flushDeviceGroupOutboxInternal()
+        }
+        val finalOutboxRemaining = mutex.withLock {
+            engine.isActive && (groups.peekOutbox().isNotEmpty() || pendingOutboundAppEvents.isNotEmpty())
+        }
+        return pass.copy(
+            needsMoreWork = pass.needsMoreWork || finalOutboxRemaining || remainingHistoryWork,
+        )
+    }
+
+    internal suspend fun runBackgroundRoomSyncPass(): MarmotEngine.DeviceGroupRoomSyncPassResult = syncRooms()
+
+    internal suspend fun onGovernedCommitConfirmed(carrierId: HexKey) {
+        val now = clock()
+        val finalized = finalizeGovernedSiblingAdd(carrierId = carrierId, now = now)
+        if (!finalized) return
+        val shouldFlush = mutex.withLock {
+            if (!engine.isActive) {
+                false
+            } else {
+                val r = clock()
+                var recoveryError = flushPendingHistoryDeliveriesLocked(r)
+                recoveryError = deliverOwedHistoryLocked(r) || recoveryError
+                recoveryError = flushPendingHistoryDeliveriesLocked(r) || recoveryError
+                refreshSnapshotLocked(historyRecoveryError = recoveryError)
+                groups.peekOutbox().isNotEmpty() || pendingOutboundAppEvents.isNotEmpty()
+            }
+        }
+        if (shouldFlush) {
+            flushDeviceGroupOutboxInternal()
+        }
+    }
+
+    private suspend fun finalizeGovernedSiblingAdd(carrierId: HexKey, now: Long): Boolean {
+        val deviceGroupId: HexKey
+        val pending: PendingGovernedSiblingAdd
+        mutex.withLock {
+            if (!engine.isActive) return false
+            val key = carrierId.lowercase()
+            val entry = pendingGovernedSiblingAdds.remove(key) ?: return false
+            val trustedId = groups.deviceGroupNostrId() ?: return false
+            deviceGroupId = trustedId
+            pending = entry
+            engine.withStateTransition {
+                deviceStores?.privateKeyPackages?.let { kpStore ->
+                    val kps = kpStore.load() ?: PrivateKeyPackages()
+                    val alreadyUsed = kps.used.any { it.ref == pending.held.ref }
+                    val updatedHeld = kps.held.filterNot { it.ref == pending.held.ref }
+                    val updatedUsed = if (alreadyUsed) {
+                        kps.used.filter { now < it.notAfter }
+                    } else {
+                        kps.used.filter { now < it.notAfter } + PrivateKeyPackages.Ref(pending.held.ref, pending.held.notAfter)
+                    }
+                    val generation = groups.smallState().generations[pending.mlsGroupIdHex]
+                    val confirmed = generation == null
+                    val version = SiblingWelcome.choose(generation, null, confirmed)
+                    val swRelays = pending.relayUrls.distinct().take(SiblingWelcome.MAX_RELAYS)
+                    val content = SiblingWelcome(
+                        version = version,
+                        from = groups.trust().ownSlot,
+                        to = pending.slot,
+                        invitationGeneration = generation,
+                        inviter = null,
+                        confirmed = confirmed,
+                        keyPackageRef = pending.held.ref,
+                        welcome = pending.welcomeBytes,
+                        relays = swRelays,
+                    ).content()
+                    val repair = PrivateKeyPackages.Repair(
+                        toSlot = pending.slot,
+                        chat = pending.routingId,
+                        ref = pending.held.ref,
+                        notAfter = pending.held.notAfter,
+                        publishedAt = now,
+                        content = content,
+                    )
+                    kpStore.save(
+                        kps.copy(
+                            held = updatedHeld,
+                            used = updatedUsed,
+                            repairs = kps.repairs.filter { now < it.notAfter } + repair,
+                        ),
+                    )
+                    val rumor = RumorAssembler.assembleRumor<Event>(
+                        pubKey = manager.signer.pubKey,
+                        ev = eventTemplate<Event>(
+                            kind = MarmotDeviceGroupKinds.SIBLING_WELCOME,
+                            description = content,
+                            createdAt = now,
+                        ) {},
+                    )
+                    enqueueOutboundAppEventLocked(manager.buildGroupMessage(deviceGroupId, rumor))
+                }
+            }
+            deviceStores?.recordOwedHistory(
+                DeviceGroupWork.OwedHistory(
+                    chat = pending.routingId,
+                    slot = pending.slot,
+                    owedAt = now,
+                ),
+            )
+            engine.withStateTransition { groups.refresh() }
+            return true
+        }
+    }
+
+    private fun enqueueOutboundAppEventLocked(
+        event: OutboundGroupEvent,
+        onAck: (suspend () -> Unit)? = null,
+    ) {
+        val key = event.signedEvent.id.lowercase()
+        pendingOutboundAppEvents[key] = event
+        if (onAck != null) {
+            pendingOutboundAppEventAckCallbacks[key] = onAck
+        }
+    }
+
+    private suspend fun maybeQueueKeyPackageRequestLocked(
+        slot: HexKey,
+        suite: MlsCiphersuite,
+        now: Long,
+    ): Boolean {
+        val key = slot.lowercase() to suite.id
+        val lastAt = lastKeyPackageRequestAt[key]
+        if (lastAt != null && now - lastAt < KEY_PACKAGE_REQUEST_MIN_INTERVAL_SECS) {
+            return false
+        }
+        val event = groups.requestKeyPackages(slot, KEY_PACKAGE_TARGET_PER_SIBLING, now, suite)
+        lastKeyPackageRequestAt[key] = now
+        enqueueOutboundAppEventLocked(event)
+        return true
+    }
+
+    private suspend fun runOutboundRoomSync(now: Long): MarmotEngine.DeviceGroupRoomSyncPassResult =
+        outboundRoomSyncMutex.withLock {
+            val plan = mutex.withLock {
+                if (!engine.isActive) return@withLock null
+                planOutboundRoomSyncLocked(now)
+            } ?: return@withLock MarmotEngine.DeviceGroupRoomSyncPassResult(needsMoreWork = false)
+
+            var madeProgress = plan.queuedInitialEvents
+            var needsMoreWork = plan.needsMoreWork
+
+            if (plan.hasAppEventsToFlush) {
+                val flushRes = flushDeviceGroupOutboxInternal()
+                if (flushRes.madeProgress) madeProgress = true
+                if (flushRes.hasRemainder) needsMoreWork = true
+            }
+
+            for (op in plan.operations) {
+                if (!engine.isActive) break
+                try {
+                    when (op) {
+                        is PlannedRoomSyncOp.AddSibling -> {
+                            if (!engine.canPrepareLocalCommit(op.routingId) ||
+                                !engine.inbound.convergenceStatus(op.routingId).allowsOutboundWork
+                            ) {
+                                needsMoreWork = true
+                                continue
+                            }
+                            if (op.isGoverned) {
+                                val added = addSiblingToGovernedChat(op, now)
+                                if (added) {
+                                    madeProgress = true
+                                } else {
+                                    needsMoreWork = true
+                                }
+                            } else {
+                                val add = groups.addSiblingToChat(op.routingId, op.slot, now)
+                                if (add != null) {
+                                    mutex.withLock {
+                                        if (!engine.isActive) return@withLock
+                                        add.deviceGroupEvents.forEach { ev ->
+                                            enqueueOutboundAppEventLocked(ev)
+                                        }
+                                        if (add.deviceGroupEvents.isNotEmpty()) {
+                                            madeProgress = true
+                                        }
+                                        if (add.missing.isNotEmpty()) {
+                                            val suite = MlsCiphersuite.fromId(add.ciphersuite)
+                                            if (suite != null) {
+                                                add.missing.forEach { missingSlot ->
+                                                    if (maybeQueueKeyPackageRequestLocked(missingSlot, suite, now)) {
+                                                        madeProgress = true
+                                                    }
+                                                }
+                                            }
+                                            needsMoreWork = true
+                                        }
+                                    }
+                                } else {
+                                    needsMoreWork = true
+                                }
+                            }
+                        }
+
+                        is PlannedRoomSyncOp.RemoveLeaves -> {
+                            if (!engine.canPrepareLocalCommit(op.routingId) ||
+                                !engine.inbound.convergenceStatus(op.routingId).allowsOutboundWork
+                            ) {
+                                needsMoreWork = true
+                                continue
+                            }
+                            val removed = removeOwnRemovedDevicesInRoom(op)
+                            if (removed) {
+                                madeProgress = true
+                            } else {
+                                needsMoreWork = true
+                            }
+                        }
+
+                        is PlannedRoomSyncOp.RetagOwnLeaf -> {
+                            if (!engine.canPrepareLocalCommit(op.routingId) ||
+                                !engine.inbound.convergenceStatus(op.routingId).allowsOutboundWork
+                            ) {
+                                needsMoreWork = true
+                                continue
+                            }
+                            val retagged = retagOwnLeafInRoom(op)
+                            if (retagged) {
+                                madeProgress = true
+                            } else {
+                                needsMoreWork = true
+                            }
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
+                    throw e
+                } catch (t: Throwable) {
+                    logger.w("Outbound room sync failed for ${op.routingId.take(8)}…: ${t.message}", t)
+                    needsMoreWork = true
+                }
+            }
+
+            return@withLock MarmotEngine.DeviceGroupRoomSyncPassResult(
+                needsMoreWork = needsMoreWork,
+                madeProgress = madeProgress,
+            )
+        }
+
+    private suspend fun planOutboundRoomSyncLocked(now: Long): PlannedOutboundRoomSync? {
+        val ownPubKey = manager.signer.pubKey.lowercase()
+        val rooms = runCatching {
+            database.chatRoomDao().getChatRoomListByUserPublicKey(ownPubKey)
+        }.getOrElse { emptyList() }
+
+        return engine.withStateTransition {
+            val deviceGroupId = groups.deviceGroupNostrId() ?: return@withStateTransition null
+            val trust = groups.trust()
+            val deviceGroup = engine.groupManager.getGroup(deviceGroupId) ?: return@withStateTransition null
+            val deviceView = deviceGroup.view()
+            val roster = DeviceRosterRules.rosterOf(deviceView.extensions) ?: return@withStateTransition null
+            val ownLeaf = deviceView.leafNode(deviceView.myLeafIndex) ?: return@withStateTransition null
+            if (DeviceTagV1.read(ownLeaf, roster, deviceGroup.cipherSuite) != DeviceTagV1.Claim.Device(trust.ownSlot)) {
+                return@withStateTransition null
+            }
+
+            var queuedInitial = false
+            groups.accountPqSeedSendsDue(now).forEach { send ->
+                enqueueOutboundAppEventLocked(send.event) {
+                    groups.accountPqSeedSent(send.slot, now)
+                }
+                queuedInitial = true
+            }
+            groups.heartbeatDue(now)?.let { hb ->
+                enqueueOutboundAppEventLocked(hb) {
+                    groups.heartbeatSent(now)
+                }
+                queuedInitial = true
+            }
+            groups.topUpSiblings(now).forEach { handOff ->
+                enqueueOutboundAppEventLocked(handOff)
+                queuedInitial = true
+            }
+            groups.siblingWelcomeRepairs(now).forEach { repair ->
+                enqueueOutboundAppEventLocked(repair)
+                queuedInitial = true
+            }
+
+            val madeSlots = (0 until deviceView.leafCount).mapNotNullTo(HashSet()) { idx ->
+                deviceView.leafNode(idx)?.let { (DeviceTagV1.read(it, roster, deviceGroup.cipherSuite) as? DeviceTagV1.Claim.Device)?.slot }
+            }
+            val eligibleSiblings = roster.devices.filter { d ->
+                d.slot != trust.ownSlot &&
+                    d.slot in madeSlots &&
+                    (d.status == DeviceStatusV1.ACTIVE || d.status == DeviceStatusV1.INACTIVE) &&
+                    d.addToAllChats &&
+                    trust.approvals.none { it.slot == d.slot && it.outcome != DeviceGroupTrust.Outcome.MADE }
+            }
+            val activeGroupIds = engine.groupManager.activeGroupIds().toSet()
+
+            // Publish or refresh post-link inventory for devices this device approved.
+            roster.devices
+                .filter { d ->
+                    d.linkedBy == trust.ownSlot &&
+                        d.announcedKeyPackage != null &&
+                        d.slot in madeSlots &&
+                        (d.status == DeviceStatusV1.ACTIVE || d.status == DeviceStatusV1.INACTIVE)
+                }
+                .forEach { target ->
+                    val ref = target.announcedKeyPackage ?: return@forEach
+                    val listed = ArrayList<String>()
+                    var closed = 0L
+                    for (chatId in activeGroupIds) {
+                        if (chatId.equals(deviceGroupId, ignoreCase = true)) continue
+                        val g = engine.groupManager.getGroup(chatId) ?: continue
+                        val ext = g.view().extensions
+                        val state = runCatching { MarmotGroupState.fromExtensions(ext) }.getOrNull()
+                        if (state == null || !state.isCurrentProfile || state.isDisbanded) continue
+                        val routing = AppDataDictionary.fromExtensionsOrEmpty(ext)[NostrRoutingV1.COMPONENT_ID]
+                        val relays = routing?.let { runCatching { NostrRoutingV1.decode(it).relays }.getOrNull() }.orEmpty()
+                        val accountClaims = (0 until g.view().leafCount).mapNotNull { idx ->
+                            val leaf = g.view().leafNode(idx) ?: return@mapNotNull null
+                            if (!g.view().memberIdentityHex(idx).equals(ownPubKey, ignoreCase = true)) {
+                                null
+                            } else {
+                                DeviceTagV1.read(leaf, roster, deviceGroup.cipherSuite)
+                            }
+                        }
+                        when (
+                            MarmotDeviceGroupManager.inventoryPlace(
+                                requiresAccountDevices = AccountDevicesV1.isRequired(ext),
+                                siblingWelcomeRelays = relays.count { runCatching { NostrRoutingV1.requireValidRelayUrl(it) }.isSuccess },
+                                accountLeaves = accountClaims.size,
+                                holdsNewDevice = DeviceTagV1.Claim.Device(target.slot) in accountClaims,
+                            )
+                        ) {
+                            MarmotDeviceGroupManager.InventoryPlace.LISTED -> listed += g.groupId.toHexKey()
+                            MarmotDeviceGroupManager.InventoryPlace.CLOSED -> closed++
+                        }
+                    }
+                    val fingerprint = "$ref:${listed.sorted().joinToString(",")}:$closed"
+                    if (lastInventoryFingerprint[target.slot] != fingerprint) {
+                        val nextRev = (lastInventoryRevision[target.slot] ?: 0L) + 1L
+                        val invEvents = groups.chatInventory(target.slot, nextRev, now)
+                        if (invEvents.isNotEmpty()) {
+                            invEvents.forEach { enqueueOutboundAppEventLocked(it) }
+                            lastInventoryRevision[target.slot] = nextRev
+                            lastInventoryFingerprint[target.slot] = fingerprint
+                            queuedInitial = true
+                        }
+                    }
+                }
+
+            val smallState = groups.smallState()
+            val operations = ArrayList<PlannedRoomSyncOp>()
+            var needsMoreWork = false
+            var retagsPlanned = 0
+
+            val fallbackRelayUrls = relays().map { it.url }
+            val knownDeviceGroupIds = listOfNotNull(deviceGroupId, trust.trustedNostrGroupId)
+                .map { it.lowercase() }
+                .toSet()
+
+            for (local in rooms) {
+                val room = local.chatRoom
+                if (!room.userPublicKey.equals(ownPubKey, ignoreCase = true)) continue
+                if (room.leftGroupAt != null) continue
+                val routingId = local.routingId
+                if (routingId.lowercase() in knownDeviceGroupIds || room.id.lowercase() in knownDeviceGroupIds) continue
+                val group = engine.groupManager.getGroup(routingId) ?: continue
+                if (!group.isLocalMember()) continue
+                val view = group.view()
+                val extensions = view.extensions
+                if (DeviceRosterRules.rosterOf(extensions) != null) continue
+                val marmotState = runCatching { MarmotGroupState.fromExtensions(extensions) }.getOrNull() ?: continue
+                if (!marmotState.isCurrentProfile || marmotState.isDisbanded) continue
+                if (!AccountDevicesV1.isRequired(extensions)) continue
+
+                val isGoverned = GovernanceGate.isGoverned(group)
+                val targetRelayUrls = (
+                    group.roomRelays()
+                        .ifEmpty { room.announcedRoomRelays() }
+                        .ifEmpty { fallbackRelayUrls }
+                    ).distinct()
+                val normalizedRelays = targetRelayUrls.mapNotNull { RelayUrlNormalizer.normalizeOrNull(it) }.toSet()
+                if (normalizedRelays.isEmpty()) continue
+
+                if (!engine.isActive) return@withStateTransition null
+                if (!engine.canPrepareLocalCommit(routingId) ||
+                    !engine.inbound.convergenceStatus(routingId).allowsOutboundWork
+                ) {
+                    needsMoreWork = true
+                    continue
+                }
+
+                val claims = (0 until view.leafCount).mapNotNull { idx ->
+                    val leaf = view.leafNode(idx) ?: return@mapNotNull null
+                    if (!view.memberIdentityHex(idx).equals(ownPubKey, ignoreCase = true)) {
+                        null
+                    } else {
+                        idx to DeviceTagV1.read(leaf, roster, deviceGroup.cipherSuite)
+                    }
+                }
+
+                val goneLeafIndices = claims
+                    .filter { (idx, claim) -> idx != view.myLeafIndex && claim is DeviceTagV1.Claim.RemovedSlot }
+                    .map { it.first }
+                if (goneLeafIndices.isNotEmpty()) {
+                    operations += PlannedRoomSyncOp.RemoveLeaves(
+                        localChatRoom = local,
+                        routingId = routingId,
+                        leafIndices = goneLeafIndices,
+                        isGoverned = isGoverned,
+                        relayUrls = targetRelayUrls,
+                        normalizedRelays = normalizedRelays,
+                    )
+                    continue
+                }
+
+                val claimedSlots = claims.mapNotNullTo(HashSet()) { (_, claim) ->
+                    (claim as? DeviceTagV1.Claim.Device)?.slot
+                }
+                val mlsGroupIdHex = group.groupId.toHexKey()
+                val gen = smallState.generations[mlsGroupIdHex]
+                val declined = gen != null && (smallState.held("$mlsGroupIdHex/invite/$gen") as? SmallStateItem.Invite)?.accept == false
+
+                var scheduledAddForRoom = false
+                if (!declined) {
+                    val missingSiblings = eligibleSiblings.filter { it.slot !in claimedSlots }
+                    if (missingSiblings.isNotEmpty()) {
+                        val firstMissing = missingSiblings.first()
+                        val suiteId = group.cipherSuite.id
+                        if (groups.heldFrom(firstMissing.slot, now, suiteId) > 0) {
+                            val swRelays = AppDataDictionary.fromExtensionsOrEmpty(extensions)[NostrRoutingV1.COMPONENT_ID]
+                                ?.let { runCatching { NostrRoutingV1.decode(it).relays }.getOrNull() }
+                                .orEmpty()
+                                .ifEmpty { targetRelayUrls }
+                            operations += PlannedRoomSyncOp.AddSibling(
+                                localChatRoom = local,
+                                routingId = routingId,
+                                mlsGroupIdHex = mlsGroupIdHex,
+                                slot = firstMissing.slot,
+                                isGoverned = isGoverned,
+                                relayUrls = targetRelayUrls,
+                                siblingWelcomeRelays = swRelays,
+                                normalizedRelays = normalizedRelays,
+                            )
+                            scheduledAddForRoom = true
+                            if (missingSiblings.size > 1) {
+                                needsMoreWork = true
+                            }
+                        } else {
+                            MlsCiphersuite.fromId(suiteId)?.let { suite ->
+                                if (maybeQueueKeyPackageRequestLocked(firstMissing.slot, suite, now)) {
+                                    queuedInitial = true
+                                }
+                            }
+                            needsMoreWork = true
+                        }
+                    }
+                }
+
+                if (!scheduledAddForRoom && retagsPlanned < MAX_OWN_LEAF_RETAGS_PER_TICK) {
+                    val myLeaf = view.leafNode(view.myLeafIndex)
+                    val ownClaim = myLeaf?.let { DeviceTagV1.read(it, roster, deviceGroup.cipherSuite) }
+                    if (myLeaf != null && ownClaim != DeviceTagV1.Claim.Device(trust.ownSlot)) {
+                        val tag = groups.ownTagComponents(myLeaf.signatureKey).singleOrNull()
+                        val caps = view.leafCapabilities(view.myLeafIndex)
+                        if (tag != null && caps != null) {
+                            val dictionary = AppDataDictionary.fromExtensionsOrEmpty(myLeaf.extensions)
+                                .with(tag.componentId, tag.data)
+                            val updatedExtensions = myLeaf.extensions.filterNot {
+                                it.extensionType == AppDataDictionary.EXTENSION_TYPE
+                            } + dictionary.toExtension()
+                            operations += PlannedRoomSyncOp.RetagOwnLeaf(
+                                localChatRoom = local,
+                                routingId = routingId,
+                                isGoverned = isGoverned,
+                                relayUrls = targetRelayUrls,
+                                normalizedRelays = normalizedRelays,
+                                caps = caps,
+                                extensions = updatedExtensions,
+                            )
+                            retagsPlanned++
+                        }
+                    } else if (myLeaf != null && ownClaim != DeviceTagV1.Claim.Device(trust.ownSlot)) {
+                        needsMoreWork = true
+                    }
+                } else if (!scheduledAddForRoom && retagsPlanned >= MAX_OWN_LEAF_RETAGS_PER_TICK) {
+                    val myLeaf = view.leafNode(view.myLeafIndex)
+                    if (myLeaf != null &&
+                        DeviceTagV1.read(myLeaf, roster, deviceGroup.cipherSuite) != DeviceTagV1.Claim.Device(trust.ownSlot)
+                    ) {
+                        needsMoreWork = true
+                    }
+                }
+            }
+
+            PlannedOutboundRoomSync(
+                operations = operations,
+                hasAppEventsToFlush = groups.peekOutbox().isNotEmpty() || pendingOutboundAppEvents.isNotEmpty(),
+                needsMoreWork = needsMoreWork,
+                queuedInitialEvents = queuedInitial,
+            )
+        }
+    }
+
+    private suspend fun addSiblingToGovernedChat(
+        op: PlannedRoomSyncOp.AddSibling,
+        now: Long,
+    ): Boolean {
+        val held = mutex.withLock {
+            if (!engine.isActive) return false
+            val suiteId = engine.groupManager.getGroup(op.routingId)?.cipherSuite?.id ?: return false
+            deviceStores?.privateKeyPackages?.load()?.held
+                ?.filter {
+                    it.fromSlot == op.slot &&
+                        now < it.notAfter &&
+                        runCatching { KeyPackageUtils.decodeKeyPackage(it.keyPackage).cipherSuite }.getOrNull() == suiteId
+                }
+                ?.minByOrNull { it.notAfter }
+        } ?: return false
+
+        val keyPackageBytes = KeyPackageUtils.decodeKeyPackage(held.keyPackage).toTlsBytes()
+        var preparedCarrierId: HexKey? = null
+        val prepared = GovernanceManager.prepareAccountInternalDeviceCommit(
+            database = database,
+            localChatRoom = op.localChatRoom,
+            relays = op.relayUrls,
+            onConfirmed = {
+                val carrierId = preparedCarrierId ?: return@prepareAccountInternalDeviceCommit
+                engine.launchEngineTask {
+                    onGovernedCommitConfirmed(carrierId)
+                }
+            },
+        ) { clone ->
+            clone.proposeAdd(keyPackageBytes)
+        } ?: return false
+
+        preparedCarrierId = prepared.carrier.id
+        val welcomeBytes = prepared.welcomeBytes ?: return false
+
+        mutex.withLock {
+            if (!engine.isActive) return false
+            pendingGovernedSiblingAdds[prepared.carrier.id.lowercase()] = PendingGovernedSiblingAdd(
+                routingId = op.routingId,
+                mlsGroupIdHex = op.mlsGroupIdHex,
+                slot = op.slot,
+                held = held,
+                welcomeBytes = welcomeBytes,
+                relayUrls = op.siblingWelcomeRelays,
+            )
+        }
+
+        val acked = publisher.publish(prepared.carrier, op.normalizedRelays)
+        if (!acked) return false
+
+        val outcome = engine.confirmPublished(prepared.obligationId, prepared.carrier.id)
+        runCatching {
+            database.broadcastNostrEventRequestDao().deleteUnfinishedByNostrEventIds(listOf(prepared.carrier.id))
+        }
+        return when (outcome) {
+            MarmotEngine.CommitApplyOutcome.APPLIED,
+            MarmotEngine.CommitApplyOutcome.ALREADY_APPLIED,
+            -> {
+                finalizeGovernedSiblingAdd(prepared.carrier.id, now)
+                true
+            }
+            MarmotEngine.CommitApplyOutcome.NOT_APPLICABLE -> {
+                mutex.withLock { pendingGovernedSiblingAdds.remove(prepared.carrier.id.lowercase()) }
+                false
+            }
+        }
+    }
+
+    private suspend fun removeOwnRemovedDevicesInRoom(op: PlannedRoomSyncOp.RemoveLeaves): Boolean {
+        if (!op.isGoverned) {
+            manager.removeOwnAccountDevices(op.routingId, op.leafIndices, op.normalizedRelays.toList())
+            return true
+        }
+        val prepared = GovernanceManager.prepareAccountInternalDeviceCommit(
+            database = database,
+            localChatRoom = op.localChatRoom,
+            relays = op.relayUrls,
+        ) { clone ->
+            op.leafIndices.distinct().sorted().forEach(clone::proposeRemove)
+        } ?: return false
+
+        if (!publisher.publish(prepared.carrier, op.normalizedRelays)) {
+            return false
+        }
+        val outcome = engine.confirmPublished(prepared.obligationId, prepared.carrier.id)
+        runCatching {
+            database.broadcastNostrEventRequestDao().deleteUnfinishedByNostrEventIds(listOf(prepared.carrier.id))
+        }
+        return outcome != MarmotEngine.CommitApplyOutcome.NOT_APPLICABLE
+    }
+
+    private suspend fun retagOwnLeafInRoom(op: PlannedRoomSyncOp.RetagOwnLeaf): Boolean {
+        if (!op.isGoverned) {
+            var outboundCommit: OutboundGroupEvent? = null
+            val (_, obligationId) = engine.prepareGatedCommit(
+                routingId = op.routingId,
+                relays = op.relayUrls,
+                persistInTransaction = { commitResult, _ ->
+                    outboundCommit = engine.outbound.buildCommitEvent(
+                        nostrGroupId = op.routingId,
+                        commitBytes = commitResult.framedCommitBytes,
+                        exporterKey = commitResult.preCommitExporterSecret,
+                    )
+                },
+            ) { groupMgr, id ->
+                val live = checkNotNull(groupMgr.getGroup(id)) { "No live group for $id" }
+                val prior = live.saveState()
+                val copyState = if (prior.pendingProposals.isEmpty()) prior else prior.copy(pendingProposals = emptyList())
+                val copy = MlsGroup.restore(copyState, MarmotGroupPolicy)
+                copy.advertiseInNextCommit(op.caps, op.extensions)
+                val result = copy.commit()
+                MlsGroupManager.StagedCommit(result, prior, copy.saveState())
+            }
+            val signedCommit = outboundCommit?.signedEvent ?: return false
+            if (!publisher.publish(signedCommit, op.normalizedRelays) || obligationId == null) {
+                return false
+            }
+            val outcome = engine.confirmPublished(obligationId, signedCommit.id)
+            return outcome != MarmotEngine.CommitApplyOutcome.NOT_APPLICABLE
+        }
+
+        val prepared = GovernanceManager.prepareAccountInternalDeviceCommit(
+            database = database,
+            localChatRoom = op.localChatRoom,
+            relays = op.relayUrls,
+            allowExemptSelfUpdate = true,
+        ) { clone ->
+            clone.advertiseInNextCommit(op.caps, op.extensions)
+        } ?: return false
+
+        if (!publisher.publish(prepared.carrier, op.normalizedRelays)) {
+            return false
+        }
+        val outcome = engine.confirmPublished(prepared.obligationId, prepared.carrier.id)
+        runCatching {
+            database.broadcastNostrEventRequestDao().deleteUnfinishedByNostrEventIds(listOf(prepared.carrier.id))
+        }
+        return outcome != MarmotEngine.CommitApplyOutcome.NOT_APPLICABLE
     }
 
     /**
@@ -1014,7 +1760,7 @@ class DeviceGroupRouter(
                     pendingRemovalSlots -= slot
                 }
                 refreshSnapshotLocked()
-                (applied.event != null) to groups.peekOutbox().isNotEmpty()
+                (applied.event != null) to (groups.peekOutbox().isNotEmpty() || pendingOutboundAppEvents.isNotEmpty())
             } catch (t: Throwable) {
                 pendingRemovalSlots -= slot
                 refreshSnapshotLocked()
@@ -1023,6 +1769,9 @@ class DeviceGroupRouter(
         }
         if (shouldFlushOutbox) {
             flushDeviceGroupOutboxInternal()
+        }
+        if (result) {
+            engine.scheduleDeviceGroupRoomSyncPump(this)
         }
         return result
     }
@@ -1063,6 +1812,12 @@ class DeviceGroupRouter(
             stores?.clearPendingAppEvents()
             inMemoryPendingSiblingWelcomes.clear()
             inMemoryPendingAppEvents.clear()
+            pendingOutboundAppEvents.clear()
+            pendingOutboundAppEventAckCallbacks.clear()
+            lastKeyPackageRequestAt.clear()
+            lastInventoryRevision.clear()
+            lastInventoryFingerprint.clear()
+            pendingGovernedSiblingAdds.clear()
             keyPackageFetchRequested.clear()
             linkedSessionId = null
             newDevicePhase = NewDevicePairingPhase.Idle
@@ -1158,14 +1913,17 @@ class DeviceGroupRouter(
 
     /** Completes a pending post-Welcome first Commit if the device group is ready to stage it. */
     internal suspend fun completePendingFirstCommit(flushOutbox: Boolean = true) {
-        val hasOutbox = mutex.withLock {
+        val (hasOutbox, linked) = mutex.withLock {
             check(engine.isActive) { "The profile's Marmot engine has been retired" }
             completePendingFirstCommitLocked()
             refreshSnapshotLocked()
-            groups.peekOutbox().isNotEmpty()
+            (groups.peekOutbox().isNotEmpty() || pendingOutboundAppEvents.isNotEmpty()) to (groups.deviceGroupNostrId() != null)
         }
         if (flushOutbox && hasOutbox) {
             flushDeviceGroupOutboxInternal()
+        }
+        if (linked) {
+            engine.scheduleDeviceGroupRoomSyncPump(this)
         }
     }
 
@@ -1434,6 +2192,7 @@ class DeviceGroupRouter(
     internal suspend fun onGroupEventOutcome(event: GroupEvent): DeviceGroupRouteOutcome {
         engine.ensureRestored()
         var shouldFlushOutbox = false
+        var triggerRoomSyncPump = false
         val outcome = mutex.withLock {
             check(engine.isActive) { "The profile's Marmot engine has been retired" }
             engine.evictRejectedMaterializations()
@@ -1595,10 +2354,18 @@ class DeviceGroupRouter(
                         if (siblingEntry != null) {
                             dispatchSiblingWelcomeLocked(siblingEntry, alreadyPersisted = persistedSiblingAtomically)
                         } else if (appEntry != null) {
+                            val innerKind = runCatching { Event.fromJsonOrNull(appEntry.innerEventJson)?.kind }.getOrNull()
+                            if (innerKind == MarmotDeviceGroupKinds.PRIVATE_KEY_PACKAGE_REQUEST ||
+                                innerKind == MarmotDeviceGroupKinds.PRIVATE_KEY_PACKAGE_HAND_OFF ||
+                                innerKind == MarmotDeviceGroupKinds.LINK_CHAT_INVENTORY
+                            ) {
+                                triggerRoomSyncPump = true
+                            }
                             dispatchPendingAppEventLocked(appEntry, alreadyPersisted = persistedAppEventAtomically)
                         }
                     }
                     is GroupEventResult.CommitProcessed -> {
+                        triggerRoomSyncPump = true
                         engine.withStateTransition {
                             manager.recordRetentionForCurrentEpoch(result.groupId)
                             manager.syncGroupSystemRows(result.groupId, leavers = result.departedBySelfRemove)
@@ -1646,13 +2413,16 @@ class DeviceGroupRouter(
                 recoveryError = deliverOwedHistoryLocked(now) || recoveryError
                 recoveryError = flushPendingHistoryDeliveriesLocked(now) || recoveryError
             }
-            shouldFlushOutbox = shouldFlushOutbox || groups.peekOutbox().isNotEmpty()
+            shouldFlushOutbox = shouldFlushOutbox || groups.peekOutbox().isNotEmpty() || pendingOutboundAppEvents.isNotEmpty()
             refreshSnapshotLocked(historyRecoveryError = recoveryError)
             if (hasPendingContinuationsLocked()) {
                 engine.schedulePendingDeviceGroupContinuationDrain()
             }
             if (_state.value.historyStatus.hasPendingWork) {
                 engine.scheduleHistoryRecoveryPump(this)
+            }
+            if (triggerRoomSyncPump && groups.deviceGroupNostrId() != null) {
+                engine.scheduleDeviceGroupRoomSyncPump(this)
             }
             DeviceGroupRouteOutcome.CONSUMED
         }
@@ -2285,6 +3055,7 @@ class DeviceGroupRouter(
         val failedThisRun = hashSetOf<HexKey>()
         val targetFailureCounts = hashMapOf<Set<NormalizedRelayUrl>, Int>()
         var madeProgress = false
+        var outboxBudgetExhausted = false
 
         try {
             while (engine.isActive) {
@@ -2381,7 +3152,79 @@ class DeviceGroupRouter(
                         madeProgress = true
                     }
                 }
+                if (budgetExhausted) {
+                    outboxBudgetExhausted = true
+                }
                 if (budgetExhausted || ackedIds.isEmpty()) break
+            }
+
+            while (engine.isActive && !outboxBudgetExhausted) {
+                val (appBatch, appTargets) = mutex.withLock {
+                    if (!engine.isActive) {
+                        emptyList<OutboundGroupEvent>() to emptySet()
+                    } else {
+                        val selected = pendingOutboundAppEvents.values
+                            .filter { it.signedEvent.id !in failedThisRun }
+                            .take(MAX_OUTBOX_BATCH_SIZE)
+                        selected to if (selected.isEmpty()) emptySet() else relays()
+                    }
+                }
+                if (appBatch.isEmpty()) break
+                if (appTargets.isEmpty()) {
+                    failedThisRun.addAll(appBatch.map { it.signedEvent.id })
+                    break
+                }
+                val ackedAppIds = ArrayList<HexKey>(appBatch.size)
+                for (entry in appBatch) {
+                    if (!engine.isActive) break
+                    val remainingMs = budgetMs - started.elapsedNow().inWholeMilliseconds
+                    if (remainingMs <= 0L) {
+                        outboxBudgetExhausted = true
+                        break
+                    }
+                    val published = withTimeoutOrNull(remainingMs) {
+                        try {
+                            publisher.publish(entry.signedEvent, appTargets)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
+                            throw e
+                        } catch (t: Throwable) {
+                            logger.w("Failed publishing device-group app event ${entry.signedEvent.id.take(8)}: ${t.message}", t)
+                            false
+                        }
+                    }
+                    when (published) {
+                        true -> ackedAppIds += entry.signedEvent.id
+                        null -> {
+                            failedThisRun += entry.signedEvent.id
+                            outboxBudgetExhausted = true
+                            break
+                        }
+                        false -> {
+                            failedThisRun += entry.signedEvent.id
+                            logger.w("Device-group app event ${entry.signedEvent.id.take(8)} was not acknowledged")
+                        }
+                    }
+                }
+                if (ackedAppIds.isEmpty()) break
+                mutex.withLock {
+                    if (!engine.isActive) return OutboxFlushResult(madeProgress = madeProgress, hasRemainder = false)
+                    val callbacks = ArrayList<suspend () -> Unit>()
+                    for (id in ackedAppIds) {
+                        val key = id.lowercase()
+                        pendingOutboundAppEvents.remove(key)
+                        pendingOutboundAppEvents.remove(id)
+                        pendingOutboundAppEventAckCallbacks.remove(key)?.let { callbacks += it }
+                    }
+                    if (callbacks.isNotEmpty()) {
+                        engine.withStateTransition {
+                            callbacks.forEach { it() }
+                            groups.refresh()
+                        }
+                    }
+                    madeProgress = true
+                }
             }
 
             val hasRemainder = mutex.withLock {
@@ -2391,7 +3234,7 @@ class DeviceGroupRouter(
                     if (madeProgress) {
                         refreshSnapshotLocked()
                     }
-                    groups.peekOutbox().isNotEmpty()
+                    groups.peekOutbox().isNotEmpty() || pendingOutboundAppEvents.isNotEmpty()
                 }
             }
             if (hasRemainder) {

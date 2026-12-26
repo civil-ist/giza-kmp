@@ -127,6 +127,9 @@ class MarmotEngine(
     private var historyRecoveryJob: Job? = null
     private var historyRecoveryRescheduleRequested = false
     internal var historyRecoveryBaseDelayMsForTest: Long = HISTORY_RECOVERY_BASE_DELAY_MS
+    private var deviceGroupRoomSyncJob: Job? = null
+    private var deviceGroupRoomSyncRescheduleRequested = false
+    internal var deviceGroupRoomSyncBaseDelayMsForTest: Long = DEVICE_GROUP_ROOM_SYNC_BASE_DELAY_MS
     private var pendingDeviceGroupContinuationJob: Job? = null
     private var pendingDeviceGroupContinuationRearm = false
     private var convergenceSettlerJob: Job? = null
@@ -887,6 +890,9 @@ class MarmotEngine(
             historyRecoveryRescheduleRequested = false
             historyRecoveryJob?.cancel()
             historyRecoveryJob = null
+            deviceGroupRoomSyncRescheduleRequested = false
+            deviceGroupRoomSyncJob?.cancel()
+            deviceGroupRoomSyncJob = null
             pendingDeviceGroupContinuationRearm = false
             convergenceSettlerRearm = false
             disbandRecoveryRetryRearm = false
@@ -913,6 +919,9 @@ class MarmotEngine(
             historyRecoveryRescheduleRequested = false
             historyRecoveryJob?.cancel()
             historyRecoveryJob = null
+            deviceGroupRoomSyncRescheduleRequested = false
+            deviceGroupRoomSyncJob?.cancel()
+            deviceGroupRoomSyncJob = null
             pendingDeviceGroupContinuationRearm = false
             convergenceSettlerRearm = false
             disbandRecoveryRetryRearm = false
@@ -1134,6 +1143,9 @@ class MarmotEngine(
                     if (scheduleHistoryPump) {
                         scheduleHistoryRecoveryPump()
                     }
+                    if (deviceGroupRouter?.hasTrustedDeviceGroup() == true) {
+                        scheduleDeviceGroupRoomSyncPump()
+                    }
                 }
             }
         }
@@ -1234,6 +1246,106 @@ class MarmotEngine(
                     }
                     if (needsRestart) {
                         scheduleHistoryRecoveryPump(router)
+                    }
+                }
+            }
+        }
+    }
+
+    internal data class DeviceGroupRoomSyncPassResult(
+        val needsMoreWork: Boolean,
+        val madeProgress: Boolean = false,
+    )
+
+    /**
+     * Launches a single-flight, engine-owned background room-sync pump with backoff whenever a
+     * linked device group has multi-device work pending (PrivateKeyPackage exchange, sibling room
+     * admission, repair, inventory publication, or un-acked outbound app events), independent of
+     * whether the Devices UI is open.
+     *
+     * Runs inside [scope] so [awaitDrained] and [cancelForWipe] cleanly cancel and join it.
+     */
+    internal fun scheduleDeviceGroupRoomSyncPump(
+        targetRouter: DeviceGroupRouter? = null,
+        callerJob: Job? = null,
+    ) {
+        val router = targetRouter ?: initializedRouter ?: deviceGroupRouter ?: return
+        lifecycleLock.withLock {
+            if (!active) return@withLock
+            if (callerJob != null && callerJob === deviceGroupRoomSyncJob && callerJob.isCancelled) {
+                return@withLock
+            }
+            if (deviceGroupRoomSyncJob?.isActive == true) {
+                deviceGroupRoomSyncRescheduleRequested = true
+                return@withLock
+            }
+            deviceGroupRoomSyncRescheduleRequested = false
+            deviceGroupRoomSyncJob = scope.launch {
+                var delayMs = deviceGroupRoomSyncBaseDelayMsForTest.coerceAtLeast(1L)
+                var exitedCleanly = false
+                try {
+                    while (active) {
+                        delay(delayMs)
+                        if (!active) {
+                            exitedCleanly = true
+                            break
+                        }
+                        val passResult = try {
+                            router.runBackgroundRoomSyncPass()
+                        } catch (e: CancellationException) {
+                            if (!active || coroutineContext[Job]?.isCancelled == true) {
+                                throw e
+                            }
+                            logger.w("Device-group room sync pump hit dependency cancellation while active; retrying with backoff: ${e.message}", e)
+                            DeviceGroupRoomSyncPassResult(needsMoreWork = true)
+                        } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
+                            logger.w("Device-group room sync pump stopping after rollback exception: ${e.message}", e)
+                            exitedCleanly = true
+                            break
+                        } catch (t: Throwable) {
+                            logger.w("Device-group room sync pump pass failed; retrying with backoff: ${t.message}", t)
+                            DeviceGroupRoomSyncPassResult(needsMoreWork = true)
+                        }
+                        if (!passResult.needsMoreWork) {
+                            val shouldContinue = lifecycleLock.withLock {
+                                if (deviceGroupRoomSyncRescheduleRequested && active) {
+                                    deviceGroupRoomSyncRescheduleRequested = false
+                                    delayMs = deviceGroupRoomSyncBaseDelayMsForTest.coerceAtLeast(1L)
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                            if (!shouldContinue) {
+                                exitedCleanly = true
+                                break
+                            }
+                        } else {
+                            val rescheduled = lifecycleLock.withLock {
+                                val flag = deviceGroupRoomSyncRescheduleRequested
+                                deviceGroupRoomSyncRescheduleRequested = false
+                                flag
+                            }
+                            delayMs = if (passResult.madeProgress || rescheduled) {
+                                deviceGroupRoomSyncBaseDelayMsForTest.coerceAtLeast(1L)
+                            } else {
+                                (delayMs * 2L).coerceAtMost(DEVICE_GROUP_ROOM_SYNC_MAX_DELAY_MS)
+                            }
+                        }
+                    }
+                    exitedCleanly = true
+                } finally {
+                    val needsRestart = lifecycleLock.withLock {
+                        if (deviceGroupRoomSyncJob === coroutineContext[Job]) {
+                            deviceGroupRoomSyncJob = null
+                        }
+                        val workerCancelled = coroutineContext[Job]?.isCancelled == true
+                        val requested = !workerCancelled && (deviceGroupRoomSyncRescheduleRequested || !exitedCleanly) && active
+                        deviceGroupRoomSyncRescheduleRequested = false
+                        requested
+                    }
+                    if (needsRestart) {
+                        scheduleDeviceGroupRoomSyncPump(router)
                     }
                 }
             }
@@ -3421,6 +3533,12 @@ class MarmotEngine(
 
         /** Maximum backoff delay for engine-owned history recovery retries. */
         const val HISTORY_RECOVERY_MAX_DELAY_MS = 60_000L
+
+        /** Initial delay for engine-owned multi-device room sync retries. */
+        internal const val DEVICE_GROUP_ROOM_SYNC_BASE_DELAY_MS = 2_000L
+
+        /** Maximum backoff delay for engine-owned multi-device room sync retries. */
+        internal const val DEVICE_GROUP_ROOM_SYNC_MAX_DELAY_MS = 60_000L
 
         private const val DEVICE_GROUP_CONTINUATION_RETRY_MS = 15_000L
 

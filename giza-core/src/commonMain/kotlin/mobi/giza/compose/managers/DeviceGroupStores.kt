@@ -176,6 +176,7 @@ class DeviceGroupStores(
         }
     }
     private val consumedOwedInProcess = linkedSetOf<DeviceGroupWork.OwedHistory>()
+    private val extraOwedInProcess = linkedSetOf<DeviceGroupWork.OwedHistory>()
     private val pendingEvictedKeptDeliveries = linkedMapOf<String, DeviceGroupWork.KeptDelivery>()
     private val scrubbedPreUnlinkOwed = linkedSetOf<DeviceGroupWork.OwedHistory>()
     private val scrubbedPreUnlinkKeptHashes = linkedSetOf<String>()
@@ -536,7 +537,47 @@ class DeviceGroupStores(
             workStateLock.withLock {
                 if (!workScrubbedUntilRelink) {
                     consumedOwedInProcess += owed
+                    extraOwedInProcess.removeAll {
+                        it == owed ||
+                            (it.slot.equals(owed.slot, ignoreCase = true) && it.chat.equals(owed.chat, ignoreCase = true))
+                    }
                 }
+            }
+        }
+    }
+
+    internal suspend fun recordOwedHistory(owed: DeviceGroupWork.OwedHistory) {
+        checkActive()
+        val normalized = owed.copy(
+            slot = owed.slot.lowercase(),
+            chat = owed.chat.lowercase(),
+        )
+        database.withMonotonicStateAdvance {
+            checkActive()
+            if (isWorkScrubbed()) {
+                throw IllegalStateException("Device-group work scrubbed until relink")
+            }
+            val current = loadBlob(WORK)?.let { DeviceGroupWork.decode(it) } ?: DeviceGroupWork()
+            val updatedOwed = current.owed.filterNot {
+                it.slot.equals(normalized.slot, ignoreCase = true) &&
+                    it.chat.equals(normalized.chat, ignoreCase = true)
+            } + normalized
+            persistWorkWithOverflowLocked(
+                current.copy(owed = updatedOwed),
+                includeOwed = normalized,
+            )
+        }
+        withContext(NonCancellable) {
+            workStateLock.withLock {
+                consumedOwedInProcess.removeAll {
+                    it.slot.equals(normalized.slot, ignoreCase = true) &&
+                        it.chat.equals(normalized.chat, ignoreCase = true)
+                }
+                extraOwedInProcess.removeAll {
+                    it.slot.equals(normalized.slot, ignoreCase = true) &&
+                        it.chat.equals(normalized.chat, ignoreCase = true)
+                }
+                extraOwedInProcess += normalized
             }
         }
     }
@@ -740,25 +781,53 @@ class DeviceGroupStores(
         withContext(NonCancellable) {
             workStateLock.withLock {
                 consumedOwedInProcess += owed
+                extraOwedInProcess.removeAll {
+                    it == owed ||
+                        (it.slot.equals(owed.slot, ignoreCase = true) && it.chat.equals(owed.chat, ignoreCase = true))
+                }
             }
         }
     }
 
-    private suspend fun persistWorkWithOverflowLocked(work: DeviceGroupWork) {
+    private suspend fun persistWorkWithOverflowLocked(
+        work: DeviceGroupWork,
+        includeOwed: DeviceGroupWork.OwedHistory? = null,
+    ) {
         val blobDao = database.marmotDeviceGroupBlobDao()
         if (isWorkScrubbed()) {
             blobDao.deleteIgnoringOwnerCase(owner, WORK)
             return
         }
-        val (consumedOwed, preUnlinkOwed, preUnlinkKept, preUnlinkAtt) = workStateLock.withLock {
+        val (consumedOwed, extraOwed, preUnlinkOwed, preUnlinkKept, preUnlinkAtt) = workStateLock.withLock {
             WorkPersistenceOverlay(
                 consumedOwed = consumedOwedInProcess.toSet(),
+                extraOwed = extraOwedInProcess.toSet(),
                 preUnlinkOwed = scrubbedPreUnlinkOwed.toSet(),
                 preUnlinkKeptHashes = scrubbedPreUnlinkKeptHashes.toSet(),
                 preUnlinkAttachmentKeys = scrubbedPreUnlinkAttachmentKeys.toSet(),
             )
         }
-        val filteredOwed = work.owed.filterNot { it in consumedOwed || it in preUnlinkOwed }
+        val effectiveConsumed = if (includeOwed == null) {
+            consumedOwed
+        } else {
+            consumedOwed.filterNotTo(HashSet()) {
+                it == includeOwed ||
+                    (it.slot.equals(includeOwed.slot, ignoreCase = true) && it.chat.equals(includeOwed.chat, ignoreCase = true))
+            }
+        }
+        val filteredOwed = work.owed
+            .filterNot { it in effectiveConsumed || it in preUnlinkOwed }
+            .toMutableList()
+        for (item in extraOwed) {
+            if (item in effectiveConsumed || item in preUnlinkOwed) continue
+            val alreadyPresent = filteredOwed.any {
+                it.slot.equals(item.slot, ignoreCase = true) &&
+                    it.chat.equals(item.chat, ignoreCase = true)
+            }
+            if (!alreadyPresent) {
+                filteredOwed += item
+            }
+        }
         val filteredKept = work.kept.filterNot { it.hash.toHexKey() in preUnlinkKept }
         val filteredAtt = work.attachmentKeys.filterNot { key ->
             (key.chat.lowercase() to key.ciphertextSha256.lowercase()) in preUnlinkAtt
@@ -832,6 +901,7 @@ class DeviceGroupStores(
 
     private data class WorkPersistenceOverlay(
         val consumedOwed: Set<DeviceGroupWork.OwedHistory>,
+        val extraOwed: Set<DeviceGroupWork.OwedHistory>,
         val preUnlinkOwed: Set<DeviceGroupWork.OwedHistory>,
         val preUnlinkKeptHashes: Set<String>,
         val preUnlinkAttachmentKeys: Set<Pair<String, String>>,
@@ -1264,7 +1334,9 @@ class DeviceGroupStores(
                     scrubbedPreUnlinkKeptHashes += k.hash.toHexKey()
                 }
                 scrubbedPreUnlinkOwed += consumedOwedInProcess
+                scrubbedPreUnlinkOwed += extraOwedInProcess
                 consumedOwedInProcess.clear()
+                extraOwedInProcess.clear()
                 pendingEvictedKeptDeliveries.clear()
             }
             workScrubbedUntilRelink = true
@@ -1325,6 +1397,7 @@ class DeviceGroupStores(
         withContext(NonCancellable) {
             workStateLock.withLock {
                 consumedOwedInProcess.clear()
+                extraOwedInProcess.clear()
                 pendingEvictedKeptDeliveries.clear()
                 scrubbedPreUnlinkOwed.clear()
                 scrubbedPreUnlinkKeptHashes.clear()
