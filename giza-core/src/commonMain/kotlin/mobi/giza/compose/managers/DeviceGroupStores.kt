@@ -1815,6 +1815,63 @@ class DeviceGroupStores(
         }
     }
 
+    /**
+     * Atomically marks an unconfirmed M9-retained sibling-add commit superseded (clearing
+     * `rejectedObligationBytes` and stamping `deletedAt`) and removes its durable
+     * [PendingSiblingAdd] continuation in the same transaction so a later relay echo can never
+     * recover the old commit without its continuation. Returns `false` without mutating state
+     * if the commit was concurrently confirmed.
+     */
+    internal suspend fun expireM9PendingSiblingAdd(
+        obligationId: HexKey,
+        carrierId: HexKey,
+        expiredAt: kotlin.time.Instant,
+    ): Boolean {
+        checkActive()
+        val target = obligationId.lowercase()
+        var clearedRejectedObligation = false
+        val changed = database.withMonotonicStateAdvance(
+            shouldAdvance = { it },
+        ) {
+            pendingSiblingAddsMutex.withLock {
+                checkActive()
+                val commitDao = database.marmotCommitResultDao()
+                val row = commitDao.getMarmotCommitRequestById(carrierId)
+                if (row?.confirmedAt != null) return@withLock false
+                var txChanged = false
+                if (row != null && row.rejectedObligationBytes != null) {
+                    commitDao.upsert(
+                        row.copy(
+                            deletedAt = row.deletedAt ?: expiredAt,
+                            rejectedObligationBytes = null,
+                            updatedAt = expiredAt,
+                        ),
+                    )
+                    clearedRejectedObligation = true
+                    txChanged = true
+                }
+                val current = loadPendingSiblingAdds()
+                val remaining = current.filterNot { it.obligationId.equals(target, ignoreCase = true) }
+                if (remaining.size != current.size) {
+                    val blobDao = database.marmotDeviceGroupBlobDao()
+                    if (remaining.isEmpty()) {
+                        blobDao.deleteIgnoringOwnerCase(owner, PENDING_SIBLING_ADDS)
+                    } else {
+                        blobDao.upsert(
+                            MarmotDeviceGroupBlob(owner, PENDING_SIBLING_ADDS, encodePendingSiblingAdds(remaining)),
+                        )
+                    }
+                    txChanged = true
+                }
+                txChanged
+            }
+        }
+        if (clearedRejectedObligation) {
+            database.scrubFreedPages()
+        }
+        return changed
+    }
+
     internal suspend fun clearPendingSiblingAdds() {
         checkActive()
         database.withMonotonicStateAdvance(

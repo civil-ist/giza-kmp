@@ -207,7 +207,8 @@ class DeviceGroupRouter(
     internal var beforePeekOutboxInOnGroupEventHookForTest: (suspend () -> Unit)? = null
     internal var beforeAppEventDispatchForTest: (suspend (PendingDeviceGroupAppEvent) -> Unit)? = null
     internal var beforeSiblingWelcomeFollowThroughForTest: (suspend (PendingSiblingWelcome, Boolean) -> Unit)? = null
-    internal var inventoryGroupCountOverrideForTest: Int? = null
+    internal var inventoryListedCountOverrideForTest: Int? = null
+    internal var beforeFinalizePendingSiblingAddTransitionForTest: (() -> Unit)? = null
 
     private data class OutboxFlushResult(
         val madeProgress: Boolean,
@@ -983,6 +984,7 @@ class DeviceGroupRouter(
             logger.w("Outbound device-group app event queue full (${pendingOutboundAppEvents.size}); deferring $swKey")
             return false
         }
+        beforeFinalizePendingSiblingAddTransitionForTest?.invoke()
         val enqueued = engine.withStateTransition {
             val kpStore = stores.privateKeyPackages
             val kps = kpStore.load() ?: PrivateKeyPackages()
@@ -1090,24 +1092,88 @@ class DeviceGroupRouter(
             if (!engine.isActive) break
             val commitRow = database.marmotCommitResultDao().getMarmotCommitRequestById(pending.carrierId)
             when {
+                commitRow?.deletedAt != null -> {
+                    // Permanently superseded or discarded; never finalize invalid superseded welcomeBytes.
+                    stores.removePendingSiblingAdd(pending.obligationId)
+                }
                 commitRow?.confirmedAt != null -> {
-                    if (finalizePendingSiblingAddLocked(pending, deviceGroupId, now)) {
+                    var restoreFailed = false
+                    val liveMatches = engine.withStateTransition {
+                        val deviceGroup = engine.groupManager.getGroup(deviceGroupId)
+                            ?: return@withStateTransition false
+                        val roster = DeviceRosterRules.rosterOf(deviceGroup.view().extensions)
+                            ?: return@withStateTransition false
+                        val liveGroup = engine.groupManager.getGroup(pending.routingId) ?: try {
+                            engine.loadGroupInStateTransitionLocked(pending.routingId)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
+                            throw e
+                        } catch (t: Throwable) {
+                            restoreFailed = true
+                            logger.w(
+                                "Failed reloading evicted room ${pending.routingId.take(8)}… for " +
+                                    "PendingSiblingAdd ${pending.obligationId.take(8)}…; retrying: ${t.message}",
+                                t,
+                            )
+                            null
+                        } ?: return@withStateTransition false
+                        if (!liveGroup.isLocalMember()) return@withStateTransition false
+                        val siblingEligible = roster.devices.any { d ->
+                            d.slot.equals(pending.slot, ignoreCase = true) &&
+                                (d.status == DeviceStatusV1.ACTIVE || d.status == DeviceStatusV1.INACTIVE)
+                        }
+                        if (!siblingEligible) return@withStateTransition false
+                        val view = liveGroup.view()
+                        (0 until view.leafCount).any { idx ->
+                            val leaf = view.leafNode(idx) ?: return@any false
+                            view.memberIdentityHex(idx).equals(manager.signer.pubKey, ignoreCase = true) &&
+                                DeviceTagV1.read(leaf, roster, deviceGroup.cipherSuite) == DeviceTagV1.Claim.Device(pending.slot)
+                        }
+                    }
+                    if (!liveMatches) {
+                        if (restoreFailed) {
+                            // Transient reload failure on an evicted active room: keep pending add and retry on next pass.
+                            needsMoreWork = true
+                        } else {
+                            logger.w(
+                                "Dropping stale confirmed PendingSiblingAdd ${pending.obligationId.take(8)}… " +
+                                    "for ${pending.routingId.take(8)}… (room left, sibling removed, or leaf absent)",
+                            )
+                            stores.removePendingSiblingAdd(pending.obligationId)
+                        }
+                    } else if (finalizePendingSiblingAddLocked(pending, deviceGroupId, now)) {
                         madeProgress = true
                     } else {
                         needsMoreWork = true
                     }
                 }
-                commitRow?.deletedAt != null -> {
-                    // Permanently superseded or discarded; never finalize invalid superseded welcomeBytes.
-                    stores.removePendingSiblingAdd(pending.obligationId)
-                }
                 pending.obligationId.lowercase() in activeObligationIds -> {
                     needsMoreWork = true
                 }
                 commitRow != null && commitRow.rejectedObligationBytes != null -> {
-                    // Soft-discarded after relay rejection; retain for M9 exact-match echo recovery.
-                    // MarmotEngine.recoverRejectedCommit re-arms scheduleDeviceGroupRoomSyncPump()
-                    // directly when the exact echo lands.
+                    val ageSeconds = now - pending.createdAt
+                    if (ageSeconds >= MAX_M9_PENDING_SIBLING_ADD_AGE_SECONDS) {
+                        val expired = engine.withStateTransition {
+                            stores.expireM9PendingSiblingAdd(
+                                obligationId = pending.obligationId,
+                                carrierId = pending.carrierId,
+                                expiredAt = Instant.fromEpochSeconds(now),
+                            )
+                        }
+                        if (expired) {
+                            logger.w(
+                                "Atomically expired M9-retained PendingSiblingAdd ${pending.obligationId.take(8)}… " +
+                                    "for ${pending.routingId.take(8)}… (age=${ageSeconds}s)",
+                            )
+                        } else {
+                            needsMoreWork = true
+                        }
+                    } else {
+                        // Soft-discarded after relay rejection; retain for M9 exact-match echo recovery.
+                        // MarmotEngine.recoverRejectedCommit re-arms scheduleDeviceGroupRoomSyncPump()
+                        // directly when the exact echo lands.
+                    }
                 }
                 else -> {
                     // Obligation is gone and commit is neither confirmed nor M9-recoverable.
@@ -1315,10 +1381,9 @@ class DeviceGroupRouter(
             if (DeviceTagV1.read(ownLeaf, roster, deviceGroup.cipherSuite) != DeviceTagV1.Claim.Device(trust.ownSlot)) {
                 return@withStateTransition null
             }
-            Triple(deviceGroupId, trust, roster to deviceGroup.cipherSuite)
+            deviceGroupId to trust
         } ?: return null
-        val (deviceGroupId, trust, rosterAndSuite) = context
-        val (roster, deviceCipherSuite) = rosterAndSuite
+        val (deviceGroupId, trust) = context
         val (reconciledProgress, reconciledNeedsMoreWork) = reconcilePendingSiblingAddsLocked(
             deviceGroupId = deviceGroupId,
             now = now,
@@ -1327,6 +1392,7 @@ class DeviceGroupRouter(
         return engine.withStateTransition {
             val deviceGroup = engine.groupManager.getGroup(deviceGroupId) ?: return@withStateTransition null
             val deviceView = deviceGroup.view()
+            val roster = DeviceRosterRules.rosterOf(deviceView.extensions) ?: return@withStateTransition null
             val madeSlots = (0 until deviceView.leafCount).mapNotNullTo(HashSet()) { idx ->
                 deviceView.leafNode(idx)?.let { (DeviceTagV1.read(it, roster, deviceGroup.cipherSuite) as? DeviceTagV1.Claim.Device)?.slot }
             }
@@ -1412,12 +1478,11 @@ class DeviceGroupRouter(
                     if (pendingOutboundAppEvents.keys.any { it.startsWith(invPrefix) }) return@forEach
                     val listed = ArrayList<String>()
                     var closed = 0L
+                    var producerListedCount = 0
                     for (chatId in activeGroupIds) {
                         if (chatId.equals(deviceGroupId, ignoreCase = true)) continue
                         val g = engine.groupManager.getGroup(chatId) ?: continue
                         val ext = g.view().extensions
-                        val state = runCatching { MarmotGroupState.fromExtensions(ext) }.getOrNull()
-                        if (state == null || !state.isCurrentProfile || state.isDisbanded) continue
                         val routing = AppDataDictionary.fromExtensionsOrEmpty(ext)[NostrRoutingV1.COMPONENT_ID]
                         val relays = routing?.let { runCatching { NostrRoutingV1.decode(it).relays }.getOrNull() }.orEmpty()
                         val accountClaims = (0 until g.view().leafCount).mapNotNull { idx ->
@@ -1428,23 +1493,26 @@ class DeviceGroupRouter(
                                 DeviceTagV1.read(leaf, roster, deviceGroup.cipherSuite)
                             }
                         }
-                        when (
-                            MarmotDeviceGroupManager.inventoryPlace(
-                                requiresAccountDevices = AccountDevicesV1.isRequired(ext),
-                                siblingWelcomeRelays = relays.count { runCatching { NostrRoutingV1.requireValidRelayUrl(it) }.isSuccess },
-                                accountLeaves = accountClaims.size,
-                                holdsNewDevice = DeviceTagV1.Claim.Device(target.slot) in accountClaims,
-                            )
-                        ) {
+                        val place = MarmotDeviceGroupManager.inventoryPlace(
+                            requiresAccountDevices = AccountDevicesV1.isRequired(ext),
+                            siblingWelcomeRelays = relays.count { runCatching { NostrRoutingV1.requireValidRelayUrl(it) }.isSuccess },
+                            accountLeaves = accountClaims.size,
+                            holdsNewDevice = DeviceTagV1.Claim.Device(target.slot) in accountClaims,
+                        )
+                        if (place == MarmotDeviceGroupManager.InventoryPlace.LISTED) {
+                            producerListedCount++
+                        }
+                        val state = runCatching { MarmotGroupState.fromExtensions(ext) }.getOrNull()
+                        if (state == null || !state.isCurrentProfile || state.isDisbanded) continue
+                        when (place) {
                             MarmotDeviceGroupManager.InventoryPlace.LISTED -> listed += g.groupId.toHexKey()
                             MarmotDeviceGroupManager.InventoryPlace.CLOSED -> closed++
                         }
                     }
                     val fingerprint = "$ref:${listed.sorted().joinToString(",")}:$closed"
                     if (lastInventoryFingerprint[target.slot] != fingerprint) {
-                        val ordinaryGroupCount = inventoryGroupCountOverrideForTest
-                            ?: activeGroupIds.count { !it.equals(deviceGroupId, ignoreCase = true) }
-                        val estimatedPages = estimateInventoryPages(ordinaryGroupCount)
+                        val listedChatCount = inventoryListedCountOverrideForTest ?: producerListedCount
+                        val estimatedPages = estimateInventoryPages(listedChatCount)
                         if (!hasOutboundAppEventCapacityLocked(estimatedPages)) {
                             if (estimatedPages <= MAX_PENDING_OUTBOUND_APP_EVENTS) {
                                 outboxDeferred = true
@@ -5216,12 +5284,15 @@ class DeviceGroupRouter(
 
     companion object {
         private const val MAX_OVERFLOW_BUNDLE_CIPHERTEXT = 8L * 1024L * 1024L + 16L
+        internal const val MAX_M9_PENDING_SIBLING_ADD_AGE_SECONDS: Long = 7L * 24L * 60L * 60L
 
-        internal fun estimateInventoryPages(ordinaryGroupCount: Int): Int =
-            ((ordinaryGroupCount.toLong().coerceAtLeast(0L) + 127L) / 128L)
+        internal fun estimateInventoryPages(listedChatCount: Int): Int {
+            val pageSize = LinkChatInventory.PAGE_SIZE.toLong()
+            return ((listedChatCount.toLong().coerceAtLeast(0L) + pageSize - 1L) / pageSize)
                 .coerceAtLeast(1L)
                 .coerceAtMost(Int.MAX_VALUE.toLong())
                 .toInt()
+        }
     }
 
     private enum class PersistedMlsRoomClassification {
