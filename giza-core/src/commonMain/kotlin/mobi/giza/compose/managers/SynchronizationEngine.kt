@@ -937,7 +937,15 @@ class SynchronizationEngine(
     private suspend fun fallBackToReq(
         negentropySynchronizeRequest: mobi.giza.compose.database.model.NegentropySynchronizeRequest
     ) {
-        val fallback = if (negentropySynchronizeRequest.purpose == GroupBackfill.RECONCILE_PURPOSE) {
+        val fallback = if (negentropySynchronizeRequest.purpose == GroupBackfill.RESYNC_PURPOSE) {
+            // Asked for by hand, to find what a backfill missed -- so no watermark: the watermark is
+            // exactly what an interrupted backfill leaves set too high.
+            logger.i(
+                "Relay ${negentropySynchronizeRequest.relayURL} will not reconcile a resync; " +
+                    "paging the room's whole history"
+            )
+            GroupBackfill.firstPage(negentropySynchronizeRequest, watermark = null)
+        } else if (negentropySynchronizeRequest.purpose == GroupBackfill.RECONCILE_PURPOSE) {
             val savedBefore = GroupBackfill.savedBefore(negentropySynchronizeRequest)
             val watermark = GroupBackfill.watermark(
                 GroupBackfill.groupIdsOf(negentropySynchronizeRequest).map { groupId ->

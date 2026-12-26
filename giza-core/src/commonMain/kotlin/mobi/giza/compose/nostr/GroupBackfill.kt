@@ -1,9 +1,21 @@
 package mobi.giza.compose.nostr
 
+import com.vitorpamplona.quartz.marmot.mip03GroupMessages.GroupEvent
+import com.vitorpamplona.quartz.nip01Core.core.HexKey
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.transformLatest
+import kotlinx.coroutines.withTimeoutOrNull
 import mobi.giza.compose.database.model.NegentropySynchronizeRequest
 import mobi.giza.compose.database.model.SynchronizeNostrEventRequest
 import mobi.giza.compose.database.model.types.SynchronizationFilter
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 
 /**
@@ -37,6 +49,14 @@ import kotlin.time.Instant
  * A room this device holds no group events for has no watermark, and its first
  * backfill pages through the room's whole history. That is the cost 010e3084 was
  * avoiding, and it is paid once: the next one starts from what this one stored.
+ *
+ * ### Resync
+ *
+ * A backfill killed between two pages is not resumed, and the next one's watermark
+ * is the top of what the live window stored, so the rest of that gap would stay
+ * unfetched. The room details' *Resync events* is for that: it asks every relay for
+ * the room's whole group history with no watermark -- reconciled where a relay
+ * speaks NIP-77, and paged all the way back where it does not.
  */
 object GroupBackfill {
     /** Its own purpose, so the sync pump knows to page it and nothing else. */
@@ -44,6 +64,22 @@ object GroupBackfill {
 
     /** What a negentropy request for group events is queued under. */
     const val RECONCILE_PURPOSE = "mlsMessages"
+
+    /**
+     * A resync, and everything it leads to: its reconciliations, the fetches they
+     * queue, and its pages where a relay will not reconcile. One purpose for all of
+     * them, so the button can tell when the queue has nothing of its left.
+     */
+    const val RESYNC_PURPOSE = "mlsMessages-resync"
+
+    /** The purposes whose REQs page backwards. */
+    private val PAGED = setOf(PURPOSE, RESYNC_PURPOSE)
+
+    /** How long nothing may be queued or arrive before a resync counts as finished. */
+    val RESYNC_QUIET = 8.seconds
+
+    /** How long the button waits at most; the queue carries on without it. */
+    val RESYNC_TIMEOUT = 3.minutes
 
     /** Asked for per page. A relay that caps lower pages just the same, in smaller steps. */
     const val PAGE_LIMIT = 500
@@ -75,10 +111,13 @@ object GroupBackfill {
         if (newestPerGroup.isEmpty() || newestPerGroup.any { it == null }) null
         else newestPerGroup.filterNotNull().min()
 
-    /** The first page of the REQ that stands in for [request], reaching back to [watermark]. */
+    /**
+     * The first page of the REQ that stands in for [request], reaching back to
+     * [watermark]. A resync's keeps its purpose, so its pages count as its own.
+     */
     fun firstPage(request: NegentropySynchronizeRequest, watermark: Instant?): SynchronizeNostrEventRequest =
         SynchronizeNostrEventRequest(
-            purpose = PURPOSE,
+            purpose = if (request.purpose == RESYNC_PURPOSE) RESYNC_PURPOSE else PURPOSE,
             relayURL = request.relayURL,
             level = request.level,
             ownerPublicKey = request.ownerPublicKey,
@@ -104,8 +143,10 @@ object GroupBackfill {
      * no further back than the last one -- or one that reached the watermark.
      */
     fun nextPage(page: SynchronizeNostrEventRequest, received: List<Long>): SynchronizeNostrEventRequest? {
-        if (page.purpose != PURPOSE || received.isEmpty()) return null
+        if (page.purpose !in PAGED || received.isEmpty()) return null
         val filter = page.synchronizationFilters.singleOrNull() ?: return null
+        // A fetch by id is what a reconciliation queues, and is complete as asked.
+        if (filter.ids != null) return null
 
         val oldest = Instant.fromEpochSeconds(received.min())
 
@@ -116,11 +157,70 @@ object GroupBackfill {
         if (since != null && oldest <= since) return null
 
         return SynchronizeNostrEventRequest(
-            purpose = PURPOSE,
+            purpose = page.purpose,
             relayURL = page.relayURL,
             level = page.level,
             ownerPublicKey = page.ownerPublicKey,
             synchronizationFilters = arrayOf(filter.copy(until = oldest)),
         )
     }
+
+    /**
+     * A resync of one room at each of [relayURLs]: a reconciliation over every group
+     * event under any of the room's addresses, with no `since` and no limit.
+     */
+    fun resyncRequests(
+        routingIds: List<HexKey>,
+        relayURLs: List<String>,
+        ownerPublicKey: HexKey?,
+    ): List<NegentropySynchronizeRequest> {
+        val filter = SynchronizationFilter(
+            kinds = arrayOf(GroupEvent.KIND),
+            tags = mapOf("h" to routingIds.distinct().sorted()),
+        )
+        return relayURLs.map { relayURL ->
+            NegentropySynchronizeRequest(
+                id = NegentropySynchronizeRequest.computeId(relayURL = relayURL, synchronizationFilter = filter),
+                purpose = RESYNC_PURPOSE,
+                synchronizationFilter = filter,
+                relayURL = relayURL,
+                level = 0,
+                ownerPublicKey = ownerPublicKey,
+            )
+        }
+    }
+
+    /**
+     * Waits for a resync to go quiet: nothing of it left on the queue, and no new
+     * group event stored, for [quiet]. True when it did, false when [timeout] came
+     * first.
+     *
+     * A wait rather than an answer because the queue gives none: a reconciliation is
+     * marked sent the moment it opens and never marked done, and a REQ that brought
+     * something back stays `processed` while it is still open. What can be seen is
+     * whether anything is still waiting to go out and whether events are still
+     * arriving, so that is what this watches -- either changing starts the quiet
+     * period again.
+     *
+     * @param outstanding the resync's requests not yet sent.
+     * @param stored the room's group events on this device.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    suspend fun awaitQuiet(
+        outstanding: Flow<Int>,
+        stored: Flow<Int>,
+        quiet: Duration = RESYNC_QUIET,
+        timeout: Duration = RESYNC_TIMEOUT,
+    ): Boolean = withTimeoutOrNull(timeout) {
+        combine(outstanding, stored) { waiting, held -> waiting to held }
+            .distinctUntilChanged()
+            .transformLatest { (waiting, _) ->
+                if (waiting == 0) {
+                    delay(quiet)
+                    emit(Unit)
+                }
+            }
+            .first()
+        true
+    } ?: false
 }

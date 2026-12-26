@@ -189,6 +189,10 @@ interface NostrEventDao {
     )
     suspend fun newestGroupEventCreatedAt(groupId: HexKey, savedBefore: Instant): Instant?
 
+    /** How many group events this device holds under [groupId], kept current (a resync's count). */
+    @Query("SELECT COUNT(*) FROM NostrEvent WHERE kind = ${GroupEvent.KIND} AND tags LIKE '%' || :groupId || '%'")
+    fun observeGroupEventCount(groupId: HexKey): kotlinx.coroutines.flow.Flow<Int>
+
     @Transaction
     @Query("SELECT * FROM NostrEvent WHERE kind in (:kinds) AND pubKey in (:authors)  AND createdAt > :since ORDER BY createdAt ASC LIMIT :limit")
     suspend fun  getAuthoredNostrEvents(

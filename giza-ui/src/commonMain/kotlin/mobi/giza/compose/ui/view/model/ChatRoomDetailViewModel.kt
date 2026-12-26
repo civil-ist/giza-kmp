@@ -1,5 +1,8 @@
 package mobi.giza.compose.ui.view.model
 
+import kotlinx.coroutines.flow.first
+import mobi.giza.compose.nostr.GroupBackfill
+import mobi.giza.compose.nostr.Relays
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -73,6 +76,27 @@ class ChatRoomDetailViewModel(
         data class Done(val report: MarmotReindexReport) : ReindexState
 
         data class Failed(val message: String) : ReindexState
+    }
+
+    /**
+     * Where the room's resync has got to, for its button. Held here for the reason [reindexState]
+     * is: what the resync fetches reaches the message list by itself.
+     */
+    var resyncState: ResyncState by mutableStateOf(ResyncState.Idle)
+        private set
+
+    sealed interface ResyncState {
+        data object Idle : ResyncState
+
+        data object Running : ResyncState
+
+        /**
+         * [fetched] new group events. [settled] is false when the button stopped waiting before the
+         * relays went quiet; the queue is still working on it.
+         */
+        data class Done(val fetched: Int, val settled: Boolean) : ResyncState
+
+        data class Failed(val message: String) : ResyncState
     }
 
 
@@ -561,6 +585,53 @@ class ChatRoomDetailViewModel(
             } catch (e: Throwable) {
                 logger.e("Failed to reindex $chatRoomId", e)
                 ReindexState.Failed(e.message ?: "Reindex failed")
+            }
+        }
+    }
+
+    /**
+     * Asks every relay again for this room's whole group history, and fetches what this device
+     * does not hold (Curare's resync).
+     *
+     * For a backfill that was interrupted: on a relay without NIP-77 the catch-up pages back only to
+     * a watermark, and one killed between pages leaves the rest of its gap below the next watermark
+     * for good (see `GroupBackfill`). This asks with no watermark -- reconciled where the relay can,
+     * paged to the beginning where it cannot -- so whatever is missing is found either way.
+     *
+     * Then it waits for the queue to go quiet and says how many new events arrived. What arrives is
+     * decrypted on the way in, as any group event is; *Reindex events* is for anything that then
+     * still cannot be read.
+     */
+    fun resyncMarmotGroupEvents() {
+        if (resyncState is ResyncState.Running) return
+        val localChatRoom = (chatRoomDetailUIState as? ChatRoomDetailUIState.Loaded)?.localChatRoom ?: return
+
+        resyncState = ResyncState.Running
+        viewModelScope.launch(Dispatchers.IO) {
+            resyncState = try {
+                val routingIds = localChatRoom.routingIds
+                val stored = nostrRepository.observeGroupEventCount(routingIds)
+                val before = stored.first()
+
+                nostrRepository.queueNegentropySynchronizeRequest(
+                    GroupBackfill.resyncRequests(
+                        routingIds = routingIds,
+                        relayURLs = Relays.DefaultDMRelayList.map { it.url },
+                        ownerPublicKey = activeUserPublicKey,
+                    )
+                )
+
+                val settled = GroupBackfill.awaitQuiet(
+                    outstanding = nostrRepository.observeUnsentSyncCount(GroupBackfill.RESYNC_PURPOSE),
+                    stored = stored,
+                )
+
+                ResyncState.Done(fetched = stored.first() - before, settled = settled)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                logger.e("Failed to resync $chatRoomId", e)
+                ResyncState.Failed(e.message ?: "Resync failed")
             }
         }
     }

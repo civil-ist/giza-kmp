@@ -1,6 +1,11 @@
 package mobi.giza.compose.nostr
 
 import com.vitorpamplona.quartz.marmot.mip03GroupMessages.GroupEvent
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import mobi.giza.compose.database.model.NegentropySynchronizeRequest
 import mobi.giza.compose.database.model.SynchronizeNostrEventRequest
 import mobi.giza.compose.database.model.types.SynchronizationFilter
@@ -8,7 +13,10 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 
 /**
@@ -146,5 +154,81 @@ class GroupBackfillTest {
         val gapIndexes = relay.filter { (_, at) -> at > watermark.epochSeconds }.map { it.first }.toSet()
         assertTrue(fetched.containsAll(gapIndexes), "every event written while away; missing ${gapIndexes - fetched}")
         assertTrue(pages <= 6, "$pages pages for ${gap.size} events at $cap a page")
+    }
+
+    // ---- Resync ----------------------------------------------------------
+
+    @Test
+    fun `a resync asks each relay for the room's whole history, under every address it has had`() {
+        val requests = GroupBackfill.resyncRequests(
+            routingIds = listOf("route-2", "route-1", "route-2"),
+            relayURLs = listOf("wss://one.example/", "wss://two.example/"),
+            ownerPublicKey = "a".repeat(64),
+        )
+
+        assertEquals(listOf("wss://one.example/", "wss://two.example/"), requests.map { it.relayURL })
+        requests.forEach { request ->
+            assertEquals(GroupBackfill.RESYNC_PURPOSE, request.purpose)
+            assertEquals("a".repeat(64), request.ownerPublicKey)
+            val filter = request.synchronizationFilter
+            assertEquals(listOf(GroupEvent.KIND), filter.kinds?.toList())
+            assertEquals(mapOf("h" to listOf("route-1", "route-2")), filter.tags)
+            assertNull(filter.since, "no watermark: the watermark is what an interrupted backfill leaves too high")
+            assertNull(filter.limit)
+        }
+        assertEquals(2, requests.map { it.id }.toSet().size, "one row per relay")
+    }
+
+    @Test
+    fun `a resync's pages stay its own, all the way back`() {
+        val resync = GroupBackfill.resyncRequests(listOf("route-1"), listOf("wss://one.example/"), null).single()
+        val first = GroupBackfill.firstPage(resync, watermark = null)
+        assertEquals(GroupBackfill.RESYNC_PURPOSE, first.purpose)
+        assertNull(first.synchronizationFilters.single().since)
+
+        val next = assertNotNull(GroupBackfill.nextPage(first, listOf(1_700_000_100, 1_700_000_050)))
+        assertEquals(GroupBackfill.RESYNC_PURPOSE, next.purpose)
+    }
+
+    @Test
+    fun `a fetch by id is never paged, whatever it was queued under`() {
+        val byId = SynchronizeNostrEventRequest(
+            purpose = GroupBackfill.RESYNC_PURPOSE,
+            relayURL = "wss://relay.example/",
+            level = 0,
+            synchronizationFilters = arrayOf(SynchronizationFilter(ids = arrayOf("e".repeat(64)))),
+        )
+        assertNull(GroupBackfill.nextPage(byId, listOf(1_700_000_000)))
+    }
+
+    // ---- Waiting for a resync to go quiet ----------------------------------
+
+    @Test
+    fun `a resync is done once nothing is waiting and nothing has arrived for the quiet period`() = runTest {
+        val outstanding = MutableStateFlow(2)
+        val stored = MutableStateFlow(10)
+        val done = async { GroupBackfill.awaitQuiet(outstanding, stored, quiet = 8.seconds, timeout = 3.minutes) }
+
+        advanceTimeBy(20.seconds); runCurrent()
+        assertFalse(done.isCompleted, "requests still waiting to go out")
+
+        outstanding.value = 0
+        advanceTimeBy(5.seconds); runCurrent()
+        stored.value = 25                      // events still arriving
+        advanceTimeBy(5.seconds); runCurrent()
+        assertFalse(done.isCompleted, "an arrival starts the quiet period again")
+
+        advanceTimeBy(4.seconds); runCurrent()
+        assertTrue(done.await())
+    }
+
+    @Test
+    fun `a resync that never goes quiet stops waiting at the timeout`() = runTest {
+        val done = async {
+            GroupBackfill.awaitQuiet(MutableStateFlow(1), MutableStateFlow(0), quiet = 8.seconds, timeout = 1.minutes)
+        }
+
+        advanceTimeBy(61.seconds); runCurrent()
+        assertFalse(done.await())
     }
 }

@@ -2,6 +2,7 @@ package mobi.giza.compose.database.dao
 
 import androidx.room3.Room
 import com.vitorpamplona.quartz.marmot.mip03GroupMessages.GroupEvent
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
@@ -70,5 +71,19 @@ class GroupBackfillWatermarkJvmTest {
         store(groupB, createdAt = 1_500, savedAt = 1_510)
 
         assertNull(db.nostrEventDao().newestGroupEventCreatedAt(groupA, cameBack))
+    }
+
+    /** What *Resync events* counts to say how many new events the relays had. */
+    @Test
+    fun `a room's group events are counted, and the count follows what is stored`() = runBlocking {
+        store(groupA, createdAt = 1_000, savedAt = 1_010)
+        store(groupB, createdAt = 1_100, savedAt = 1_110)
+        store(groupA, createdAt = 1_200, savedAt = 1_210, kind = 1)
+
+        val count = db.nostrEventDao().observeGroupEventCount(groupA)
+        assertEquals(1, count.first())
+
+        store(groupA, createdAt = 1_300, savedAt = 1_310)
+        assertEquals(2, count.first())
     }
 }

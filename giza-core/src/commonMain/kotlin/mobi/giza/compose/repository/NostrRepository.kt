@@ -262,6 +262,16 @@ interface NostrRepository {
      */
     suspend fun newestGroupEventCreatedAt(groupId: HexKey, savedBefore: kotlin.time.Instant): kotlin.time.Instant? = null
 
+    /**
+     * How many requests queued under [purpose] are still waiting to go out, across both queues --
+     * reconciliations not yet opened and REQs not yet sent or still open. Zero by default, for a
+     * repository that queues nothing.
+     */
+    fun observeUnsentSyncCount(purpose: String): Flow<Int> = kotlinx.coroutines.flow.flowOf(0)
+
+    /** How many group events this device holds under any of [groupIds], kept current. */
+    fun observeGroupEventCount(groupIds: List<HexKey>): Flow<Int> = kotlinx.coroutines.flow.flowOf(0)
+
     suspend fun observeSynchronizeNostrEventRequestByPurposeAndStatusCount(purpose: String): Flow<Int>
 
 

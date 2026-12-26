@@ -2605,6 +2605,22 @@ class DatabaseNostrRepository(
     override suspend fun newestGroupEventCreatedAt(groupId: HexKey, savedBefore: kotlin.time.Instant): kotlin.time.Instant? =
         database.nostrEventDao().newestGroupEventCreatedAt(groupId, savedBefore)
 
+    override fun observeUnsentSyncCount(purpose: String): Flow<Int> = kotlinx.coroutines.flow.combine(
+        database.negentropySynchronizeRequestDao()
+            .observeNegentropySynchronizeRequestByPurposeAndStatusCount(purpose, listOf("pending")),
+        database.synchronizeNostrEventRequestDao()
+            .observeSynchronizeNostrEventRequestByPurposeAndStatusCount(purpose, listOf("pending", "sent")),
+    ) { reconciliations, fetches -> reconciliations + fetches }
+
+    override fun observeGroupEventCount(groupIds: List<HexKey>): Flow<Int> =
+        if (groupIds.isEmpty()) {
+            kotlinx.coroutines.flow.flowOf(0)
+        } else {
+            kotlinx.coroutines.flow.combine(
+                groupIds.distinct().map { database.nostrEventDao().observeGroupEventCount(it) }
+            ) { counts -> counts.sum() }
+        }
+
     override suspend fun queueNegentropySynchronizeRequest(negentropySynchronizeRequests: List<mobi.giza.compose.database.model.NegentropySynchronizeRequest>) {
         val owner = activeIdentity.value?.nostrPublicKey
         database.negentropySynchronizeRequestDao().insert(
