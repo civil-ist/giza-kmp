@@ -23,6 +23,12 @@ object UnclaimedProposalRefusal {
     fun of(event: Event, extensions: GizaExtensions): Refusal? {
         val claimed = extensions.kinds[event.kind]
         if (claimed != null) {
+            if (claimed.localOnly) {
+                return Refusal(
+                    detail = "is marked localOnly by the host",
+                    reason = "Kind ${event.kind} is kept on this device and cannot be signed by a group",
+                )
+            }
             return claimed.check?.refusal(event)?.let { Refusal(detail = "is refused by the host's check: $it", reason = it) }
         }
         return WalletRefusal.of(event)?.let { Refusal(detail = it, reason = WalletRefusal.REASON) }

@@ -7,13 +7,19 @@ import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
 import com.vitorpamplona.quartz.nip01Core.signers.EventTemplate
 import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerInternal
 import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerSync
+import com.vitorpamplona.quartz.nip01Core.tags.people.PTag
+import com.vitorpamplona.quartz.nip59Giftwrap.seals.SealEvent
+import com.vitorpamplona.quartz.nip59Giftwrap.wraps.GiftWrapEvent
 import java.io.File
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Instant
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
@@ -22,12 +28,16 @@ import kotlinx.serialization.json.jsonObject
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
 import mobi.giza.compose.database.model.ChatRoom
+import mobi.giza.compose.database.model.GiftWrapPayload
+import mobi.giza.compose.database.model.MarmotInnerEvent
 import mobi.giza.compose.database.model.NostrEvent
 import mobi.giza.compose.database.model.UnsignedNostrEvent
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.database.repository.DatabaseMarmotRepository
 import mobi.giza.compose.database.repository.DatabaseNostrRepository
 import mobi.giza.compose.exceptions.LocalOnlyEventException
 import mobi.giza.compose.managers.FrostSigningManager
+import mobi.giza.compose.managers.MarmotStandIn
 import mobi.giza.compose.network.dto.RelayDTO
 import mobi.giza.compose.network.relays.RelayPool
 import mobi.giza.compose.network.sockets.NostrSocketClient
@@ -189,10 +199,82 @@ class HostLocalOnlyAndLifecycleJvmTest {
                 """HostExtensions.current.refuseLocalOnly(current.kind, "a gift wrap")""",
             "database/dao/MarmotOutboundDao.kt" to
                 """HostExtensions.current.refuseLocalOnly(marmotInnerEvent.kind, "a Marmot message")""",
+            "database/dao/NostrNip17Dao.kt" to
+                """HostExtensions.current.refuseLocalOnly(giftWrapPayload.kind, "a gift wrap")""",
         )) {
             val count = Regex(Regex.escape(expected)).findAll(root.resolve(path).readText()).count()
             assertTrue(count >= 1, "$path no longer enforces localOnly refusal")
         }
+    }
+
+    @Test
+    fun `direct persistAndBroadcastGiftWrap refuses a localOnly payload before persisting or queueing`() = withLocalOnlyKind {
+        val payload = GiftWrapPayload(
+            id = "p".repeat(64),
+            chatRoomId = "r".repeat(64),
+            publicKey = sender.pubKey,
+            kind = localOnlyKind,
+            tags = emptyArray(),
+            content = "secret",
+            createdAt = Instant.fromEpochSeconds(1_797_811_200L),
+        )
+        val seal = sender.signNormal<SealEvent>(
+            createdAt = 1_797_811_200L,
+            kind = SealEvent.KIND,
+            tags = emptyArray(),
+            content = sender.nip44Encrypt("""{"kind":$localOnlyKind,"content":"secret"}""", recipient.pubKey),
+        )
+        val giftWrap = GiftWrapEvent.create(event = seal, recipientPubKey = recipient.pubKey, createdAt = 1_797_811_300L)
+
+        val refused = assertFailsWith<LocalOnlyEventException> {
+            db.nostrNip17Dao().persistAndBroadcastGiftWrap(
+                giftWrapPayload = payload,
+                sealedRumorEvent = seal,
+                giftWrapEvent = giftWrap,
+                receiverPublicKey = PTag(recipient.pubKey, null),
+            )
+        }
+        assertEquals(localOnlyKind, refused.kind)
+        assertNull(db.nostrEventDao().getNostrEventById(giftWrap.id))
+        assertTrue(
+            db.broadcastNostrEventRequestDao().getAllBroadcastNostrEventRequests()
+                .none { it.nostrEventId == giftWrap.id },
+        )
+    }
+
+    @Test
+    fun `direct encryptAndSendMarmotInnerEventTx refuses a localOnly inner event before queueing`() = withLocalOnlyKind {
+        val marmot = DatabaseMarmotRepository(
+            database = db,
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            keyPackageClientName = "test",
+        )
+        val peer = MarmotStandIn()
+        MarmotStandIn.seedProfile(db, sender.pubKey, "us")
+        val roomId = peer.inviteApp(db, marmot, sender.keyPair, peer.createGroup("local-only-tx"))
+        val localRoom = assertNotNull(db.chatRoomDao().findChatRoomById(roomId))
+        val mlsGroup = assertNotNull(localRoom.chatRoom.toMlsGroup())
+        val inner = MarmotInnerEvent(
+            id = "m".repeat(64),
+            publicKey = sender.pubKey,
+            chatRoomId = roomId,
+            kind = localOnlyKind,
+            tags = emptyArray(),
+            content = "secret",
+            createdAt = Instant.fromEpochSeconds(1_797_811_200L),
+        )
+
+        val beforeEvents = db.broadcastNostrEventRequestDao().getAllBroadcastNostrEventRequests().size
+        val refused = assertFailsWith<LocalOnlyEventException> {
+            db.marmotOutboundDao().encryptAndSendMarmotInnerEventTx(
+                localChatRoom = localRoom,
+                mlsGroup = mlsGroup,
+                marmotInnerEvent = inner,
+                senderPublicKey = sender.pubKey,
+            )
+        }
+        assertEquals(localOnlyKind, refused.kind)
+        assertEquals(beforeEvents, db.broadcastNostrEventRequestDao().getAllBroadcastNostrEventRequests().size)
     }
 
     @Test

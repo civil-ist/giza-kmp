@@ -1921,6 +1921,8 @@ abstract class MarmotOutboundDao(
         preWrappedDirectMessage: GiftWrapEvent? = null,
         beforeDeliveryReceiptCreation: suspend () -> Unit = {},
     ): GroupEvent {
+        // Guard the transaction entry point itself so direct callers cannot bypass the wrappers.
+        mobi.giza.compose.extension.HostExtensions.current.refuseLocalOnly(marmotInnerEvent.kind, "a Marmot message")
         if (marmotInnerEvent.kind == DeliveryReceipt.KIND) {
             // This check shares the write transaction with outbound event creation. An opt-out
             // therefore commits either before this guard (cancel) or after the send (too late to
