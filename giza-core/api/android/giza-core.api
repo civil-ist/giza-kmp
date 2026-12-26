@@ -2313,6 +2313,7 @@ public abstract interface class mobi/giza/compose/database/dao/SynchronizeNostrE
 	public abstract fun getAll (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun getById (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun insert (Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun insertIfAbsent (Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun markCompleteIfSent (Ljava/lang/String;Ljava/lang/String;Lkotlin/time/Instant;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun markProcessedIfUnsettled (Ljava/lang/String;Lkotlin/time/Instant;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun markProcessedIfUnsettled$default (Lmobi/giza/compose/database/dao/SynchronizeNostrEventRequestDao;Ljava/lang/String;Lkotlin/time/Instant;Ljava/lang/String;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
@@ -6732,6 +6733,7 @@ public final class mobi/giza/compose/database/repository/DatabaseNostrRepository
 	public fun publishNostrEvent (Lmobi/giza/compose/database/model/UnsignedNostrEvent;Lmobi/giza/compose/database/model/NostrEvent;Ljava/util/List;Lcom/vitorpamplona/quartz/nip01Core/crypto/KeyPair;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun queueNegentropySynchronizeRequest (Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun queueSynchronizeNostrEvent (Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun queueSynchronizeNostrEventIfAbsent (Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun registerDeliveryReceiptPublish (Ljava/lang/String;Lkotlinx/coroutines/Job;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun registerLinkPreviewPublish (Ljava/lang/String;Lkotlinx/coroutines/Job;JLkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun removeRecentSearch (Lmobi/giza/compose/database/model/RecentSearch;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -16188,6 +16190,7 @@ public abstract interface class mobi/giza/compose/repository/NostrRepository {
 	public static synthetic fun publishNostrEvent$default (Lmobi/giza/compose/repository/NostrRepository;Lmobi/giza/compose/database/model/UnsignedNostrEvent;Lmobi/giza/compose/database/model/NostrEvent;Ljava/util/List;Lcom/vitorpamplona/quartz/nip01Core/crypto/KeyPair;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public abstract fun queueNegentropySynchronizeRequest (Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun queueSynchronizeNostrEvent (Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun queueSynchronizeNostrEventIfAbsent (Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun registerDeliveryReceiptPublish (Ljava/lang/String;Lkotlinx/coroutines/Job;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun registerLinkPreviewPublish (Ljava/lang/String;Lkotlinx/coroutines/Job;JLkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun registerLinkPreviewPublish$default (Lmobi/giza/compose/repository/NostrRepository;Ljava/lang/String;Lkotlinx/coroutines/Job;JLkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
@@ -16241,6 +16244,7 @@ public final class mobi/giza/compose/repository/NostrRepository$DefaultImpls {
 	public static fun observeUnsentSyncCount (Lmobi/giza/compose/repository/NostrRepository;Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public static fun prepareForgetLocalAccount (Lmobi/giza/compose/repository/NostrRepository;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun publishNostrEvent$default (Lmobi/giza/compose/repository/NostrRepository;Lmobi/giza/compose/database/model/UnsignedNostrEvent;Lmobi/giza/compose/database/model/NostrEvent;Ljava/util/List;Lcom/vitorpamplona/quartz/nip01Core/crypto/KeyPair;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+	public static fun queueSynchronizeNostrEventIfAbsent (Lmobi/giza/compose/repository/NostrRepository;Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static fun registerDeliveryReceiptPublish (Lmobi/giza/compose/repository/NostrRepository;Ljava/lang/String;Lkotlinx/coroutines/Job;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static fun registerLinkPreviewPublish (Lmobi/giza/compose/repository/NostrRepository;Ljava/lang/String;Lkotlinx/coroutines/Job;JLkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun registerLinkPreviewPublish$default (Lmobi/giza/compose/repository/NostrRepository;Ljava/lang/String;Lkotlinx/coroutines/Job;JLkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;

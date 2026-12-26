@@ -578,33 +578,7 @@ class SynchronizationEngine(
                                 // Conditional on `sent` in the DAO: an event handler that has
                                 // already moved the row to `processed` wins.
                                 if (subscriptionOpened && !interruptedByCancellation && allHandlersSettled) {
-                                    // A backfill's next page, from whatever this one returned -- on a
-                                    // timeout too, since what arrived is real and the next page starts
-                                    // below it. Only for a page that completes: one reset to pending
-                                    // runs again from the same `until`; its next page has the same id
-                                    // as the one this run queued, so the queue refuses the second.
-                                    GroupBackfill.nextPage(synchronizeNostrEventRequest, received)?.let { next ->
-                                        runCatching { nostrRepository.queueSynchronizeNostrEvent(listOf(next)) }
-                                            .onFailure {
-                                                logger.w(
-                                                    "Next backfill page ${next.id.take(16)}… not queued; " +
-                                                        "an earlier run of this page may have queued it",
-                                                    it,
-                                                )
-                                            }
-                                    }
-                                    try {
-                                        nostrRepository.synchronizeNostrEventRequestCompleted(synchronizeNostrEventRequest)
-                                    } catch (e: CancellationException) {
-                                        throw e
-                                    } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
-                                        throw e
-                                    } catch (t: Throwable) {
-                                        logger.e("Failed to record sync completion; resetting to pending", t)
-                                        runCatching {
-                                            nostrRepository.resetSentSynchronizeNostrEventRequestToPending(synchronizeNostrEventRequest)
-                                        }.onFailure { logger.e("Failed to reset unacknowledged sync request", it) }
-                                    }
+                                    ReqPageSettlement.settle(nostrRepository, synchronizeNostrEventRequest, received)
                                 } else {
                                     runCatching {
                                         nostrRepository.resetSentSynchronizeNostrEventRequestToPending(synchronizeNostrEventRequest)
@@ -944,6 +918,17 @@ class SynchronizationEngine(
     private suspend fun fallBackToReq(
         negentropySynchronizeRequest: mobi.giza.compose.database.model.NegentropySynchronizeRequest
     ) {
+        if (negentropySynchronizeRequest.purpose == GroupBackfill.SAME_SECOND_PURPOSE) {
+            // One second's group events, more than a REQ returns at once. A REQ for that second hands
+            // back the same capped set the page that queued this already had, and the history under
+            // it is paged regardless, so there is nothing to fall back to.
+            logger.w(
+                "Relay ${negentropySynchronizeRequest.relayURL} will not reconcile the second at " +
+                    "${negentropySynchronizeRequest.synchronizationFilter.until}; group events of that " +
+                    "second past what one REQ returns stay unfetched from it"
+            )
+            return
+        }
         val fallback = if (negentropySynchronizeRequest.purpose == GroupBackfill.RESYNC_PURPOSE) {
             // Asked for by hand, to find what a backfill missed -- so no watermark: the watermark is
             // exactly what an interrupted backfill leaves set too high.

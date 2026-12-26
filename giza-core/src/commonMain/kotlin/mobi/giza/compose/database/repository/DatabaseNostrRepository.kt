@@ -2612,6 +2612,15 @@ class DatabaseNostrRepository(
         )
     }
 
+    override suspend fun queueSynchronizeNostrEventIfAbsent(
+        synchronizeNostrEventRequests: List<mobi.giza.compose.database.model.SynchronizeNostrEventRequest>,
+    ) {
+        val owner = activeIdentity.value?.nostrPublicKey
+        database.synchronizeNostrEventRequestDao().insertIfAbsent(
+            synchronizeNostrEventRequests.map { it.copy(ownerPublicKey = it.ownerPublicKey ?: owner) }
+        )
+    }
+
     override suspend fun newestGroupEventCreatedAt(groupId: HexKey, savedBefore: kotlin.time.Instant): kotlin.time.Instant? =
         database.nostrEventDao().newestGroupEventCreatedAt(groupId, savedBefore)
 

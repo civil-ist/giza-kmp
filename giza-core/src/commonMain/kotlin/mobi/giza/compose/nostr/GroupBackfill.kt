@@ -75,6 +75,13 @@ object GroupBackfill {
      */
     const val RESYNC_PURPOSE = "mlsMessages-resync"
 
+    /**
+     * A reconciliation of the one second a page could not get past (see [sameSecondReconciliation]).
+     * Its own purpose, so a relay that will not reconcile it is not answered with a REQ that would
+     * page the whole history again.
+     */
+    internal const val SAME_SECOND_PURPOSE = "mlsMessages-second"
+
     /** The purposes whose REQs page backwards. */
     private val PAGED = setOf(PURPOSE, RESYNC_PURPOSE)
 
@@ -141,25 +148,33 @@ object GroupBackfill {
      * The next `until` is the oldest second returned, not one before it: `until` is
      * inclusive, and a page the relay cut off part way through a second would
      * otherwise lose the rest of that second for good. Re-reading those events costs
-     * a duplicate each, which the store drops. It also means a page never comes back
-     * empty while there is anything at its `until`, so the stop is a page that got
-     * no further back than the last one -- or one that reached the watermark.
+     * a duplicate each, which the store drops.
+     *
+     * Except where that gets nowhere. A page asked up to second T that returned
+     * nothing older than T holds only T's events, and asking up to T again hands the
+     * same ones back. That is a second holding more events than the relay returns at
+     * once -- or every event left, all in one second. Either way the next page asks
+     * up to the second before, so the history under T is paged whatever T holds; T
+     * itself goes to [sameSecondReconciliation]. Where nothing older is left, that
+     * page comes back empty and the backfill ends.
      */
     fun nextPage(page: SynchronizeNostrEventRequest, received: List<Long>): SynchronizeNostrEventRequest? {
-        if (page.purpose !in PAGED || received.isEmpty()) return null
-        val filter = page.synchronizationFilters.singleOrNull() ?: return null
-        // A fetch by id is what a reconciliation queues, and is complete as asked.
-        if (filter.ids != null) return null
+        val filter = pagedFilterOf(page, received) ?: return null
 
         val oldest = Instant.fromEpochSeconds(received.min())
-
-        val until = filter.until
-        if (until != null && oldest >= until) return null
-
         val since = filter.since
-        if (since != null && oldest <= since) return null
+        val until = filter.until
 
-        val nextFilter = filter.copy(until = oldest)
+        val nextUntil = if (until != null && oldest >= until) {
+            val below = until - 1.seconds
+            if (since != null && below < since) return null
+            below
+        } else {
+            if (since != null && oldest <= since) return null
+            oldest
+        }
+
+        val nextFilter = filter.copy(until = nextUntil)
         return SynchronizeNostrEventRequest(
             id = nextPageId(page.id, nextFilter),
             purpose = page.purpose,
@@ -168,6 +183,45 @@ object GroupBackfill {
             ownerPublicKey = page.ownerPublicKey,
             synchronizationFilters = arrayOf(nextFilter),
         )
+    }
+
+    /**
+     * A reconciliation of the second [page] could not get past, or null when it got
+     * past every one (see [nextPage]).
+     *
+     * A REQ has no cursor finer than a second, so the events of a crowded second past
+     * what the relay returns at once cannot be asked for by REQ at all. A
+     * reconciliation over that one second can name them: a relay that refused one
+     * over the whole history -- too many records -- will often take one over a
+     * second. One that will not reconcile at all leaves them out of reach, which
+     * [SAME_SECOND_PURPOSE] lets the pump say rather than paging the history again.
+     */
+    internal fun sameSecondReconciliation(
+        page: SynchronizeNostrEventRequest,
+        received: List<Long>,
+    ): NegentropySynchronizeRequest? {
+        val filter = pagedFilterOf(page, received) ?: return null
+        val until = filter.until ?: return null
+        if (Instant.fromEpochSeconds(received.min()) < until) return null
+
+        val second = SynchronizationFilter(kinds = filter.kinds, tags = filter.tags, since = until, until = until)
+        return NegentropySynchronizeRequest(
+            id = NegentropySynchronizeRequest.computeId(relayURL = page.relayURL, synchronizationFilter = second),
+            purpose = SAME_SECOND_PURPOSE,
+            relayURL = page.relayURL,
+            level = page.level,
+            synchronizationFilter = second,
+            ownerPublicKey = page.ownerPublicKey,
+        )
+    }
+
+    /** [page]'s one filter, when it is a page of a backfill that returned something. */
+    private fun pagedFilterOf(page: SynchronizeNostrEventRequest, received: List<Long>): SynchronizationFilter? {
+        if (page.purpose !in PAGED || received.isEmpty()) return null
+        val filter = page.synchronizationFilters.singleOrNull() ?: return null
+        // A fetch by id is what a reconciliation queues, and is complete as asked.
+        if (filter.ids != null) return null
+        return filter
     }
 
     /**

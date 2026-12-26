@@ -97,15 +97,34 @@ class GroupBackfillTest {
     }
 
     @Test
-    fun `paging stops on an empty page, at the watermark, and when a page gets no further back`() {
+    fun `paging stops on an empty page and at the watermark`() {
         val first = GroupBackfill.firstPage(reconcile, watermark = Instant.fromEpochSeconds(1_700_001_000))
         assertNull(GroupBackfill.nextPage(first, emptyList()), "nothing returned")
 
         val since = assertNotNull(first.synchronizationFilters.single().since).epochSeconds
         assertNull(GroupBackfill.nextPage(first, listOf(since + 5, since)), "reached the watermark")
+    }
+
+    /**
+     * A page that gets no further back holds only its `until` second, and asking up to it again
+     * hands the same events back. It used to end the backfill there, with whatever that second held
+     * past the relay's cap and everything older unfetched. The next page asks up to the second
+     * before, and the second itself is reconciled; where nothing older is left, that page comes back
+     * empty and paging stops as above.
+     */
+    @Test
+    fun `a page that gets no further back pages on from the second before, and reconciles its own`() {
+        val first = GroupBackfill.firstPage(reconcile, watermark = Instant.fromEpochSeconds(1_700_001_000))
+        val since = assertNotNull(first.synchronizationFilters.single().since).epochSeconds
 
         val stuck = assertNotNull(GroupBackfill.nextPage(first, listOf(since + 50, since + 40)))
-        assertNull(GroupBackfill.nextPage(stuck, listOf(since + 40, since + 40)), "nothing older than the last page")
+        val below = assertNotNull(GroupBackfill.nextPage(stuck, listOf(since + 40, since + 40)))
+        assertEquals(Instant.fromEpochSeconds(since + 39), below.synchronizationFilters.single().until)
+        assertNotNull(GroupBackfill.sameSecondReconciliation(stuck, listOf(since + 40, since + 40)))
+        assertNull(GroupBackfill.nextPage(below, emptyList()), "nothing older than the stuck second")
+
+        val atWatermark = stuck.copy(synchronizationFilters = arrayOf(stuck.synchronizationFilters.single().copy(until = Instant.fromEpochSeconds(since))))
+        assertNull(GroupBackfill.nextPage(atWatermark, listOf(since)), "no second before the watermark to page to")
     }
 
     @Test

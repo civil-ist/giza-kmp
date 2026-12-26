@@ -264,6 +264,15 @@ interface NostrRepository {
     )
 
     /**
+     * Queues each of [synchronizeNostrEventRequests] whose id is not queued already, and leaves
+     * the rest as they are. For a request keyed on what it asks for -- a backfill's next page --
+     * queueing it twice is not a failure. Throws when the write itself fails.
+     */
+    suspend fun queueSynchronizeNostrEventIfAbsent(
+        synchronizeNostrEventRequests: List<SynchronizeNostrEventRequest>,
+    ) = queueSynchronizeNostrEvent(synchronizeNostrEventRequests)
+
+    /**
      * The newest group event for [groupId] saved before [savedBefore], or null when there is none --
      * see `GroupBackfill`. Null by default, for a repository that keeps none.
      */
