@@ -1,8 +1,8 @@
 package mobi.giza.compose.ui.view.model
 
 import kotlinx.coroutines.flow.first
+import mobi.giza.compose.managers.LiveSubscriptionManager
 import mobi.giza.compose.nostr.GroupBackfill
-import mobi.giza.compose.nostr.Relays
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -613,10 +613,16 @@ class ChatRoomDetailViewModel(
                 val stored = nostrRepository.observeGroupEventCount(routingIds)
                 val before = stored.first()
 
+                // The relays catch-up asks: this account's DM relays and the ones the room
+                // announces. The defaults alone would miss a room whose events live elsewhere.
+                val relayURLs = LiveSubscriptionManager.groupRelaysFrom(
+                    rooms = listOf(localChatRoom),
+                    dmRelays = chatRepository.getDmRelaysForPublicKey(activeUserPublicKey),
+                )
                 nostrRepository.queueNegentropySynchronizeRequest(
                     GroupBackfill.resyncRequests(
                         routingIds = routingIds,
-                        relayURLs = Relays.DefaultDMRelayList.map { it.url },
+                        relayURLs = relayURLs,
                         ownerPublicKey = activeUserPublicKey,
                     )
                 )
