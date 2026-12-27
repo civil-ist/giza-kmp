@@ -152,6 +152,14 @@ private fun StateMessage(
  * list growing -- which is a fade over content that did not change state at all. With it,
  * the animation runs when the state does and the data flows through untouched.
  *
+ * **The class is named by its qualified name, never by the `KClass`.** `AnimatedContent`
+ * wraps each branch in `key(contentKey(state))`, and the key's `hashCode()` goes into the
+ * composite key every `rememberSaveable` in the branch is saved under. A `KClass` hashes by
+ * identity, which is different in the next process, so keyed on one every value saved
+ * inside a branch was dropped after a process death -- silently, since a rotation keeps
+ * the process and restored them fine. A name hashes the same in every process, and it
+ * stays unique under R8, which renames classes apart. See [screenStateKey].
+ *
  * **`AnimatedContent` is a layout node**, so it must wrap a `when` that is a composable's
  * whole body. Where the `when` sits inside a `Column` whose branches use
  * `Modifier.weight`, wrapping it would take the branches out of `ColumnScope`; those
@@ -175,7 +183,7 @@ fun <T : Any> ScreenStateTransition(
     AnimatedContent(
         targetState = state,
         modifier = modifier,
-        contentKey = { it::class },
+        contentKey = { it.screenStateKey() },
         transitionSpec = {
             if (reduced) {
                 // Still a transition, still not a cut -- what goes is the movement. The
@@ -190,6 +198,16 @@ fun <T : Any> ScreenStateTransition(
         label = label,
     ) { targetState -> content(targetState) }
 }
+
+/**
+ * The key [ScreenStateTransition] gives a state's branch: one per class, equal in every
+ * process.
+ *
+ * A local or anonymous class has no qualified name and falls back to its `KClass`, which
+ * keeps the transition right and loses its branch's saved values on a process death. No
+ * screen's state is one; a state should be a named class of a sealed family.
+ */
+internal fun Any.screenStateKey(): Any = this::class.qualifiedName ?: this::class
 
 /**
  * How small the arriving state starts.

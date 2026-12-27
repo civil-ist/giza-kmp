@@ -28,3 +28,21 @@ fun listPaneWidthFor(breakpoint: Breakpoint): Dp? = when (breakpoint) {
     Breakpoint.Expanded -> 360.dp
     Breakpoint.Large, Breakpoint.ExtraLarge -> 412.dp
 }
+
+/** How a room draws an open thread: beside its transcript, or as a screen of its own. */
+enum class ThreadLayout { Beside, FullScreen }
+
+/**
+ * Whether an open thread fits beside the room's transcript at [breakpoint] (docs/thread-screen.md, D4).
+ *
+ * Read from the window, as every layout decision here is, and not from the room's own
+ * width. A pushed room has the whole window, and from expanded a 460dp thread leaves the
+ * transcript 380dp. The home screen's detail pane shares the window with the room list,
+ * so it waits for large, where the pane is 1200 - 412 = 788dp.
+ *
+ * Below that the thread is a screen of its own, and back returns to the transcript.
+ */
+fun threadLayoutFor(breakpoint: Breakpoint, isDetailPane: Boolean): ThreadLayout {
+    val besideFrom = if (isDetailPane) Breakpoint.Large else Breakpoint.Expanded
+    return if (breakpoint.isAtLeast(besideFrom)) ThreadLayout.Beside else ThreadLayout.FullScreen
+}

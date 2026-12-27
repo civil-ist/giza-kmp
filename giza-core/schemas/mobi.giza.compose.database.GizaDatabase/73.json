@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 73,
-    "identityHash": "8eeae566615760374b4b97a18dd87463",
+    "identityHash": "76746365334ce9a1e4f4a4020e3286be",
     "entities": [
       {
         "tableName": "BroadcastNostrEventReceipt",
@@ -599,6 +599,50 @@
             ]
           }
         ]
+      },
+      {
+        "tableName": "CallPreferences",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`userPublicKey` TEXT NOT NULL, `whoCanCall` TEXT NOT NULL, `stunServer` TEXT, `turnServer` TEXT, `turnUsername` TEXT, `turnCredential` TEXT, PRIMARY KEY(`userPublicKey`))",
+        "fields": [
+          {
+            "fieldPath": "userPublicKey",
+            "columnName": "userPublicKey",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "whoCanCall",
+            "columnName": "whoCanCall",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "stunServer",
+            "columnName": "stunServer",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "turnServer",
+            "columnName": "turnServer",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "turnUsername",
+            "columnName": "turnUsername",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "turnCredential",
+            "columnName": "turnCredential",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "userPublicKey"
+          ]
+        }
       },
       {
         "tableName": "ChatPreferences",
@@ -5347,53 +5391,6 @@
         ]
       },
       {
-        "tableName": "LegacyImportRecord",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER NOT NULL, `importedAt` INTEGER NOT NULL, `importLaunch` TEXT NOT NULL, `importedRows` INTEGER NOT NULL, `droppedRows` INTEGER NOT NULL, `retiredAt` INTEGER, PRIMARY KEY(`id`))",
-        "fields": [
-          {
-            "fieldPath": "id",
-            "columnName": "id",
-            "affinity": "INTEGER",
-            "notNull": true
-          },
-          {
-            "fieldPath": "importedAt",
-            "columnName": "importedAt",
-            "affinity": "INTEGER",
-            "notNull": true
-          },
-          {
-            "fieldPath": "importLaunch",
-            "columnName": "importLaunch",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "importedRows",
-            "columnName": "importedRows",
-            "affinity": "INTEGER",
-            "notNull": true
-          },
-          {
-            "fieldPath": "droppedRows",
-            "columnName": "droppedRows",
-            "affinity": "INTEGER",
-            "notNull": true
-          },
-          {
-            "fieldPath": "retiredAt",
-            "columnName": "retiredAt",
-            "affinity": "INTEGER"
-          }
-        ],
-        "primaryKey": {
-          "autoGenerate": false,
-          "columnNames": [
-            "id"
-          ]
-        }
-      },
-      {
         "tableName": "ShareRefreshConfirmation",
         "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`dkgSessionId` TEXT NOT NULL, `baseGeneration` INTEGER NOT NULL, `refreshSessionId` TEXT NOT NULL, `confirmedAt` INTEGER NOT NULL, PRIMARY KEY(`dkgSessionId`, `baseGeneration`))",
         "fields": [
@@ -9261,7 +9258,7 @@
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '8eeae566615760374b4b97a18dd87463')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '76746365334ce9a1e4f4a4020e3286be')"
     ]
   }
 }

@@ -168,7 +168,7 @@ when (ledger.onLaunch()) {                          // opens and verifies the li
 - The old file is opened read-only and never written. A failure rolls the whole import back, so the
   old database stays in charge; the host retries, or keeps its old build.
 - Tables and columns are matched by name, which holds for a Bennu-family schema: Curare's v26 is
-  column for column a subset of v73, and every one of its 45 tables is in the plan. What the library
+  column for column a subset of v74, and every one of its 45 tables is in the plan. What the library
   has no table or column for, rows whose parent never came, rows its constraints refuse, and rows
   with an enum name the library lacks (which Room could not read back) are dropped and counted in
   the `LegacyImportReport`. A host table is only ever counted, whatever it is named.

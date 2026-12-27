@@ -106,6 +106,7 @@ import mobi.giza.compose.database.model.BroadcastNostrEventReceipt
 import mobi.giza.compose.database.model.BroadcastNostrEventRequest
 import mobi.giza.compose.database.model.ChatLinkPreview
 import mobi.giza.compose.database.model.ChatMessage
+import mobi.giza.compose.database.model.CallPreferences
 import mobi.giza.compose.database.model.ChatPreferences
 import mobi.giza.compose.database.model.ChatMessageBroadcastNostrEventReceiptRelation
 import mobi.giza.compose.database.model.ChatMessageRecipient
@@ -382,6 +383,7 @@ internal class LinkPreviewDispatchRegistry {
         Connection::class,
         ChatLinkPreview::class,
         ChatMessage::class,
+        CallPreferences::class,
         ChatPreferences::class,
         ChatMessageBroadcastNostrEventRequestRelation::class,
         ChatMessageBroadcastNostrEventReceiptRelation::class,
@@ -481,7 +483,7 @@ internal class LinkPreviewDispatchRegistry {
         UnsignedNostrEvent::class,
         Zap::class
     ],
-    version = 73,
+    version = 74,
     autoMigrations = [
         // v2 only adds the DkgSession/DkgParticipantMessage tables, so Room can
         // generate the migration itself — nothing existing changes shape.
@@ -865,9 +867,12 @@ internal class LinkPreviewDispatchRegistry {
         // peer only" (docs/p2p-media-webtorrent.md, Phase 2).
         AutoMigration(from = 70, to = 71),
         // v72 is MIGRATION_71_72, manual: see there for why.
-        // v73 adds `LegacyImportRecord`, the import of an adopting host's old database, written by
-        // that import's own transaction (docs/giza-library.md, D11). A new table only.
+        // v73 adds `CallPreferences`: who can call an identity, and the STUN and TURN servers its
+        // calls use. No row reads as every default (docs/p2p-voice-calls.md, D4).
         AutoMigration(from = 72, to = 73),
+        // v74 adds `LegacyImportRecord`, the import of an adopting host's old database, written by
+        // that import's own transaction (docs/giza-library.md, D11). A new table only.
+        AutoMigration(from = 73, to = 74),
     ]
 )
 @OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
@@ -1197,6 +1202,7 @@ abstract class GizaDatabase: RoomDatabase() {
 
     abstract fun chatMessageDao(): ChatMessageDao
     abstract fun chatPreferencesDao(): mobi.giza.compose.database.dao.ChatPreferencesDao
+    abstract fun callPreferencesDao(): mobi.giza.compose.database.dao.CallPreferencesDao
 
     abstract fun chatMessageBroadcastNostrEventRequestRelationDao(): ChatMessageBroadcastNostrEventRequestRelationDao
 

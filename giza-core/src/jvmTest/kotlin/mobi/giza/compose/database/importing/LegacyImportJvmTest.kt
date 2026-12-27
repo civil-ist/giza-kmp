@@ -34,7 +34,7 @@ import kotlin.test.assertTrue
  * A legacy database read into the library's, once (docs/giza-library.md, D11).
  *
  * The source is built from the library's own exported schema, which is what a Bennu-family host's
- * tables are (Curare's v26 is column for column a subset of v73), plus what a host has and the
+ * tables are (Curare's v26 is column for column a subset of v74), plus what a host has and the
  * library does not: a column, a table. Its secrets are in the clear, as a host without the
  * library's at-rest sealing keeps them. Each test reads the result back through the library's own
  * DAOs, which open sealed columns and verify FROST state, so a row that came across wrongly sealed
@@ -319,7 +319,7 @@ internal object LegacyFixture {
             .resolve("mobi.giza.compose.database.GizaDatabase")
 
     val library: Map<String, JsonObject> by lazy {
-        Json.parseToJsonElement(schemas.resolve("73.json").readText())
+        Json.parseToJsonElement(schemas.resolve("74.json").readText())
             .jsonObject["database"]!!.jsonObject["entities"]!!.jsonArray
             .map { it.jsonObject }
             .associateBy { it["tableName"]!!.jsonPrimitive.content }

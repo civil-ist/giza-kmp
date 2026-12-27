@@ -95,6 +95,7 @@ import mobi.giza.compose.ui.composable.widgets.dialogs.NostrConnectApprovalDialo
 import org.jetbrains.compose.resources.stringResource
 import mobi.giza.compose.notifications.NotificationSettingsStore
 import mobi.giza.compose.ui.composable.NotificationSettingsScreen
+import mobi.giza.compose.ui.composable.navigation.routes.CallSettingsRoute
 import mobi.giza.compose.ui.composable.navigation.routes.NotificationSettingsRoute
 import mobi.giza.compose.ui.composable.ActiveProfileScreen
 import mobi.giza.compose.ui.composable.AddMemberToChatRoomConfirmationScreen
@@ -283,6 +284,7 @@ fun GizaNavHost(
     remember(runtime) { runtime.notifications }
     remember(runtime) { runtime.disappearing }
     remember(runtime) { runtime.files }
+    remember(runtime) { runtime.calling }
 
     // TODO: Produce a synchronization UI element...
 
@@ -567,6 +569,7 @@ fun GizaNavHost(
         }
     }
 
+    androidx.compose.foundation.layout.Box(modifier = Modifier.fillMaxSize()) {
     ProvideSigningCapability(sovereignWalletViewModel.activeIdentity) {
     GizaNavigationSuite(
         navController = navController,
@@ -950,11 +953,7 @@ fun GizaNavHost(
                 val route = backStackEntry.toRoute<SocialPreconditionRoute>()
                 SocialPreconditionScreen(
                     onNavigateToSkipForNow = {
-                        navController.navigate(
-                            route = HomeRoute(
-                                activeUserPublicKey = route.activeUserPubkey
-                            )
-                        )
+                        navController.skipInviteForNow(route.activeUserPubkey)
                     },
                     onNavigateToInviteFriend = {
                         navController.navigate(
@@ -1116,6 +1115,15 @@ fun GizaNavHost(
                     onNavigateBack = { navController.popBackStack() },
                 )
             }
+            composable<CallSettingsRoute> { backStackEntry ->
+                val route = backStackEntry.toRoute<CallSettingsRoute>()
+                mobi.giza.compose.ui.composable.calls.CallSettingsScreen(
+                    activeUserPublicKey = route.activeUserPublicKey,
+                    store = runtime.callSettings,
+                    onNavigateBack = { navController.popBackStack() },
+                    persistenceScope = runtime.ioScope,
+                )
+            }
             composable<LinkPreviewSettingsRoute> { backStackEntry ->
                 val route = backStackEntry.toRoute<LinkPreviewSettingsRoute>()
                 LinkPreviewSettingsScreen(
@@ -1202,6 +1210,7 @@ fun GizaNavHost(
                     activeUserPublicKey = route.activeUserPublicKey,
                     chatRoomId = route.chatRoomId,
                     relayHint = route.relayHint,
+                    initialThreadRootEventId = route.threadRootEventId,
                     nostrRepository = databaseNostrRepository,
                     chatRepository = databaseChatRepository,
                     frostSigningRepository = databaseFrostSigningRepository,
@@ -1968,6 +1977,9 @@ fun GizaNavHost(
             }
         }
     }
+    }
+    // A call, over whatever is showing (docs/p2p-voice-calls.md, Phase 5).
+    mobi.giza.compose.ui.composable.calls.CallOverlay(runtime.calls, nameOf = runtime::callerName)
     }
 
 }

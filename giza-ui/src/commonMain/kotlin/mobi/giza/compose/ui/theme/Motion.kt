@@ -1,18 +1,19 @@
 package mobi.giza.compose.ui.theme
 
 import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.unit.IntOffset
-import androidx.navigation.NavBackStackEntry
 
 /**
  * Whether the platform has been asked to keep motion to a minimum.
@@ -58,8 +59,8 @@ val MaterialTheme.reducedMotion: Boolean
  * scheme draws: spatial motion is springy because it moves something, effects motion is not
  * because a fading colour that overshoots looks like a fault.
  *
- * Typed for `NavBackStackEntry` rather than star-projected. These are only ever handed to
- * a `NavHost`, and a star projection would make every call site cast.
+ * Generic in the state rather than star-projected, so a `NavHost` infers `NavBackStackEntry`
+ * without a cast, and a level inside a screen ([level]) can use the same motion.
  */
 object NavigationMotion {
 
@@ -67,7 +68,7 @@ object NavigationMotion {
     private const val SlideFraction = 0.25f
 
     @Composable
-    fun enter(): AnimatedContentTransitionScope<NavBackStackEntry>.() -> EnterTransition {
+    fun <S> enter(): AnimatedContentTransitionScope<S>.() -> EnterTransition {
         val reduced = MaterialTheme.reducedMotion
         val spatial = MaterialTheme.motionSchemeSpatial()
         val effects = MaterialTheme.motionSchemeEffects()
@@ -85,7 +86,7 @@ object NavigationMotion {
     }
 
     @Composable
-    fun exit(): AnimatedContentTransitionScope<NavBackStackEntry>.() -> ExitTransition {
+    fun <S> exit(): AnimatedContentTransitionScope<S>.() -> ExitTransition {
         val reduced = MaterialTheme.reducedMotion
         val spatial = MaterialTheme.motionSchemeSpatial()
         val effects = MaterialTheme.motionSchemeEffects()
@@ -103,7 +104,7 @@ object NavigationMotion {
     }
 
     @Composable
-    fun popEnter(): AnimatedContentTransitionScope<NavBackStackEntry>.() -> EnterTransition {
+    fun <S> popEnter(): AnimatedContentTransitionScope<S>.() -> EnterTransition {
         val reduced = MaterialTheme.reducedMotion
         val spatial = MaterialTheme.motionSchemeSpatial()
         val effects = MaterialTheme.motionSchemeEffects()
@@ -121,7 +122,7 @@ object NavigationMotion {
     }
 
     @Composable
-    fun popExit(): AnimatedContentTransitionScope<NavBackStackEntry>.() -> ExitTransition {
+    fun <S> popExit(): AnimatedContentTransitionScope<S>.() -> ExitTransition {
         val reduced = MaterialTheme.reducedMotion
         val spatial = MaterialTheme.motionSchemeSpatial()
         val effects = MaterialTheme.motionSchemeEffects()
@@ -134,6 +135,26 @@ object NavigationMotion {
                     animationSpec = spatial,
                     targetOffset = { (it * SlideFraction).toInt() },
                 ) + fadeOut(effects)
+            }
+        }
+    }
+
+    /**
+     * The same push and pop, for a level inside one screen rather than a route: a room's thread
+     * (docs/thread-screen.md, Phase 2). [isPush] says which way a change of state goes, since
+     * there is no back stack here to say it.
+     */
+    @Composable
+    fun <S> level(isPush: (initial: S, target: S) -> Boolean): AnimatedContentTransitionScope<S>.() -> ContentTransform {
+        val enter = enter<S>()
+        val exit = exit<S>()
+        val popEnter = popEnter<S>()
+        val popExit = popExit<S>()
+        return {
+            if (isPush(initialState, targetState)) {
+                enter(this) togetherWith exit(this)
+            } else {
+                popEnter(this) togetherWith popExit(this)
             }
         }
     }

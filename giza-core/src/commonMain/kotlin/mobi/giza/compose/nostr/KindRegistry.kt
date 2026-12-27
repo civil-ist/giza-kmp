@@ -25,8 +25,13 @@ object KindRegistry {
         31980..31989,   // group bunker policy
     )
 
-    /** Kinds outside any band: WebTorrent's peer signals, ephemeral. */
-    val LIBRARY_SINGLES: Set<Kind> = setOf(PEER_SIGNAL_OFFER, PEER_SIGNAL_EPHEMERAL)
+    /**
+     * Kinds outside any band: WebTorrent's peer signals, ephemeral; and NIP-AC's call events
+     * (nips#2301, docs/p2p-voice-calls.md, D7), which are a NIP's and quartz's constants, not the
+     * library's, but which the library reads, so no host may claim one for something else.
+     */
+    val LIBRARY_SINGLES: Set<Kind> = setOf(PEER_SIGNAL_OFFER, PEER_SIGNAL_EPHEMERAL) +
+        mobi.giza.compose.nostr.call.CallSignals.KINDS
 
     /**
      * Kinds the library itself reads in two meanings, and what tells them apart. Each is a debt,
