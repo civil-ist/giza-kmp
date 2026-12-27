@@ -237,6 +237,17 @@ Tests, in `ChatThreadBubbleJvmTest`, with `ThreadFixture` given a reply from `ME
 - **Your reply has its delivery tick.** `DeliveryStatusIcon`'s description is present on your
   reply and absent on theirs.
 
+**Built.** `ThreadBubble` wraps `ChatMessageBubble` with the thread's actions and keeps the menu's
+open state locally. The room's `openMessageActionsFor` would also open the root's menu in the
+transcript beside the thread, because the root is in both. `ThreadMessageCard` and
+`ThreadMessageFiles` are gone, along with the thread's two `18.dp` icon sizes. The bubble's card
+carries `UiTestTags.CHAT_MESSAGE_BUBBLE`, which is how `ChatThreadBubbleJvmTest` measures it. The
+room-and-thread comparison came out equal in width and in right edge at 400dp without any
+adjustment. Text stays selectable through `ChatMessageBody`, except in a note-to-self room, where
+that is deliberate. The thread's own copy action still writes the clipboard directly rather than
+through `copyChatText`. Threads need a Marmot group, and a note-to-self room is not one, so the
+difference does not show. All 807 `giza-ui` JVM tests pass, and every audit budget is met.
+
 ### Phase 5 (optional): a way back to the newest reply
 
 The room shows a `SmallFloatingActionButton` with an unread badge once the reader scrolls up

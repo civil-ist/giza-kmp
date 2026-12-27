@@ -31,6 +31,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import mobi.giza.compose.database.model.ChatMessage
@@ -43,6 +44,7 @@ import mobi.giza.compose.resources.private_to_you
 import mobi.giza.compose.resources.view_reactions
 import mobi.giza.compose.ui.composable.DisappearsIcon
 import mobi.giza.compose.ui.composable.widgets.Decorative
+import mobi.giza.compose.ui.composable.widgets.UiTestTags
 import mobi.giza.compose.ui.composable.widgets.profile.ProfileColor
 import mobi.giza.compose.ui.platform.rememberLocalNetworkPermission
 import mobi.giza.compose.ui.theme.spacing
@@ -129,7 +131,7 @@ internal fun ChatMessageBubble(
                 Card(
                     modifier = Modifier.widthIn(
                         max = if (!isUserMessage && isRichMarkdown) rowWidth * 0.92f else rowWidth * 0.8f
-                    ).wrapContentWidth(),
+                    ).wrapContentWidth().testTag(UiTestTags.CHAT_MESSAGE_BUBBLE),
                     border = if (isHighlighted) {
                         BorderStroke(MaterialTheme.spacing.space25, MaterialTheme.colorScheme.primary)
                     } else {

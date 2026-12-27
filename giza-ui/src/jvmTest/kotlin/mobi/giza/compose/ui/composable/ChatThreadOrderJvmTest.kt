@@ -9,7 +9,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -27,10 +26,6 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import mobi.giza.compose.nostr.ChatThreads
-import mobi.giza.compose.ui.composable.widgets.ProvideSnackbarHost
-import mobi.giza.compose.ui.composable.widgets.chat.ChatThreadScreen
-import mobi.giza.compose.ui.composable.widgets.chat.ThreadDrafts
-import mobi.giza.compose.ui.theme.GizaTheme
 import mobi.giza.compose.ui.view.model.ChatMessageListViewModel
 
 /**
@@ -158,19 +153,8 @@ class ChatThreadOrderJvmTest {
         thread: ChatThreads.ThreadData,
         observe: @Composable (LazyListState, CoroutineScope) -> Unit = { _, _ -> },
     ) {
-        GizaTheme {
-            ProvideSnackbarHost {
-                val listState = rememberLazyListState()
-                observe(listState, rememberCoroutineScope())
-                ChatThreadScreen(
-                    viewModel = viewModel,
-                    activeUserPublicKey = ThreadFixture.ME,
-                    thread = thread,
-                    drafts = remember { ThreadDrafts() },
-                    onNavigateBack = {},
-                    listState = listState,
-                )
-            }
-        }
+        val listState = rememberLazyListState()
+        observe(listState, rememberCoroutineScope())
+        ThreadFixture.ThreadScreen(viewModel, thread, listState)
     }
 }
