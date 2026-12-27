@@ -595,6 +595,8 @@ class RelayPool(
         relays: Set<mobi.giza.compose.network.dto.RelayDTO> = emptySet(),
         wrapSocketSend: (suspend (suspend () -> Unit) -> Unit)? = null,
     ): Flow<NostrPublishResult> {
+        // Before any socket is opened for a host kind that stays on the device.
+        mobi.giza.compose.extension.HostExtensions.current.refuseLocalOnly(nostrEvent.kind, "the relay pool")
         return handlePublishEventToRelays(
             targetRelays = relays,
             nostrEvent = nostrEvent,

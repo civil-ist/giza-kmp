@@ -24,11 +24,13 @@ import mobi.giza.compose.database.model.BroadcastNostrEventRequest
 import mobi.giza.compose.database.model.ChatMessage
 import mobi.giza.compose.database.model.GovernanceProposal
 import mobi.giza.compose.database.model.GovernanceProposalStage
+import com.vitorpamplona.marmot.protocolCore.MarmotPublishObligation
 import mobi.giza.compose.database.model.MarmotCommitResult
 import mobi.giza.compose.database.model.MarmotGroupEvent
 import mobi.giza.compose.database.model.NostrEvent
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.exceptions.MarmotCommitPendingException
+import mobi.giza.compose.exceptions.MarmotConvergencePendingException
 import mobi.giza.compose.exceptions.MarmotMissingChatGroupException
 import mobi.giza.compose.extensions.toHex
 import mobi.giza.compose.nostr.Relays
@@ -119,6 +121,13 @@ object GovernanceManager {
             postDisbanded = copy.currentGroupState().isDisbanded,
         )
     }
+
+    internal class PreparedOwnDeviceCommit(
+        val carrier: GroupEvent,
+        val obligationId: HexKey,
+        val welcomeBytes: ByteArray?,
+        val commitEventId: HexKey,
+    )
 
     /**
      * Proposes [propose]'s change to a governed room, as [userPublicKey]: builds it,
@@ -556,6 +565,149 @@ object GovernanceManager {
             carrierTags = OwnCommitEvent.assembleTags(localChatRoom.chatRoom.id, prepared.epoch),
             relays = relays,
         )
+    }
+
+    /**
+     * Prepares and durably stages a same-account device commit (`AccountDevicesV1` add/remove)
+     * inside an [OwnCommitEvent] envelope without publishing to relays yet.
+     *
+     * Returns null when the room is missing, not governed, does not require `AccountDevicesV1`,
+     * or cannot currently prepare a local commit.
+     */
+    internal suspend fun prepareAccountInternalDeviceCommit(
+        database: GizaDatabase,
+        localChatRoom: LocalChatRoom,
+        relays: List<String>,
+        allowExemptSelfUpdate: Boolean = false,
+        onConfirmed: (suspend () -> Unit)? = null,
+        persistExtraInTransaction: (suspend (GroupEvent, MarmotPublishObligation, CommitResult) -> Unit)? = null,
+        mutate: (MlsGroup) -> Unit,
+    ): PreparedOwnDeviceCommit? {
+        if (relays.isEmpty()) return null
+        val engine = database.marmotEngine
+        val routingId = localChatRoom.routingId
+        val me = localChatRoom.chatRoom.userPublicKey
+        engine.ensureRestored()
+        val prepared = engine.withStateTransition(allowDuringDeferredConvergenceReset = false) {
+            if (!engine.canPrepareLocalCommit(routingId)) return@withStateTransition null
+            if (!engine.inbound.convergenceStatus(routingId).allowsOutboundWork) return@withStateTransition null
+            val live = engine.groupFor(routingId) ?: return@withStateTransition null
+            if (!GovernanceGate.isGoverned(live)) return@withStateTransition null
+            if (!AccountDevicesV1.isRequired(live.view().extensions)) return@withStateTransition null
+
+            val candidate = prepare(live, routingId, sweepPool = false, propose = mutate)
+            if (allowExemptSelfUpdate) {
+                check(
+                    candidate.proposals.isEmpty() &&
+                        GovernanceChange.isExempt(live.view(), candidate.proposals),
+                ) {
+                    "Only an empty/exempt self-update can be prepared with allowExemptSelfUpdate"
+                }
+            } else {
+                val accountInternal = GovernanceGate.isAccountInternalDeviceCommit(
+                    priorState = candidate.staged.priorState,
+                    framedCommitBytes = candidate.staged.result.framedCommitBytes,
+                    pendingState = candidate.staged.pendingState,
+                )
+                check(accountInternal) {
+                    "Only a validated account-internal device change can be prepared here"
+                }
+            }
+            if (!candidate.postDisbanded) {
+                check(candidate.postMembers.containsAll(candidate.postAdmins)) {
+                    "Every admin must be a current member of the group"
+                }
+                val floor = GovernanceGate.minimumAdmins(live) ?: 1
+                check(candidate.postAdmins.size >= floor) {
+                    "A group with a shared key needs at least $floor admins"
+                }
+            }
+            candidate
+        } ?: return null
+
+        val commitRow = MarmotCommitResult.from(
+            commitEventId = prepared.commitEvent.id,
+            commitResult = prepared.staged.result,
+            chatRoomId = localChatRoom.chatRoom.id,
+            userPublicKey = me,
+            peerKeyPackageEventId = MarmotCommitResult.NO_INVITEE,
+            isOneMemberInitialGroupCreation = false,
+            createdAt = Instant.fromEpochSeconds(prepared.commitEvent.createdAt),
+        )
+        val payload = MarmotAppEvent.build(
+            pubKey = me,
+            kind = OwnCommitEvent.KIND,
+            content = prepared.commitEvent.toJson(),
+            createdAt = Clock.System.now().epochSeconds,
+            tags = OwnCommitEvent.assembleTags(localChatRoom.chatRoom.id, prepared.epoch),
+        ).encodeToPayload()
+
+        var result: PreparedOwnDeviceCommit? = null
+        try {
+            engine.prepareEnvelopeObligation(
+                routingId = routingId,
+                staged = prepared.staged,
+                payload = payload,
+                relays = relays,
+                onConfirmed = onConfirmed,
+                persistInTransaction = { carrier, obligation ->
+                    listOf(prepared.commitEvent, carrier).forEach { event ->
+                        database.nostrEventDao().upsert(
+                            NostrEvent(
+                                id = event.id,
+                                createdAt = Instant.fromEpochSeconds(event.createdAt),
+                                content = event.content,
+                                sig = event.sig,
+                                tags = event.tags,
+                                kind = event.kind,
+                                pubKey = event.pubKey,
+                            ),
+                        )
+                        database.marmotGroupEventDao().upsert(
+                            MarmotGroupEvent(
+                                id = event.id,
+                                createdAt = Instant.fromEpochSeconds(event.createdAt),
+                                encryptedContent = event.encryptedContent(),
+                                publicKey = event.pubKey,
+                                userPublicKey = me,
+                                expiresAt = null,
+                                chatRoomId = localChatRoom.chatRoom.id,
+                                signature = event.sig,
+                            ),
+                        )
+                    }
+                    database.marmotCommitResultDao().upsert(
+                        commitRow.copy(
+                            id = carrier.id,
+                            obligationId = obligation.obligationId,
+                            createdAt = Instant.fromEpochSeconds(carrier.createdAt),
+                        ),
+                    )
+                    persistExtraInTransaction?.invoke(carrier, obligation, prepared.staged.result)
+                    database.broadcastNostrEventRequestDao().insert(
+                        relays.map { BroadcastNostrEventRequest(nostrEventId = carrier.id, relayURL = it) },
+                    )
+                    result = PreparedOwnDeviceCommit(
+                        carrier = carrier,
+                        obligationId = obligation.obligationId,
+                        welcomeBytes = prepared.staged.result.welcomeBytes,
+                        commitEventId = prepared.commitEvent.id,
+                    )
+                },
+            )
+        } catch (_: MarmotCommitPendingException) {
+            return null
+        } catch (_: MarmotConvergencePendingException) {
+            return null
+        } catch (_: MarmotMissingChatGroupException) {
+            return null
+        } catch (e: IllegalStateException) {
+            if (e.message?.contains("Live group state changed") == true) {
+                return null
+            }
+            throw e
+        }
+        return result
     }
 
     /**

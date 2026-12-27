@@ -19,7 +19,6 @@ package mobi.giza.compose.ui.composable.widgets.wallet
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
@@ -38,7 +37,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -66,7 +64,7 @@ import mobi.giza.compose.ui.theme.spacing
  * npub where it does not.
  *
  * @param profiles the nostr profile of each listed key, by public key; a key with no
- *   entry, or a null one, is shown by its npub over the metadata's emoji.
+ *   entry, or a null one, is shown by its npub and deterministic identicon from its public key.
  */
 @Composable
 fun WalletsSelector(
@@ -126,9 +124,9 @@ fun WalletsSelector(
  * One profile. The name and picture are the nostr profile's -- the widgets the profile
  * tab draws itself with -- and the npub is the second line, the identifier the rest of
  * the app shows and the one a user might actually recognise. A key the device has no
- * kind 0 for yet, one just created or a read-only one never found, is the npub over the
- * metadata's emoji. It used to be "Default name" over a random emoji for every row,
- * because nothing in this app writes the wallet metadata's name.
+ * kind 0 for yet, one just created or a read-only one never found, shows its npub beside
+ * the deterministic identicon derived from `nostrPublicKey`. It used to be "Default name"
+ * over a random emoji for every row, because nothing in this app writes the wallet metadata's name.
  *
  * What the device holds for the profile is said before the tap -- *wallet* for a seed
  * attached, *read only* for a bare public key, nothing for the plain case of a bare
@@ -177,11 +175,7 @@ private fun AvailableWalletView(
                     .weight(1f),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (profile != null) {
-                    ProfileAvatar(size = AvatarSize, publicKey = identity.nostrPublicKey, profile = profile)
-                } else {
-                    WalletAvatar(avatar = metadata.avatar, backgroundColor = Color.Transparent, internalPadding = PaddingValues(MaterialTheme.spacing.space50))
-                }
+                ProfileAvatar(size = AvatarSize, publicKey = identity.nostrPublicKey, profile = profile)
                 Spacer(Modifier.width(MaterialTheme.spacing.space150))
                 Column {
                     val npub = identity.nostrPublicKey.hexToNpubHrp()

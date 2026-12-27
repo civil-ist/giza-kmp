@@ -1,7 +1,9 @@
 package mobi.giza.compose.extension
 
 import com.vitorpamplona.quartz.nip01Core.core.Event
+import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.Kind
+import mobi.giza.compose.exceptions.LocalOnlyEventException
 import mobi.giza.compose.nostr.DisappearingMessages
 import mobi.giza.compose.nostr.KindRegistry
 import mobi.giza.compose.nostr.RetiredKinds
@@ -13,7 +15,7 @@ import mobi.giza.compose.nostr.RetiredKinds
  * Without a host kind the engine already handles a host's events reasonably: it files them, signs
  * them when the group approves, and wraps them with the unclassified week's expiry. A [HostKind] is
  * for the cases where that is not enough -- a check before signing, a retired kind the host does sign,
- * an expiry of its own.
+ * an expiry of its own, or a kind that must never leave the device.
  */
 data class HostKind(
     val kind: Kind,
@@ -27,6 +29,11 @@ data class HostKind(
      * to the unclassified week, which `DisappearingMessagesTest` refuses for the library's own kinds.
      */
     val expiry: DisappearingMessages.ExpiryClass? = null,
+    /**
+     * When true, events of [kind] stay strictly on this device: outbound relay, gift-wrap, Marmot,
+     * and group-signing boundaries throw [LocalOnlyEventException] rather than sending or proposing.
+     */
+    val localOnly: Boolean = false,
 )
 
 /** A host's check on an event its group proposes to sign. */
@@ -35,7 +42,26 @@ fun interface ProposalCheck {
     fun refusal(event: Event): String?
 }
 
-class GizaExtensions(kinds: List<HostKind> = emptyList()) {
+/**
+ * Host storage lifecycle callbacks for apps that keep a separate database beside the library's
+ * (docs/giza-library.md, D4). Called around forgetting a local account and wiping local data so
+ * host-owned records stay consistent even if interrupted partway.
+ */
+interface HostLifecycleHooks {
+    suspend fun prepareForgetOwner(publicKey: HexKey) {}
+    suspend fun forgetOwner(publicKey: HexKey) {}
+    suspend fun prepareWipeData() {}
+    suspend fun wipeData() {}
+
+    companion object {
+        val NONE: HostLifecycleHooks = object : HostLifecycleHooks {}
+    }
+}
+
+class GizaExtensions(
+    kinds: List<HostKind> = emptyList(),
+    val lifecycle: HostLifecycleHooks = HostLifecycleHooks.NONE,
+) {
     val kinds: Map<Kind, HostKind> = kinds.associateBy { it.kind }
 
     init {
@@ -50,6 +76,13 @@ class GizaExtensions(kinds: List<HostKind> = emptyList()) {
     }
 
     fun claims(kind: Kind): Boolean = kind in kinds
+
+    fun isLocalOnly(kind: Kind): Boolean = kinds[kind]?.localOnly == true
+
+    /** Throws [LocalOnlyEventException] if [kind] is marked [HostKind.localOnly]. */
+    fun refuseLocalOnly(kind: Kind, path: String) {
+        if (isLocalOnly(kind)) throw LocalOnlyEventException(kind, path)
+    }
 
     companion object {
         val NONE = GizaExtensions()

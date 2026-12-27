@@ -31,4 +31,19 @@ data class GizaHost(
      * adopting the library keeps the name its standalone app used.
      */
     val desktopDataDirName: String,
+    /**
+     * Optional host-specific environment / Info.plist key naming extra comma-separated DM relays
+     * to merge alongside the library's defaults.
+     */
+    val dmRelayEnvVar: String? = null,
+    /**
+     * Optional comma-separated extra DM relays supplied directly by the host (for example from an
+     * Android `BuildConfig` field).
+     */
+    val dmRelayOverrides: String? = null,
+    /**
+     * The on-disk names the host's own earlier releases used where the library now uses its own,
+     * so an upgraded install keeps honouring them. Empty for a host that never respelled any.
+     */
+    val legacyNames: HostLegacyNames = HostLegacyNames.NONE,
 )

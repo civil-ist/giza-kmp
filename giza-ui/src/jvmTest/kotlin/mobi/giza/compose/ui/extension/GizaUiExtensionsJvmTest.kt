@@ -1,16 +1,20 @@
 package mobi.giza.compose.ui.extension
 
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runDesktopComposeUiTest
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
@@ -19,12 +23,20 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import androidx.navigation.NavDestination.Companion.hasRoute
 import kotlinx.serialization.Serializable
+import mobi.giza.compose.database.model.NostrEvent
+import mobi.giza.compose.database.model.Profile
+import mobi.giza.compose.database.model.intermdiate.LocalNostrEvent
+import mobi.giza.compose.repository.NostrRepository
+import mobi.giza.compose.ui.composable.ActiveProfileScreen
 import mobi.giza.compose.ui.composable.navigation.GizaNavigationSuite
 import mobi.giza.compose.ui.composable.navigation.routes.HomeRoute
+import mobi.giza.compose.ui.composable.widgets.LocalCanSign
+import mobi.giza.compose.ui.composable.widgets.ProvideSnackbarHost
 import mobi.giza.compose.ui.theme.Breakpoint
 import mobi.giza.compose.ui.theme.GizaColorSchemes
 import mobi.giza.compose.ui.theme.GizaTheme
 import mobi.giza.compose.ui.theme.ThemeContrast
+import mobi.giza.compose.ui.view.state.ActiveProfileUIState
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -99,5 +111,102 @@ class GizaUiExtensionsJvmTest {
             onNodeWithText("lists for de1a1e").assertIsDisplayed()
             onNodeWithText("Lists").assertIsSelected()
             onNodeWithText("Messages").assertIsNotSelected()
+        }
+
+    @Serializable
+    data class AssetsRoute(val activeUserPublicKey: String)
+
+    @Serializable
+    data class AboutRoute(val activeUserPublicKey: String)
+
+    private val profileEventId = "aa11bb22cc33dd44ee55ff6600778899aabbccddeeff00112233445566778899"
+
+    private val profileState = ActiveProfileUIState.Loaded(
+        localNostrEvent = LocalNostrEvent(
+            nostrEvent = NostrEvent(
+                id = profileEventId,
+                pubKey = publicKey,
+                content = """{"name":"Owner"}""",
+                tags = emptyArray(),
+                sig = "",
+                kind = 0,
+            ),
+            profile = Profile(
+                publicKey = publicKey,
+                nostrEventId = profileEventId,
+                displayName = "Owner",
+            ),
+        ),
+    )
+
+    private val hostActions = listOf(
+        HostProfileAction(
+            key = "assets",
+            icon = Icons.Default.Inventory2,
+            label = { "Assets" },
+            requiresSigning = true,
+            route = { AssetsRoute(it) },
+        ),
+        HostProfileAction(
+            key = "about",
+            icon = Icons.Default.List,
+            label = { "About host" },
+            requiresSigning = false,
+            route = { AboutRoute(it) },
+        ),
+    )
+
+    @Test
+    fun `host profile actions show for a signing identity and navigate on click`() =
+        runDesktopComposeUiTest(400, 1400) {
+            var navigated: Any? = null
+            setContent {
+                GizaTheme {
+                    ProvideSnackbarHost {
+                        CompositionLocalProvider(LocalCanSign provides true) {
+                            ActiveProfileScreen(
+                                initialActiveProfileUIState = profileState,
+                                activeUserPublicKey = publicKey,
+                                nostrEventId = profileEventId,
+                                onNavigateBack = {},
+                                onNavigateToRoute = {},
+                                onNavigateToHostRoute = { navigated = it },
+                                nostrRepository = NostrRepository.NO_OP_NOSTR_REPOSITORY,
+                                hostProfileActions = hostActions,
+                            )
+                        }
+                    }
+                }
+            }
+            onNodeWithTag("host_profile_action_assets").assertIsDisplayed().performClick()
+            assertEquals(AssetsRoute(publicKey), navigated)
+            onNodeWithTag("host_profile_action_about").assertIsDisplayed()
+        }
+
+    @Test
+    fun `host profile actions respect requiresSigning for a read-only identity`() =
+        runDesktopComposeUiTest(400, 1400) {
+            var navigated: Any? = null
+            setContent {
+                GizaTheme {
+                    ProvideSnackbarHost {
+                        CompositionLocalProvider(LocalCanSign provides false) {
+                            ActiveProfileScreen(
+                                initialActiveProfileUIState = profileState,
+                                activeUserPublicKey = publicKey,
+                                nostrEventId = profileEventId,
+                                onNavigateBack = {},
+                                onNavigateToRoute = {},
+                                onNavigateToHostRoute = { navigated = it },
+                                nostrRepository = NostrRepository.NO_OP_NOSTR_REPOSITORY,
+                                hostProfileActions = hostActions,
+                            )
+                        }
+                    }
+                }
+            }
+            onNodeWithTag("host_profile_action_assets").assertDoesNotExist()
+            onNodeWithTag("host_profile_action_about").assertIsDisplayed().performClick()
+            assertEquals(AboutRoute(publicKey), navigated)
         }
 }

@@ -173,6 +173,8 @@ abstract class NostrNip17Dao(
         giftWrapEvent: GiftWrapEvent,
         receiverPublicKey: PTag
     ) {
+        // Guard before persistence or broadcast queueing so direct callers cannot ship a local-only payload.
+        mobi.giza.compose.extension.HostExtensions.current.refuseLocalOnly(giftWrapPayload.kind, "a gift wrap")
         val nostrEvent = NostrEvent(
             id = giftWrapEvent.id,
             content = giftWrapEvent.content,

@@ -255,6 +255,7 @@ fun GizaNavHost(
             activeIdentityState = runtime.activeIdentity,
             remoteSignerPool = runtime.remoteSignerPool,
             identityTransition = runtime::transitionActiveIdentity,
+            beforeForgetIdentity = { runtime.nostrRepository.prepareForgetLocalAccount(it) },
         )
     )
 
@@ -1023,6 +1024,8 @@ fun GizaNavHost(
                     nostrRepository = databaseNostrRepository,
                     hasLocalSecret = activeIdentityState?.supportsDeviceGroups == true,
                     pendingDeviceLinks = pendingDeviceLinks,
+                    hostProfileActions = ui.profileActions,
+                    onNavigateToHostRoute = { navController.navigate(it) },
                     onNavigateBack = {
                         navController.popBackStack()
                     },

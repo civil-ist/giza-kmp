@@ -546,6 +546,7 @@ object IdentityWriter {
         phoenixGlobal: PhoenixGlobal,
         id: WalletId,
         nostrPublicKey: HexKey,
+        beforeDestructiveDelete: suspend () -> Unit = {},
     ): ForgetNostrCredentialResult {
         val seeds = seedWalletIds(phoenixGlobal)
         val existing = NostrCredentialManager.loadAndDecryptOrNull(phoenixGlobal)
@@ -564,6 +565,10 @@ object IdentityWriter {
             log.i("asked to forget a key that is not a credential on this device")
             return ForgetNostrCredentialResult.PhraseAttached
         }
+
+        // Record durable host erasure intent only after passing the non-forgettable guards
+        // and strictly before the first destructive credential or preference write.
+        beforeDestructiveDelete()
 
         if (inCredentials) {
             NostrCredentialManager.writeToDisk(phoenixGlobal, EncryptedNostrCredentials.encrypt(existing - nostrPublicKey))

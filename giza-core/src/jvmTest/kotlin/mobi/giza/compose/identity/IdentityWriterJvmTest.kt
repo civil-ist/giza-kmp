@@ -604,4 +604,43 @@ class IdentityWriterJvmTest {
         assertEquals(NostrCredential.Secret(coded.nostrKey), credentials()?.get(coded.nostrPublicKey))
         assertEquals(coded.code.canonical, codes()?.get(coded.walletId))
     }
+
+    @Test
+    fun `forgetNostrCredential skips beforeDestructiveDelete when refused by seed guard`() = runBlocking<Unit> {
+        val phrase = Phrase()
+        assertTrue(writePhrase(phrase).isSuccess)
+        var invoked = false
+
+        val outcome = IdentityWriter.forgetNostrCredential(
+            log = log,
+            phoenixGlobal = phoenixGlobal,
+            id = phrase.walletId,
+            nostrPublicKey = phrase.nostrPublicKey,
+            beforeDestructiveDelete = { invoked = true },
+        )
+
+        assertIs<IdentityWriter.ForgetNostrCredentialResult.PhraseAttached>(outcome)
+        assertFalse(invoked)
+    }
+
+    @Test
+    fun `forgetNostrCredential invokes beforeDestructiveDelete before removing the credential`() = runBlocking<Unit> {
+        val stored = assertIs<IdentityWriter.WriteNostrCredentialResult.Written>(write(first))
+        val pubKey = first.nostrPublicKeyHex()
+        var credentialStillPresentDuringHook: Boolean? = null
+
+        val outcome = IdentityWriter.forgetNostrCredential(
+            log = log,
+            phoenixGlobal = phoenixGlobal,
+            id = stored.id,
+            nostrPublicKey = pubKey,
+            beforeDestructiveDelete = {
+                credentialStillPresentDuringHook = credentials()?.containsKey(pubKey) == true
+            },
+        )
+
+        assertIs<IdentityWriter.ForgetNostrCredentialResult.Forgotten>(outcome)
+        assertEquals(true, credentialStillPresentDuringHook)
+        assertFalse(credentials()?.containsKey(pubKey) == true)
+    }
 }

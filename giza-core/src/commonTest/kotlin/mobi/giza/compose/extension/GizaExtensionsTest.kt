@@ -70,4 +70,14 @@ class GizaExtensionsTest {
         val extensions = GizaExtensions(listOf(HostKind(31888, expiry = DisappearingMessages.ExpiryClass.Written)))
         assertEquals(DisappearingMessages.ExpiryClass.Written, DisappearingMessages.classOf(31888, extensions))
     }
+
+    @Test
+    fun `a localOnly host kind is always declined on inbound proposals`() {
+        val noCheck = GizaExtensions(listOf(HostKind(31888, localOnly = true)))
+        val allowingCheck = GizaExtensions(listOf(HostKind(31888, check = { null }, localOnly = true)))
+        val refusal = UnclaimedProposalRefusal.of(event(31888), noCheck)
+        assertTrue(refusal != null && refusal.reason.contains("31888"))
+        assertTrue(UnclaimedProposalRefusal.of(event(31888), allowingCheck) != null)
+        assertTrue(UnclaimedProposalRefusal.of(listOf(event(31889), event(31888)), noCheck) != null)
+    }
 }

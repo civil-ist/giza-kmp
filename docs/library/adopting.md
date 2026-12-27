@@ -55,7 +55,7 @@ under an older one (constraint 5).
 ```kotlin
 val CivilistHost = GizaHost(
     appName = "civil.ist",
-    clientTag = "civilist",
+    clientTag = "civil.ist",          // the standalone app's UserAgent.CLIENT_NAME
     keyPackageClientName = "civilist",
     remoteSignerClientName = "civil.ist",
     remoteSignerClientUrl = "https://civil.ist",
@@ -63,6 +63,15 @@ val CivilistHost = GizaHost(
     desktopDataDirName = "civilist",
 )
 ```
+
+A host whose standalone releases respelled one of the library's internal on-disk names with its own
+brand passes the old spellings as `legacyNames = HostLegacyNames(…)`, so an upgraded install keeps
+honouring them: `desktopProfileLockFileNames` are locked beside `.giza-profile.lock` (pass
+`host.legacyNames` to `DesktopProfileLock.acquire`), `walScrubMarkerOwners` and
+`revokedLinkPreviewOwners` are read beside the library's `aux.db` markers, and
+`androidBackgroundPreferences` carries the stay-connected choice over once. civil.ist 0.1.0's are
+`.civilist-profile.lock`, `__civilist_wal_scrub__`, `__civilist_revoked_link_preview__` and
+`civilist_background`. Giza's are empty, and so are those of a host that never respelled any.
 
 `desktopDataDirName` is load-bearing. civil.ist's is `civilist`, Mantra's `mantra`, and Curare's
 `curated`, which is also Bennu's: that clash is older than the library, and Curare's host keeps the name.
@@ -110,8 +119,17 @@ GizaApp(navController, runtime, ui = GizaUiExtensions(colorSchemes = CivilistCol
   `topLevelDestinations` adds items after Messages, Search and Profile.
 - **Colours:** `GizaColorSchemes`, the six schemes and the brand pair. Spacing, type, shape and motion
   stay the library's (D14).
+- **QR mark:** `GizaUiExtensions.qrLogo` is the mark in the middle of every QR code, a `HostQrLogo`
+  (a painter, and the colour behind it, the brand pair's by default). Null draws codes with none.
+  Left alone, a host's codes carry the library's mark.
 - **Data of its own** goes in the host's own database. The library's database takes no host tables
-  (D4).
+  (D4). `GizaExtensions(lifecycle = HostLifecycleHooks)` keeps it in step with a forgotten profile
+  or a wipe. `HostDatabaseKeyFiles` gives the host the at-rest primitives `aux.db`'s key is kept with
+  -- the key-directory lock, the platform key store's AEAD, durable writes, no-follow reads -- so a
+  host DEK is protected the same way without a copy of the code. The host seals under the library's
+  wrapping key (`HostDatabaseKeyFiles.HOST_WRAPPING_KEY`) and keeps its DEK apart by a file name and an
+  AAD domain of its own; a key name of its own, or a file named like the library's, is refused.
+  civil.ist's register of assets is the first to use it.
 
 ### 5. Checks the host runs
 
@@ -130,27 +148,19 @@ describe, which is not built yet.
 
 ## The canary (Phase 6)
 
-Once a host builds on the library, giza-kmp's CI should build that host against each PR. A job of this
-shape, one per adopted host:
+Once a host builds on the library, giza-kmp's CI builds that host against each PR, so a change
+that breaks a host fails before the host bumps. `host-canary-civilist` in `ci.yml` is civil.ist's:
+it checks out civil.ist's `civilist` branch, puts this PR's checkout in its `giza-kmp/` (with the
+nested submodules), copies `gradle/magpie.lock` and `gradle/libs.versions.toml` across as a bump
+would, and runs
 
-```yaml
-  host-canary-civilist:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with: { repository: civil-ist/civilist-kmp, submodules: recursive }
-      - name: Point the host's giza-kmp at this PR
-        run: |
-          git -C giza-kmp fetch origin ${{ github.event.pull_request.head.sha }}
-          git -C giza-kmp checkout ${{ github.event.pull_request.head.sha }}
-          git -C giza-kmp submodule update --init --recursive
-      - uses: actions/setup-java@v4
-        with: { distribution: temurin, java-version: '21' }
-      - run: ./gradlew :composeApp:compileDebugKotlinAndroid :composeApp:jvmTest
+```bash
+./gradlew :composeApp:compileDebugKotlinAndroid :composeApp:jvmTest
 ```
 
-It is not in `ci.yml` yet, because no host builds on the library yet. Adding it is the first step of
-Phase 7.
+there, which includes civil.ist's test that a v65 `aux.db` migrates through this PR's migrations.
+Until civil.ist's default branch has the `giza-kmp` submodule, the job finds nothing to build and
+passes. Curare and Mantra get a job of the same shape when they adopt.
 
 ## The public surface
 

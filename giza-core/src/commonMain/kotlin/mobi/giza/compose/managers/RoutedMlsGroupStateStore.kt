@@ -25,6 +25,12 @@ class RoutedMlsGroupStateStore(
     private val onMaterializeJoinedRoom: (suspend (routingId: String, stateBytes: ByteArray) -> Boolean)? = null,
     private val onMigrateMisfiledRoom: (suspend (routingId: String, stateBytes: ByteArray) -> Boolean)? = null,
 ) : EngineMlsGroupStateStore {
+    @kotlin.concurrent.Volatile
+    internal var beginOrdinaryRoomSave: ((routingId: String) -> Long)? = null
+    @kotlin.concurrent.Volatile
+    internal var finishOrdinaryRoomSave: ((routingId: String, savedOrdinaryRoom: Boolean, inOuterTx: Boolean, preSaveForgetGen: Long) -> Unit)? = null
+    internal var onOrdinaryRoomStateDeleted: ((routingId: String) -> Unit)? = null
+
     internal class WelcomeMaterializationContext : AbstractCoroutineContextElement(Key) {
         private val lock = PlatformLock()
         private val snapshots = linkedMapOf<String, PreWelcomeRoomSnapshot>()
@@ -228,16 +234,30 @@ class RoutedMlsGroupStateStore(
     }
 
     override suspend fun save(nostrGroupId: String, state: ByteArray, advanceRollbackEpoch: Boolean) {
+        var savedOrdinaryRoom = false
+        var inOuterTx = false
+        var preSaveForgetGen = 0L
+        var saveTracked = false
+        var commitCompleted = false
         try {
             beforeEnterStorePersistForTest?.invoke(nostrGroupId)
             withStateMutationLock {
-                saveUnlocked(nostrGroupId, state, advanceRollbackEpoch)
+                preSaveForgetGen = beginOrdinaryRoomSave?.invoke(nostrGroupId)?.also { saveTracked = true } ?: 0L
+                savedOrdinaryRoom = saveUnlocked(nostrGroupId, state, advanceRollbackEpoch)
+                if (savedOrdinaryRoom) {
+                    inOuterTx = database.useWriterConnection { it.inTransaction() }
+                }
             }
+            commitCompleted = true
         } catch (t: Throwable) {
             if (!SiblingRoomMaterializer.isDeviceGroupMlsState(state)) {
                 recordRejectedMaterialization(nostrGroupId, forceEvict = false)
             }
             throw t
+        } finally {
+            if (saveTracked) {
+                finishOrdinaryRoomSave?.invoke(nostrGroupId, savedOrdinaryRoom && commitCompleted, inOuterTx, preSaveForgetGen)
+            }
         }
     }
 
@@ -246,18 +266,38 @@ class RoutedMlsGroupStateStore(
         state: ByteArray,
         advanceRollbackEpoch: Boolean,
         beforeSaveInTransaction: suspend () -> Boolean,
-    ): Boolean = withStateMutationLock {
-        database.withMonotonicStateAdvance(
-            shouldAdvance = { didSidecar -> advanceRollbackEpoch || didSidecar },
-        ) {
-            val didSidecar = beforeSaveInTransaction()
-            afterSidecarBeforeMlsSaveForTest?.invoke(nostrGroupId)
-            saveUnlocked(nostrGroupId, state, advanceRollbackEpoch)
+    ): Boolean {
+        var savedOrdinaryRoom = false
+        var inOuterTx = false
+        var preSaveForgetGen = 0L
+        var saveTracked = false
+        var commitCompleted = false
+        return try {
+            val didSidecar = withStateMutationLock {
+                preSaveForgetGen = beginOrdinaryRoomSave?.invoke(nostrGroupId)?.also { saveTracked = true } ?: 0L
+                val sidecar = database.withMonotonicStateAdvance(
+                    shouldAdvance = { didSidecar -> advanceRollbackEpoch || didSidecar },
+                ) {
+                    val didSidecar = beforeSaveInTransaction()
+                    afterSidecarBeforeMlsSaveForTest?.invoke(nostrGroupId)
+                    savedOrdinaryRoom = saveUnlocked(nostrGroupId, state, advanceRollbackEpoch)
+                    didSidecar
+                }
+                if (savedOrdinaryRoom) {
+                    inOuterTx = database.useWriterConnection { it.inTransaction() }
+                }
+                sidecar
+            }
+            commitCompleted = true
             didSidecar
+        } finally {
+            if (saveTracked) {
+                finishOrdinaryRoomSave?.invoke(nostrGroupId, savedOrdinaryRoom && commitCompleted, inOuterTx, preSaveForgetGen)
+            }
         }
     }
 
-    private suspend fun saveUnlocked(nostrGroupId: String, state: ByteArray, advanceRollbackEpoch: Boolean) {
+    private suspend fun saveUnlocked(nostrGroupId: String, state: ByteArray, advanceRollbackEpoch: Boolean): Boolean {
         checkActive()
         coroutineContext[WelcomeMaterializationContext]?.enteredStorePersist = true
         val activeRoom = activeOwnRoomExists(nostrGroupId)
@@ -282,23 +322,26 @@ class RoutedMlsGroupStateStore(
                 error("Refusing to leave ordinary room $nostrGroupId in hidden device storage")
             }
             clearRejectedMaterialization(nostrGroupId)
-            return
+            return true
         }
         check(!(activeRoom && device)) { "Group $nostrGroupId has both room and hidden device state" }
-        when {
+        return when {
             device -> {
                 (devices as? EngineMlsGroupStateStore)?.save(nostrGroupId, state, advanceRollbackEpoch)
                     ?: devices.save(nostrGroupId, state)
                 clearRejectedMaterialization(nostrGroupId)
+                false
             }
             activeRoom -> {
                 rooms.save(nostrGroupId, state, advanceRollbackEpoch)
                 clearRejectedMaterialization(nostrGroupId)
+                true
             }
             isDeviceState -> {
                 (devices as? EngineMlsGroupStateStore)?.save(nostrGroupId, state, advanceRollbackEpoch)
                     ?: devices.save(nostrGroupId, state)
                 clearRejectedMaterialization(nostrGroupId)
+                false
             }
             else -> {
                 val materialized = try {
@@ -317,6 +360,7 @@ class RoutedMlsGroupStateStore(
                     error("Refusing to persist joined room $nostrGroupId without an ordinary ChatRoom row")
                 }
                 clearRejectedMaterialization(nostrGroupId)
+                true
             }
         }
     }
@@ -367,6 +411,7 @@ class RoutedMlsGroupStateStore(
             }
             return
         }
+        var deletedOrdinaryRoom = false
         withStateMutationLock {
             checkActive()
             val room = activeOwnRoomExists(nostrGroupId)
@@ -375,8 +420,14 @@ class RoutedMlsGroupStateStore(
             clearRejectedMaterialization(nostrGroupId)
             when {
                 device -> devices.delete(nostrGroupId)
-                room -> rooms.delete(nostrGroupId)
+                room -> {
+                    rooms.delete(nostrGroupId)
+                    deletedOrdinaryRoom = true
+                }
             }
+        }
+        if (deletedOrdinaryRoom) {
+            onOrdinaryRoomStateDeleted?.invoke(nostrGroupId)
         }
     }
 

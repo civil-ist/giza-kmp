@@ -350,6 +350,11 @@ object MarmotInboundManager {
         }
         if ((disbanded || removedUs) && localChatRoom.chatRoom.leftGroupAt == null) {
             database.chatRoomDao().upsert(localChatRoom.chatRoom.copy(leftGroupAt = Clock.System.now()))
+            try {
+                database.marmotEngine.forgetKnownOrdinaryRoom(localChatRoom.routingId)
+            } catch (_: IllegalStateException) {
+                // Engine not initialized or database wiped; nothing to unlatch.
+            }
         }
 
         // An admin no longer: this device lets go of the group's inbox (docs/group-inbox.md, D14).

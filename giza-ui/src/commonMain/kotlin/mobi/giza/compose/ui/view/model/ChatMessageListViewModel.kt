@@ -1,5 +1,6 @@
 package mobi.giza.compose.ui.view.model
 
+import kotlinx.coroutines.flow.firstOrNull
 import com.vitorpamplona.marmot.groups.currentGroupState
 
 import androidx.compose.foundation.layout.size
@@ -899,6 +900,7 @@ class ChatMessageListViewModel(
             }
 
             if (localChatRoom.chatRoom.mlsGroupState == null) {
+                val missing = mutableListOf<HexKey>()
                 localChatRoom.localParticipants.filter { it.participant.participantPublicKey != localChatRoom.chatRoom.userPublicKey }.forEach { recipients ->
 
                     val chatMessageRelayListEvent = chatRepository.getChatMessageRelayForPublicKey(recipients.participant.participantPublicKey)
@@ -910,7 +912,7 @@ class ChatMessageListViewModel(
                     // nothing left for opening a chat to ask for.
                     if (chatMessageRelayListEvent != null) return@forEach
 
-                    isReceiverChatMessageRelayListMissing.value = true
+                    missing += recipients.participant.participantPublicKey
 
                     val chatMessageRelayListFilter = SynchronizationFilter(
                         kinds = arrayOf(
@@ -941,6 +943,18 @@ class ChatMessageListViewModel(
                     nostrRepository.queueNegentropySynchronizeRequest(
                         negentropySynchronizeRequests
                     )
+                }
+
+                // Shown while the fetch just queued is out, and taken down when it lands (Curare's
+                // fix). It used to be set once on opening and never cleared, so one member's list not
+                // yet on this device put the notice up for the life of the screen.
+                if (missing.isNotEmpty()) {
+                    isReceiverChatMessageRelayListMissing.value = true
+                    // A repository that stops watching leaves the notice up rather than taking it down
+                    // unanswered; `first` would throw inside this scope instead.
+                    val arrived = chatRepository.observeChatMessageRelayListAuthors(missing)
+                        .firstOrNull { it.containsAll(missing) }
+                    if (arrived != null) isReceiverChatMessageRelayListMissing.value = false
                 }
             }
         }

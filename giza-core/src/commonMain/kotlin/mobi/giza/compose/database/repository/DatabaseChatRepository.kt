@@ -850,6 +850,16 @@ class DatabaseChatRepository(
         return null
     }
 
+    override fun observeChatMessageRelayListAuthors(publicKeys: List<HexKey>): kotlinx.coroutines.flow.Flow<Set<HexKey>> {
+        if (publicKeys.isEmpty()) return kotlinx.coroutines.flow.flowOf(emptySet())
+        // Asked in lower case, as keys are stored and as [getChatMessageRelayForPublicKey] asks, and
+        // answered in the caller's spelling, which is what it checks the answer against.
+        val asked = publicKeys.groupBy { it.lowercase() }
+        return database.nostrEventDao()
+            .observeAuthorsWithKind(DmRelayListEvent.KIND, asked.keys.toList())
+            .map { found -> found.flatMapTo(HashSet()) { asked[it.lowercase()].orEmpty() } }
+    }
+
     override suspend fun getChatMessageRelayForPublicKey(publicKey: HexKey): DmRelayListEvent? {
         val candidates = database.nostrEventDao().getNostrEventsByPublicKeyAndKind(
             publicKey = publicKey.lowercase(),
@@ -1704,6 +1714,8 @@ class DatabaseChatRepository(
                     async {
                         sealSemaphore.withPermit {
                             val wrapperSigner = NostrSignerSync(keyPair = KeyPair())
+                            // A host kind that stays on the device is never sealed.
+                            mobi.giza.compose.extension.HostExtensions.current.refuseLocalOnly(current.kind, "a gift wrap")
                             val giftWrapPayloadRumor = RumorAssembler.assembleRumor(
                                 pubKey = signer.pubKey,
                                 ev = EventTemplate(
@@ -1850,6 +1862,11 @@ class DatabaseChatRepository(
                 leftGroupAt = Clock.System.now()
             )
         )
+        try {
+            database.marmotEngine.forgetKnownOrdinaryRoom(localChatRoom.routingId)
+        } catch (_: IllegalStateException) {
+            // Engine not initialized or database wiped; nothing to unlatch.
+        }
 
         // TODO: Process this in the notary...
         sendChatMessage(
@@ -2191,11 +2208,17 @@ class DatabaseChatRepository(
         chatRoom: ChatRoom,
         onCompletion: () -> Unit
     ) {
+        val routingId = database.marmotRoutingDao().activeRoutingIdFor(chatRoom.id)
         database.chatRoomDao().upsert(
             chatRoom.copy(
                 deletedAt = Clock.System.now()
             )
         )
+        try {
+            database.marmotEngine.forgetKnownOrdinaryRoom(routingId)
+        } catch (_: IllegalStateException) {
+            // Engine not initialized or database wiped; nothing to unlatch.
+        }
         // The room stays as a hidden row; what its files left on this device and on servers goes.
         // The rows go only once their files have, and the sweeper finds them again otherwise.
         val attachments = database.chatAttachmentDao().getByChatRoomId(chatRoom.id)
@@ -2211,7 +2234,13 @@ class DatabaseChatRepository(
         // Hidden first, so the sweeper can find its files again if this stops part way; then its
         // files go, while their rows still say where they are; then the room, and the rows with it.
         // A room whose files would not all go stays hidden, for the sweeper to finish.
+        val routingId = database.marmotRoutingDao().activeRoutingIdFor(chatRoom.id)
         database.chatRoomDao().upsert(chatRoom.copy(deletedAt = chatRoom.deletedAt ?: Clock.System.now()))
+        try {
+            database.marmotEngine.forgetKnownOrdinaryRoom(routingId)
+        } catch (_: IllegalStateException) {
+            // Engine not initialized or database wiped; nothing to unlatch.
+        }
         val attachments = database.chatAttachmentDao().getByChatRoomId(chatRoom.id)
         val kept = if (attachments.isEmpty()) 0 else scope.async { onAttachmentsDeleted(attachments) }.await()
         if (kept == 0) {

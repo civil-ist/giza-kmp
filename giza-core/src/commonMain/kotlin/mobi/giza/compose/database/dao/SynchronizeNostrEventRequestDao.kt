@@ -2,6 +2,7 @@ package mobi.giza.compose.database.dao
 
 import androidx.room3.Dao
 import androidx.room3.Insert
+import androidx.room3.OnConflictStrategy
 import androidx.room3.Query
 import androidx.room3.Upsert
 import kotlinx.coroutines.flow.Flow
@@ -55,6 +56,10 @@ interface SynchronizeNostrEventRequestDao {
 
     @Insert
     suspend fun insert(synchronizeNostrEventRequests: List<mobi.giza.compose.database.model.SynchronizeNostrEventRequest>)
+
+    /** [insert], leaving a row whose id is queued already as it is (`NostrRepository.queueSynchronizeNostrEventIfAbsent`). */
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIfAbsent(synchronizeNostrEventRequests: List<mobi.giza.compose.database.model.SynchronizeNostrEventRequest>)
 
     @Query("SELECT * FROM SynchronizeNostrEventRequest")
     suspend fun getAll(): List<mobi.giza.compose.database.model.SynchronizeNostrEventRequest>

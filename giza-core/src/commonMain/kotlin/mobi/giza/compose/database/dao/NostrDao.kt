@@ -5,6 +5,7 @@ import mobi.giza.compose.managers.applicationSenderIdentity
 import mobi.giza.compose.managers.ConfederationFormation
 import androidx.room3.Dao
 import androidx.room3.Transaction
+import androidx.room3.useWriterConnection
 import androidx.room3.withWriteTransaction
 import co.touchlab.kermit.Logger
 import kotlinx.coroutines.NonCancellable
@@ -143,6 +144,10 @@ abstract class NostrDao(
     internal var afterProtocolDispatchForTest: ((Event) -> Unit)? = null
     internal var beforeAutoReplaySweepForTest: ((String) -> Unit)? = null
     internal var autoReplayCandidatesForTest: ((List<HexKey>) -> Unit)? = null
+    /** Runs inside a legacy room's cache lock, before the event is read. */
+    internal var insideLegacyGroupLockForTest: (suspend (String) -> Unit)? = null
+    /** Runs before a legacy room's event takes the writer connection, holding neither it nor the lock. */
+    internal var beforeLegacyWriterForTest: (suspend (String) -> Unit)? = null
 
     val profileEventKinds = arrayOf(
         MetadataEvent.KIND,
@@ -1916,12 +1921,12 @@ abstract class NostrDao(
 
     private suspend fun indexLegacyMarmotGroupEvent(
         groupEvent: GroupEvent,
-        localChatRoom: LocalChatRoom,
+        roomAsRead: LocalChatRoom,
         activeKeyPair: KeyPair,
         hostKeySeed: ByteArray? = null,
         signer: NostrSigner? = null,
     ): IndexGroupEventOutcome {
-        val chatRoomId = localChatRoom.chatRoom.id
+        val chatRoomId = roomAsRead.chatRoom.id
         var pending: PendingMarmotDirectMessage? = null
         var epochAdvanced = false
 
@@ -1930,71 +1935,93 @@ abstract class NostrDao(
         // the next. Two events published in the same instant arrive in
         // whatever order the relay feels like, and rebuilding between
         // them loses the earlier one for good -- see MlsGroupCache.
-        val handled = MlsGroupCache.withGroup(
-            chatRoomId = chatRoomId,
-            storedStateHex = localChatRoom.chatRoom.mlsGroupState,
-            build = { localChatRoom.chatRoom.toMlsGroup() },
-            save = { stateHex ->
-                database.chatRoomDao().upsert(
-                    localChatRoom.chatRoom.copy(mlsGroupState = stateHex)
-                )
-            }
-        ) { mlsGroup ->
-            val memberPubkeys = mlsGroup.members().mapNotNull { (leafIndex, leafNode) ->
+        //
+        // The writer connection is taken before the cache's lock, on
+        // every path in. A send takes them in that order (its transaction,
+        // then the lock, in MarmotOutboundDao), and so does an inbound
+        // event, whose store is a transaction; a reindex or a publish is
+        // not, and used to take the lock first and the writer at its
+        // first write -- so a reindex beside a send each held what the
+        // other was waiting for, and with the writer pinned every write in
+        // the app stopped. A connection rather than a transaction, so what
+        // commits and what rolls back is what it was: inside a store's
+        // transaction this is the connection it already holds.
+        beforeLegacyWriterForTest?.invoke(chatRoomId)
+        val handled = database.useWriterConnection {
+            // The room is read again now the writer is held. A reindex or a
+            // publish read it before, and a send can commit between the two:
+            // carried in, that earlier state is not what the cache last wrote, so
+            // the cache rebuilt from it and saved it over the send's -- winding
+            // the sender's ratchet back to a generation it had already used.
+            val localChatRoom = database.chatRoomDao().findChatRoomById(chatRoomId)
+                ?: throw MarmotMissingChatGroupException("Couldn't find chatRoom for ${groupEvent.id}")
+            MlsGroupCache.withGroup(
+                chatRoomId = chatRoomId,
+                storedStateHex = localChatRoom.chatRoom.mlsGroupState,
+                build = { localChatRoom.chatRoom.toMlsGroup() },
+                save = { stateHex ->
+                    database.chatRoomDao().upsert(
+                        localChatRoom.chatRoom.copy(mlsGroupState = stateHex)
+                    )
+                }
+            ) { mlsGroup ->
+                insideLegacyGroupLockForTest?.invoke(chatRoomId)
+                val memberPubkeys = mlsGroup.members().mapNotNull { (leafIndex, leafNode) ->
 
-                val pubkey = when (val cred = leafNode.credential) {
-                    is Credential.Basic -> cred.identity.toHexKey()
-                    else -> null
+                    val pubkey = when (val cred = leafNode.credential) {
+                        is Credential.Basic -> cred.identity.toHexKey()
+                        else -> null
+                    }
+
+                    logger.d("leafIndex=$leafIndex pubKey=$pubkey")
+                    pubkey
                 }
 
-                logger.d("leafIndex=$leafIndex pubKey=$pubkey")
-                pubkey
-            }
+                if (memberPubkeys.contains(activeKeyPair.pubKey.toHex())) {
+                    val epochBefore = mlsGroup.epoch
+                    upsertMarmotGroupEvent(groupEvent, chatRoomId, activeKeyPair)
+                    // Before processing moves this very instance.
+                    val priorAdmins = mlsGroup.currentAdminIdentities()
+                    val priorState = mlsGroup.saveState()
+                    val priorOuterKeys = listOf(mlsGroup.exporterSecret()) +
+                        MarmotInboundManager.retainedExporterSecrets(mlsGroup.roomId())
+                    val bareCommit = GovernanceGate.isBareCommit(groupEvent, priorOuterKeys)
+                    val leaving = if (bareCommit) {
+                        GovernanceGate.commitMembershipDeltaOrNull(priorState, groupEvent, priorOuterKeys)
+                            ?: MarmotInboundManager.memberKeysOf(mlsGroup, chatRoomId)
+                    } else {
+                        emptySet()
+                    }
+                    mobi.giza.compose.nostr.media.MembershipFence.shared.changing(
+                        chatRoomId = chatRoomId,
+                        leaving = leaving,
+                        settled = { MarmotInboundManager.memberKeysOf(mlsGroup, chatRoomId) },
+                    ) {
+                        MarmotInboundManager.processGroupEvent(
+                            database = database,
+                            activeKeyPair = activeKeyPair,
+                            localChatRoom = localChatRoom,
+                            mlsGroup = mlsGroup,
+                            groupEvent = groupEvent
+                        )
+                    }?.let { groupEventResult ->
+                        logger.d("groupEventResult: ${summarizeGroupEventResult(groupEventResult)}")
 
-            if (memberPubkeys.contains(activeKeyPair.pubKey.toHex())) {
-                val epochBefore = mlsGroup.epoch
-                upsertMarmotGroupEvent(groupEvent, chatRoomId, activeKeyPair)
-                // Before processing moves this very instance.
-                val priorAdmins = mlsGroup.currentAdminIdentities()
-                val priorState = mlsGroup.saveState()
-                val priorOuterKeys = listOf(mlsGroup.exporterSecret()) +
-                    MarmotInboundManager.retainedExporterSecrets(mlsGroup.roomId())
-                val bareCommit = GovernanceGate.isBareCommit(groupEvent, priorOuterKeys)
-                val leaving = if (bareCommit) {
-                    GovernanceGate.commitMembershipDeltaOrNull(priorState, groupEvent, priorOuterKeys)
-                        ?: MarmotInboundManager.memberKeysOf(mlsGroup, chatRoomId)
+                        pending = fileGroupEventResult(
+                            localChatRoom = localChatRoom,
+                            groupEvent = groupEvent,
+                            groupEventResult = groupEventResult,
+                            activeKeyPair = activeKeyPair,
+                            mlsGroup = mlsGroup,
+                            priorAdmins = priorAdmins,
+                            hostKeySeed = hostKeySeed,
+                            signer = signer,
+                        )
+                    }
+                    epochAdvanced = mlsGroup.epoch > epochBefore
                 } else {
-                    emptySet()
+                    throw MarmotNotMemberOfChatGroupException("We are not a member of the chat room ${localChatRoom.chatRoom.id}")
                 }
-                mobi.giza.compose.nostr.media.MembershipFence.shared.changing(
-                    chatRoomId = chatRoomId,
-                    leaving = leaving,
-                    settled = { MarmotInboundManager.memberKeysOf(mlsGroup, chatRoomId) },
-                ) {
-                    MarmotInboundManager.processGroupEvent(
-                        database = database,
-                        activeKeyPair = activeKeyPair,
-                        localChatRoom = localChatRoom,
-                        mlsGroup = mlsGroup,
-                        groupEvent = groupEvent
-                    )
-                }?.let { groupEventResult ->
-                    logger.d("groupEventResult: ${summarizeGroupEventResult(groupEventResult)}")
-
-                    pending = fileGroupEventResult(
-                        localChatRoom = localChatRoom,
-                        groupEvent = groupEvent,
-                        groupEventResult = groupEventResult,
-                        activeKeyPair = activeKeyPair,
-                        mlsGroup = mlsGroup,
-                        priorAdmins = priorAdmins,
-                        hostKeySeed = hostKeySeed,
-                        signer = signer,
-                    )
-                }
-                epochAdvanced = mlsGroup.epoch > epochBefore
-            } else {
-                throw MarmotNotMemberOfChatGroupException("We are not a member of the chat room ${localChatRoom.chatRoom.id}")
             }
         }
 
@@ -3415,7 +3442,17 @@ abstract class NostrDao(
         nostrEventId: String,
         relayURL: String
     ): LocalChatRoom? {
-        database.chatRoomDao().findChatRoomById(decryptedGiftWrapPayload.chatRoomId)?.let { return it }
+        database.chatRoomDao().findChatRoomById(decryptedGiftWrapPayload.chatRoomId)?.let { existing ->
+            // Only the ritual's proposal carries the group's name, and a member catching up reads the
+            // backlog newest first -- so the room is usually made from somebody's round message and
+            // starts out nameless (Curare's fix: three of its desktop run's seven stayed so). Named
+            // by whichever message carries one, and only while it has none.
+            val subject = decryptedGiftWrapPayload.parseSubject()
+            if (existing.chatRoom.subject != null || subject == null) return existing
+
+            database.chatRoomDao().nameIfUnnamed(existing.chatRoom.id, subject)
+            return database.chatRoomDao().findChatRoomById(existing.chatRoom.id)
+        }
 
         val participants = decryptedGiftWrapPayload.participantPTags(
             NormalizedRelayUrl(relayURL) // TODO: Get relayURL for publicKey profile...

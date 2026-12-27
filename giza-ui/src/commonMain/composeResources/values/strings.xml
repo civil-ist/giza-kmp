@@ -285,6 +285,11 @@
     <string name="ready_to_sign">Ready to sign</string>
     <string name="recents">Recents</string>
     <string name="reindex_events">Reindex events</string>
+    <string name="resync_events">Resync events</string>
+    <string name="new_event_s_from_the_relays">%1$d new event(s) from the relays</string>
+    <string name="nothing_new_on_the_relays">Nothing new on the relays</string>
+    <string name="new_event_s_so_far_still_checking">%1$d new event(s) so far · still checking in the background</string>
+    <string name="nothing_new_yet_still_checking">Nothing new yet · still checking in the background</string>
     <string name="reposted">reposted</string>
     <string name="review">Review</string>
     <string name="review_and_join">Review and join</string>
