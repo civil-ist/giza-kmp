@@ -227,4 +227,19 @@ class TranscriptRequestStateTest {
 
         assertEquals(setOf(roundOne.id, roundTwo.id), ChatMessage.answeredRequests(transcript))
     }
+
+    @Test
+    fun `a signer set chosen without this member settles their request`() {
+        // Curare's F1: the quorum's choice rather than its signature, and as final. The set is never
+        // revised and names only members who answered, so the reader still being asked is not in it
+        // and has nothing left to decide.
+        val request = line(ChatMessage.TYPE_FROST_APPROVAL_NEEDED, at = 10, session = "s1")
+        val transcript = listOf(
+            request,
+            line(ChatMessage.TYPE_FROST_SIGNER_SET, at = 11, sender = other, session = "s1")
+        )
+
+        assertEquals(setOf(request.id), ChatMessage.settledRequests(transcript))
+        assertEquals(emptySet(), ChatMessage.answeredRequests(transcript))
+    }
 }

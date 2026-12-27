@@ -7,6 +7,8 @@ import com.vitorpamplona.quartz.nip01Core.core.Kind
 import com.vitorpamplona.quartz.nip01Core.signers.EventTemplate
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
 import mobi.giza.compose.bunker.GroupBunkerPolicy
 import mobi.giza.compose.database.GizaDatabase
@@ -17,6 +19,7 @@ import mobi.giza.compose.database.model.intermdiate.FrostSignerTally
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.database.model.intermdiate.LocalFrostSigningSession
 import mobi.giza.compose.database.model.types.ShareStanding
+import mobi.giza.compose.identity.Identity
 import mobi.giza.compose.managers.ConfederationRefusal
 import mobi.giza.compose.managers.FrostSigningManager
 import mobi.giza.compose.nostr.dkg.DkgRitualEvents
@@ -25,7 +28,9 @@ import mobi.giza.compose.repository.FrostSigningRepository
 
 class DatabaseFrostSigningRepository(
     private val database: GizaDatabase,
-    private val scope: CoroutineScope
+    private val scope: CoroutineScope,
+    /** The identity the app runs as, whose key opens a stored proposal's manifest on resume. */
+    private val activeIdentity: StateFlow<Identity?> = MutableStateFlow(null),
 ): FrostSigningRepository {
     private val logger = Logger.withTag(TAG)
 
@@ -288,7 +293,12 @@ class DatabaseFrostSigningRepository(
 
     override suspend fun resumeAnswered(localChatRoom: LocalChatRoom) {
         try {
-            FrostSigningManager.resumeAnswered(database = database, localChatRoom = localChatRoom)
+            // The key the inbound path opens a message from the group with, so a stored one is read
+            // and asked about rather than held for a key nothing will hand it again.
+            val hostKeySeed = activeIdentity.value
+                ?.takeIf { it.nostrPublicKey.equals(localChatRoom.chatRoom.userPublicKey, ignoreCase = true) }
+                ?.hostKeySeed
+            FrostSigningManager.resumeAnswered(database = database, localChatRoom = localChatRoom, nostrPrivateKey = hostKeySeed)
         } catch (e: Throwable) {
             // Each session already settles its own failure inside `advance`, so
             // anything reaching here is the sweep itself, and a repair that

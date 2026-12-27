@@ -27,6 +27,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Autorenew
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.ChevronRight
@@ -227,6 +228,11 @@ import mobi.giza.compose.resources.propose_event
 import mobi.giza.compose.resources.recovered_of_event_s
 import mobi.giza.compose.resources.recovered_of_still_unreadable
 import mobi.giza.compose.resources.reindex_events
+import mobi.giza.compose.resources.resync_events
+import mobi.giza.compose.resources.new_event_s_from_the_relays
+import mobi.giza.compose.resources.nothing_new_on_the_relays
+import mobi.giza.compose.resources.new_event_s_so_far_still_checking
+import mobi.giza.compose.resources.nothing_new_yet_still_checking
 import mobi.giza.compose.resources.rotate_shares
 import mobi.giza.compose.resources.rotate_shares_without_body
 import mobi.giza.compose.resources.rotate_shares_without_title
@@ -779,6 +785,8 @@ fun ChatRoomDetailScreen(
                                     groupBunkerManager = groupBunkerManager,
                                     reindexState = chatRoomDetailViewModel.reindexState,
                                     onReindex = chatRoomDetailViewModel::reindexMarmotGroupEvents,
+                                    resyncState = chatRoomDetailViewModel.resyncState,
+                                    onResync = chatRoomDetailViewModel::resyncMarmotGroupEvents,
                                     canEnableMultiDevice = identityCanSign && !actionPending,
                                     onEnableMultiDevice = { confirmingMultiDeviceEnable = it },
                                     onShowSigningKey = { isShowingGroupKeyState = true },
@@ -866,6 +874,8 @@ fun ChatRoomDetailScreen(
                                     groupBunkerManager = groupBunkerManager,
                                     reindexState = chatRoomDetailViewModel.reindexState,
                                     onReindex = chatRoomDetailViewModel::reindexMarmotGroupEvents,
+                                    resyncState = chatRoomDetailViewModel.resyncState,
+                                    onResync = chatRoomDetailViewModel::resyncMarmotGroupEvents,
                                     canEnableMultiDevice = identityCanSign && !actionPending,
                                     onEnableMultiDevice = { confirmingMultiDeviceEnable = it },
                                     onShowSigningKey = { isShowingGroupKeyState = true },
@@ -1115,6 +1125,8 @@ private fun LazyListScope.hubSections(
     groupBunkerManager: GroupBunkerManager?,
     reindexState: ChatRoomDetailViewModel.ReindexState,
     onReindex: () -> Unit,
+    resyncState: ChatRoomDetailViewModel.ResyncState,
+    onResync: () -> Unit,
     canEnableMultiDevice: Boolean,
     onEnableMultiDevice: (MultiDeviceRoomStatus.EligibleForAdmin) -> Unit,
     onShowSigningKey: () -> Unit,
@@ -1691,6 +1703,13 @@ private fun LazyListScope.hubSections(
                         reindexState = reindexState,
                         onReindex = onReindex,
                     )
+                    // Beside reindex: reindex works on what this device holds, resync on what it
+                    // might not -- a backfill interrupted on a relay without NIP-77 leaves a gap
+                    // nothing else revisits (see `GroupBackfill`).
+                    ResyncMarmotGroupEventsRow(
+                        resyncState = resyncState,
+                        onResync = onResync,
+                    )
                 }
             }
         }
@@ -2166,6 +2185,55 @@ private fun ReindexMarmotGroupEventsRow(
         },
         headlineContent = {
             Text(stringResource(Res.string.reindex_events))
+        },
+        supportingContent = supporting?.let { (text, isError) ->
+            {
+                Text(
+                    text = text,
+                    color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+    )
+}
+
+@Composable
+private fun ResyncMarmotGroupEventsRow(
+    resyncState: ChatRoomDetailViewModel.ResyncState,
+    onResync: () -> Unit,
+) {
+    val running = resyncState is ChatRoomDetailViewModel.ResyncState.Running
+    val supporting: Pair<String, Boolean>? = when (resyncState) {
+        is ChatRoomDetailViewModel.ResyncState.Done -> when {
+            !resyncState.settled && resyncState.fetched > 0 ->
+                stringResource(Res.string.new_event_s_so_far_still_checking, resyncState.fetched)
+            !resyncState.settled ->
+                stringResource(Res.string.nothing_new_yet_still_checking)
+            resyncState.fetched > 0 ->
+                stringResource(Res.string.new_event_s_from_the_relays, resyncState.fetched)
+            else -> stringResource(Res.string.nothing_new_on_the_relays)
+        } to false
+        is ChatRoomDetailViewModel.ResyncState.Failed -> resyncState.message to true
+        else -> null
+    }
+
+    ListItem(
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+        modifier = if (!running) {
+            Modifier.minimumInteractiveComponentSize().clickable(onClick = onResync)
+        } else {
+            Modifier
+        },
+        leadingContent = {
+            if (running) {
+                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+            } else {
+                // The headline beside it says what it does.
+                Icon(Icons.Default.Sync, contentDescription = Decorative)
+            }
+        },
+        headlineContent = {
+            Text(stringResource(Res.string.resync_events))
         },
         supportingContent = supporting?.let { (text, isError) ->
             {

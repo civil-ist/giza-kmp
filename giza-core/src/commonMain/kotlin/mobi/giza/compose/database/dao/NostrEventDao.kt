@@ -17,8 +17,20 @@ import kotlinx.coroutines.flow.Flow
 import kotlin.time.Clock
 import kotlin.time.Instant
 
+/**
+ * A group event's `h` tag is `:groupId`. The `LIKE` only narrows, cheaply, to rows whose tags
+ * mention the id at all; the `json_each` is what decides.
+ */
+private const val GROUP_EVENT_UNDER =
+    "tags LIKE '%' || :groupId || '%' AND EXISTS (SELECT 1 FROM json_each(NostrEvent.tags) AS tag " +
+        "WHERE json_extract(tag.value, '$[0]') = 'h' AND json_extract(tag.value, '$[1]') = :groupId)"
+
 @Dao
 interface NostrEventDao {
+    /** Which of [authors] this device holds an event of [kind] from, kept current (Curare's fix). */
+    @Query("SELECT DISTINCT pubKey FROM NostrEvent WHERE kind = :kind AND pubKey IN (:authors)")
+    fun observeAuthorsWithKind(kind: Int, authors: List<String>): kotlinx.coroutines.flow.Flow<List<String>>
+
     @Transaction
     @Query("SELECT * FROM NostrEvent WHERE kind in (:kinds) ORDER BY createdAt DESC")
     fun  observeNostrEvents(kinds: Array<Kind>): Flow<List<mobi.giza.compose.database.model.intermdiate.LocalNostrEvent>>
@@ -173,6 +185,25 @@ interface NostrEventDao {
             "ORDER BY createdAt ASC"
     )
     suspend fun getMarmotGroupNostrEventsByChatRoomId(chatRoomId: HexKey): List<NostrEvent>
+
+    /**
+     * The newest group event for [groupId] this device had saved before [savedBefore] --
+     * `GroupBackfill`'s watermark. `savedAt` rather than `createdAt` is what makes it "before": an
+     * event the live subscription stored a moment ago was written long after the gap it tops.
+     *
+     * The group is the event's `h` tag, matched exactly ([GROUP_EVENT_UNDER]): another group's
+     * event naming this one in some other tag would otherwise set the watermark above the history
+     * it exists to find.
+     */
+    @Query(
+        "SELECT MAX(createdAt) FROM NostrEvent WHERE kind = ${GroupEvent.KIND} " +
+            "AND savedAt < :savedBefore AND $GROUP_EVENT_UNDER"
+    )
+    suspend fun newestGroupEventCreatedAt(groupId: HexKey, savedBefore: Instant): Instant?
+
+    /** How many group events this device holds under [groupId], kept current (a resync's count). */
+    @Query("SELECT COUNT(*) FROM NostrEvent WHERE kind = ${GroupEvent.KIND} AND $GROUP_EVENT_UNDER")
+    fun observeGroupEventCount(groupId: HexKey): kotlinx.coroutines.flow.Flow<Int>
 
     @Transaction
     @Query("SELECT * FROM NostrEvent WHERE kind in (:kinds) AND pubKey in (:authors)  AND createdAt > :since ORDER BY createdAt ASC LIMIT :limit")

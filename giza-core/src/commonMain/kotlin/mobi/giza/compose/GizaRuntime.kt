@@ -274,7 +274,7 @@ class GizaRuntime(
     }
 
     val frostSigningRepository: DatabaseFrostSigningRepository by lazy {
-        DatabaseFrostSigningRepository(database = auxDatabaseManager.auxDatabase, ioScope)
+        DatabaseFrostSigningRepository(database = auxDatabaseManager.auxDatabase, ioScope, activeIdentity = activeIdentity)
     }
 
     val confederationRepository: DatabaseConfederationRepository by lazy {

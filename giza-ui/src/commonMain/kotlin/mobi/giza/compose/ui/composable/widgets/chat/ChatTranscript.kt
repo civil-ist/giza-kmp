@@ -718,13 +718,15 @@ fun ChatTranscript(
                                 // Catching a member up is nobody's words either,
                                 // and it leads nowhere: the work it delivered is
                                 // in the artifact list, not behind this line.
-                                // Passed as answered and settled because those
-                                // are about requests and this asks nothing --
-                                // which is what keeps it in the quiet tint.
+                                // Settled because this asks nothing, which keeps
+                                // it in the quiet tint. Not answered: the tick an
+                                // answered line gets says "you approved this", and
+                                // on a request still waiting to go out it read as
+                                // "sent" (Curare's fix).
                                 if (localChatMessage.chatMessage.messageType in ChatMessage.CHRONICLE_TYPES) {
                                     RitualNotice(
                                         localChatMessage = localChatMessage,
-                                        isAnswered = true,
+                                        isAnswered = false,
                                         isSettled = true,
                                         onClick = null,
                                         opens = null,
@@ -736,10 +738,10 @@ fun ChatTranscript(
                                 // for a while it was not in the room at all: the
                                 // line was written when the Welcome went out, which
                                 // on the deferred path is a relay round trip away
-                                // and may never happen. Passed as answered and
-                                // settled for the same reason the chronicle's are
-                                // -- these report rather than ask, so they stay in
-                                // the quiet tint and offer nothing to review.
+                                // and may never happen. Settled and not answered
+                                // for the same reason the chronicle's are -- these
+                                // report rather than ask, so they stay in the quiet
+                                // tint, offer nothing to review, and claim no tick.
                                 // A share refresh reports like a membership change:
                                 // a system line, never a bubble. Its request line
                                 // leads nowhere yet -- the refresh screen is
@@ -757,10 +759,12 @@ fun ChatTranscript(
                                     return@itemsIndexed
                                 }
 
+                                // Settled and not answered, like the chronicle's:
+                                // these report rather than ask, so they claim no tick.
                                 if (localChatMessage.chatMessage.messageType in ChatMessage.MEMBERSHIP_TYPES) {
                                     RitualNotice(
                                         localChatMessage = localChatMessage,
-                                        isAnswered = true,
+                                        isAnswered = false,
                                         isSettled = true,
                                         onClick = null,
                                         opens = null,
