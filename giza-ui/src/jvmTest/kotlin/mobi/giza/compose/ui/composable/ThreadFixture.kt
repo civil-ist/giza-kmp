@@ -14,6 +14,7 @@ import mobi.giza.compose.database.model.ChatMessage
 import mobi.giza.compose.database.model.ChatRoom
 import mobi.giza.compose.database.model.intermdiate.LocalChatMessage
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.nostr.ChatThreads
 import mobi.giza.compose.repository.ChatRepository
 import mobi.giza.compose.repository.DkgRepository
 import mobi.giza.compose.repository.FrostSigningRepository
@@ -23,6 +24,8 @@ import mobi.giza.compose.ui.composable.widgets.UiTestTags
 import mobi.giza.compose.ui.theme.Breakpoint
 import mobi.giza.compose.ui.theme.GizaTheme
 import mobi.giza.compose.ui.theme.LocalBreakpoint
+import mobi.giza.compose.ui.view.model.ChatMessageListViewModel
+import mobi.giza.compose.ui.view.state.ChatMessageListUIState
 import mobi.giza.compose.ui.view.state.ChatRoomMessagingUIState
 
 /**
@@ -85,16 +88,53 @@ internal object ThreadFixture {
         message(100L + n, (100 + n).toString(16).padStart(64, '0'), BOB, "Later message $n", threadRoot = null)
     }).asReversed()
 
-    fun chatRepository(filler: Int = 0) = object : ChatRepository by ChatRepository.NO_OP_CHAT_REPOSITORY {
+    fun chatRepository(
+        filler: Int = 0,
+        /** The room's messages as they change, in place of the fixed [messages]. */
+        live: Flow<List<LocalChatMessage>>? = null,
+    ) = object : ChatRepository by ChatRepository.NO_OP_CHAT_REPOSITORY {
         override suspend fun observeChatMessageListByChatRoomId(chatRoomId: String): Flow<List<LocalChatMessage>> =
-            flowOf(messages(filler))
+            live ?: flowOf(messages(filler))
     }
+
+    /** "Reply n", the text of the thread's nth reply in [threadMessages]. */
+    fun replyText(n: Int) = "Reply $n"
+
+    /**
+     * The root and [replies] replies to it, a reply every twenty minutes so none group, newest
+     * first. The replies are Bob's, but for those whose number is in [mine].
+     */
+    fun threadMessages(replies: Int, mine: Set<Int> = emptySet()): List<LocalChatMessage> =
+        (listOf(message(1, ROOT_ID, ME, ROOT_TEXT, threadRoot = null)) + (1..replies).map { n ->
+            message(
+                id = 1_200L * n,
+                innerId = (0x1000 + n).toString(16).padStart(64, '0'),
+                sender = if (n in mine) ME else BOB,
+                content = replyText(n),
+                threadRoot = ROOT_ID,
+            )
+        }).asReversed()
+
+    /** The thread [messages] hold, as the room resolves it. */
+    fun threadOf(messages: List<LocalChatMessage>): ChatThreads.ThreadData =
+        ChatThreads.partitionTranscript(messages).threadsByRootId.getValue(ROOT_ID)
+
+    /** The room's view model, already loaded with [messages]. */
+    fun viewModel(messages: List<LocalChatMessage>) = ChatMessageListViewModel(
+        initialChatMessageListUIState = ChatMessageListUIState.Loaded(messages),
+        localChatRoom = room,
+        nostrRepository = NostrRepository.NO_OP_NOSTR_REPOSITORY,
+        chatRepository = chatRepository(),
+        frostSigningRepository = FrostSigningRepository.NO_OP_FROST_SIGNING_REPOSITORY,
+        dkgRepository = DkgRepository.NO_OP_DKG_REPOSITORY,
+    )
 
     @Composable
     fun Room(
         onNavigateBack: (() -> Unit)?,
         filler: Int = 0,
         threadRootEventId: String? = null,
+        live: Flow<List<LocalChatMessage>>? = null,
         /** The window's class, in place of the scene's; changing it is a resize. */
         breakpoint: Breakpoint? = null,
     ) {
@@ -108,7 +148,7 @@ internal object ThreadFixture {
                     initialThreadRootEventId = threadRootEventId,
                     initialChatRoomMessagingUIState = ChatRoomMessagingUIState.Loaded(localChatRoom = room),
                     nostrRepository = NostrRepository.NO_OP_NOSTR_REPOSITORY,
-                    chatRepository = chatRepository(filler),
+                    chatRepository = chatRepository(filler, live),
                     frostSigningRepository = FrostSigningRepository.NO_OP_FROST_SIGNING_REPOSITORY,
                     dkgRepository = DkgRepository.NO_OP_DKG_REPOSITORY,
                     onNavigateToRouteAndPopUpInclusive = {},

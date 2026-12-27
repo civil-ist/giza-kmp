@@ -53,8 +53,6 @@ import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
@@ -150,6 +148,8 @@ internal fun ChatThreadScreen(
     drafts: ThreadDrafts,
     onNavigateBack: () -> Unit,
     modifier: Modifier = Modifier,
+    /** Where the replies are scrolled; index 0 is the newest, at the bottom. */
+    listState: LazyListState = rememberLazyListState(),
 ) {
     val dismissKeyboard = rememberDismissKeyboard()
     Scaffold(
@@ -172,6 +172,7 @@ internal fun ChatThreadScreen(
             activeUserPublicKey = activeUserPublicKey,
             thread = thread,
             drafts = drafts,
+            listState = listState,
             modifier = Modifier
                 .padding(innerPadding)
                 .consumeWindowInsets(innerPadding)
@@ -260,8 +261,12 @@ private fun ThreadTitle(thread: ChatThreads.ThreadData) {
 }
 
 /**
- * A thread's body, with no header: the root message pinned at the top, its chronological
- * replies with a desktop scrollbar, and a full mention-aware composer.
+ * A thread's body, with no header: the root message and its replies with a desktop scrollbar,
+ * and a full mention-aware composer.
+ *
+ * The list is reversed, as the room's transcript is (docs/thread-message-rendering.md, D1):
+ * index 0 is the newest reply, drawn at the bottom, so the thread opens where the reader wants
+ * it without scrolling there, and stays there as the keyboard opens or a reply arrives.
  */
 @Composable
 private fun ChatThreadContent(
@@ -270,9 +275,9 @@ private fun ChatThreadContent(
     thread: ChatThreads.ThreadData,
     drafts: ThreadDrafts,
     modifier: Modifier = Modifier,
+    listState: LazyListState = rememberLazyListState(),
 ) {
     val rootEventId = ChatThreads.normalizeEventIdOrNull(thread.root.chatMessage.marmotInnerEventId)
-    val listState = rememberLazyListState()
     val clipboardManager = LocalClipboardManager.current
     val snackbarHostState = LocalSnackbarHostState.current
     val coroutineScope = rememberCoroutineScope()
@@ -311,10 +316,12 @@ private fun ChatThreadContent(
             key != null && key in threadPromptKeys
         }
     }
+    // Newest first, for the reversed list. ThreadData keeps its replies oldest first (D7), and
+    // asReversed is a view over them rather than a copy.
     val collapsedReplies = remember(visibleReplies) {
         AgentNotices.collapseConsecutiveAgentNotices(
-            messages = visibleReplies,
-            newestFirst = false,
+            messages = visibleReplies.asReversed(),
+            newestFirst = true,
         )
     }
     val expandedNoticeRuns = remember(rootEventId) { mutableStateMapOf<Long, Boolean>() }
@@ -322,19 +329,6 @@ private fun ChatThreadContent(
     val reactionErrorNotice = stringResource(Res.string.could_not_update_reaction)
     val notify = rememberNotifier(coroutineScope)
     val dismissKeyboard = rememberDismissKeyboard()
-
-    LaunchedEffect(rootEventId, thread.replies.size, collapsedReplies.size) {
-        if (collapsedReplies.isNotEmpty()) {
-            // Item 0 is the root message + divider, replies start at index 1,
-            // and index collapsedReplies.size + 1 is the bottom spacer.
-            listState.animateScrollToItem(collapsedReplies.size + 1)
-        }
-    }
-
-    KeepThreadAnchoredOnViewportShrink(
-        listState = listState,
-        resetKey = rootEventId,
-    )
 
     val copyMessage: (LocalChatMessage) -> Unit = { localMsg ->
         val plain = formatChatMessageForClipboard(
@@ -349,7 +343,7 @@ private fun ChatThreadContent(
     }
 
     Column(modifier = modifier) {
-        // Root message + chronological replies
+        // Bottom spacer, the replies newest first, then the root at the top.
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -362,7 +356,32 @@ private fun ChatThreadContent(
                     .fillMaxSize()
                     .padding(horizontal = MaterialTheme.spacing.space125),
                 verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.space100),
+                reverseLayout = true,
             ) {
+                item(key = "thread-bottom-spacer") {
+                    Spacer(modifier = Modifier.height(MaterialTheme.spacing.space100))
+                }
+
+                items(
+                    items = collapsedReplies,
+                    key = { it.stableKey },
+                ) { entry ->
+                    ThreadEntry(
+                        entry = entry,
+                        viewModel = viewModel,
+                        approvalDecisions = approvalDecisions,
+                        nowEpochSec = nowEpochSec,
+                        expanded = expandedNoticeRuns[entry.stableKey] == true,
+                        onToggleNoticeRun = {
+                            expandedNoticeRuns[entry.stableKey] = expandedNoticeRuns[entry.stableKey] != true
+                        },
+                        onCopy = copyMessage,
+                        onReactionError = { notify(reactionErrorNotice) },
+                    )
+                }
+
+                // Last, so at the top: a reversed list reverses the order of its items, not
+                // what is drawn inside one, so the divider stays under the root.
                 item(key = "thread-root") {
                     Spacer(modifier = Modifier.height(MaterialTheme.spacing.space100))
                     ThreadMessageCard(
@@ -394,77 +413,6 @@ private fun ChatThreadContent(
                     }
                 }
 
-                items(
-                    items = collapsedReplies,
-                    key = { it.stableKey },
-                ) { entry ->
-                    when (entry) {
-                        is AgentNotices.TranscriptDisplayEntry.AgentNoticeRun -> {
-                            val expanded = expandedNoticeRuns[entry.stableKey] == true
-                            AgentNoticeRunRow(
-                                run = entry,
-                                expanded = expanded,
-                                newestFirst = false,
-                                onToggle = {
-                                    expandedNoticeRuns[entry.stableKey] = !expanded
-                                },
-                            )
-                        }
-                        is AgentNotices.TranscriptDisplayEntry.Single -> {
-                            val reply = entry.message
-                            val approvalRequest = if (reply.chatMessage.messageType == ChatMessage.TYPE_AGENT_APPROVAL) {
-                                AgentApprovals.decodeRequestOrNull(reply.chatMessage.content)
-                            } else {
-                                null
-                            }
-                            when {
-                                approvalRequest != null -> {
-                                    val resolution = AgentApprovals.resolutionFor(
-                                        promptMessage = reply,
-                                        request = approvalRequest,
-                                        decisions = approvalDecisions,
-                                        nowEpochSec = nowEpochSec,
-                                    )
-                                    AgentApprovalCard(
-                                        localChatMessage = reply,
-                                        request = approvalRequest,
-                                        resolution = resolution,
-                                        onDecide = { choice ->
-                                            viewModel.sendAgentApprovalDecision(
-                                                promptMessage = reply,
-                                                request = approvalRequest,
-                                                choice = choice,
-                                            )
-                                        },
-                                    )
-                                }
-                                reply.chatMessage.messageType in ChatMessage.AGENT_NOTICE_TYPES ||
-                                    reply.chatMessage.messageType == ChatMessage.TYPE_AGENT_APPROVAL_REPLY -> {
-                                    RitualNotice(
-                                        localChatMessage = reply,
-                                        isAnswered = true,
-                                        isSettled = true,
-                                        onClick = null,
-                                        opens = null,
-                                    )
-                                }
-                                else -> {
-                                    ThreadMessageCard(
-                                        localChatMessage = reply,
-                                        viewModel = viewModel,
-                                        isRoot = false,
-                                        onCopy = { copyMessage(reply) },
-                                        onReactionError = { notify(reactionErrorNotice) },
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                item(key = "thread-bottom-spacer") {
-                    Spacer(modifier = Modifier.height(MaterialTheme.spacing.space100))
-                }
             }
 
             VerticalLazyListScrollbar(
@@ -483,6 +431,7 @@ private fun ChatThreadContent(
                     val targetIdx = collapsedReplies.indexOfFirst { it.stableKey == item.message.chatMessage.id }
                     if (targetIdx >= 0) {
                         coroutineScope.launch {
+                            // Index 0 is the bottom spacer; the replies follow it, newest first.
                             listState.animateScrollToItem(targetIdx + 1)
                         }
                     }
@@ -518,6 +467,79 @@ private fun ChatThreadContent(
                 sendTestTag = UiTestTags.THREAD_SEND_BUTTON,
                 emojiTestTag = UiTestTags.THREAD_EMOJI_BUTTON,
             )
+        }
+    }
+}
+
+/** One reply in a thread: an approval, an agent's notice or run of notices, or a message. */
+@Composable
+private fun ThreadEntry(
+    entry: AgentNotices.TranscriptDisplayEntry,
+    viewModel: ChatMessageListViewModel,
+    approvalDecisions: Map<AgentApprovals.ApprovalKey, AgentApprovals.ApprovalResolution.Decided>,
+    nowEpochSec: Long,
+    expanded: Boolean,
+    onToggleNoticeRun: () -> Unit,
+    onCopy: (LocalChatMessage) -> Unit,
+    onReactionError: () -> Unit,
+) {
+    when (entry) {
+        is AgentNotices.TranscriptDisplayEntry.AgentNoticeRun -> {
+            AgentNoticeRunRow(
+                run = entry,
+                expanded = expanded,
+                newestFirst = true,
+                onToggle = onToggleNoticeRun,
+            )
+        }
+        is AgentNotices.TranscriptDisplayEntry.Single -> {
+            val reply = entry.message
+            val approvalRequest = if (reply.chatMessage.messageType == ChatMessage.TYPE_AGENT_APPROVAL) {
+                AgentApprovals.decodeRequestOrNull(reply.chatMessage.content)
+            } else {
+                null
+            }
+            when {
+                approvalRequest != null -> {
+                    val resolution = AgentApprovals.resolutionFor(
+                        promptMessage = reply,
+                        request = approvalRequest,
+                        decisions = approvalDecisions,
+                        nowEpochSec = nowEpochSec,
+                    )
+                    AgentApprovalCard(
+                        localChatMessage = reply,
+                        request = approvalRequest,
+                        resolution = resolution,
+                        onDecide = { choice ->
+                            viewModel.sendAgentApprovalDecision(
+                                promptMessage = reply,
+                                request = approvalRequest,
+                                choice = choice,
+                            )
+                        },
+                    )
+                }
+                reply.chatMessage.messageType in ChatMessage.AGENT_NOTICE_TYPES ||
+                    reply.chatMessage.messageType == ChatMessage.TYPE_AGENT_APPROVAL_REPLY -> {
+                    RitualNotice(
+                        localChatMessage = reply,
+                        isAnswered = true,
+                        isSettled = true,
+                        onClick = null,
+                        opens = null,
+                    )
+                }
+                else -> {
+                    ThreadMessageCard(
+                        localChatMessage = reply,
+                        viewModel = viewModel,
+                        isRoot = false,
+                        onCopy = { onCopy(reply) },
+                        onReactionError = onReactionError,
+                    )
+                }
+            }
         }
     }
 }
@@ -792,43 +814,6 @@ private fun ThreadMessageCard(
                 },
                 modifier = Modifier.padding(top = MaterialTheme.spacing.space50),
             )
-        }
-    }
-}
-
-/**
- * Keeps a top-down thread `LazyColumn` anchored to its latest item when the
- * viewport shrinks (for example when the software keyboard animates open),
- * provided the user was already at the bottom rather than reading older replies.
- */
-@Composable
-internal fun KeepThreadAnchoredOnViewportShrink(
-    listState: LazyListState,
-    resetKey: Any?,
-) {
-    LaunchedEffect(resetKey, listState) {
-        var previousViewportHeight = 0
-        var wasAtBottom = true
-        snapshotFlow {
-            Triple(
-                listState.layoutInfo.viewportSize.height,
-                listState.canScrollForward,
-                listState.layoutInfo.totalItemsCount,
-            )
-        }.collect { (viewportHeight, canScrollForward, totalItems) ->
-            if (viewportHeight > 0 &&
-                previousViewportHeight > 0 &&
-                viewportHeight < previousViewportHeight &&
-                wasAtBottom &&
-                totalItems > 0
-            ) {
-                withFrameNanos { }
-                listState.scrollToItem(totalItems - 1)
-            }
-            previousViewportHeight = viewportHeight
-            if (viewportHeight > 0) {
-                wasAtBottom = !canScrollForward
-            }
         }
     }
 }

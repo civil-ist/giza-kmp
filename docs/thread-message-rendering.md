@@ -138,6 +138,16 @@ this one. If the test fails, both lists need
 `requestScrollToItem` is foundation 1.7+, in the CMP 1.12.2 this repo uses, and it moves the list
 in the same frame without animating.
 
+**Built.** The check came out in Giza's favour: a reply or message inserted at index 0 while the
+list sits there is shown, in the thread and in the transcript alike, so neither needs
+`requestScrollToItem`. The reply rendering moved into a `ThreadEntry` composable so the list reads
+in D1's order. `ChatThreadScreen` takes the `listState` too, which is how
+`ChatThreadOrderJvmTest` drives the thread without the room around it. `ThreadFixture` gained
+`threadMessages`, `threadOf` and `viewModel` for that, and a `live` flow for the transcript's
+case. The old code cannot run against the first test, since it had no `listState` to hand in.
+What the test pins is the behaviour: the newest reply is on screen before any frame has passed,
+and the position never leaves `0 to 0`.
+
 ### Phase 2: the scrollbar knows the list is reversed
 
 The thread is the only list that draws `VerticalLazyListScrollbar`. Reversed, the desktop thumb
