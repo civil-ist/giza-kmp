@@ -414,7 +414,7 @@ needs regardless, so 8a can start right after Phase 0.
 | feature | goes to | why |
 |---|---|---|
 | curated lists (31888–31890), 8.2k lines | stays in Curare, as a host feature on `claim`, `GroupSignable`, `lines` and host destinations | it is Curare's product |
-| group relay lists | the library | any group with a key can sign its own relay lists. It fits beside [group-nostr-profile-and-posts.md](./group-nostr-profile-and-posts.md) |
+| group relay lists | the library (**ported**, see D1 of [group-nostr-profile-and-posts.md](./group-nostr-profile-and-posts.md)) | any group with a key can sign its own relay lists. It fits beside [group-nostr-profile-and-posts.md](./group-nostr-profile-and-posts.md) |
 | room type, convenient or robust | dropped, under [remove-convenient-groups.md](./remove-convenient-groups.md) | the library can still join, read and leave a convenient room. It will not make one |
 | DKG round approval screens | dropped, under [automatic-key-ceremony.md](./automatic-key-ceremony.md) | joining is the only approval. Curare's owners have to agree to this (Q4) |
 | `nip30303` | deleted before adoption | it is dead code, and Curare's own `ceremony-creation.md` F13 already deletes it |

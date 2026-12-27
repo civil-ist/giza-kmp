@@ -336,7 +336,9 @@ is its own proposal from the inbox's settings.
 
 This brings back one of the four relay lists
 [group-nostr-profile-and-posts.md](./group-nostr-profile-and-posts.md#d1-profile-and-posts-only-relay-lists-stay-out)
-left out, and only that one: an inbox nobody can deliver to is not an inbox. `InboxKeyRefusal`
+left out, and only that one: an inbox nobody can deliver to is not an inbox. (The other three
+have since been ported; the relays editor shows this one as its Messages list and keeps to this
+section's rules.) `InboxKeyRefusal`
 declines a 10050 whose relays are not all `wss://` and public (the profile plan's
 `relayUrlOrNull`).
 
