@@ -3,6 +3,8 @@ package mobi.giza.compose.ui.view.model
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
 import fr.acinq.bitcoin.PrivateKey
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -73,10 +75,13 @@ class ProposeConfederationViewModelJvmTest {
 
     private fun profile(key: HexKey, name: String) = Profile(publicKey = key, nostrEventId = "e".repeat(64), displayName = name, createdAt = Instant.fromEpochSeconds(1_790_000_000))
 
-    private val asked = mutableListOf<HexKey>()
+    // What the fakes record is written by every group's lookup, each on its own Dispatchers.IO
+    // thread, and read and written from the test's: a plain list or map lost an entry when two
+    // lookups recorded at once, and `askedKinds[polis]` came back without it.
+    private val asked = CopyOnWriteArrayList<HexKey>()
 
     /** The kinds the relays were asked for, by key. */
-    private val askedKinds = mutableMapOf<HexKey, List<Int>>()
+    private val askedKinds = ConcurrentHashMap<HexKey, List<Int>>()
 
     /** Groups whose inbox this device has heard announced. A key absent here has announced none. */
     private val inboxes = mutableSetOf(polis, ekklesia)
@@ -84,7 +89,7 @@ class ProposeConfederationViewModelJvmTest {
     /** Whether this device holds this group's announced inbox key. */
     private var holdsInbox = true
 
-    private val lookupGates = mutableMapOf<HexKey, CompletableDeferred<Unit>>()
+    private val lookupGates = ConcurrentHashMap<HexKey, CompletableDeferred<Unit>>()
 
     private val nostr = object : NostrRepository by NostrRepository.NO_OP_NOSTR_REPOSITORY {
         override suspend fun queueSynchronizeNostrEvent(synchronizeNostrEventRequests: List<SynchronizeNostrEventRequest>) {
