@@ -730,6 +730,7 @@ public final class mobi/giza/compose/core/BuildConfig {
 	public static final field BUILD_TYPE Ljava/lang/String;
 	public static final field DEBUG Z
 	public static final field GIZA_DM_RELAYS Ljava/lang/String;
+	public static final field GIZA_TEST_RELAY Ljava/lang/String;
 	public static final field LIBRARY_PACKAGE_NAME Ljava/lang/String;
 	public fun <init> ()V
 }
@@ -12974,6 +12975,7 @@ public final class mobi/giza/compose/nostr/Relays {
 	public final fun getPrimal ()Lcom/vitorpamplona/quartz/nip01Core/relay/normalizer/NormalizedRelayUrl;
 	public final fun getPurplepages ()Lcom/vitorpamplona/quartz/nip01Core/relay/normalizer/NormalizedRelayUrl;
 	public final fun getSearchQuerableRelaySet ()Ljava/util/Set;
+	public final fun getTestRelay ()Lcom/vitorpamplona/quartz/nip01Core/relay/normalizer/NormalizedRelayUrl;
 	public final fun getUserkinds ()Lcom/vitorpamplona/quartz/nip01Core/relay/normalizer/NormalizedRelayUrl;
 	public final fun getWhere ()Lcom/vitorpamplona/quartz/nip01Core/relay/normalizer/NormalizedRelayUrl;
 	public final fun getWine ()Lcom/vitorpamplona/quartz/nip01Core/relay/normalizer/NormalizedRelayUrl;
