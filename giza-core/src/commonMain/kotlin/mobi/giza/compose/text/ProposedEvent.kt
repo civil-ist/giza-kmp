@@ -14,7 +14,9 @@ import mobi.giza.compose.nostr.confederation.ConfederationStatements
 import mobi.giza.compose.bunker.BunkerSanitizer
 import mobi.giza.compose.managers.SharedKeyDerivation
 import mobi.giza.compose.managers.WalletRefusal
+import mobi.giza.compose.nostr.GroupRelaySet
 import mobi.giza.compose.nostr.RetiredKinds
+import com.vitorpamplona.quartz.nip01Core.relay.normalizer.displayUrl
 import mobi.giza.compose.nostr.frost.GovernanceStatementEvent
 import mobi.giza.compose.nostr.inbox.InboxAnnouncement
 import mobi.giza.compose.nostr.inbox.InboxSeal
@@ -84,6 +86,12 @@ object ProposedEvent {
                 event.tags.isNotEmpty() ||
                     cleanedContent.length > 240 ||
                     event.content != cleanedContent
+
+            // The summary names the relays a stranger could dial; anything else in
+            // the list -- a LAN relay, a stray tag, content -- is shown in full.
+            in GroupRelaySet.KINDS -> GroupRelaySet.ofKind(event.kind)!!.let { set ->
+                event.content.isNotEmpty() || set.parse(event.tags).size != event.tags.size
+            }
 
             else -> true
         }
@@ -198,6 +206,17 @@ object ProposedEvent {
             detail = InboxAnnouncement.announcedRelaysOf(event).joinToString(", ") { it.url.removePrefix("wss://").trimEnd('/') }
                 .ifEmpty { "No relays" },
         )
+
+        // One of the group's relay lists (docs/group-nostr-profile-and-posts.md, D1),
+        // shown as hosts: every entry starts wss://, so the scheme is the part that
+        // never tells two apart. An empty one is a list the group is withdrawing, and
+        // says so. Messages is the inbox's 10050, said above in the inbox's words.
+        in GroupRelaySet.KINDS -> GroupRelaySet.ofKind(event.kind)!!.let { set ->
+            Summary(
+                label = "${set.name} relay list",
+                detail = set.parse(event.tags).joinToString { it.displayUrl() }.ifEmpty { "No relays" },
+            )
+        }
 
         // The group's own profile. Named by what the group would be called and
         // what it would say about itself, which is the whole of what is being

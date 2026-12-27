@@ -1403,8 +1403,15 @@ object FrostSigningManager {
      * docs/group-nostr-profile-and-posts.md, D5.
      */
     private fun isUnshowableSession(session: FrostSigningSession, items: List<FrostSigningItem>): Boolean =
-        session.subject == FrostSigningSubject.EVENTS &&
-            items.any { item -> Event.fromJsonOrNull(item.unsignedEventJson)?.let(GroupStatementRefusal::of) != null }
+        unshowableReason(session, items) != null
+
+    /** The reason [GroupStatementRefusal] gives for [session], or null when it declines nothing in it. */
+    private fun unshowableReason(session: FrostSigningSession, items: List<FrostSigningItem>): String? =
+        if (session.subject != FrostSigningSubject.EVENTS) {
+            null
+        } else {
+            GroupStatementRefusal.reasonFor(items.mapNotNull { Event.fromJsonOrNull(it.unsignedEventJson) })
+        }
 
     /**
      * The confederation refusal that applies to [session] now, read again from what it
@@ -3931,11 +3938,12 @@ object FrostSigningManager {
         val confederationReason = ConfederationRefusal.reasonFor(database, session.id)
         val inboxReason = InboxRefusal.reasonFor(database, session.id)
         val refusedReason = refusedSessionReason(session, items)
+        val unshowableReason = unshowableReason(session, items)
         val reason = when {
             confederationReason != null -> confederationReason
             inboxReason != null -> inboxReason
             refusedReason != null -> refusedReason
-            isUnshowableSession(session, items) -> GroupStatementRefusal.REASON
+            unshowableReason != null -> unshowableReason
             session.subject == FrostSigningSubject.EVENTS && GroupDmRefusal.involvesItems(items) ->
                 GroupDmRefusal.reasonFor(database, session.chatRoomId, session.userPublicKey)
             !holdsShareFor(database, session) -> GENERATION_REFUSAL

@@ -34,6 +34,7 @@ import mobi.giza.compose.database.model.types.FrostSigningSubject
 import mobi.giza.compose.extensions.toHex
 import mobi.giza.compose.nostr.dkg.DkgRitualEvents
 import mobi.giza.compose.nostr.frost.FrostSigningEvents
+import com.vitorpamplona.quartz.nip65RelayList.AdvertisedRelayListEvent
 
 /**
  * Giza declines a profile or a post that nothing would show once signed, out loud
@@ -158,7 +159,7 @@ class GroupStatementDeclineJvmTest {
         return session.id
     }
 
-    private suspend fun assertDeclinedAsUnshowable(sessionId: String) {
+    private suspend fun assertDeclinedAsUnshowable(sessionId: String, reason: String = GroupStatementRefusal.REASON) {
         val session = db.frostSigningSessionDao().getSessionById(sessionId)
         assertNotNull(session, "declined, not dropped: the session is filed so the decline can go out")
         assertNotNull(session.signDeclinedAt)
@@ -167,7 +168,7 @@ class GroupStatementDeclineJvmTest {
 
         val declines = queued(FrostSigningEvents.DECLINE)
         assertEquals(1, declines.size, "the decline is published, so the group counts it")
-        assertEquals(GroupStatementRefusal.REASON, declines.single().content)
+        assertEquals(reason, declines.single().content)
         assertEquals(emptyList(), queued(FrostSigningEvents.NONCE), "and nothing of the signature goes out")
     }
 
@@ -195,6 +196,45 @@ class GroupStatementDeclineJvmTest {
     @Test
     fun `a post with something to say is put to the member`() = runBlocking {
         assertAsked(proposalReachesBob(kind = TextNoteEvent.KIND, content = "We meet on Thursday"))
+    }
+
+    @Test
+    fun `a relay list naming a relay no stranger could reach is declined on arrival`() = runBlocking {
+        // A Curare peer refuses only loopback, and a hand-built proposal refuses
+        // nothing. The group's signature on a LAN address tells the network where
+        // to find it at a place only its own members could reach.
+        assertDeclinedAsUnshowable(
+            proposalReachesBob(
+                kind = AdvertisedRelayListEvent.KIND,
+                tags = arrayOf(arrayOf("r", "wss://relay.one.example"), arrayOf("r", "wss://192.168.1.4")),
+                content = "",
+            ),
+            reason = GroupStatementRefusal.RELAYS_REASON,
+        )
+    }
+
+    @Test
+    fun `a relay list carrying content is declined, since a group has no encrypted half`() = runBlocking {
+        assertDeclinedAsUnshowable(
+            proposalReachesBob(kind = 10007, tags = arrayOf(arrayOf("relay", "wss://relay.one.example")), content = "ciphertext"),
+            reason = GroupStatementRefusal.RELAYS_REASON,
+        )
+    }
+
+    @Test
+    fun `a relay list of public relays is put to the member`() = runBlocking {
+        assertAsked(
+            proposalReachesBob(
+                kind = AdvertisedRelayListEvent.KIND,
+                tags = arrayOf(arrayOf("r", "wss://relay.one.example"), arrayOf("r", "wss://relay.two.example", "read")),
+                content = "",
+            )
+        )
+    }
+
+    @Test
+    fun `an empty blocked list is a withdrawal, and is put to the member`() = runBlocking {
+        assertAsked(proposalReachesBob(kind = 10006, content = ""))
     }
 
     @Test

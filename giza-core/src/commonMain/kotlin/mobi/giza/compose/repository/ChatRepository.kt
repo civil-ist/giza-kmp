@@ -28,6 +28,7 @@ import mobi.giza.compose.managers.MarmotGroupCreation
 import mobi.giza.compose.managers.SubgroupManager
 import mobi.giza.compose.nostr.GroupNostrProfile
 import mobi.giza.compose.nostr.GroupPost
+import mobi.giza.compose.nostr.GroupRelayList
 import mobi.giza.compose.nostr.MarmotProfile
 import mobi.giza.compose.managers.PromotionManager
 import mobi.giza.compose.managers.MemberActionPolicy
@@ -127,6 +128,17 @@ interface ChatRepository {
      * means the group has said nothing publicly that this device holds.
      */
     suspend fun groupPosts(chatRoomId: String): List<GroupPost>
+
+    /**
+     * Where the group has said it lives on nostr: one entry per [GroupRelaySet], in
+     * the editor's order, the newest list the group signed for each.
+     *
+     * Never short. A set the group has never agreed reads back unsigned and empty,
+     * so a screen always has a row per set and `GroupRelayList.isAgreed` separates
+     * "never said" from "said nothing". docs/group-nostr-profile-and-posts.md, D1.
+     */
+    suspend fun groupRelayLists(chatRoomId: String): List<GroupRelayList> =
+        GroupRelayList.allAmong(emptyList(), chatRoomId)
 
     /**
      * One event the group signed, as the group signed it, or null when this
