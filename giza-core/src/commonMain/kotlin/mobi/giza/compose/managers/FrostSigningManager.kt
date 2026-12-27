@@ -448,6 +448,10 @@ object FrostSigningManager {
         }
         // What every signer would decline, refused before anybody is asked.
         StoredSecretRefusal.of(database, ceremony, unsignedEvents, localChatRoom.chatRoom.id)?.let { throw IllegalStateException(it) }
+        // And what no reader would show (docs/group-nostr-profile-and-posts.md, D5): proposing is
+        // the proposer's approval, so without this the session below would be approved and
+        // advanced -- this device's nonce and all -- over an event its own signer declines.
+        GroupStatementRefusal.of(unsignedEvents)?.let { why -> throw IllegalStateException("The proposal $why") }
 
         val sessionId = RandomInstance.bytes(32).toHex()
         // One second for the row and the proposal it publishes (Curare's F2): every receiver dates its

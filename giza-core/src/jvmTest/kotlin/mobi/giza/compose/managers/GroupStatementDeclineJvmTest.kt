@@ -2,6 +2,7 @@ package mobi.giza.compose.managers
 
 import androidx.room3.Room
 import com.vitorpamplona.quartz.nip01Core.core.Event
+import com.vitorpamplona.quartz.nip01Core.crypto.EventHasher
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.Kind
 import com.vitorpamplona.quartz.nip01Core.metadata.MetadataEvent
@@ -13,6 +14,7 @@ import fr.acinq.bitcoin.crypto.frost.KeyMaterial
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -126,8 +128,14 @@ class GroupStatementDeclineJvmTest {
         .filter { it.publicKey == room.chatRoom.userPublicKey }
 
     /**
-     * Alice's device proposes one event of [kind]; Bob's device receives the proposal.
-     * Returns the session id, with [db] and [room] left on Bob's device.
+     * A peer's device -- Curare's, or any build that checks nothing -- proposes one event
+     * of [kind]; Bob's device receives the proposal. Returns the session id, with [db] and
+     * [room] left on Bob's device.
+     *
+     * Alice's device proposes a post this build would propose, and the event in the
+     * proposal is then swapped for the one under test: Giza refuses to propose what its
+     * signers would decline, so a forbidden event can only reach Bob from a build that
+     * does not. Bob rebuilds the id from the fields, so the swap is what a peer would send.
      */
     private suspend fun proposalReachesBob(kind: Kind, tags: Array<Array<String>> = arrayOf(), content: String = "{}"): String {
         openDevice(alice)
@@ -135,11 +143,24 @@ class GroupStatementDeclineJvmTest {
             database = db,
             localChatRoom = room,
             userPublicKey = alice,
-            kind = kind,
-            tags = tags,
-            content = content
+            kind = TextNoteEvent.KIND,
+            tags = emptyArray(),
+            content = "A placeholder this build would propose"
         )
-        val proposal = queued(FrostSigningEvents.PROPOSAL).single().content
+        val placeholder = Event.fromJson(db.frostSigningSessionDao().getItems(session.id).single().unsignedEventJson)
+        val proposal = FrostSigningEvents.encodeProposal(
+            listOf(
+                Event(
+                    id = EventHasher.hashId(placeholder.pubKey, placeholder.createdAt, kind, tags, content),
+                    pubKey = placeholder.pubKey,
+                    createdAt = placeholder.createdAt,
+                    kind = kind,
+                    tags = tags,
+                    content = content,
+                    sig = "",
+                )
+            )
+        )
 
         openDevice(bob)
         FrostSigningManager.processSigningPayload(
@@ -235,6 +256,35 @@ class GroupStatementDeclineJvmTest {
     @Test
     fun `an empty blocked list is a withdrawal, and is put to the member`() = runBlocking {
         assertAsked(proposalReachesBob(kind = 10006, content = ""))
+    }
+
+    @Test
+    fun `this device will not propose what its signers would decline`() = runBlocking {
+        // Proposing is the proposer's approval: with autoApproveCoordinator the session
+        // would be approved and advanced, nonce and all, before any check ran. So the
+        // refusal comes first, and nothing is filed or sent.
+        openDevice(alice)
+        listOf(
+            Triple(AdvertisedRelayListEvent.KIND, arrayOf(arrayOf("r", "wss://192.168.1.4")), ""),
+            Triple(10007, arrayOf(arrayOf("relay", "wss://relay.one.example")), "ciphertext"),
+            Triple(TextNoteEvent.KIND, emptyArray<Array<String>>(), "  "),
+            Triple(MetadataEvent.KIND, emptyArray<Array<String>>(), "not json"),
+        ).forEach { (kind, tags, content) ->
+            assertFailsWith<IllegalStateException>("kind $kind was proposed") {
+                FrostSigningManager.proposeSigning(
+                    database = db,
+                    localChatRoom = room,
+                    userPublicKey = alice,
+                    kind = kind,
+                    tags = tags,
+                    content = content,
+                )
+            }
+        }
+
+        assertEquals(emptyList(), db.frostSigningSessionDao().getSessionsForChatRoom(roomId), "no session was filed")
+        assertEquals(emptyList(), queued(FrostSigningEvents.PROPOSAL), "no proposal went out")
+        assertEquals(emptyList(), queued(FrostSigningEvents.NONCE), "and no nonce")
     }
 
     @Test
