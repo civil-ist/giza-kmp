@@ -260,6 +260,21 @@ android {
             .replace("\r", "")
             .replace("\n", "")
         buildConfigField("String", "GIZA_DM_RELAYS", "\"$dmRelays\"")
+        // The relay a test build uses in place of every other -- see `Relays.testRelay`. Empty
+        // here, so every build type that does not set it has none.
+        buildConfigField("String", "GIZA_TEST_RELAY", "\"\"")
+    }
+    buildTypes {
+        getByName("debug") {
+            // `-Pgiza.testRelay=wss://relay.e2e.test` for a device run of the round-robin
+            // regression. Debug only: release keeps the empty default above whatever the
+            // property says.
+            val testRelay = providers.gradleProperty("giza.testRelay").orNull.orEmpty().trim()
+            require(testRelay.none { it == '"' || it == '\\' || it.isWhitespace() }) {
+                "giza.testRelay must be a plain url"
+            }
+            buildConfigField("String", "GIZA_TEST_RELAY", "\"$testRelay\"")
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_21

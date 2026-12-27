@@ -953,11 +953,7 @@ fun GizaNavHost(
                 val route = backStackEntry.toRoute<SocialPreconditionRoute>()
                 SocialPreconditionScreen(
                     onNavigateToSkipForNow = {
-                        navController.navigate(
-                            route = HomeRoute(
-                                activeUserPublicKey = route.activeUserPubkey
-                            )
-                        )
+                        navController.skipInviteForNow(route.activeUserPubkey)
                     },
                     onNavigateToInviteFriend = {
                         navController.navigate(

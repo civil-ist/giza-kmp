@@ -165,6 +165,16 @@ GIZA_DM_RELAYS=wss://relay.twentyone.ist \
   -x :lightning-kmp-app:lightning-kmp:bitcoin-kmp:secp256k1-kmp:jni:jvm:linux:copyJniArm64
 ```
 
+`GIZA_DM_RELAYS` adds relays beside the public ones. To keep a run *off* the public relays
+entirely -- seven test identities, their key packages and fifty proposals, as Curare's
+round-robin regression needs -- name one test relay instead: `-Pgiza.testRelay=wss://<name>` on
+an Android debug build (release builds ignore it), or the JVM system property
+`-Dgiza.testRelay=wss://<name>` on desktop. Every relay in `Relays` then resolves to it, and the
+DM relay overrides are set aside. It has to be a `wss://` *name* with a certificate the device
+trusts: sockets refuse cleartext to anything but loopback, and quartz drops loopback and private
+addresses from key packages, Welcomes and DM relay lists. Anything else is refused with a warning
+in the log. `TestRelayJvmTest` pins both halves.
+
 Once `GIZA_UI_DRIVER_READY` prints, drive the live Compose semantics tree over the `0600` Unix
 domain socket (`$XDG_DATA_HOME/giza/ui-driver.sock`):
 
