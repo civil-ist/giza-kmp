@@ -12744,6 +12744,7 @@ public final class mobi/giza/compose/nostr/GroupRelaySet : java/lang/Enum {
 	public static fun getEntries ()Lkotlin/enums/EnumEntries;
 	public final fun getHasReadWriteMarkers ()Z
 	public final fun getKind ()I
+	public final fun getRelayTagName ()Ljava/lang/String;
 	public final fun invalidRelayIn ([[Ljava/lang/String;)Ljava/lang/String;
 	public final fun isInbox ()Z
 	public final fun parse ([[Ljava/lang/String;)Ljava/util/List;
