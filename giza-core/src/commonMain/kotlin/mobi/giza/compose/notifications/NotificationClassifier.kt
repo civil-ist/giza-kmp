@@ -100,13 +100,13 @@ object NotificationClassifier {
         Line.TYPE_CHRONICLE_SENT,
         Line.TYPE_CHRONICLE_RECEIVED,
         Line.TYPE_WALLET_NOT_TAKEN_PART_IN,
-        // The three legacy group-statement types are private to ChatMessage, kept only so old rows
+        // The two legacy group-statement types are private to ChatMessage, kept only so old rows
         // still read; named here by value. The reflection in the test sees them all the same.
         "groupSchemaSigned",
         "groupEntryCurated",
         Line.TYPE_GROUP_PROFILE_SIGNED,
         Line.TYPE_GROUP_POST_SIGNED,
-        "groupRelaysSigned",
+        Line.TYPE_GROUP_RELAYS_SIGNED,
         Line.TYPE_CONFEDERATION_WITHDRAWN,
         Line.TYPE_CONFEDERATION_CEREMONY_STARTED,
         Line.TYPE_CONFEDERATION_CEREMONY_COMPLETE,

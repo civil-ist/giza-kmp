@@ -36,6 +36,8 @@ import mobi.giza.compose.nostr.inbox.InboxAnnouncement
 import mobi.giza.compose.network.relays.NostrPublishResult
 import mobi.giza.compose.network.relays.RelayPool
 import mobi.giza.compose.network.sockets.NostrIncomingMessage
+import mobi.giza.compose.nostr.GroupRelayList
+import mobi.giza.compose.nostr.GroupRelaySet
 import mobi.giza.compose.nostr.RelayUrlInput
 import mobi.giza.compose.nostr.Relays
 import mobi.giza.compose.repository.ChatRepository
@@ -67,9 +69,10 @@ import kotlin.time.Duration.Companion.milliseconds
  *
  * ### Where the relays come from
  *
- * [defaultRelaysFor]: the app's publish set. Curare seeds from the group's own
- * relay lists where it has agreed them; Giza did not bring those back
- * (docs/group-nostr-profile-and-posts.md, D1), so the member adds and removes
+ * [defaultRelaysFor]: the write relays of the group's own General list, the
+ * app's publish set where that names none, plus the indexers for a relay list and less
+ * whatever the group has blocked -- Curare's rule, now that the relay lists are
+ * ported (docs/group-nostr-profile-and-posts.md, D1). The member adds and removes
  * before sending, and the seeded list is a suggestion rather than a rule.
  */
 class BroadcastGroupSignedEventViewModel(
@@ -159,36 +162,60 @@ class BroadcastGroupSignedEventViewModel(
 
     fun initiateBroadcastGroupSignedEvent() {
         viewModelScope.launch(Dispatchers.IO) {
-            val localChatRoom = chatRepository.getChatRoomByIdentifier(chatRoomId)
-            val signedEvent = chatRepository.groupSignedEvent(chatRoomId, signedEventId)
+            broadcastGroupSignedEventUIState = load()
+        }
+    }
 
-            broadcastGroupSignedEventUIState = when {
-                localChatRoom == null ->
-                    BroadcastGroupSignedEventUIState.Error("Couldn't find the chat room")
+    /** The screen's state, read once. */
+    internal suspend fun load(): BroadcastGroupSignedEventUIState {
+        val localChatRoom = chatRepository.getChatRoomByIdentifier(chatRoomId)
+        val signedEvent = chatRepository.groupSignedEvent(chatRoomId, signedEventId)
 
-                signedEvent == null ->
-                    BroadcastGroupSignedEventUIState.Error(
-                        "This device doesn't hold that signed event"
+        return when {
+            localChatRoom == null ->
+                BroadcastGroupSignedEventUIState.Error("Couldn't find the chat room")
+
+            signedEvent == null ->
+                BroadcastGroupSignedEventUIState.Error(
+                    "This device doesn't hold that signed event"
+                )
+
+            // Only what the group says publicly ([BROADCASTABLE_KINDS]). The id
+            // arrives as a navigation argument, and this device still holds
+            // events of other kinds the group signed -- a Bennu-era wallet's,
+            // kept by the wallet removal, whose xpub on a public relay would be
+            // the group's whole history on chain to anyone. Curare's screen
+            // refused the wallet's kind; this refuses everything not on the
+            // list. docs/group-nostr-profile-and-posts.md, D7.
+            signedEvent.kind !in BROADCASTABLE_KINDS ->
+                BroadcastGroupSignedEventUIState.Error(
+                    "Only what the group says publicly is sent from here"
+                )
+
+            else -> {
+                // A list that cannot be read is not one the group never agreed:
+                // read as that, the Blocked list would be lost and the seeded
+                // relays could include one the group refused. So no send.
+                val relayLists = readRelayLists()
+                    ?: return BroadcastGroupSignedEventUIState.Error(
+                        "Couldn't read where the group has said it lives, so nothing can be sent"
                     )
-
-                // Only what the group says publicly: its profile and its posts. The
-                // id arrives as a navigation argument, and this device still holds
-                // events of other kinds the group signed -- a Bennu-era wallet's,
-                // kept by the wallet removal, whose xpub on a public relay would be
-                // the group's whole history on chain to anyone. Curare's screen
-                // refused the wallet's kind; this refuses everything that is not
-                // one of the two. docs/group-nostr-profile-and-posts.md, D7.
-                signedEvent.kind !in BROADCASTABLE_KINDS ->
-                    BroadcastGroupSignedEventUIState.Error(
-                        "Only the group's profile and its posts are sent from here"
-                    )
-
-                else -> BroadcastGroupSignedEventUIState.Loaded(
+                BroadcastGroupSignedEventUIState.Loaded(
                     localChatRoom = localChatRoom,
                     signedEvent = signedEvent,
+                    relayLists = relayLists,
                 )
             }
         }
+    }
+
+    private suspend fun readRelayLists(): List<GroupRelayList>? = try {
+        chatRepository.groupRelayLists(chatRoomId)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        logger.e("Couldn't read the relay lists of $chatRoomId", e)
+        null
     }
 
     /**
@@ -199,11 +226,11 @@ class BroadcastGroupSignedEventViewModel(
      * loaded state straight in. Once and only once, so a member who emptied the
      * list on purpose does not find it refilled by a state the view model re-emits.
      */
-    fun seedRelays(kind: Kind) {
+    fun seedRelays(relayLists: List<GroupRelayList>, kind: Kind) {
         if (isSeeded) return
         isSeeded = true
 
-        relays.addAll(defaultRelaysFor(kind))
+        relays.addAll(defaultRelaysFor(relayLists, kind))
     }
 
     fun clearAddFailure() {
@@ -299,11 +326,12 @@ class BroadcastGroupSignedEventViewModel(
         /**
          * The kinds this screen will put on a relay: the group's profile and posts, and its
          * confederation events, which a member sends again by hand when the device that
-         * signed for them never got them out (docs/confederation.md, D9), and its inbox's key
-         * and relays, for the same reason (docs/group-inbox.md, D7).
+         * signed for them never got them out (docs/confederation.md, D9), its inbox's key
+         * and relays, for the same reason (docs/group-inbox.md, D7), and its relay lists,
+         * which say where it lives and reach nostr only when a member sends them.
          */
         val BROADCASTABLE_KINDS: Set<Kind> = setOf(MetadataEvent.KIND, TextNoteEvent.KIND) + ConfederationKinds.ALL +
-            setOf(InboxAnnouncement.KEY_KIND, InboxAnnouncement.RELAYS_KIND)
+            setOf(InboxAnnouncement.KEY_KIND, InboxAnnouncement.RELAYS_KIND) + GroupRelaySet.KINDS
 
         /**
          * Sends [signedEvent] to [targets] and says what each relay answered.
@@ -419,19 +447,37 @@ class BroadcastGroupSignedEventViewModel(
         )
 
         /**
-         * Where an event of [kind] should go, before the member has said otherwise:
-         * the app's publish set, since a list of nothing would make the button a
-         * no-op until somebody typed a relay.
+         * Where an event of [kind] should go, before the member has said otherwise.
          *
-         * A function of the event rather than a constant so the group's own relay
-         * lists, or a rule per kind, can come back without touching the screen
-         * (docs/group-nostr-profile-and-posts.md, D1). Curare's version reads the
-         * group's General list, adds the indexers for a relay list, and drops what
-         * the group blocked.
+         * The group's General list is the answer NIP-65 gives -- its write relays --
+         * and the app's own publish set stands in wherever that names none: a group
+         * that has agreed no list, or one whose list is empty or only read from,
+         * since a list of nothing would make the button a no-op until somebody
+         * edits it. Curare's rule. The member sees the seeded list before sending. A relay list goes to the
+         * indexers as well: the list says where to find the group, so sending it
+         * only to the relays it names is circular. And nothing goes to a relay the
+         * group has blocked, whatever the other lists say; that is what a blocked
+         * list is for.
+         *
+         * Curare's, less its curated schemas' relays, which are Curare's own.
          */
-        @Suppress("UNUSED_PARAMETER")
-        fun defaultRelaysFor(kind: Kind): List<NormalizedRelayUrl> =
-            Relays.eventPublishRelaySet.toList()
+        fun defaultRelaysFor(relayLists: List<GroupRelayList>, kind: Kind): List<NormalizedRelayUrl> {
+            val general = relayLists.firstOrNull { it.set == GroupRelaySet.General }
+                ?.relays.orEmpty()
+                .filter { it.write }
+                .map { it.url }
+
+            val where = general.ifEmpty { Relays.eventPublishRelaySet.toList() }
+
+            val indexers = if (kind in GroupRelaySet.KINDS) Relays.DefaultIndexerRelayList.toList() else emptyList()
+
+            val blocked = relayLists.firstOrNull { it.set == GroupRelaySet.Blocked }
+                ?.relays.orEmpty()
+                .map { it.url }
+                .toSet()
+
+            return (where + indexers).distinct().filterNot { it in blocked }
+        }
 
         fun factory(
             activeUserPublicKey: HexKey,

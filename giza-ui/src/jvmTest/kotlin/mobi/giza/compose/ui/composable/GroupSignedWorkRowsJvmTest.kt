@@ -7,11 +7,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runDesktopComposeUiTest
 import mobi.giza.compose.nostr.GroupNostrProfile
 import mobi.giza.compose.nostr.GroupPost
+import mobi.giza.compose.nostr.GroupRelayList
 import mobi.giza.compose.repository.ChatRepository
 import mobi.giza.compose.repository.NostrRepository
 import mobi.giza.compose.ui.composable.GroupSignedWorkFixtures.activeUserPublicKey
@@ -20,6 +22,7 @@ import mobi.giza.compose.ui.composable.GroupSignedWorkFixtures.post
 import mobi.giza.compose.ui.composable.GroupSignedWorkFixtures.profile
 import mobi.giza.compose.ui.composable.navigation.routes.GroupNostrProfileRoute
 import mobi.giza.compose.ui.composable.navigation.routes.GroupPostsRoute
+import mobi.giza.compose.ui.composable.navigation.routes.GroupRelaysRoute
 import mobi.giza.compose.ui.composable.navigation.routes.ProposeGroupEventRoute
 import mobi.giza.compose.ui.composable.navigation.routes.Route
 import mobi.giza.compose.ui.composable.widgets.LocalCanSign
@@ -28,6 +31,7 @@ import mobi.giza.compose.ui.theme.GizaTheme
 import mobi.giza.compose.ui.view.state.ChatRoomDetailUIState
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 /**
  * The rows on the group's screen that lead to what the group says as itself on
@@ -130,7 +134,32 @@ class GroupSignedWorkRowsJvmTest {
     }
 
     @Test
-    fun `there is no relays row`() = render(state(groupNostrProfile = profile)) {
+    fun `the relays row counts the lists the group agreed, and opens them`() {
+        var opened: Route? = null
+
+        render(
+            state(groupNostrProfile = profile, groupRelayLists = GroupSignedWorkFixtures.signedRelayLists()),
+            onNavigateToRoute = { opened = it },
+        ) {
+            onNodeWithText("Relays").assertIsDisplayed()
+            onNodeWithText("2 of 4 lists agreed").assertIsDisplayed().performClick()
+        }
+
+        assertEquals(GroupRelaysRoute(activeUserPublicKey, chatRoomId, relayHint = null), opened)
+    }
+
+    @Test
+    fun `the relays row sits between the profile and the posts`() = render(state(groupNostrProfile = profile)) {
+        val profileTop = onNodeWithText("Nostr profile").getBoundsInRoot().top
+        val relaysTop = onNodeWithText("Relays").getBoundsInRoot().top
+        val postsTop = onNodeWithText("Posts").getBoundsInRoot().top
+
+        assertTrue(profileTop < relaysTop && relaysTop < postsTop)
+        onNodeWithText("0 of 4 lists agreed").assertIsDisplayed()
+    }
+
+    @Test
+    fun `a NIP-17 room has no relays row`() = render(state(groupNostrProfile = null, mlsGroupState = null)) {
         onNodeWithText("Relays").assertDoesNotExist()
         onNodeWithText("Subgroups").assertIsDisplayed()
     }
@@ -138,6 +167,7 @@ class GroupSignedWorkRowsJvmTest {
     private fun state(
         groupNostrProfile: GroupNostrProfile?,
         groupPosts: List<GroupPost> = emptyList(),
+        groupRelayLists: List<GroupRelayList> = GroupRelayList.allAmong(emptyList(), GroupSignedWorkFixtures.chatRoomId),
         mlsGroupState: String? = "state",
         canProposeAsGroup: Boolean = true,
     ) = ChatRoomDetailUIState.Loaded(
@@ -145,6 +175,7 @@ class GroupSignedWorkRowsJvmTest {
         groupKeyState = GroupSignedWorkFixtures.groupKeyState,
         groupNostrProfile = groupNostrProfile,
         groupPosts = groupPosts,
+        groupRelayLists = groupRelayLists,
         canProposeAsGroup = canProposeAsGroup,
     )
 

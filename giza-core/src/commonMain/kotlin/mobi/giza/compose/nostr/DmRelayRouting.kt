@@ -18,13 +18,19 @@ import mobi.giza.compose.database.model.NostrEvent
 object DmRelayRouting {
     const val MAX_ANNOUNCED_DM_RELAYS = 5
 
+    /**
+     * [raw] as a relay anyone else could dial, or null: [RelayUrlSecurity]'s `wss://` with no
+     * loopback cleartext, and neither local nor unreachable from another machine. The one rule
+     * for a relay this app tells strangers about, a DM relay list's and a group's alike.
+     */
+    fun publicRelayOrNull(raw: String): NormalizedRelayUrl? =
+        RelayUrlSecurity
+            .normalizeAllowedRelayUrlOrNull(raw, allowLoopbackCleartext = false)
+            ?.takeIf { !it.isLocalHost() && it.isDialableFromOthers() }
+
     private fun sanitizePublicRelays(rawUrls: Sequence<String>): List<NormalizedRelayUrl> =
         rawUrls
-            .mapNotNull { raw ->
-                RelayUrlSecurity
-                    .normalizeAllowedRelayUrlOrNull(raw, allowLoopbackCleartext = false)
-                    ?.takeIf { !it.isLocalHost() && it.isDialableFromOthers() }
-            }
+            .mapNotNull(::publicRelayOrNull)
             .distinct()
             .take(MAX_ANNOUNCED_DM_RELAYS)
             .toList()

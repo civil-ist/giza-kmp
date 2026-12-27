@@ -135,14 +135,66 @@ class ProposedEventTest {
     }
 
     @Test
-    fun `a relay list is still said by its number`() {
-        // The group's relay lists were not brought back with its profile and posts
-        // (docs/group-nostr-profile-and-posts.md, D1), so a proposal for one from a
-        // Curare member is said like any other kind the app does not know.
-        assertEquals(
-            "Event of kind ${AdvertisedRelayListEvent.KIND}",
-            ProposedEvent.summarize(event(AdvertisedRelayListEvent.KIND)).label,
+    fun `a relay list is said by which list it is and the hosts it names`() {
+        // The group's relay lists, ported from Curare (docs/group-nostr-profile-and-posts.md,
+        // D1). Hosts rather than URLs: every entry starts wss://, so the scheme is the part
+        // that never tells two apart.
+        val general = ProposedEvent.summarize(
+            event(
+                AdvertisedRelayListEvent.KIND,
+                tags = arrayOf(arrayOf("r", "wss://relay.one.example"), arrayOf("r", "wss://relay.two.example", "read")),
+            )
         )
+        assertEquals("General relay list", general.label)
+        // NIP-65's markers are part of what is decided, so they are said.
+        assertEquals("relay.one.example, relay.two.example (read)", general.detail)
+
+        assertEquals("Search relay list", ProposedEvent.summarize(event(10007)).label)
+        assertEquals("Blocked relay list", ProposedEvent.summarize(event(10006)).label)
+
+        // An empty one is a list the group is withdrawing, and says so.
+        assertEquals("No relays", ProposedEvent.summarize(event(10006)).detail)
+
+        // The Messages list is the inbox's 10050 and keeps the inbox's words.
+        assertEquals(
+            "Where the group receives private messages",
+            ProposedEvent.summarize(event(10050)).label,
+        )
+    }
+
+    @Test
+    fun `a relay list naming a relay the summary leaves out shows its details`() {
+        // The summary lists the relays a stranger could dial. One that names a LAN
+        // address, or carries content, has more in it than the summary says.
+        val clean = event(10002, tags = arrayOf(arrayOf("r", "wss://relay.one.example")))
+        val lan = event(10002, tags = arrayOf(arrayOf("r", "wss://relay.one.example"), arrayOf("r", "wss://192.168.1.4")))
+        val withContent = event(10007, content = "ciphertext")
+
+        assertEquals(false, ProposedEvent.hasHiddenDetails(clean))
+        assertEquals(true, ProposedEvent.hasHiddenDetails(lan))
+        assertEquals(true, ProposedEvent.hasHiddenDetails(withContent))
+    }
+
+    @Test
+    fun `a relay tag in any shape this app does not write shows its details`() {
+        // Review of #189: these kinds reach the signing screen from an external
+        // NIP-46 client too, and anything the summary leaves out must force the raw
+        // view. A General marker is said in the summary, so it alone does not.
+        val shown = listOf(
+            event(10002, tags = arrayOf(arrayOf("r", "wss://relay.one.example", "write"))),
+            event(10007, tags = arrayOf(arrayOf("relay", "wss://relay.one.example"))),
+        )
+        val hidden = listOf(
+            event(10007, tags = arrayOf(arrayOf("relay", "wss://relay.one.example", "hidden"))),
+            event(10002, tags = arrayOf(arrayOf("r", "wss://relay.one.example", "read", "hidden"))),
+            event(10002, tags = arrayOf(arrayOf("r", "wss://relay.one.example", "sometimes"))),
+            event(10006, tags = arrayOf(arrayOf("relay", "wss://relay.one.example"), arrayOf("alt", "x"))),
+            event(10006, tags = arrayOf(arrayOf("relay", "wss://relay.one.example"), arrayOf("relay", "wss://relay.one.example"))),
+            event(10007, tags = arrayOf(arrayOf("relay", "wss://relay.one.example/\u202Eexe"))),
+        )
+
+        shown.forEach { assertFalse(ProposedEvent.hasHiddenDetails(it), it.tags.contentDeepToString()) }
+        hidden.forEach { assertTrue(ProposedEvent.hasHiddenDetails(it), it.tags.contentDeepToString()) }
     }
 
     /**

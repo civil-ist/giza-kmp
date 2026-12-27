@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.Autorenew
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.Campaign
+import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
@@ -222,6 +223,8 @@ import mobi.giza.compose.resources.only_its_admins_read_them
 import mobi.giza.compose.resources.open_the_groups_messages
 import mobi.giza.compose.resources.parent_group
 import mobi.giza.compose.resources.posts
+import mobi.giza.compose.resources.relays
+import mobi.giza.compose.resources.n_of_m_relay_lists_agreed
 import mobi.giza.compose.resources.promotion_accepted
 import mobi.giza.compose.resources.proposals
 import mobi.giza.compose.resources.propose_event
@@ -286,6 +289,8 @@ import mobi.giza.compose.ui.composable.navigation.routes.GroupInboxRoute
 import mobi.giza.compose.ui.composable.navigation.routes.GroupInboxSettingsRoute
 import mobi.giza.compose.ui.composable.navigation.routes.GroupNostrProfileRoute
 import mobi.giza.compose.ui.composable.navigation.routes.GroupPostsRoute
+import mobi.giza.compose.ui.composable.navigation.routes.GroupRelaysRoute
+import mobi.giza.compose.nostr.GroupRelaySet
 import mobi.giza.compose.ui.composable.navigation.routes.GroupSharesRoute
 import mobi.giza.compose.ui.composable.navigation.routes.GroupSecretsRoute
 import mobi.giza.compose.ui.composable.navigation.routes.HermesProfilesRoute
@@ -1154,6 +1159,30 @@ private fun LazyListScope.hubSections(
                         onClick = {
                             onNavigateToRoute.invoke(
                                 GroupNostrProfileRoute(
+                                    activeUserPublicKey = activeUserPublicKey,
+                                    chatRoomId = chatRoomId,
+                                    relayHint = relayHint,
+                                )
+                            )
+                        },
+                    )
+                    SectionDivider()
+                    // Directly under the profile, because between them they are the
+                    // group's account of itself on nostr: who it says it is, and where
+                    // it says it can be found.
+                    DetailNavRow(
+                        icon = Icons.Default.Dns,
+                        headline = stringResource(Res.string.relays),
+                        // How many of the four lists the group has agreed, counted
+                        // against the sets rather than the entries.
+                        supporting = stringResource(
+                            Res.string.n_of_m_relay_lists_agreed,
+                            uiState.groupRelayLists.count { it.isAgreed },
+                            GroupRelaySet.entries.size,
+                        ),
+                        onClick = {
+                            onNavigateToRoute.invoke(
+                                GroupRelaysRoute(
                                     activeUserPublicKey = activeUserPublicKey,
                                     chatRoomId = chatRoomId,
                                     relayHint = relayHint,

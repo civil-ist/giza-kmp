@@ -128,7 +128,7 @@ class BroadcastLeavesNoRowJvmTest {
             state
         }
 
-        viewModel.seedRelays(loaded.signedEvent.kind)
+        viewModel.seedRelays(loaded.relayLists, loaded.signedEvent.kind)
         val send = assertNotNull(viewModel.broadcast(loaded.signedEvent, onNoRelays = {}))
         withTimeout(5_000) { send.join() }
 

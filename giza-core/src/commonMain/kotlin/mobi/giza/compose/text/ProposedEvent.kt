@@ -14,7 +14,9 @@ import mobi.giza.compose.nostr.confederation.ConfederationStatements
 import mobi.giza.compose.bunker.BunkerSanitizer
 import mobi.giza.compose.managers.SharedKeyDerivation
 import mobi.giza.compose.managers.WalletRefusal
+import mobi.giza.compose.nostr.GroupRelaySet
 import mobi.giza.compose.nostr.RetiredKinds
+import com.vitorpamplona.quartz.nip01Core.relay.normalizer.displayUrl
 import mobi.giza.compose.nostr.frost.GovernanceStatementEvent
 import mobi.giza.compose.nostr.inbox.InboxAnnouncement
 import mobi.giza.compose.nostr.inbox.InboxSeal
@@ -84,6 +86,18 @@ object ProposedEvent {
                 event.tags.isNotEmpty() ||
                     cleanedContent.length > 240 ||
                     event.content != cleanedContent
+
+            // The summary says each relay a stranger could dial, and General's
+            // markers. Anything else in the list -- content, a tag of another
+            // shape or name, a relay twice, a control or bidi character -- is
+            // shown in full, since these also arrive from external NIP-46 clients.
+            in GroupRelaySet.KINDS -> GroupRelaySet.ofKind(event.kind)!!.let { set ->
+                event.content.isNotEmpty() ||
+                    set.invalidRelayIn(event.tags) != null ||
+                    event.tags.any { it.isEmpty() || it[0] != set.relayTagName } ||
+                    set.parse(event.tags).size != event.tags.size ||
+                    event.tags.any { row -> row.any(BunkerSanitizer::hasControlOrBidi) }
+            }
 
             else -> true
         }
@@ -199,6 +213,24 @@ object ProposedEvent {
                 .ifEmpty { "No relays" },
         )
 
+        // One of the group's relay lists (docs/group-nostr-profile-and-posts.md, D1),
+        // shown as hosts: every entry starts wss://, so the scheme is the part that
+        // never tells two apart. An empty one is a list the group is withdrawing, and
+        // says so. Messages is the inbox's 10050, said above in the inbox's words.
+        in GroupRelaySet.KINDS -> GroupRelaySet.ofKind(event.kind)!!.let { set ->
+            Summary(
+                label = "${set.name} relay list",
+                detail = set.parse(event.tags).joinToString { relay ->
+                    val host = BunkerSanitizer.clean(relay.displayUrl())
+                    when {
+                        !set.hasReadWriteMarkers || (relay.read && relay.write) -> host
+                        relay.read -> "$host (read)"
+                        else -> "$host (write)"
+                    }
+                }.ifEmpty { "No relays" },
+            )
+        }
+
         // The group's own profile. Named by what the group would be called and
         // what it would say about itself, which is the whole of what is being
         // decided; the JSON in the content is the one thing a signer should not
@@ -271,8 +303,8 @@ object ProposedEvent {
         // NIP-98 HTTP auth, Blossom, Zapstore/NIP-82, NIP-58 badges).
         // Client-supplied fields are sanitized against control characters and Unicode
         // bidi overrides (Regent `sanitize.rs` pattern) before reaching admin prompts.
-        // Note: kind 10002 (NIP-65) and kind 30023 are intentionally left as generic
-        // "Event of kind N" to honor upstream ProposedEventTest invariants.
+        // Kind 10002 (NIP-65) is the group's General relay list, said above; kind
+        // 30023 is still the generic "Event of kind N".
         7 -> Summary(
             label = "Reaction",
             detail = listOfNotNull(

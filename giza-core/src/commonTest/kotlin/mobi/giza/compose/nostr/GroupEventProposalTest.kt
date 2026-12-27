@@ -137,8 +137,8 @@ class GroupEventProposalTest {
             GroupEventProposal.read("""{"kind": 30023, "tags": [["d", "x"]], "content": "An article"}""")
         )
 
-        // A relay list has no section here: Giza did not bring the group's relay
-        // lists back (D1).
+        // A relay list is not pasted: it has its own editor, which checks each relay
+        // as it is added and proposes only the lists that changed.
         assertEquals(
             GroupEventProposal.Refused.KindNotAccepted(10002),
             GroupEventProposal.read("""{"kind": 10002, "tags": [["r", "wss://relay.example.com"]]}""")

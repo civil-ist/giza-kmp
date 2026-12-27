@@ -123,9 +123,31 @@ class GroupStatementApplyJvmTest {
     }
 
     @Test
-    fun `a relay list the room signed is still no line`(): Unit = runBlocking {
-        // docs/group-nostr-profile-and-posts.md, D1.
-        assertNull(apply(signedBy(room, AdvertisedRelayListEvent.KIND, "")))
+    fun `a relay list the room signed says which list it signed`(): Unit = runBlocking {
+        // The group's relay lists, ported from Curare (docs/group-nostr-profile-and-posts.md, D1).
+        val line = assertNotNull(apply(signedBy(room, AdvertisedRelayListEvent.KIND, "")))
+
+        assertEquals(ChatMessage.TYPE_GROUP_RELAYS_SIGNED, line.messageType)
+        assertEquals("The group signed its general relay list", line.content)
+        assertTrue(line.messageType in ChatMessage.GROUP_IDENTITY_TYPES, "a system line, not a bubble")
+
+        assertEquals("The group signed its search relay list", apply(signedBy(room, 10007, ""))?.content)
+        assertEquals("The group signed its blocked relay list", apply(signedBy(room, 10006, ""))?.content)
+    }
+
+    @Test
+    fun `a member's own relay list passing through is no line`(): Unit = runBlocking {
+        // Identity plumbing nobody sends into a room on purpose.
+        assertNull(apply(signedBy(member, AdvertisedRelayListEvent.KIND, "")))
+    }
+
+    @Test
+    fun `a relay list claiming the room's key without its signature is no line`(): Unit = runBlocking {
+        val forged = signedBy(member, AdvertisedRelayListEvent.KIND, "").let {
+            Event(it.id, roomId, it.createdAt, it.kind, it.tags, it.content, it.sig)
+        }
+
+        assertNull(apply(forged))
     }
 
     @Test
@@ -134,6 +156,7 @@ class GroupStatementApplyJvmTest {
         // row Bennu wrote before it removed the feature is one of these.
         assertEquals("groupProfileSigned", ChatMessage.TYPE_GROUP_PROFILE_SIGNED)
         assertEquals("groupPostSigned", ChatMessage.TYPE_GROUP_POST_SIGNED)
+        assertEquals("groupRelaysSigned", ChatMessage.TYPE_GROUP_RELAYS_SIGNED)
         listOf("groupProfileSigned", "groupPostSigned", "groupRelaysSigned").forEach { type ->
             assertTrue(type in ChatMessage.GROUP_IDENTITY_TYPES, type)
         }

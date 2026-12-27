@@ -3,6 +3,7 @@ package mobi.giza.compose.database.model
 import com.vitorpamplona.marmot.features.deviceGroup.MarmotDeviceGroupKinds
 import com.vitorpamplona.quartz.nip10Notes.TextNoteEvent
 import mobi.giza.compose.nostr.GroupNostrProfile
+import mobi.giza.compose.nostr.GroupRelaySet
 import mobi.giza.compose.nostr.RetiredKinds
 import mobi.giza.compose.nostr.confederation.ConfederationKinds
 import mobi.giza.compose.nostr.confederation.ConfederationSigningEvents
@@ -24,7 +25,6 @@ import com.vitorpamplona.quartz.nip01Core.core.firstTagValue
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
 import com.vitorpamplona.quartz.nip01Core.signers.NostrSigner
 import com.vitorpamplona.quartz.nip01Core.metadata.MetadataEvent
-import com.vitorpamplona.quartz.nip17Dm.settings.DmRelayListEvent
 import com.vitorpamplona.quartz.nip50Search.SearchRelayListEvent
 import com.vitorpamplona.quartz.nip51Lists.relayLists.BlockedRelayListEvent
 import com.vitorpamplona.quartz.nip59Giftwrap.wraps.GiftWrapEvent
@@ -610,12 +610,13 @@ data class ChatMessage(
         const val TYPE_GROUP_POST_SIGNED = "groupPostSigned"
 
         /**
-         * The line the group's relay lists wrote. That feature was not brought
-         * back with the profile and posts (docs/group-nostr-profile-and-posts.md,
-         * D1), and this stays for the reason the other legacy types do: rows
-         * already in a transcript carry it and have to stay system lines.
+         * The group signed one of its relay lists (`GroupRelaySet`): a system line
+         * naming which, since the list itself is on the group's relays screen.
+         *
+         * The stored string is the one Bennu and Curare wrote, so a row an older build
+         * filed renders as this one (docs/group-nostr-profile-and-posts.md, D1 and D3).
          */
-        private const val TYPE_LEGACY_GROUP_RELAYS_SIGNED = "groupRelaysSigned"
+        const val TYPE_GROUP_RELAYS_SIGNED = "groupRelaysSigned"
 
         /**
          * This device forgot the group's direct messages on seeing its member removed as an
@@ -741,7 +742,7 @@ data class ChatMessage(
 
         val GROUP_IDENTITY_TYPES = setOf(
             TYPE_GROUP_PROFILE_SIGNED,
-            TYPE_LEGACY_GROUP_RELAYS_SIGNED,
+            TYPE_GROUP_RELAYS_SIGNED,
             TYPE_GROUP_POST_SIGNED,
             TYPE_GROUP_DM_FORGOTTEN,
             TYPE_LEGACY_GROUP_SCHEMA_SIGNED,
@@ -1789,16 +1790,32 @@ data class ChatMessage(
                     )
                 }
 
-                // A relay list -- the group's or a member's own -- travelling
-                // through the room. The group's relay lists were not brought back
-                // with its profile and posts (docs/group-nostr-profile-and-posts.md,
-                // D1), and a member's is identity plumbing nobody sends into a room
-                // on purpose, so neither is a line nor a raw-JSON bubble: a signing
-                // session a Curare member opened for one ends in silence.
+                // One of the group's relay lists (docs/group-nostr-profile-and-posts.md,
+                // D1), signed by the room's own key and verified as a post is, so no
+                // member can put a list in the group's mouth. Read off the filed
+                // `GroupSignedEvent` by `GroupRelayList`; this is only the line. A
+                // member's own relay list is identity plumbing nobody sends into a
+                // room on purpose, and is neither a line nor a raw-JSON bubble.
+                // The Messages list (10050) is the inbox's, and its arm is above.
                 AdvertisedRelayListEvent.KIND,
-                DmRelayListEvent.KIND,
                 SearchRelayListEvent.KIND,
-                BlockedRelayListEvent.KIND -> null
+                BlockedRelayListEvent.KIND -> {
+                    if (!event.pubKey.equals(groupId, ignoreCase = true)) return null
+                    if (!GroupSignedEvent.fromEvent(event, chatRoomId = groupId).verifies()) return null
+                    val set = GroupRelaySet.ofKind(event.kind) ?: return null
+
+                    ChatMessage(
+                        giftWrapPayloadId = null,
+                        messageType = TYPE_GROUP_RELAYS_SIGNED,
+                        marmotGroupEventId = marmotGroupEventId,
+                        marmotInnerEventId = marmotInnerEventId,
+                        senderPublicKey = senderPublicKey,
+                        isUserMessage = isUserMessage,
+                        chatRoomId = groupId,
+                        createdAt = createdAt,
+                        content = "The group signed its ${set.name.lowercase()} relay list"
+                    )
+                }
 
                 // v2's two non-chat kinds. A kind:1210 that arrives is one member's
                 // assertion about what the group's state became, and this device
