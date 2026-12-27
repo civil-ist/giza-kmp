@@ -119,7 +119,7 @@ class Nip55SignerJvmTest {
             0, 3, 13, 450, 10002, 10044, 10050, 10051, 22242, 27235, 30443,
             30381, 30382, 30384, 30385, 30387,
             30390, 30391, 30392, 30393, 30394, 30395, 30399,
-        )
+        ) + mobi.giza.compose.nostr.call.CallSignals.KINDS
         assertTrue(kinds.containsAll(requiredKinds), "Missing kinds: ${requiredKinds - kinds}")
         val perms = RemoteSignerPool.DEFAULT_PERMISSIONS.split(",").toSet()
         for (kind in requiredKinds) {

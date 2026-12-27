@@ -217,6 +217,8 @@ fun ChatRoomMessagingScreen(
     transfers: mobi.giza.compose.nostr.media.AttachmentTransfers? = remember {
         GizaRuntime.current()?.media
     },
+    /** Voice calls (docs/p2p-voice-calls.md, Phase 5); none in a preview. */
+    calls: mobi.giza.compose.calls.Calls? = remember { GizaRuntime.current()?.calls },
 ) {
     val chatRoomMessagingViewModel: ChatRoomMessagingViewModel = viewModel(
         factory = ChatRoomMessagingViewModel.factory(
@@ -325,6 +327,13 @@ fun ChatRoomMessagingScreen(
                                         }
                                     },
                                     actions = {
+                                        // A one-to-one NIP-17 conversation can be called (D6), by
+                                        // the same rule that lets the other side's offer ring.
+                                        val room = chatRoomDetailUIState.localChatRoom
+                                        val callPeer = remember(room) { mobi.giza.compose.calls.CallLines.peerOf(room) }
+                                        if (calls != null && callPeer != null) {
+                                            mobi.giza.compose.ui.composable.calls.CallButton(calls, callPeer)
+                                        }
                                         if (activeThread == null || showSideBySideThread) {
                                             IconButton(
                                                 onClick = {
