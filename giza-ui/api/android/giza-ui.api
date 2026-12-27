@@ -5383,7 +5383,7 @@ public final class mobi/giza/compose/ui/view/model/BroadcastGroupSignedEventView
 	public final fun initiateBroadcastGroupSignedEvent ()V
 	public final fun isActionPending ()Landroidx/compose/runtime/MutableState;
 	public final fun removeRelay (Lcom/vitorpamplona/quartz/nip01Core/relay/normalizer/NormalizedRelayUrl;)V
-	public final fun seedRelays (I)V
+	public final fun seedRelays (Ljava/util/List;I)V
 }
 
 public final class mobi/giza/compose/ui/view/model/BroadcastGroupSignedEventViewModel$AddFailure : java/lang/Enum {
@@ -5409,7 +5409,7 @@ public final class mobi/giza/compose/ui/view/model/BroadcastGroupSignedEventView
 }
 
 public final class mobi/giza/compose/ui/view/model/BroadcastGroupSignedEventViewModel$Companion {
-	public final fun defaultRelaysFor (I)Ljava/util/List;
+	public final fun defaultRelaysFor (Ljava/util/List;I)Ljava/util/List;
 	public final fun factory (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lmobi/giza/compose/ui/view/state/BroadcastGroupSignedEventUIState;Lmobi/giza/compose/repository/ChatRepository;Lmobi/giza/compose/network/relays/EventPublishTransport;)Landroidx/lifecycle/ViewModelProvider$Factory;
 	public static synthetic fun factory$default (Lmobi/giza/compose/ui/view/model/BroadcastGroupSignedEventViewModel$Companion;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lmobi/giza/compose/ui/view/state/BroadcastGroupSignedEventUIState;Lmobi/giza/compose/repository/ChatRepository;Lmobi/giza/compose/network/relays/EventPublishTransport;ILjava/lang/Object;)Landroidx/lifecycle/ViewModelProvider$Factory;
 	public final fun getBROADCASTABLE_KINDS ()Ljava/util/Set;
@@ -7456,13 +7456,16 @@ public final class mobi/giza/compose/ui/view/state/BroadcastGroupSignedEventUISt
 
 public final class mobi/giza/compose/ui/view/state/BroadcastGroupSignedEventUIState$Loaded : mobi/giza/compose/ui/view/state/BroadcastGroupSignedEventUIState {
 	public static final field $stable I
-	public fun <init> (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lmobi/giza/compose/database/model/GroupSignedEvent;)V
+	public fun <init> (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lmobi/giza/compose/database/model/GroupSignedEvent;Ljava/util/List;)V
+	public synthetic fun <init> (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lmobi/giza/compose/database/model/GroupSignedEvent;Ljava/util/List;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun component1 ()Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;
 	public final fun component2 ()Lmobi/giza/compose/database/model/GroupSignedEvent;
-	public final fun copy (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lmobi/giza/compose/database/model/GroupSignedEvent;)Lmobi/giza/compose/ui/view/state/BroadcastGroupSignedEventUIState$Loaded;
-	public static synthetic fun copy$default (Lmobi/giza/compose/ui/view/state/BroadcastGroupSignedEventUIState$Loaded;Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lmobi/giza/compose/database/model/GroupSignedEvent;ILjava/lang/Object;)Lmobi/giza/compose/ui/view/state/BroadcastGroupSignedEventUIState$Loaded;
+	public final fun component3 ()Ljava/util/List;
+	public final fun copy (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lmobi/giza/compose/database/model/GroupSignedEvent;Ljava/util/List;)Lmobi/giza/compose/ui/view/state/BroadcastGroupSignedEventUIState$Loaded;
+	public static synthetic fun copy$default (Lmobi/giza/compose/ui/view/state/BroadcastGroupSignedEventUIState$Loaded;Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lmobi/giza/compose/database/model/GroupSignedEvent;Ljava/util/List;ILjava/lang/Object;)Lmobi/giza/compose/ui/view/state/BroadcastGroupSignedEventUIState$Loaded;
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getLocalChatRoom ()Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;
+	public final fun getRelayLists ()Ljava/util/List;
 	public final fun getSignedEvent ()Lmobi/giza/compose/database/model/GroupSignedEvent;
 	public fun hashCode ()I
 	public fun toString ()Ljava/lang/String;

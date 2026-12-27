@@ -21,6 +21,9 @@ import mobi.giza.compose.network.dto.RelayDTO
 import mobi.giza.compose.network.relays.EventPublishTransport
 import mobi.giza.compose.network.relays.NostrPublishResult
 import mobi.giza.compose.network.sockets.NostrIncomingMessage
+import mobi.giza.compose.nostr.GroupRelay
+import mobi.giza.compose.nostr.GroupRelayList
+import mobi.giza.compose.nostr.GroupRelaySet
 import mobi.giza.compose.nostr.Relays
 import mobi.giza.compose.repository.ChatRepository
 import mobi.giza.compose.ui.view.model.BroadcastGroupSignedEventViewModel.RelayOutcome
@@ -38,9 +41,9 @@ import kotlin.time.Instant
  * The three decisions the broadcast screen makes that nothing else can check.
  *
  * **Where an event goes before anyone says otherwise.** The seeded list is what a
- * member who reads nothing and presses the button sends to: the app's publish set,
- * since Giza did not bring back the group's relay lists
- * (docs/group-nostr-profile-and-posts.md, D1).
+ * member who reads nothing and presses the button sends to: the group's General
+ * list where it has agreed one, the app's publish set where it has not, less what
+ * it blocked (docs/group-nostr-profile-and-posts.md, D1).
  *
  * **What each relay's answer becomes.** The pool answers once per relay in three
  * shapes -- an OK, a rejection wrapped in one exception type, and any other error
@@ -126,16 +129,68 @@ class BroadcastGroupSignedEventViewModelJvmTest {
 
     // -- where an event goes before anyone says otherwise ------------------------
 
-    /** docs/group-nostr-profile-and-posts.md, D1: no relay lists, so the app's own set. */
+    /** Every set unsigned, which is a group that has said nothing about where it lives. */
+    private fun nothingAgreed() = GroupRelayList.allAmong(emptyList(), chatRoomId)
+
+    private fun agreed(vararg lists: Pair<GroupRelaySet, List<GroupRelay>>) = nothingAgreed().map { list ->
+        lists.firstOrNull { it.first == list.set }?.let { (set, relays) ->
+            GroupRelayList(set, signedEvent(kind = set.kind, tags = emptyArray()), relays)
+        } ?: list
+    }
+
     @Test
-    fun `an event is seeded to the app's publish set, whatever its kind`() {
+    fun `a group that has not said where it lives sends to the app's publish set`() {
         listOf(MetadataEvent.KIND, TextNoteEvent.KIND).forEach { kind ->
             assertEquals(
                 Relays.eventPublishRelaySet.toList(),
-                BroadcastGroupSignedEventViewModel.defaultRelaysFor(kind),
+                BroadcastGroupSignedEventViewModel.defaultRelaysFor(nothingAgreed(), kind),
                 "kind $kind",
             )
         }
+    }
+
+    @Test
+    fun `a group's own general list wins, and only the relays it writes to`() {
+        val lists = agreed(
+            GroupRelaySet.General to listOf(
+                GroupRelay(one),
+                GroupRelay(two, read = true, write = false),
+                GroupRelay(three, read = false, write = true),
+            )
+        )
+
+        assertEquals(
+            listOf(one, three),
+            BroadcastGroupSignedEventViewModel.defaultRelaysFor(lists, TextNoteEvent.KIND),
+        )
+    }
+
+    @Test
+    fun `a blocked relay is dropped whatever the other lists say`() {
+        val lists = agreed(
+            GroupRelaySet.General to listOf(GroupRelay(one), GroupRelay(two)),
+            GroupRelaySet.Blocked to listOf(GroupRelay(two)),
+        )
+
+        assertEquals(listOf(one), BroadcastGroupSignedEventViewModel.defaultRelaysFor(lists, TextNoteEvent.KIND))
+    }
+
+    @Test
+    fun `a relay list also goes to the indexers, since its readers do not yet know the relays it names`() {
+        val lists = agreed(GroupRelaySet.General to listOf(GroupRelay(one)))
+
+        GroupRelaySet.entries.forEach { set ->
+            assertEquals(
+                (listOf(one) + Relays.DefaultIndexerRelayList).distinct(),
+                BroadcastGroupSignedEventViewModel.defaultRelaysFor(lists, set.kind),
+                set.name,
+            )
+        }
+    }
+
+    @Test
+    fun `the group's relay lists can be broadcast`() {
+        assertTrue(GroupRelaySet.KINDS.all { it in BroadcastGroupSignedEventViewModel.BROADCASTABLE_KINDS })
     }
 
     @Test
@@ -143,12 +198,12 @@ class BroadcastGroupSignedEventViewModelJvmTest {
         val viewModel = viewModel()
         val event = signedEvent()
 
-        viewModel.seedRelays(event.kind)
-        viewModel.seedRelays(event.kind)
+        viewModel.seedRelays(nothingAgreed(), event.kind)
+        viewModel.seedRelays(nothingAgreed(), event.kind)
         assertEquals(Relays.eventPublishRelaySet.toList(), viewModel.relays.toList())
 
         viewModel.relays.toList().forEach(viewModel::removeRelay)
-        viewModel.seedRelays(event.kind)
+        viewModel.seedRelays(nothingAgreed(), event.kind)
         assertEquals(emptyList(), viewModel.relays.toList())
     }
 
