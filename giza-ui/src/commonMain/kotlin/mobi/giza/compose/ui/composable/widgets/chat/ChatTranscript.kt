@@ -2,7 +2,6 @@ package mobi.giza.compose.ui.composable.widgets.chat
 
 import mobi.giza.compose.ui.platform.appName
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
-import mobi.giza.compose.ui.platform.rememberLocalNetworkPermission
 import mobi.giza.compose.ui.composable.widgets.EmptyState
 import mobi.giza.compose.resources.notes_to_self_empty
 import mobi.giza.compose.resources.could_not_save_to_notes_to_self
@@ -19,13 +18,10 @@ import mobi.giza.compose.resources.notes_to_self_could_not_delete
 import mobi.giza.compose.resources.notes_to_self_deleted
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.AlertDialog
-import mobi.giza.compose.ui.composable.DisappearsIcon
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -39,8 +35,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.LazyListState
@@ -96,15 +90,12 @@ import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material.icons.outlined.Forum
-import androidx.compose.material.icons.outlined.SentimentSatisfied
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LoadingIndicator
@@ -128,7 +119,6 @@ import androidx.compose.ui.Modifier
 import mobi.giza.compose.resources.quoted_message_has_link_preview
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.ui.platform.ClipboardManager
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -153,8 +143,6 @@ import mobi.giza.compose.ui.composable.widgets.Decorative
 import mobi.giza.compose.ui.composable.widgets.rememberNotifier
 import mobi.giza.compose.nostr.AgentApprovals
 import mobi.giza.compose.nostr.AgentNotices
-import mobi.giza.compose.nostr.ChatMarkdown
-import mobi.giza.compose.nostr.ChatReactions
 import mobi.giza.compose.nostr.ChatReplies
 import mobi.giza.compose.nostr.ChatThreads
 import androidx.compose.runtime.LaunchedEffect
@@ -180,7 +168,6 @@ import mobi.giza.compose.resources.reply_in_thread
 import mobi.giza.compose.resources.scroll_to_bottom
 import mobi.giza.compose.resources.search_in_room
 import mobi.giza.compose.resources.search_match_counter
-import mobi.giza.compose.resources.view_reactions
 import mobi.giza.compose.resources.message_info
 import mobi.giza.compose.resources.could_not_send_again
 import mobi.giza.compose.resources.nothing_to_send_again
@@ -195,11 +182,9 @@ import org.jetbrains.compose.resources.stringResource
 import mobi.giza.compose.resources.currently_no_messages_have_been_shared
 import mobi.giza.compose.resources.loading
 import mobi.giza.compose.resources.no_chat_message_relays_were_found_for_this
-import mobi.giza.compose.resources.private_to_you
 import mobi.giza.compose.resources.review
 import mobi.giza.compose.resources.waiting_for_your_signature
 import mobi.giza.compose.resources.you
-import mobi.giza.compose.resources.private_to
 import mobi.giza.compose.resources.proposals_are_waiting_for_your_signature
 import mobi.giza.compose.resources.reply_privately_to
 import mobi.giza.compose.resources.sent_a_private_message_to
@@ -897,463 +882,253 @@ fun ChatTranscript(
                                     return@itemsIndexed
                                 }
 
-                                BoxWithConstraints(
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    val screenWidth = maxWidth
-                                    val rowInteractionSource = remember { MutableInteractionSource() }
-                                    val isRowHovered by rowInteractionSource.collectIsHoveredAsState()
-
-                                    // Only somebody else's message, and only in a
-                                    // group -- a NIP-17 room has no audience for a
-                                    // message to be private from.
-                                    val canReplyPrivately =
-                                        isMlsGroup &&
-                                            !localChatMessage.chatMessage.isUserMessage &&
-                                            viewModel.participantFor(localChatMessage.chatMessage.senderPublicKey) != null
-                                    val threadRootId = if (ChatThreads.canStartThread(isMlsGroup, localChatMessage.chatMessage)) {
-                                        ChatThreads.normalizeEventIdOrNull(localChatMessage.chatMessage.marmotInnerEventId)
-                                    } else {
-                                        null
-                                    }
-                                    val threadData = threadRootId?.let { partitioned.threadsByRootId[it] }
-                                    val canReply = ChatReplies.canReplyInline(localChatMessage.chatMessage)
-                                    val canReplyInThread = threadRootId != null
-                                    val canCopy = localChatMessage.chatMessage.content.isNotBlank()
-                                    val canShowMessageInfo = localChatMessage.chatMessage.isUserMessage
-                                    val canReact = viewModel.canReactTo(localChatMessage.chatMessage)
-                                    val reactionTallies = viewModel.reactionTalliesFor(localChatMessage.chatMessage)
-                                    val selectedReactionEmojis = remember(reactionTallies) {
-                                        reactionTallies.filter { it.mine }.mapTo(mutableSetOf()) { it.emoji }
-                                    }
-                                    val canOpenActions = canCopy || canShowMessageInfo || canReply || canReplyPrivately || canReplyInThread || canReact || reactionTallies.isNotEmpty()
-                                    val copyMessage: () -> Unit = {
-                                        val plain = formatChatMessageForClipboard(
-                                            content = localChatMessage.chatMessage.content,
-                                            resolveName = viewModel::nameFor,
-                                        )
-                                        copyChatText(
-                                            clipboardManager = clipboardManager,
-                                            text = plain,
-                                            isNotesToSelf = viewModel.localChatRoom.isNotesToSelf,
-                                        )
-                                        viewModel.openMessageActions(null)
-                                        coroutineScope.launch {
-                                            snackbarHostState.currentSnackbarData?.dismiss()
-                                            snackbarHostState.showSnackbar(copiedMessageNotice)
-                                        }
-                                    }
-
-                                    Column(
-                                        modifier = Modifier.fillMaxWidth().then(
-                                            if (!isGroupedContinuation) {
-                                                Modifier.padding(top = MaterialTheme.spacing.space100)
-                                            } else {
-                                                Modifier
-                                            }
-                                        ),
-                                        horizontalAlignment = if (localChatMessage.chatMessage.isUserMessage) {
-                                            Alignment.End
-                                        } else {
-                                            Alignment.Start
-                                        },
-                                    ) {
-                                    val isActionsMenuOpen =
-                                        viewModel.openMessageActionsFor == localChatMessage.chatMessage.id
-                                    val isRichMarkdown = remember(localChatMessage.chatMessage.content) {
-                                        ChatMarkdown.hasRichBlockFormatting(localChatMessage.chatMessage.content)
-                                    }
-                                    val isHighlighted =
-                                        highlightedMessageId == localChatMessage.chatMessage.id ||
-                                            activeSearchMatchMessageId == localChatMessage.chatMessage.id
-                                    val hasQuote = localChatMessage.chatMessage.replyToEventId != null ||
-                                        localChatMessage.chatMessage.replyToMessageId != null
-                                    val quotedMessage = if (hasQuote) {
-                                        remember(
-                                            localChatMessage.chatMessage,
-                                            chatRoomDetailMessageListUIState.chatMessageList,
-                                            viewModel.nip17RumorToPayloadId,
-                                        ) {
-                                            viewModel.resolveQuotedMessage(
-                                                message = localChatMessage.chatMessage,
-                                                allMessages = chatRoomDetailMessageListUIState.chatMessageList,
-                                            )
-                                        }
-                                    } else {
-                                        null
-                                    }
-
-                                    MessageBubbleWithHoverActions(
-                                        isUserMessage = localChatMessage.chatMessage.isUserMessage,
-                                        isHovered = isRowHovered,
-                                        isActionsMenuOpen = isActionsMenuOpen,
-                                        interactionSource = rowInteractionSource,
-                                        onReact = if (canReact) {
-                                            { viewModel.openReactionEmojiPicker(localChatMessage.chatMessage) }
-                                        } else {
-                                            null
-                                        },
-                                        onReply = if (canReply) {
-                                            { viewModel.startReply(localChatMessage) }
-                                        } else {
-                                            null
-                                        },
-                                        onReplyInThread = if (canReplyInThread && threadRootId != null) {
-                                            { viewModel.openThread(threadRootId) }
-                                        } else {
-                                            null
-                                        },
-                                        onCopy = if (canCopy) copyMessage else null,
-                                    ) {
-                                        Card(
-                                                modifier = Modifier.widthIn(
-                                                    max = if (!localChatMessage.chatMessage.isUserMessage && isRichMarkdown) {
-                                                        screenWidth * 0.92f
-                                                    } else {
-                                                        screenWidth * 0.8f
-                                                    }
-                                                ).wrapContentWidth(),
-                                                border = if (isHighlighted) {
-                                                    BorderStroke(
-                                                        MaterialTheme.spacing.space25,
-                                                        MaterialTheme.colorScheme.primary,
-                                                    )
-                                                } else {
-                                                    null
-                                                },
-                                                colors = if (!localChatMessage.chatMessage.isUserMessage && isRichMarkdown) {
-                                                    CardDefaults.cardColors(
-                                                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                                                    )
-                                                } else {
-                                                    CardDefaults.cardColors()
-                                                },
-                                                onClick = {
-                                                    if (canOpenActions) {
-                                                        viewModel.openMessageActions(localChatMessage.chatMessage.id)
-                                                    }
-                                                },
-                                            ) {
-                                                Column(
-                                                    modifier = Modifier.padding(MaterialTheme.spacing.space125),
-                                                    horizontalAlignment = if (localChatMessage.chatMessage.isUserMessage) {
-                                                        Alignment.End
-                                                    } else {
-                                                        Alignment.Start
-                                                    },
-                                                    verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.space75)
-                                                ) {
-                                                    if (localChatMessage.chatMessage.isUserMessage.not() && !isGroupedContinuation) {
-                                                        Text(
-                                                            text = localChatMessage.profile?.humanReadableNameOrPubkey() ?: localChatMessage.chatMessage.senderPublicKey,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.MiddleEllipsis,
-                                                            color = ProfileColor.fromPublicKey(localChatMessage.chatMessage.senderPublicKey),
-                                                            style = MaterialTheme.typography.labelSmall
-                                                        )
-                                                    }
-
-                                                    // A readable direct message must never
-                                                    // pass for a public one. The label says
-                                                    // who the other party is, since that is
-                                                    // the thing a reader would otherwise
-                                                    // assume was the whole room.
-                                                    if (localChatMessage.chatMessage.messageType == ChatMessage.TYPE_DIRECT_MESSAGE) {
-                                                        Row(
-                                                            horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.relatedGap),
-                                                            verticalAlignment = Alignment.CenterVertically
-                                                        ) {
-                                                            Icon(
-                                                                Icons.Default.Lock,
-                                                                contentDescription = Decorative,
-                                                                modifier = Modifier.size(12.dp),
-                                                                tint = MaterialTheme.colorScheme.primary
-                                                            )
-                                                            Text(
-                                                                text = if (localChatMessage.chatMessage.isUserMessage) {
-                                                                    stringResource(Res.string.private_to, viewModel.nameFor(localChatMessage.chatMessage.directMessageRecipientPublicKey))
-                                                                } else {
-                                                                    stringResource(Res.string.private_to_you)
-                                                                },
-                                                                color = MaterialTheme.colorScheme.primary,
-                                                                style = MaterialTheme.typography.labelSmall
-                                                            )
-                                                        }
-                                                    }
-
-                                                    if (hasQuote) {
-                                                        val quoteAuthorName = quotedMessage?.let { quoted ->
-                                                            quoted.profile?.humanReadableNameOrPubkey()
-                                                                ?: viewModel.nameFor(quoted.chatMessage.senderPublicKey)
-                                                        }
-                                                        val quoteSnippet = if (quotedMessage != null) {
-                                                            ChatReplies.formatQuotePreview(
-                                                                content = quotedMessage.chatMessage.content,
-                                                                resolveName = viewModel::nameFor,
-                                                            )
-                                                        } else {
-                                                            stringResource(Res.string.original_message_unavailable)
-                                                        }
-                                                        val quoteAccentColor = if (quotedMessage != null) {
-                                                            ProfileColor.fromPublicKey(quotedMessage.chatMessage.senderPublicKey)
-                                                        } else {
-                                                            MaterialTheme.colorScheme.outline
-                                                        }
-                                                        val onJumpToQuote = quotedMessage?.let { target ->
-                                                            entryIndexByMessageId[target.chatMessage.id]?.let { targetEntryIndex ->
-                                                                {
-                                                                    highlightedMessageId = target.chatMessage.id
-                                                                    highlightNonce++
-                                                                    coroutineScope.launch {
-                                                                        listState.animateScrollToItem(leadingHeaderCount + targetEntryIndex)
-                                                                    }
-                                                                    Unit
-                                                                }
-                                                            }
-                                                        }
-                                                        QuotedReplyCard(
-                                                            authorName = quoteAuthorName,
-                                                            previewText = quoteSnippet,
-                                                            accentColor = quoteAccentColor,
-                                                            onClick = onJumpToQuote,
-                                                            hasLinkPreview = quotedMessage?.linkPreview != null,
-                                                        )
-                                                    }
-
-                                                    // The message's files (docs/p2p-media-webtorrent.md, Phase 8),
-                                                    // keyed as its reactions are: the inner event id, or the rumor's.
-                                                    val messageAttachments = viewModel.attachmentsOf(localChatMessage)
-                                                    if (messageAttachments.isNotEmpty()) {
-                                                        val localNetworkPermission = rememberLocalNetworkPermission()
-                                                        MessageAttachments(
-                                                            attachments = messageAttachments,
-                                                            progress = viewModel.transferProgress,
-                                                            read = viewModel::readAttachment,
-                                                            onRetry = { attachment ->
-                                                                if (!localNetworkPermission.granted) localNetworkPermission.request()
-                                                                viewModel.retryAttachment(attachment)
-                                                            },
-                                                            transfersRun = viewModel.canSendFiles,
-                                                        )
-                                                    }
-
-                                                    // A file message with no caption has no words of its own to show.
-                                                    if (messageAttachments.isEmpty() || localChatMessage.chatMessage.content.isNotBlank()) {
-                                                        ChatMessageBody(
-                                                            content = localChatMessage.chatMessage.content,
-                                                            resolveName = viewModel::nameFor,
-                                                            isNotesToSelf = viewModel.localChatRoom.isNotesToSelf,
-                                                            onCopyText = { text ->
-                                                                copyChatText(
-                                                                    clipboardManager = clipboardManager,
-                                                                    text = text,
-                                                                    isNotesToSelf = viewModel.localChatRoom.isNotesToSelf,
-                                                                )
-                                                            },
-                                                        )
-                                                    }
-                                                    // docs/link-previews.md, Phase 4: the preview its sender carried, never fetched here.
-                                                    localChatMessage.linkPreview?.let { preview ->
-                                                        val uriHandler = LocalUriHandler.current
-                                                        LinkPreviewCard(preview = preview, onOpen = { uriHandler.openUri(preview.url) })
-                                                    }
-
-                                                    Row(
-                                                        horizontalArrangement = Arrangement.spacedBy(
-                                                            MaterialTheme.spacing.space125,
-                                                            Alignment.End
-                                                        ),
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                    ) {
-                                                        Text(
-                                                            text = localChatMessage.chatMessage.createdAt.toFormattedTimeAndDateString(),
-                                                            style = MaterialTheme.typography.labelSmall
-                                                        )
-                                                        localChatMessage.chatMessage.expiresAt?.let { DisappearsIcon(it) }
-                                                        if (localChatMessage.chatMessage.isUserMessage) {
-                                                            DeliveryStatusIcon(
-                                                                localChatMessage.deliveryStatus,
-                                                                isNotesToSelf = viewModel.localChatRoom.isNotesToSelf,
-                                                            )
-                                                        }
-
-                                                    }
-                                                }
-                                            }
-
-                                            DropdownMenu(
-                                                expanded = isActionsMenuOpen,
-                                                onDismissRequest = { viewModel.openMessageActions(null) }
-                                            ) {
-                                                if (canReact) {
-                                                    QuickReactionBar(
-                                                        selectedEmojis = selectedReactionEmojis,
-                                                        onSelectEmoji = { emoji ->
-                                                            viewModel.toggleReaction(
-                                                                message = localChatMessage.chatMessage,
-                                                                emoji = emoji,
-                                                                onError = { notify(reactionErrorNotice) },
-                                                            )
-                                                        },
-                                                        onOpenMore = {
-                                                            viewModel.openReactionEmojiPicker(localChatMessage.chatMessage)
-                                                        },
-                                                    )
-                                                    HorizontalDivider()
-                                                }
-                                                if (reactionTallies.isNotEmpty()) {
-                                                    DropdownMenuItem(
-                                                        text = { Text(stringResource(Res.string.view_reactions)) },
-                                                        leadingIcon = {
-                                                            Icon(Icons.Outlined.SentimentSatisfied, contentDescription = Decorative)
-                                                        },
-                                                        onClick = {
-                                                            viewModel.openReactionDetails(localChatMessage.chatMessage, null)
-                                                        },
-                                                    )
-                                                }
-                                                if (canReply) {
-                                                    DropdownMenuItem(
-                                                        text = {
-                                                            Text(stringResource(Res.string.reply))
-                                                        },
-                                                        leadingIcon = {
-                                                            Icon(Icons.AutoMirrored.Filled.Reply, contentDescription = Decorative)
-                                                        },
-                                                        onClick = { viewModel.startReply(localChatMessage) },
-                                                    )
-                                                }
-                                                if (canReplyInThread && threadRootId != null) {
-                                                    DropdownMenuItem(
-                                                        text = {
-                                                            Text(stringResource(Res.string.reply_in_thread))
-                                                        },
-                                                        leadingIcon = {
-                                                            Icon(Icons.Outlined.Forum, contentDescription = Decorative)
-                                                        },
-                                                        onClick = { viewModel.openThread(threadRootId) },
-                                                    )
-                                                }
-                                                if (canCopy) {
-                                                    DropdownMenuItem(
-                                                        text = {
-                                                            Text(stringResource(Res.string.copy_message))
-                                                        },
-                                                        leadingIcon = {
-                                                            Icon(Icons.Default.ContentCopy, contentDescription = Decorative)
-                                                        },
-                                                        onClick = copyMessage,
-                                                    )
-                                                }
-                                                if (localChatMessage.chatMessage.isUserMessage) {
-                                                    DropdownMenuItem(
-                                                        text = {
-                                                            Text(stringResource(Res.string.message_info))
-                                                        },
-                                                        leadingIcon = {
-                                                            Icon(Icons.Default.Info, contentDescription = Decorative)
-                                                        },
-                                                        onClick = { viewModel.openDeliveryInfo(localChatMessage.chatMessage.id) },
-                                                    )
-                                                }
-                                                if (NotesToSelf.canSaveToNotes(
-                                                        isInNotesRoom = viewModel.localChatRoom.isNotesToSelf,
-                                                        messageType = localChatMessage.chatMessage.messageType,
-                                                        content = localChatMessage.chatMessage.content,
-                                                        isOwn = localChatMessage.chatMessage.isUserMessage,
-                                                        expires = localChatMessage.chatMessage.expiresAt != null,
-                                                    )
-                                                ) {
-                                                    DropdownMenuItem(
-                                                        text = {
-                                                            Text(stringResource(Res.string.save_to_notes_to_self))
-                                                        },
-                                                        leadingIcon = {
-                                                            Icon(Icons.Default.EditNote, contentDescription = Decorative)
-                                                        },
-                                                        onClick = {
-                                                            val plain = formatChatMessageForClipboard(
-                                                                content = localChatMessage.chatMessage.content,
-                                                                resolveName = viewModel::nameFor,
-                                                            )
-                                                            viewModel.saveToNotes(plain) { result ->
-                                                                notify(if (result.isSuccess) savedToNotesNotice else couldNotSaveToNotesNotice)
-                                                            }
-                                                        },
-                                                    )
-                                                }
-                                                if (viewModel.localChatRoom.isNotesToSelf && localChatMessage.chatMessage.isUserMessage) {
-                                                    DropdownMenuItem(
-                                                        text = {
-                                                            Text(stringResource(Res.string.notes_to_self_delete))
-                                                        },
-                                                        leadingIcon = {
-                                                            Icon(Icons.Default.Delete, contentDescription = Decorative)
-                                                        },
-                                                        onClick = { viewModel.askToDelete(localChatMessage.chatMessage) },
-                                                    )
-                                                }
-                                                if (canReplyPrivately) {
-                                                    DropdownMenuItem(
-                                                        text = {
-                                                            Text(stringResource(Res.string.reply_privately_to, viewModel.nameFor(localChatMessage.chatMessage.senderPublicKey)))
-                                                        },
-                                                        leadingIcon = {
-                                                            Icon(Icons.Default.Lock, contentDescription = Decorative)
-                                                        },
-                                                        onClick = {
-                                                            viewModel.participantFor(localChatMessage.chatMessage.senderPublicKey)
-                                                                ?.let { viewModel.startDirectMessage(it) }
-                                                        }
-                                                    )
-                                                }
-                                            }
-                                        }
-
-                                    if (reactionTallies.isNotEmpty()) {
-                                        ReactionPillsRow(
-                                            tallies = reactionTallies,
-                                            onPillClick = { initialEmoji ->
-                                                viewModel.openReactionDetails(localChatMessage.chatMessage, initialEmoji)
-                                            },
-                                            modifier = Modifier.padding(top = MaterialTheme.spacing.space25),
-                                            onAddReaction = if (canReact) {
-                                                { viewModel.openReactionEmojiPicker(localChatMessage.chatMessage) }
-                                            } else {
-                                                null
-                                            },
-                                        )
-                                    }
-
-                                    if (threadData != null && threadRootId != null) {
-                                        val countText = when {
-                                            threadData.replyCount == 1 -> stringResource(Res.string.thread_one_reply)
-                                            threadData.replyCount > 1 -> stringResource(Res.string.thread_n_replies, threadData.replyCount)
-                                            threadData.noticeCount == 1 -> stringResource(Res.string.thread_one_status_update)
-                                            else -> stringResource(Res.string.thread_n_status_updates, threadData.noticeCount)
-                                        }
-                                        val summaryText = stringResource(
-                                            Res.string.thread_reply_summary,
-                                            countText,
-                                            threadData.lastReplyAt.toFormattedTimeAndDateString(),
-                                        )
-                                        TextButton(
-                                            onClick = { viewModel.openThread(threadRootId) },
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.Forum,
-                                                contentDescription = Decorative,
-                                                modifier = Modifier.size(16.dp),
-                                            )
-                                            Spacer(modifier = Modifier.width(MaterialTheme.spacing.relatedGap))
-                                            Text(
-                                                text = summaryText,
-                                                style = MaterialTheme.typography.labelMedium,
-                                            )
-                                        }
-                                    }
+                                // Only somebody else's message, and only in a
+                                // group -- a NIP-17 room has no audience for a
+                                // message to be private from.
+                                val canReplyPrivately =
+                                    isMlsGroup &&
+                                        !localChatMessage.chatMessage.isUserMessage &&
+                                        viewModel.participantFor(localChatMessage.chatMessage.senderPublicKey) != null
+                                val threadRootId = if (ChatThreads.canStartThread(isMlsGroup, localChatMessage.chatMessage)) {
+                                    ChatThreads.normalizeEventIdOrNull(localChatMessage.chatMessage.marmotInnerEventId)
+                                } else {
+                                    null
+                                }
+                                val threadData = threadRootId?.let { partitioned.threadsByRootId[it] }
+                                val canReply = ChatReplies.canReplyInline(localChatMessage.chatMessage)
+                                val canReplyInThread = threadRootId != null
+                                val canCopy = localChatMessage.chatMessage.content.isNotBlank()
+                                val canShowMessageInfo = localChatMessage.chatMessage.isUserMessage
+                                val canOpenActions = canCopy || canShowMessageInfo || canReply || canReplyPrivately || canReplyInThread ||
+                                    viewModel.canReactTo(localChatMessage.chatMessage) ||
+                                    viewModel.reactionTalliesFor(localChatMessage.chatMessage).isNotEmpty()
+                                val copyMessage: () -> Unit = {
+                                    val plain = formatChatMessageForClipboard(
+                                        content = localChatMessage.chatMessage.content,
+                                        resolveName = viewModel::nameFor,
+                                    )
+                                    copyChatText(
+                                        clipboardManager = clipboardManager,
+                                        text = plain,
+                                        isNotesToSelf = viewModel.localChatRoom.isNotesToSelf,
+                                    )
+                                    viewModel.openMessageActions(null)
+                                    coroutineScope.launch {
+                                        snackbarHostState.currentSnackbarData?.dismiss()
+                                        snackbarHostState.showSnackbar(copiedMessageNotice)
                                     }
                                 }
+                                val hasQuote = localChatMessage.chatMessage.replyToEventId != null ||
+                                    localChatMessage.chatMessage.replyToMessageId != null
+                                val quotedMessage = if (hasQuote) {
+                                    remember(
+                                        localChatMessage.chatMessage,
+                                        chatRoomDetailMessageListUIState.chatMessageList,
+                                        viewModel.nip17RumorToPayloadId,
+                                    ) {
+                                        viewModel.resolveQuotedMessage(
+                                            message = localChatMessage.chatMessage,
+                                            allMessages = chatRoomDetailMessageListUIState.chatMessageList,
+                                        )
+                                    }
+                                } else {
+                                    null
+                                }
+
+                                ChatMessageBubble(
+                                    localChatMessage = localChatMessage,
+                                    viewModel = viewModel,
+                                    isGroupedContinuation = isGroupedContinuation,
+                                    isActionsMenuOpen = viewModel.openMessageActionsFor == localChatMessage.chatMessage.id,
+                                    onOpenActions = if (canOpenActions) {
+                                        { viewModel.openMessageActions(localChatMessage.chatMessage.id) }
+                                    } else {
+                                        null
+                                    },
+                                    onDismissActions = { viewModel.openMessageActions(null) },
+                                    onReactionError = { notify(reactionErrorNotice) },
+                                    isHighlighted = highlightedMessageId == localChatMessage.chatMessage.id ||
+                                        activeSearchMatchMessageId == localChatMessage.chatMessage.id,
+                                    onReply = if (canReply) {
+                                        { viewModel.startReply(localChatMessage) }
+                                    } else {
+                                        null
+                                    },
+                                    onReplyInThread = if (canReplyInThread && threadRootId != null) {
+                                        { viewModel.openThread(threadRootId) }
+                                    } else {
+                                        null
+                                    },
+                                    onCopy = if (canCopy) copyMessage else null,
+                                    quote = if (hasQuote) {
+                                        {
+                                            val quoteAuthorName = quotedMessage?.let { quoted ->
+                                                quoted.profile?.humanReadableNameOrPubkey()
+                                                    ?: viewModel.nameFor(quoted.chatMessage.senderPublicKey)
+                                            }
+                                            val quoteSnippet = if (quotedMessage != null) {
+                                                ChatReplies.formatQuotePreview(
+                                                    content = quotedMessage.chatMessage.content,
+                                                    resolveName = viewModel::nameFor,
+                                                )
+                                            } else {
+                                                stringResource(Res.string.original_message_unavailable)
+                                            }
+                                            val quoteAccentColor = if (quotedMessage != null) {
+                                                ProfileColor.fromPublicKey(quotedMessage.chatMessage.senderPublicKey)
+                                            } else {
+                                                MaterialTheme.colorScheme.outline
+                                            }
+                                            val onJumpToQuote = quotedMessage?.let { target ->
+                                                entryIndexByMessageId[target.chatMessage.id]?.let { targetEntryIndex ->
+                                                    {
+                                                        highlightedMessageId = target.chatMessage.id
+                                                        highlightNonce++
+                                                        coroutineScope.launch {
+                                                            listState.animateScrollToItem(leadingHeaderCount + targetEntryIndex)
+                                                        }
+                                                        Unit
+                                                    }
+                                                }
+                                            }
+                                            QuotedReplyCard(
+                                                authorName = quoteAuthorName,
+                                                previewText = quoteSnippet,
+                                                accentColor = quoteAccentColor,
+                                                onClick = onJumpToQuote,
+                                                hasLinkPreview = quotedMessage?.linkPreview != null,
+                                            )
+                                        }
+                                    } else {
+                                        null
+                                    },
+                                    menuItems = {
+                                        if (canReply) {
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(stringResource(Res.string.reply))
+                                                },
+                                                leadingIcon = {
+                                                    Icon(Icons.AutoMirrored.Filled.Reply, contentDescription = Decorative)
+                                                },
+                                                onClick = { viewModel.startReply(localChatMessage) },
+                                            )
+                                        }
+                                        if (canReplyInThread && threadRootId != null) {
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(stringResource(Res.string.reply_in_thread))
+                                                },
+                                                leadingIcon = {
+                                                    Icon(Icons.Outlined.Forum, contentDescription = Decorative)
+                                                },
+                                                onClick = { viewModel.openThread(threadRootId) },
+                                            )
+                                        }
+                                        if (canCopy) {
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(stringResource(Res.string.copy_message))
+                                                },
+                                                leadingIcon = {
+                                                    Icon(Icons.Default.ContentCopy, contentDescription = Decorative)
+                                                },
+                                                onClick = copyMessage,
+                                            )
+                                        }
+                                        if (localChatMessage.chatMessage.isUserMessage) {
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(stringResource(Res.string.message_info))
+                                                },
+                                                leadingIcon = {
+                                                    Icon(Icons.Default.Info, contentDescription = Decorative)
+                                                },
+                                                onClick = { viewModel.openDeliveryInfo(localChatMessage.chatMessage.id) },
+                                            )
+                                        }
+                                        if (NotesToSelf.canSaveToNotes(
+                                                isInNotesRoom = viewModel.localChatRoom.isNotesToSelf,
+                                                messageType = localChatMessage.chatMessage.messageType,
+                                                content = localChatMessage.chatMessage.content,
+                                                isOwn = localChatMessage.chatMessage.isUserMessage,
+                                                expires = localChatMessage.chatMessage.expiresAt != null,
+                                            )
+                                        ) {
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(stringResource(Res.string.save_to_notes_to_self))
+                                                },
+                                                leadingIcon = {
+                                                    Icon(Icons.Default.EditNote, contentDescription = Decorative)
+                                                },
+                                                onClick = {
+                                                    val plain = formatChatMessageForClipboard(
+                                                        content = localChatMessage.chatMessage.content,
+                                                        resolveName = viewModel::nameFor,
+                                                    )
+                                                    viewModel.saveToNotes(plain) { result ->
+                                                        notify(if (result.isSuccess) savedToNotesNotice else couldNotSaveToNotesNotice)
+                                                    }
+                                                },
+                                            )
+                                        }
+                                        if (viewModel.localChatRoom.isNotesToSelf && localChatMessage.chatMessage.isUserMessage) {
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(stringResource(Res.string.notes_to_self_delete))
+                                                },
+                                                leadingIcon = {
+                                                    Icon(Icons.Default.Delete, contentDescription = Decorative)
+                                                },
+                                                onClick = { viewModel.askToDelete(localChatMessage.chatMessage) },
+                                            )
+                                        }
+                                        if (canReplyPrivately) {
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(stringResource(Res.string.reply_privately_to, viewModel.nameFor(localChatMessage.chatMessage.senderPublicKey)))
+                                                },
+                                                leadingIcon = {
+                                                    Icon(Icons.Default.Lock, contentDescription = Decorative)
+                                                },
+                                                onClick = {
+                                                    viewModel.participantFor(localChatMessage.chatMessage.senderPublicKey)
+                                                        ?.let { viewModel.startDirectMessage(it) }
+                                                }
+                                            )
+                                        }
+                                    },
+                                    below = {
+                                        if (threadData != null && threadRootId != null) {
+                                            val countText = when {
+                                                threadData.replyCount == 1 -> stringResource(Res.string.thread_one_reply)
+                                                threadData.replyCount > 1 -> stringResource(Res.string.thread_n_replies, threadData.replyCount)
+                                                threadData.noticeCount == 1 -> stringResource(Res.string.thread_one_status_update)
+                                                else -> stringResource(Res.string.thread_n_status_updates, threadData.noticeCount)
+                                            }
+                                            val summaryText = stringResource(
+                                                Res.string.thread_reply_summary,
+                                                countText,
+                                                threadData.lastReplyAt.toFormattedTimeAndDateString(),
+                                            )
+                                            TextButton(
+                                                onClick = { viewModel.openThread(threadRootId) },
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Forum,
+                                                    contentDescription = Decorative,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                                Spacer(modifier = Modifier.width(MaterialTheme.spacing.relatedGap))
+                                                Text(
+                                                    text = summaryText,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                )
+                                            }
+                                        }
+                                    },
+                                )
                             }
                         }
                         if (isScrolledUp) {

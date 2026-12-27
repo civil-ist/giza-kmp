@@ -195,6 +195,14 @@ Tests: every existing transcript test passes unchanged. That includes the `ChatT
 notes-to-self tests, and those that find a bubble by text, tag or content description.
 `./gradlew :composeApp:m3Audit` reports no new site.
 
+**Built.** `ChatMessageBubble` takes `onOpenActions` (null where the menu would be empty),
+`onDismissActions`, the three hover callbacks, `quote`, `menuItems` and `below`. It reads reactions
+and the room's notes-to-self flag from the view model itself. The bubble calls `onDismissActions`
+before each of its own menu actions: a quick reaction, more reactions and view reactions. That
+does nothing new in the room, whose view model already closes its menu on those, and it lets a
+thread keep its menu open-state locally. The transcript went from 2,120 lines to 1,895. All 802
+`giza-ui` JVM tests pass unchanged, and the audit is clean.
+
 ### Phase 4: the thread draws its messages with the room's bubble
 
 1. Replace `ThreadMessageCard` with `ChatMessageBubble` for the root and for ordinary replies.
