@@ -178,6 +178,7 @@ class DatabaseNostrRepository(
     private val receivedDurableEventByRequestId = LinkedHashMap<String, HexKey?>()
     private val unpersistedResetRequests = LinkedHashMap<String, Int>()
     private var deferredRetryFlusherJob: Job? = null
+    internal val deferredRetryFlusherJobForTest: Job? get() = deferredRetryFlusherJob
     internal var beforeDeferredSyncInsertHookForTest: (() -> Unit)? = null
     internal var beforeDeferredSyncResetHookForTest: (() -> Unit)? = null
     internal var beforeStaleSyncRequeueHookForTest: (() -> Unit)? = null
@@ -2137,10 +2138,17 @@ class DatabaseNostrRepository(
 
     private fun ensureDeferredRetryFlusherLocked() {
         if (deferredRetryFlusherJob?.isActive == true) return
-        deferredRetryFlusherJob = scope.launch(Dispatchers.IO) {
+        // The retries write to `database`, but run on `scope`, which can outlive it -- a test's
+        // never-cancelled scope, say. Left running, a retry would query the closed database every
+        // pass for as long as that scope lived, racing the close itself on the pass it was in.
+        val databaseLifetime = database.lifetime
+        // A closed database has nowhere to write the retry to. The request row stays `sent`,
+        // which the next open's startup requeue picks up, as it does after a crash.
+        if (!databaseLifetime.isActive) return
+        val flusher = scope.launch(Dispatchers.IO) {
             val selfJob = currentCoroutineContext()[Job]
             try {
-                while (isActive) {
+                while (isActive && databaseLifetime.isActive) {
                     val (eventSnapshot, resetSnapshot) = deviceGroupRetryMutex.withLock {
                         if (inMemoryDeferredDeviceGroupEvents.isEmpty() && unpersistedResetRequests.isEmpty()) {
                             if (deferredRetryFlusherJob === selfJob) {
@@ -2353,6 +2361,11 @@ class DatabaseNostrRepository(
                 }
             }
         }
+        deferredRetryFlusherJob = flusher
+        // Closing the database stops the flusher where it waits -- mid-backoff, or queued behind
+        // the mutex -- rather than at the top of its next pass.
+        val stopOnClose = databaseLifetime.invokeOnCompletion { flusher.cancel() }
+        flusher.invokeOnCompletion { stopOnClose.dispose() }
     }
 
     override suspend fun saveNostrEvent(
