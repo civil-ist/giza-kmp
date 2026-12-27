@@ -284,11 +284,12 @@ fun BroadcastGroupSignedEventScreen(
                             )
 
                             Text(
-                                // Says where the seeded list came from: the group's own
-                                // General list once it has agreed one, the app's
-                                // publishing relays until then.
+                                // Says where the seeded list came from, by the same test
+                                // `defaultRelaysFor` uses: the group's General list when it
+                                // names a relay the group writes to, the app's publishing
+                                // relays otherwise.
                                 text = stringResource(
-                                    if (broadcastGroupSignedEventUIState.relayLists.any { it.set == GroupRelaySet.General && it.isAgreed }) {
+                                    if (broadcastGroupSignedEventUIState.relayLists.any { list -> list.set == GroupRelaySet.General && list.relays.any { it.write } }) {
                                         Res.string.where_the_group_has_said_it_lives_is_filled_in
                                     } else {
                                         Res.string.the_app_s_publishing_relays_are_filled_in

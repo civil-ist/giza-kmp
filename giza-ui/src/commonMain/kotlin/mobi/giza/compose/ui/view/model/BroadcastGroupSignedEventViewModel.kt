@@ -69,8 +69,8 @@ import kotlin.time.Duration.Companion.milliseconds
  *
  * ### Where the relays come from
  *
- * [defaultRelaysFor]: the group's own General list where it has agreed one, the
- * app's publish set where it has not, plus the indexers for a relay list and less
+ * [defaultRelaysFor]: the write relays of the group's own General list, the
+ * app's publish set where that names none, plus the indexers for a relay list and less
  * whatever the group has blocked -- Curare's rule, now that the relay lists are
  * ported (docs/group-nostr-profile-and-posts.md, D1). The member adds and removes
  * before sending, and the seeded list is a suggestion rather than a rule.
@@ -449,10 +449,11 @@ class BroadcastGroupSignedEventViewModel(
         /**
          * Where an event of [kind] should go, before the member has said otherwise.
          *
-         * The group's General list is the answer NIP-65 gives -- its write relays,
-         * where it has agreed any -- and the app's own publish set stands in for a
-         * group that has not, since a list of nothing would make the button a
-         * no-op on every group until somebody edits it. A relay list goes to the
+         * The group's General list is the answer NIP-65 gives -- its write relays --
+         * and the app's own publish set stands in wherever that names none: a group
+         * that has agreed no list, or one whose list is empty or only read from,
+         * since a list of nothing would make the button a no-op until somebody
+         * edits it. Curare's rule. The member sees the seeded list before sending. A relay list goes to the
          * indexers as well: the list says where to find the group, so sending it
          * only to the relays it names is circular. And nothing goes to a relay the
          * group has blocked, whatever the other lists say; that is what a blocked
