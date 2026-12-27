@@ -32,7 +32,7 @@ object GroupStatementRefusal {
     const val REASON = "This device doesn't sign a profile or a post that nothing could show"
 
     /** What a decline of a relay list says. */
-    const val RELAYS_REASON = "This device doesn't sign a relay list naming a relay a stranger could not reach"
+    const val RELAYS_REASON = "This device doesn't sign a relay list naming a relay a stranger could not reach, or in a shape it would not write"
 
     /**
      * Whether [content] under [tags] is not a profile at all.
@@ -81,6 +81,6 @@ object GroupStatementRefusal {
     fun relayListProblem(kind: Int, tags: Array<Array<String>>, content: String): String? {
         val set = GroupRelaySet.ofKind(kind)?.takeUnless { it.isInbox } ?: return null
         if (content.isNotEmpty()) return "is a ${set.name} relay list with content a group cannot have written"
-        return set.invalidRelayIn(tags)?.let { "is a ${set.name} relay list naming a relay no stranger could reach" }
+        return set.invalidRelayIn(tags)?.let { "is a ${set.name} relay list with a relay tag this app would not write" }
     }
 }

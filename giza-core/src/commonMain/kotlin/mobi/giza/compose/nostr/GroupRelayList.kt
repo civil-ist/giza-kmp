@@ -231,7 +231,7 @@ enum class GroupRelaySet(
      * for one signed elsewhere.
      */
     fun parse(tags: Array<Array<String>>): List<GroupRelay> = tags.mapNotNull { tag ->
-        if (tag.size < 2 || tag[0] != tagName) return@mapNotNull null
+        if (tag.size < 2 || tag[0] != relayTagName) return@mapNotNull null
         val url = relayUrlOrNull(tag[1]) ?: return@mapNotNull null
         when (this) {
             General -> AdvertisedRelayInfo.parse(tag)?.let {
@@ -242,16 +242,26 @@ enum class GroupRelaySet(
     }.distinctBy { it.url }
 
     /**
-     * The first relay among [tags] that a stranger could not reach, or null when
-     * every relay tag names one that could.
+     * The first relay tag among [tags] that this app would not write, or null when
+     * every one is a tag [template] could have produced.
      *
-     * What `GroupStatementRefusal` declines on: a group's signature on a LAN
-     * address, or on a relay in the clear, tells the network something only its
-     * own members could use.
+     * A relay a stranger could not reach: a group's signature on a LAN address, or
+     * on a relay in the clear, tells the network something only its own members
+     * could use. Or a tag of another shape: an element past the relay, or for
+     * General a marker other than NIP-65's `read` and `write` -- which a reader
+     * takes as both, so the group would be signing something other than it was
+     * shown. What `GroupStatementRefusal` declines on.
      */
     fun invalidRelayIn(tags: Array<Array<String>>): String? = tags
-        .filter { it.isNotEmpty() && it[0] == tagName }
-        .firstOrNull { it.size < 2 || relayUrlOrNull(it[1]) == null }
+        .filter { it.isNotEmpty() && it[0] == relayTagName }
+        .firstOrNull { tag ->
+            val shapeIsOurs = when {
+                tag.size == 2 -> true
+                tag.size == 3 && hasReadWriteMarkers -> tag[2] == AdvertisedRelayType.READ.code || tag[2] == AdvertisedRelayType.WRITE.code
+                else -> false
+            }
+            !shapeIsOurs || relayUrlOrNull(tag[1]) == null
+        }
         ?.let { it.getOrNull(1).orEmpty() }
 
     /**
@@ -260,7 +270,7 @@ enum class GroupRelaySet(
      * "relay", parsed by two RelayTag classes in different packages; named apart at
      * the import so a reader can see which NIP each line is following.
      */
-    private val tagName: String get() = when (this) {
+    val relayTagName: String get() = when (this) {
         General -> AdvertisedRelayInfo.TAG_NAME
         Messages -> Nip17RelayTag.TAG_NAME
         Search, Blocked -> Nip51RelayTag.TAG_NAME

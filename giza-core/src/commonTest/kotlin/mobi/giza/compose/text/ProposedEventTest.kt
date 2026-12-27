@@ -146,7 +146,8 @@ class ProposedEventTest {
             )
         )
         assertEquals("General relay list", general.label)
-        assertEquals("relay.one.example, relay.two.example", general.detail)
+        // NIP-65's markers are part of what is decided, so they are said.
+        assertEquals("relay.one.example, relay.two.example (read)", general.detail)
 
         assertEquals("Search relay list", ProposedEvent.summarize(event(10007)).label)
         assertEquals("Blocked relay list", ProposedEvent.summarize(event(10006)).label)
@@ -172,6 +173,28 @@ class ProposedEventTest {
         assertEquals(false, ProposedEvent.hasHiddenDetails(clean))
         assertEquals(true, ProposedEvent.hasHiddenDetails(lan))
         assertEquals(true, ProposedEvent.hasHiddenDetails(withContent))
+    }
+
+    @Test
+    fun `a relay tag in any shape this app does not write shows its details`() {
+        // Review of #189: these kinds reach the signing screen from an external
+        // NIP-46 client too, and anything the summary leaves out must force the raw
+        // view. A General marker is said in the summary, so it alone does not.
+        val shown = listOf(
+            event(10002, tags = arrayOf(arrayOf("r", "wss://relay.one.example", "write"))),
+            event(10007, tags = arrayOf(arrayOf("relay", "wss://relay.one.example"))),
+        )
+        val hidden = listOf(
+            event(10007, tags = arrayOf(arrayOf("relay", "wss://relay.one.example", "hidden"))),
+            event(10002, tags = arrayOf(arrayOf("r", "wss://relay.one.example", "read", "hidden"))),
+            event(10002, tags = arrayOf(arrayOf("r", "wss://relay.one.example", "sometimes"))),
+            event(10006, tags = arrayOf(arrayOf("relay", "wss://relay.one.example"), arrayOf("alt", "x"))),
+            event(10006, tags = arrayOf(arrayOf("relay", "wss://relay.one.example"), arrayOf("relay", "wss://relay.one.example"))),
+            event(10007, tags = arrayOf(arrayOf("relay", "wss://relay.one.example/\u202Eexe"))),
+        )
+
+        shown.forEach { assertFalse(ProposedEvent.hasHiddenDetails(it), it.tags.contentDeepToString()) }
+        hidden.forEach { assertTrue(ProposedEvent.hasHiddenDetails(it), it.tags.contentDeepToString()) }
     }
 
     /**

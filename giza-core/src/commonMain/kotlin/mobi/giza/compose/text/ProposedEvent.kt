@@ -87,10 +87,16 @@ object ProposedEvent {
                     cleanedContent.length > 240 ||
                     event.content != cleanedContent
 
-            // The summary names the relays a stranger could dial; anything else in
-            // the list -- a LAN relay, a stray tag, content -- is shown in full.
+            // The summary says each relay a stranger could dial, and General's
+            // markers. Anything else in the list -- content, a tag of another
+            // shape or name, a relay twice, a control or bidi character -- is
+            // shown in full, since these also arrive from external NIP-46 clients.
             in GroupRelaySet.KINDS -> GroupRelaySet.ofKind(event.kind)!!.let { set ->
-                event.content.isNotEmpty() || set.parse(event.tags).size != event.tags.size
+                event.content.isNotEmpty() ||
+                    set.invalidRelayIn(event.tags) != null ||
+                    event.tags.any { it.isEmpty() || it[0] != set.relayTagName } ||
+                    set.parse(event.tags).size != event.tags.size ||
+                    event.tags.any { row -> row.any(BunkerSanitizer::hasControlOrBidi) }
             }
 
             else -> true
@@ -214,7 +220,14 @@ object ProposedEvent {
         in GroupRelaySet.KINDS -> GroupRelaySet.ofKind(event.kind)!!.let { set ->
             Summary(
                 label = "${set.name} relay list",
-                detail = set.parse(event.tags).joinToString { it.displayUrl() }.ifEmpty { "No relays" },
+                detail = set.parse(event.tags).joinToString { relay ->
+                    val host = BunkerSanitizer.clean(relay.displayUrl())
+                    when {
+                        !set.hasReadWriteMarkers || (relay.read && relay.write) -> host
+                        relay.read -> "$host (read)"
+                        else -> "$host (write)"
+                    }
+                }.ifEmpty { "No relays" },
             )
         }
 
@@ -290,8 +303,8 @@ object ProposedEvent {
         // NIP-98 HTTP auth, Blossom, Zapstore/NIP-82, NIP-58 badges).
         // Client-supplied fields are sanitized against control characters and Unicode
         // bidi overrides (Regent `sanitize.rs` pattern) before reaching admin prompts.
-        // Note: kind 10002 (NIP-65) and kind 30023 are intentionally left as generic
-        // "Event of kind N" to honor upstream ProposedEventTest invariants.
+        // Kind 10002 (NIP-65) is the group's General relay list, said above; kind
+        // 30023 is still the generic "Event of kind N".
         7 -> Summary(
             label = "Reaction",
             detail = listOfNotNull(

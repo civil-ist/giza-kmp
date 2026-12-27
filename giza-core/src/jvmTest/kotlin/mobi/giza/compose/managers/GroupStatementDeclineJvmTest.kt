@@ -243,6 +243,20 @@ class GroupStatementDeclineJvmTest {
     }
 
     @Test
+    fun `a relay tag this app would not write is declined, not misread`() = runBlocking {
+        // An unknown NIP-65 marker parses as both read and write; an extra element
+        // is something the summary cannot say. Neither is put to the member.
+        assertDeclinedAsUnshowable(
+            proposalReachesBob(
+                kind = AdvertisedRelayListEvent.KIND,
+                tags = arrayOf(arrayOf("r", "wss://relay.one.example", "sometimes")),
+                content = "",
+            ),
+            reason = GroupStatementRefusal.RELAYS_REASON,
+        )
+    }
+
+    @Test
     fun `a relay list of public relays is put to the member`() = runBlocking {
         assertAsked(
             proposalReachesBob(
