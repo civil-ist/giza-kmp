@@ -100,9 +100,11 @@ data class GroupRelayList(
          * empty list rather than as an absence, so a caller always has a row per
          * set to show and [isAgreed] is what separates the two.
          *
-         * Newest by the group's own timestamp with the id breaking a tie, for the
-         * reason `GroupNostrProfile.newestAmong` gives: these are replaceable, and
-         * two devices reading the same events in different orders have to agree.
+         * Newest by the group's own timestamp, and on the same second the lowest id,
+         * which is NIP-01's rule for a replaceable event: what a relay keeps, and
+         * what `InboxAnnouncement.newest` picks for the inbox's 10050. Two devices
+         * reading the same events in different orders agree, and agree with the
+         * network.
          */
         fun newestAmong(
             signedEvents: List<GroupSignedEvent>,
@@ -112,7 +114,9 @@ data class GroupRelayList(
             signedEvents
                 .asSequence()
                 .mapNotNull { of(it, chatRoomId, set) }
-                .maxWithOrNull(compareBy({ it.signedAt }, { it.signedEvent?.id }))
+                .minWithOrNull(
+                    compareByDescending<GroupRelayList> { it.signedAt }.thenBy { it.signedEvent?.id }
+                )
                 ?: GroupRelayList(set = set, signedEvent = null, relays = emptyList())
 
         /** Every set, in the order the editor shows them. */

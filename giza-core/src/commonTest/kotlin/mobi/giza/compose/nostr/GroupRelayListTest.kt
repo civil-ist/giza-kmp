@@ -244,6 +244,25 @@ class GroupRelayListTest {
     }
 
     @Test
+    fun `on the same second the lower id wins, as NIP-01 relays keep it`() {
+        // A replaceable event's tie goes to the lowest id (NIP-01), which is what a
+        // relay keeps and what InboxAnnouncement.newest picks for the 10050. Picking
+        // the highest would have this device show, and broadcast to, a list the
+        // network has already discarded.
+        val first = signed(GroupRelaySet.General.template(listOf(GroupRelay(one))), createdAt = 1_700_000_000)
+        val second = signed(GroupRelaySet.General.template(listOf(GroupRelay(two))), createdAt = 1_700_000_000)
+        val lower = listOf(first, second).minBy { it.id }
+
+        listOf(listOf(first, second), listOf(second, first)).forEach { events ->
+            assertEquals(
+                lower.id,
+                GroupRelayList.newestAmong(events, chatRoomId, GroupRelaySet.General).signedEvent?.id,
+                "the tie went to the higher id",
+            )
+        }
+    }
+
+    @Test
     fun `allAmong sorts every set into one entry each`() {
         val events = listOf(
             signed(GroupRelaySet.General.template(listOf(GroupRelay(one)))),
