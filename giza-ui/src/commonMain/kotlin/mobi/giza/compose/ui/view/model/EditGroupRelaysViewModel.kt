@@ -190,6 +190,10 @@ class EditGroupRelaysViewModel(
      * True when the row appeared, which is the caller's cue to clear the field.
      */
     fun addRelay(url: String): Boolean {
+        // The draft is frozen while its proposal is made: the proposal was built
+        // from it at the press, and success replaces this editor, so an edit made
+        // now would be lost without a word.
+        if (isActionPending.value) return false
         if (selectedSet.isInbox && selectedSet !in agreedSets) {
             addFailure = AddFailure.NoInboxYet
             return false
@@ -212,6 +216,7 @@ class EditGroupRelaysViewModel(
     }
 
     fun removeRelay(set: GroupRelaySet, relay: GroupRelay) {
+        if (isActionPending.value) return
         working[set] = relaysOf(set).filterNot { it.url == relay.url }
     }
 
@@ -234,6 +239,7 @@ class EditGroupRelaysViewModel(
         relay: GroupRelay,
         change: (GroupRelay) -> GroupRelay,
     ) {
+        if (isActionPending.value) return
         working[set] = relaysOf(set).map {
             if (it.url != relay.url) return@map it
 

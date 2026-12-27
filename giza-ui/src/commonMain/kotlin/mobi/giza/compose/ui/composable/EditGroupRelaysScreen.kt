@@ -27,6 +27,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -166,6 +167,9 @@ fun EditGroupRelaysScreen(
                 val urlFieldState = rememberTextFieldState()
                 val selectedSet = editGroupRelaysViewModel.selectedSet
                 val canSign = editGroupRelaysUIState.canSign && LocalCanSign.current
+                // While a proposal is being made the draft is frozen: it was built
+                // from what is on screen at the press, and success replaces this form.
+                val isPending = editGroupRelaysViewModel.isActionPending.value
 
                 // The editor's working copy comes from the state rather than from
                 // whatever loaded it, so a screen handed a loaded state -- a
@@ -201,7 +205,7 @@ fun EditGroupRelaysScreen(
                                 ExtendedFab(
                                     label = stringResource(Res.string.propose_relays),
                                     icon = { Icon(Icons.Default.Draw, contentDescription = Decorative) },
-                                    enabled = canSign,
+                                    enabled = canSign && !isPending,
                                     onClick = {
                                         editGroupRelaysViewModel.proposeRelayLists(
                                             localChatRoom =
@@ -318,6 +322,7 @@ fun EditGroupRelaysScreen(
                                     modifier = Modifier.weight(1f)
                                         .background(BottomAppBarDefaults.containerColor),
                                     state = urlFieldState,
+                                    enabled = !isPending,
                                     lineLimits = TextFieldLineLimits.SingleLine,
                                     colors = OutlinedTextFieldDefaults.colors(
                                         focusedBorderColor = Color.Transparent,
@@ -337,6 +342,7 @@ fun EditGroupRelaysScreen(
                                 Spacer(modifier = Modifier.width(MaterialTheme.spacing.itemGap))
 
                                 IconButton(
+                                    enabled = !isPending,
                                     onClick = {
                                         if (
                                             editGroupRelaysViewModel.addRelay(
@@ -394,6 +400,7 @@ fun EditGroupRelaysScreen(
                                     RelayRow(
                                         relay = relay,
                                         hasReadWriteMarkers = selectedSet.hasReadWriteMarkers,
+                                        enabled = !isPending,
                                         onToggleRead = {
                                             editGroupRelaysViewModel
                                                 .toggleRead(selectedSet, relay)
@@ -474,6 +481,7 @@ private fun GroupRelaySet.purpose(): StringResource = when (this) {
 private fun RelayRow(
     relay: GroupRelay,
     hasReadWriteMarkers: Boolean,
+    enabled: Boolean,
     onToggleRead: () -> Unit,
     onToggleWrite: () -> Unit,
     onRemove: () -> Unit
@@ -500,11 +508,13 @@ private fun RelayRow(
                 ) {
                     FilterChip(
                         selected = relay.read,
+                        enabled = enabled,
                         onClick = onToggleRead,
                         label = { Text(stringResource(Res.string.relay_read)) }
                     )
                     FilterChip(
                         selected = relay.write,
+                        enabled = enabled,
                         onClick = onToggleWrite,
                         label = { Text(stringResource(Res.string.relay_write)) }
                     )
@@ -512,11 +522,11 @@ private fun RelayRow(
             }
         }
 
-        IconButton(onClick = onRemove) {
+        IconButton(onClick = onRemove, enabled = enabled) {
             Icon(
                 Icons.Default.Delete,
                 contentDescription = stringResource(Res.string.remove_relay),
-                tint = MaterialTheme.colorScheme.error
+                tint = if (enabled) MaterialTheme.colorScheme.error else LocalContentColor.current
             )
         }
     }

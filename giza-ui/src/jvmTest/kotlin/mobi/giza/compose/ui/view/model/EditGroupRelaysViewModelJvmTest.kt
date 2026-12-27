@@ -268,4 +268,52 @@ class EditGroupRelaysViewModelJvmTest {
             viewModel.relaysOf(GroupRelaySet.General).map { it.url },
         )
     }
+
+    @Test
+    fun `the draft is frozen while its proposal is being made`() {
+        // Review of #189: the proposal is built from the draft as it was when the
+        // button was pressed, and success replaces the editor. An edit made in
+        // between would be thrown away without a word, so none can be made.
+        val asked = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val stalls = object : FrostSigningRepository by FrostSigningRepository.NO_OP_FROST_SIGNING_REPOSITORY {
+            override suspend fun proposeSigningBatch(
+                localChatRoom: mobi.giza.compose.database.model.intermdiate.LocalChatRoom,
+                userPublicKey: com.vitorpamplona.quartz.nip01Core.core.HexKey,
+                events: List<com.vitorpamplona.quartz.nip01Core.signers.EventTemplate<*>>,
+            ): mobi.giza.compose.database.model.FrostSigningSession? {
+                asked.await()
+                return null
+            }
+        }
+        val viewModel = EditGroupRelaysViewModel(
+            chatRoomId = chatRoomId,
+            activeUserPublicKey = "a".repeat(64),
+            relayHint = null,
+            initialEditGroupRelaysUIState = EditGroupRelaysUIState.Loading,
+            chatRepository = ChatRepository.NO_OP_CHAT_REPOSITORY,
+            frostSigningRepository = stalls,
+        )
+        val signed = signed(GroupRelaySet.General, listOf(GroupRelay(one), GroupRelay(two)))
+        viewModel.seedWorkingCopy(signed)
+        viewModel.selectSet(GroupRelaySet.General)
+        viewModel.removeRelay(GroupRelaySet.General, GroupRelay(two))
+
+        viewModel.proposeRelayLists(
+            localChatRoom = mobi.giza.compose.ui.composable.GroupSignedWorkFixtures.localChatRoom(),
+            signed = signed,
+            onSuccess = {},
+            onNothingToPropose = {},
+            onInboxWithoutRelays = {},
+            onFailure = {},
+        )
+        assertTrue(viewModel.isActionPending.value)
+
+        val before = viewModel.relaysOf(GroupRelaySet.General)
+        assertFalse(viewModel.addRelay(two.url), "an add went into a draft already proposed")
+        viewModel.removeRelay(GroupRelaySet.General, GroupRelay(one))
+        viewModel.toggleWrite(GroupRelaySet.General, GroupRelay(one))
+        assertEquals(before, viewModel.relaysOf(GroupRelaySet.General))
+
+        asked.complete(Unit)
+    }
 }
