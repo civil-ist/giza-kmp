@@ -162,9 +162,13 @@ when (ledger.onLaunch()) {                          // opens and verifies the li
   the state epoch, every FROST session against the ledger -- before it reads that record, and a
   database that fails the check throws there, before anything is deleted.
 - The old file may go only in a launch after the import's, once that check has passed. `retire`
-  deletes it with its `-wal`, `-shm` and `-journal`, and records it retired only when none is left.
-- A library database in use with no record is not an import: `importLegacy` refuses it
-  (`LegacyImportRefusedException`), and the old file stays.
+  deletes the main file first and touches nothing else while it survives, since a `-wal` can hold
+  rows the main file lacks; then the `-wal`, `-shm` and `-journal`. Each is gone only when its
+  directory reads and does not name it: an error deleting or looking is never taken for absence. It
+  is recorded retired only then, and the library's own database is refused.
+- An import goes only into an empty library database: a row in any table but the library's own
+  bookkeeping refuses it (`LegacyImportRefusedException`), and the old file stays. So the host imports
+  first, before anything else writes to the library database.
 - The old file is opened read-only and never written. A failure rolls the whole import back, so the
   old database stays in charge; the host retries, or keeps its old build.
 - Tables and columns are matched by name, which holds for a Bennu-family schema: Curare's v26 is

@@ -2,6 +2,7 @@ package mobi.giza.compose.database.importing
 
 import androidx.room3.Room
 import androidx.room3.useReaderConnection
+import androidx.room3.useWriterConnection
 import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.execSQL
@@ -233,6 +234,53 @@ class LegacyImportJvmTest {
         target.importLegacy(source)
 
         assertFailsWith<LegacyImportRefusedException> { target.importLegacy(source) }
+    }
+
+    /**
+     * A row anywhere is a database in use. Merged into, a key package of the same id would keep
+     * this database's private keys while the report counted the old one's as imported.
+     */
+    @Test
+    fun `a library database with a row in any table refuses the import`(): Unit = runBlocking {
+        seedLegacy()
+        create("MarmotKeyPackageBundle")
+        val bundle = "INSERT INTO `MarmotKeyPackageBundle` (`id`, `publicKey`, `tlsEncodedMarmotKeyPackage`, " +
+            "`ncryptsecInitPrivateKey`, `ncryptsecEncryptionPrivateKey`, `ncryptsecSignaturePrivateKey`, `consumed`, " +
+            "`rotated`, `createdAt`, `updatedAt`, `savedAt`) VALUES ('kp', '$user', X'00', ?, ?, ?, 0, 0, 1, 1, 1)"
+        source.prepare(bundle).use { for (i in 1..3) it.bindText(i, "the-old-key"); it.step() }
+
+        for ((table, insert) in listOf(
+            "Relay" to "INSERT INTO `Relay` VALUES ('$user', 'GENERAL', 'wss://here.example', 1, 1)",
+            "MarmotKeyPackageBundle" to bundle,
+        )) {
+            val occupied = getRoomDatabase(Room.inMemoryDatabaseBuilder<GizaDatabase>())
+            try {
+                occupied.useWriterConnection { t ->
+                    t.usePrepared(insert) { stmt ->
+                        if (table == "MarmotKeyPackageBundle") for (i in 1..3) stmt.bindText(i, "this-database's-key")
+                        stmt.step()
+                    }
+                }
+                assertFalse(occupied.isEmptyForLegacyImport(), table)
+                val refused = assertFailsWith<LegacyImportRefusedException>(table) { occupied.importLegacy(source) }
+                assertTrue(refused.message!!.contains(table), refused.message)
+                assertEquals(LegacyImportLedger.State.NOT_IMPORTED, LegacyImportLedger(occupied).onLaunch(), table)
+            } finally {
+                occupied.close()
+            }
+        }
+    }
+
+    @Test
+    fun `a table with no column in common drops every row, and says so in rows`(): Unit = runBlocking {
+        source.execSQL("CREATE TABLE `Relay` (`address` TEXT, `flags` INTEGER)")
+        source.execSQL("INSERT INTO `Relay` VALUES ('wss://one.example', 1), ('wss://two.example', NULL)")
+
+        val report = target.importLegacy(source)
+
+        assertEquals(2, report.dropped.single { it.table == "Relay" && it.column == null }.rows)
+        assertEquals(2, report.droppedRows)
+        assertEquals(null, report.imported["Relay"], "a table nothing came from is not reported imported")
     }
 
     @Test

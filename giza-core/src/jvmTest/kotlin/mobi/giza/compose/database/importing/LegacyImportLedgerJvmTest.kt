@@ -10,6 +10,7 @@ import kotlinx.coroutines.runBlocking
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
 import mobi.giza.compose.security.DatabaseSecretKeySource
+import okio.FileMetadata
 import okio.FileSystem
 import okio.ForwardingFileSystem
 import okio.IOException
@@ -51,8 +52,14 @@ class LegacyImportLedgerJvmTest {
         source.execSQL("INSERT INTO `Relay` VALUES ('${"a".repeat(64)}', 'GENERAL', 'wss://relay.example', 1, 1)")
     }
 
+    private val suffixes = listOf("", "-wal", "-shm", "-journal")
+
     private fun writeOldFiles() {
-        for (suffix in listOf("", "-wal", "-shm")) File(dir, "curare.db$suffix").writeText("old")
+        for (suffix in suffixes) File(dir, "curare.db$suffix").writeText("old$suffix")
+    }
+
+    private fun assertOldFilesIntact() {
+        for (suffix in suffixes) assertEquals("old$suffix", File(dir, "curare.db$suffix").readText(), "curare.db$suffix")
     }
 
     @Test
@@ -100,9 +107,54 @@ class LegacyImportLedgerJvmTest {
 
             assertFalse(next.retire(oldFile.path))
 
-            assertTrue(oldFile.exists())
+            // Not a sidecar touched while the main file survives: a -wal can hold rows it lacks.
+            assertOldFilesIntact()
             assertEquals(LegacyImportLedger.State.READY_TO_RETIRE, next.onLaunch())
             assertTrue(LegacyImportLedger(database, launch = "three", FileSystem.SYSTEM).retire(oldFile.path))
+        } finally {
+            database.close()
+        }
+    }
+
+    /** A directory that cannot be read reports every file in it absent, on some platforms. That is not absence. */
+    @Test
+    fun `a file that cannot be seen is not taken for gone`(): Unit = runBlocking {
+        seedSource()
+        writeOldFiles()
+        val blind = object : ForwardingFileSystem(FileSystem.SYSTEM) {
+            override fun delete(path: Path, mustExist: Boolean) = Unit
+            override fun metadataOrNull(path: Path): FileMetadata? = null
+            override fun list(dir: Path): List<Path> = throw IOException("Permission denied")
+        }
+        val database = inMemory()
+        try {
+            LegacyImport(database, LegacyImportPlan.Default, launch = "one").run(source)
+
+            assertFalse(LegacyImportLedger(database, launch = "two", blind).retire(oldFile.path))
+
+            assertOldFilesIntact()
+            assertEquals(LegacyImportLedger.State.READY_TO_RETIRE, LegacyImportLedger(database, "two", blind).onLaunch())
+        } finally {
+            database.close()
+        }
+    }
+
+    @Test
+    fun `a retire cut short after the main file went finishes on the next launch`(): Unit = runBlocking {
+        seedSource()
+        writeOldFiles()
+        val database = inMemory()
+        try {
+            LegacyImport(database, LegacyImportPlan.Default, launch = "one").run(source)
+            // The process died after deleting the main file, before recording anything.
+            oldFile.delete()
+            val next = LegacyImportLedger(database, launch = "two", FileSystem.SYSTEM)
+            assertEquals(LegacyImportLedger.State.READY_TO_RETIRE, next.onLaunch())
+
+            assertTrue(next.retire(oldFile.path))
+
+            assertEquals(emptyList(), dir.list()!!.filter { it.startsWith("curare.db") })
+            assertEquals(LegacyImportLedger.State.RETIRED, next.onLaunch())
         } finally {
             database.close()
         }
@@ -121,6 +173,45 @@ class LegacyImportLedgerJvmTest {
             assertEquals(LegacyImportLedger.State.NOT_IMPORTED, LegacyImportLedger(database, "two", FileSystem.SYSTEM).onLaunch())
         } finally {
             database.close()
+        }
+    }
+
+    @Test
+    fun `the library's own database is never retired`(): Unit = runBlocking {
+        LegacyFixture.seedLegacy(source)
+        withFileBackedDatabase { open, auxDb ->
+            val first = open()
+            try {
+                LegacyImport(first, LegacyImportPlan.Default, launch = "one").run(source)
+            } finally {
+                first.close()
+            }
+            val reopened = open()
+            try {
+                assertFailsWith<IllegalArgumentException> {
+                    LegacyImportLedger(reopened, launch = "two", FileSystem.SYSTEM).retire(auxDb.path)
+                }
+                assertTrue(auxDb.exists())
+            } finally {
+                reopened.close()
+            }
+        }
+    }
+
+    private suspend fun withFileBackedDatabase(block: suspend (open: () -> GizaDatabase, auxDb: File) -> Unit) {
+        val keys = File(dir, "keys").apply { mkdirs() }
+        val auxDb = File(keys, "aux.db")
+        JvmKeyStore.unlock("legacy-ledger".toCharArray(), keys)
+        keyStoreEncryption("PHOENIX_KEY_NO_AUTH", byteArrayOf(0))
+        try {
+            block({
+                getRoomDatabase(
+                    builder = Room.databaseBuilder<GizaDatabase>(name = auxDb.absolutePath),
+                    secretKeySource = DatabaseSecretKeySource.PlatformKeyStore(keys.absolutePath.toPath()),
+                )
+            }, auxDb)
+        } finally {
+            JvmKeyStore.lock()
         }
     }
 

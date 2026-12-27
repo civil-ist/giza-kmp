@@ -77,12 +77,14 @@ public suspend fun GizaDatabase.importLegacy(
 ): LegacyImportReport = LegacyImport(this, plan).run(source)
 
 /**
- * Whether this library database holds nothing an import could collide with: no import already, and
- * no profile, room, ceremony, signing session or signed event. An import is refused otherwise.
- * Being in use is not proof of an import; [LegacyImportLedger] reads the record an import leaves.
+ * Whether this library database holds nothing an import could collide with: not one row in any
+ * table but the library's own bookkeeping. An import is refused otherwise, so it never merges into
+ * rows already here -- a key package of the same id would keep this database's keys, not the old
+ * one's. Being in use is not proof of an import; [LegacyImportLedger] reads the record an import
+ * leaves.
  */
 public suspend fun GizaDatabase.isEmptyForLegacyImport(): Boolean =
-    useWriterConnection { t -> LegacyImport.OCCUPIED_WHEN_ANY.none { table -> t.hasRows(table) } }
+    useWriterConnection { t -> t.firstOccupiedTable() == null }
 
 /** Opens a legacy database file without the ability to write to it. */
 public fun openLegacyReadOnly(path: String): SQLiteConnection =
@@ -167,7 +169,10 @@ public class LegacyImportDrop(
         /** The library has the table, but no stage of the plan copies it. */
         NOT_IN_PLAN,
 
-        /** The library's table has no such column. */
+        /**
+         * The library's table has no such column. With no [column], it shares none with the
+         * source's table, and every row was dropped.
+         */
         NO_COLUMN,
 
         /** A row the library's constraints refused, a duplicate key or a missing required value. */
@@ -197,7 +202,7 @@ public class LegacyImportReport(
 
     /** Rows dropped whole. A lost column's values are in [dropped] but not counted here. */
     public val droppedRows: Long
-        get() = dropped.filter { it.reason != LegacyImportDrop.Reason.NO_COLUMN }.sumOf { it.rows }
+        get() = dropped.filter { it.reason != LegacyImportDrop.Reason.NO_COLUMN || it.column == null }.sumOf { it.rows }
 
     override fun toString(): String =
         "imported $importedRows rows in ${imported.size} tables, dropped $droppedRows, " +
@@ -232,7 +237,7 @@ internal class LegacyImport(
         source: SQLiteConnection,
         cipher: DatabaseSecretCipher,
     ): LegacyImportReport {
-        OCCUPIED_WHEN_ANY.firstOrNull { target.hasRows(it) }?.let { occupied ->
+        target.firstOccupiedTable()?.let { occupied ->
             throw LegacyImportRefusedException("The library database already holds $occupied rows")
         }
         target.exec("PRAGMA defer_foreign_keys = ON")
@@ -250,8 +255,7 @@ internal class LegacyImport(
                     dropped += LegacyImportDrop(table, null, source.count(table), LegacyImportDrop.Reason.NO_TABLE)
                     continue
                 }
-                copyTable(target, source, table, cipher, dropped)
-                copied += table
+                if (copyTable(target, source, table, cipher, dropped)) copied += table
             }
             afterStageForTest?.invoke(stage.name)
         }
@@ -301,21 +305,25 @@ internal class LegacyImport(
         table: String,
         cipher: DatabaseSecretCipher,
         dropped: MutableList<LegacyImportDrop>,
-    ) {
+    ): Boolean {
         val targetColumns = target.columnNames(table).toSet()
         val sourceColumns = source.columnNames(table)
         val columns = sourceColumns.filter { it in targetColumns }
         for (missing in sourceColumns.filter { it !in targetColumns }) {
             dropped += LegacyImportDrop(table, missing, source.countNonNull(table, missing), LegacyImportDrop.Reason.NO_COLUMN)
         }
-        if (columns.isEmpty()) return
+        if (columns.isEmpty()) {
+            // Not one column in common: every row is lost, and is counted as rows, not only values.
+            dropped += LegacyImportDrop(table, null, source.count(table), LegacyImportDrop.Reason.NO_COLUMN)
+            return false
+        }
 
         val secrets = secretSpecOf(table)
         val keyColumns = secrets?.keyColumns.orEmpty()
         if (secrets != null && !columns.containsAll(keyColumns.map { it.name })) {
             // Without the whole primary key a secret cannot be sealed to its row.
             dropped += LegacyImportDrop(table, null, source.count(table), LegacyImportDrop.Reason.SEALED_ELSEWHERE)
-            return
+            return false
         }
 
         val enumColumns = ENUM_COLUMNS[table].orEmpty().filterKeys { it in columns }
@@ -361,6 +369,7 @@ internal class LegacyImport(
         for ((column, rows) in unknownValues) {
             dropped += LegacyImportDrop(table, column, rows, LegacyImportDrop.Reason.UNKNOWN_VALUE)
         }
+        return true
     }
 
     /**
@@ -554,9 +563,8 @@ internal class LegacyImport(
         /** The library's own bookkeeping, never taken from a source even if one has it. */
         val LIBRARY_ONLY = setOf("DatabaseStateEpoch", "FrostSigningSessionLedger", "LegacyImportRecord")
 
-        /** Any row in one of these means the library database is in use. */
-        val OCCUPIED_WHEN_ANY =
-            listOf("LegacyImportRecord", "Profile", "ChatRoom", "DkgSession", "FrostSigningSession", "GroupSignedEvent")
+        /** Rows the library writes on its own, on open, before anything is in use. */
+        val BOOKKEEPING = setOf("DatabaseStateEpoch", "FrostSigningSessionLedger")
 
         /**
          * Columns Room reads by enum name, which throw on a name the library lacks. A row with one
@@ -652,6 +660,13 @@ private suspend fun androidx.room3.Transactor.columnNames(table: String): List<S
 
 private suspend fun androidx.room3.Transactor.count(table: String): Long =
     usePrepared("SELECT COUNT(*) FROM `${requireSafeName(table)}`") { it.step(); it.getLong(0) }
+
+/** The first table holding a row, the library's bookkeeping aside: an import already, or anything at all. */
+internal suspend fun androidx.room3.Transactor.firstOccupiedTable(): String? =
+    listOf("LegacyImportRecord").plus(tableNames().sorted())
+        .distinct()
+        .filter { it !in LegacyImport.BOOKKEEPING }
+        .firstOrNull { hasRows(it) }
 
 internal suspend fun androidx.room3.Transactor.hasRows(table: String): Boolean =
     usePrepared("SELECT EXISTS(SELECT 1 FROM `${requireSafeName(table)}`)") { it.step(); it.getLong(0) != 0L }

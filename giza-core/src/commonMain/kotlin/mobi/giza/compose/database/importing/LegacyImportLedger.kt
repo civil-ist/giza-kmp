@@ -7,6 +7,7 @@ import com.vitorpamplona.crypto.random.RandomInstance
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.model.LegacyImportRecord
 import okio.FileSystem
+import okio.Path
 import okio.Path.Companion.toPath
 import kotlin.time.Clock
 
@@ -65,18 +66,22 @@ public class LegacyImportLedger internal constructor(
 
     /**
      * Deletes the old database at [oldDatabasePath] with its `-wal`, `-shm` and `-journal`, and
-     * records it retired once none of them is left. False when one survives: the state stays
+     * records it retired once each is proven gone. False when one is not: the state stays
      * [State.READY_TO_RETIRE] and the next launch tries again.
+     *
+     * The main file goes first, and nothing else is touched while it survives: a `-wal` can hold
+     * committed rows its main file does not, so a main file left without it would have lost them.
+     * A file is gone only when its directory can be read and does not name it. An error deleting or
+     * looking is never taken for absence. The library's own database is refused.
      */
     public suspend fun retire(oldDatabasePath: String): Boolean {
         val state = onLaunch()
         check(state == State.READY_TO_RETIRE) { "The old database is not ready to retire: $state" }
-        val files = SIDECARS.map { (oldDatabasePath + it).toPath() }
-        for (file in files) {
-            runCatching { fileSystem.delete(file, mustExist = false) }
-                .onFailure { logger.w(it) { "Could not delete $file" } }
+        val main = oldDatabasePath.toPath()
+        require(!isLibraryDatabase(main)) { "Refusing to retire the library's own database" }
+        for (suffix in SIDECARS) {
+            if (!deleteAndConfirm("$oldDatabasePath$suffix".toPath())) return false
         }
-        if (files.any { fileSystem.exists(it) }) return false
         database.useWriterConnection { t ->
             t.usePrepared("UPDATE `LegacyImportRecord` SET `retiredAt` = ? WHERE `id` = ?") { update ->
                 update.bindLong(1, Clock.System.now().epochSeconds)
@@ -85,6 +90,40 @@ public class LegacyImportLedger internal constructor(
             }
         }
         return true
+    }
+
+    private fun deleteAndConfirm(file: Path): Boolean {
+        try {
+            fileSystem.delete(file, mustExist = false)
+        } catch (e: Exception) {
+            logger.w(e) { "Could not delete $file" }
+            return false
+        }
+        return isProvenGone(file)
+    }
+
+    /** Gone only when its directory lists and does not name it. A directory that cannot be read proves nothing. */
+    private fun isProvenGone(file: Path): Boolean {
+        val directory = file.parent ?: ".".toPath()
+        return try {
+            fileSystem.list(directory).none { it.name == file.name }
+        } catch (e: Exception) {
+            logger.w(e) { "Could not confirm $file is gone" }
+            false
+        }
+    }
+
+    private suspend fun isLibraryDatabase(path: Path): Boolean {
+        val own = database.useReaderConnection { t ->
+            t.usePrepared("PRAGMA database_list") { stmt ->
+                var file: String? = null
+                while (stmt.step()) if (stmt.getText(1) == "main" && !stmt.isNull(2)) file = stmt.getText(2)
+                file
+            }
+        }
+        if (own.isNullOrEmpty()) return false
+        fun canonical(p: Path) = runCatching { fileSystem.canonicalize(p) }.getOrDefault(p.normalized())
+        return canonical(path) == canonical(own.toPath())
     }
 
     private suspend fun readRecord(): LegacyImportRecord? = database.useReaderConnection { t ->
@@ -105,6 +144,7 @@ public class LegacyImportLedger internal constructor(
     }
 
     private companion object {
+        /** The main file first, then what SQLite keeps beside it. */
         val SIDECARS = listOf("", "-wal", "-shm", "-journal")
     }
 }
