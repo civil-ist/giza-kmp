@@ -143,8 +143,37 @@ GizaApp(navController, runtime, ui = GizaUiExtensions(colorSchemes = CivilistCol
 
 A host whose database is Giza's lineage -- civil.ist, forked at Giza's schema 65 -- opens its existing
 `aux.db` through the library's own migrations. A host on Bennu's numbering (Curare at 25, Mantra at 26)
-cannot: those numbers mean other tables. It imports once, through the importer Phases 8d and 9e
-describe, which is not built yet.
+cannot: those numbers mean other tables. It imports once (D11), through
+`mobi.giza.compose.database.importing`:
+
+```kotlin
+val ledger = LegacyImportLedger(store)                     // the host keeps one short string
+when (ledger.onLaunch()) {
+    NOT_IMPORTED -> if (oldFile.exists()) {
+        if (!database.isEmptyForLegacyImport()) ledger.recordImported()   // committed, unrecorded
+        else openLegacyReadOnly(oldFile.path).use { old ->
+            val report = database.importLegacy(old)         // all or nothing; throws and leaves nothing
+            log(report)                                    // what came across, what was dropped and why
+            ledger.recordImported()
+        }
+    }
+    READY_TO_RETIRE -> { oldFile.delete(); ledger.recordRetired() }   // the launch after the import
+    IMPORTED, RETIRED -> Unit
+}
+```
+
+- The old file is opened read-only and never written. A failure rolls the whole import back, so the
+  old database stays in charge; the host retries, or keeps its old build.
+- Tables and columns are matched by name, which holds for a Bennu-family schema: Curare's v26 is
+  column for column a subset of v72. What the library has no table or column for, rows whose parent
+  never came, and rows its constraints refuse are dropped and counted in the `LegacyImportReport`.
+- Secrets (MLS state, key-package private keys, DKG randomness and shares) are sealed under the
+  library's key as they are inserted. One already sealed under another database's key is dropped.
+- Every FROST nonce is retired, and a signing session that had not finished comes in failed: if an
+  import fails and the old build signs on, a retry must not bring the same nonces. The group
+  proposes again. Finished sessions are authenticated into the ledger.
+- A table the library adds that a host's database could carry needs a line in
+  `LegacyImportPlan.Default`, or it is dropped as `NOT_IN_PLAN`.
 
 ## The canary (Phase 6)
 
