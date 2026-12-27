@@ -412,11 +412,11 @@ private fun ChatThreadContent(
                         HorizontalDivider(modifier = Modifier.weight(1f))
                     }
                 }
-
             }
 
             VerticalLazyListScrollbar(
                 listState = listState,
+                reverseLayout = true,
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
                     .fillMaxHeight(),

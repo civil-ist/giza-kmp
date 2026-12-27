@@ -8,4 +8,5 @@ import androidx.compose.ui.Modifier
 actual fun VerticalLazyListScrollbar(
     listState: LazyListState,
     modifier: Modifier,
+    reverseLayout: Boolean,
 ) = Unit

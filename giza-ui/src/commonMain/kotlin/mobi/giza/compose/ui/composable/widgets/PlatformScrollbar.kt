@@ -12,4 +12,6 @@ import androidx.compose.ui.Modifier
 expect fun VerticalLazyListScrollbar(
     listState: LazyListState,
     modifier: Modifier = Modifier,
+    /** The list's own `reverseLayout`, so the thumb sits at the end the reader is at. */
+    reverseLayout: Boolean = false,
 )

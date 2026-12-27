@@ -162,6 +162,10 @@ would sit at the top while the reader is at the bottom.
 Check by hand on the desktop: the thumb is at the bottom when the thread opens, and dragging it up
 reaches the root.
 
+**Built** as planned. It compiles for the desktop and Android. iOS has nothing to compile against,
+since its scrollbar is `Unit`. The thumb's position is not under test and stays among the checks by
+hand.
+
 ### Phase 3: the room's bubble becomes a composable of its own
 
 A refactor with no visible change, so that Phase 4's diff is about the thread alone.

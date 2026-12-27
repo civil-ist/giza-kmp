@@ -12,12 +12,14 @@ import androidx.compose.ui.Modifier
 actual fun VerticalLazyListScrollbar(
     listState: LazyListState,
     modifier: Modifier,
+    reverseLayout: Boolean,
 ) {
     val baseStyle = LocalScrollbarStyle.current
     val colorScheme = MaterialTheme.colorScheme
     VerticalScrollbar(
         adapter = rememberScrollbarAdapter(scrollState = listState),
         modifier = modifier,
+        reverseLayout = reverseLayout,
         style = baseStyle.copy(
             unhoverColor = colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
             hoverColor = colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
