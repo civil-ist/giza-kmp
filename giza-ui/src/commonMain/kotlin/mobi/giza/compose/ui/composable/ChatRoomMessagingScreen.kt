@@ -234,6 +234,8 @@ fun ChatRoomMessagingScreen(
     transfers: mobi.giza.compose.nostr.media.AttachmentTransfers? = remember {
         GizaRuntime.current()?.media
     },
+    /** Voice calls (docs/p2p-voice-calls.md, Phase 5); none in a preview. */
+    calls: mobi.giza.compose.calls.Calls? = remember { GizaRuntime.current()?.calls },
 ) {
     val chatRoomMessagingViewModel: ChatRoomMessagingViewModel = viewModel(
         factory = ChatRoomMessagingViewModel.factory(
@@ -256,14 +258,13 @@ fun ChatRoomMessagingScreen(
 
     // The open thread, kept across a process death (docs/thread-screen.md, Phase 1). The view
     // model is the truth while it lives and survives a rotation by itself; this is only what
-    // the next one starts from. Held here, above the state transition, because the loaded
-    // branch is composed afresh after a restore and would not find its saved value again.
+    // the next one starts from.
     var savedThreadRoot by rememberSaveable { mutableStateOf<String?>(null) }
     // Whether the route's thread has been opened: once, so that a back followed by a rotation
     // does not open it again.
     var initialThreadOpened by rememberSaveable { mutableStateOf(initialThreadRootEventId == null) }
-    // Where the reader was in the transcript, and what they had half written in each thread. Up
-    // here for the same reason: a thread on its own screen takes the transcript out of
+    // Where the reader was in the transcript, and what they had half written in each thread.
+    // Above the thread switch below: a thread on its own screen takes the transcript out of
     // composition, and a resize moves a thread between its screen and its pane.
     val transcriptListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
     val threadDrafts = rememberSaveable(saver = ThreadDrafts.Saver) { ThreadDrafts() }
@@ -569,6 +570,13 @@ fun ChatRoomMessagingScreen(
                                         }
                                     },
                                     actions = {
+                                        // A one-to-one NIP-17 conversation can be called (D6), by
+                                        // the same rule that lets the other side's offer ring.
+                                        val room = chatRoomDetailUIState.localChatRoom
+                                        val callPeer = remember(room) { mobi.giza.compose.calls.CallLines.peerOf(room) }
+                                        if (calls != null && callPeer != null) {
+                                            mobi.giza.compose.ui.composable.calls.CallButton(calls, callPeer)
+                                        }
                                         IconButton(
                                             onClick = {
                                                 if (chatMessageListViewModel.isSearchOpen) {

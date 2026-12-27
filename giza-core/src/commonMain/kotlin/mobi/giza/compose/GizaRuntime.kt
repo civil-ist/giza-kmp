@@ -16,6 +16,7 @@ import kotlin.concurrent.atomics.AtomicLong
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.concurrent.atomics.incrementAndFetch
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -24,6 +25,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
 import kotlin.time.Duration
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -413,6 +415,75 @@ class GizaRuntime(
     /** [media], running for whichever identity is active. Started on first read, beside [disappearing]. */
     val files: Job by lazy {
         ioScope.launch { media.run(activeIdentity) }
+    }
+
+    /**
+     * Voice calls, for the identity running (docs/p2p-voice-calls.md, Phase 4): NIP-AC signalling
+     * over each peer's DM relays, this platform's libwebrtc, and rings only for someone the user
+     * has a direct-message room with (D1).
+     */
+    val calls: mobi.giza.compose.calls.CallRuntime by lazy {
+        mobi.giza.compose.calls.CallRuntime(
+            engineFactory = { mobi.giza.compose.calls.platformCallMediaEngine(gizaGlobal.platformContext) },
+            publisher = {
+                mobi.giza.compose.nostr.media.DmRelayWrapPublisher(
+                    synchronization.relaysSocketManager,
+                    relaysFor = { mobi.giza.compose.nostr.media.DmRelayWrapPublisher.dmRelaysOf(auxDatabaseManager.auxDatabase, it) },
+                )
+            },
+            scope = ioScope,
+            // Someone with a one-to-one room, unless this identity's settings say nobody (D1).
+            mayRing = { me, caller ->
+                mobi.giza.compose.calls.CallSettings.ringsAtAll(callSettings.get(me)) &&
+                    mobi.giza.compose.calls.CallLines.roomOf(auxDatabaseManager.auxDatabase, me, caller) != null
+            },
+            // STUN, the default unless set, and TURN if the person set one (D4).
+            iceServers = { me -> mobi.giza.compose.calls.CallSettings.iceServersOf(callSettings.get(me)) },
+            // The call's line in its conversation, stored on this device only (D7).
+            onFinished = { me, record ->
+                mobi.giza.compose.calls.CallLines.write(
+                    database = auxDatabaseManager.auxDatabase,
+                    me = me,
+                    room = mobi.giza.compose.calls.CallLines.roomOf(auxDatabaseManager.auxDatabase, me, record.peer),
+                    record = record,
+                )
+            },
+            history = {
+                auxDatabaseManager.auxDatabase.chatMessageDao()
+                    .hasAnyOfType(mobi.giza.compose.database.model.ChatMessage.TYPE_VOICE_CALL)
+            },
+        )
+    }
+
+    /** Each identity's call settings (docs/p2p-voice-calls.md, D1 and D4). */
+    val callSettings: mobi.giza.compose.calls.CallSettingsStore by lazy {
+        mobi.giza.compose.calls.CallSettingsStore(auxDatabaseManager.auxDatabase)
+    }
+
+    /** A caller's name as the user knows them, for a call's notifications; a short key when unknown. */
+    suspend fun callerName(publicKey: String): String =
+        auxDatabaseManager.auxDatabase.profileDao().getProfileByPublicKeys(listOf(publicKey))
+            .firstOrNull()?.humanReadableNameOrPubkey()
+            ?: publicKey.take(8)
+
+    /** [calls], running for whichever identity is active, and this platform ringing for them. Beside [files]. */
+    val calling: Job by lazy {
+        ioScope.launch {
+            // Apart, so a ringer that fails never takes calls down with it.
+            supervisorScope {
+                launch { calls.run(activeIdentity) }
+                launch {
+                    try {
+                        mobi.giza.compose.calls.platformCallRinger(gizaGlobal.platformContext)
+                            .follow(calls, nameOf = ::callerName, strings = { presentation.callStrings() })
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        Logger.withTag("GizaRuntime").e(throwable = e) { "The call ringer stopped" }
+                    }
+                }
+            }
+        }
     }
 
     /**

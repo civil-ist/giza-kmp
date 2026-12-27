@@ -106,10 +106,9 @@ import org.jetbrains.compose.resources.stringResource
 
 /**
  * The half-written reply in each thread of a room, by root event id (docs/thread-screen.md,
- * Phase 1). Held by the room above both the layout switch and its state transition: the thread's
- * screen and its pane are different places in the composition, so a draft kept in either is
- * dropped when a resize moves the thread from one to the other, and a value saved inside a
- * state-transition branch is keyed under that branch's class, whose hash changes with the process.
+ * Phase 1). Held by the room above the layout switch: the thread's screen and its pane are
+ * different places in the composition, so a draft kept in either is dropped when a resize moves
+ * the thread from one to the other.
  */
 @Stable
 internal class ThreadDrafts private constructor(private val drafts: MutableMap<String, TextFieldState>) {

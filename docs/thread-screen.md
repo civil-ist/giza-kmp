@@ -123,11 +123,11 @@ does, and fails without the mirror. It saves and restores through its own `Savea
 because `StateRestorationTester` is not implemented on the desktop. `ThreadFixture` is the room
 with one thread that the later phases' tests use too.
 
-After review, the drafts moved up beside the mirror. `ScreenStateTransition` keys each branch by
-the state's class, and a class's hash changes with the process, so nothing saved inside the loaded
-branch comes back after a process death. The thread's screen and its pane are also different
-places in the composition, so a resize across D4's threshold dropped the draft. `ThreadDrafts`
-holds each thread's draft by root id, above both the state transition and the layout switch.
+After review, the drafts moved up beside the mirror. The thread's screen and its pane are
+different places in the composition, so a resize across D4's threshold dropped the draft.
+`ThreadDrafts` holds each thread's draft by root id, above the layout switch. Review also found that
+`ScreenStateTransition` keyed its branches by the state's class, whose hash changes with the
+process, so nothing saved inside a branch came back; that was fixed for every screen in #186.
 `ChatThreadDraftJvmTest` resizes both ways with a draft open and fails with the draft held in the
 thread, and the restore test now checks the draft too.
 
@@ -216,10 +216,9 @@ whether full screen or beside the transcript. Three things differ from the plan:
   gesture completes, through the same push and pop motion. Driving the transition from the
   gesture's progress is left for later.
 - **The transcript keeps its place but does not scroll or flash.** The room holds the
-  transcript's `LazyListState` in a `rememberSaveable` above the state transition (see Phase 1's
-  note), so closing the thread finds the reader
-  where they opened it, which is at the root in every case but the approval strip. Scrolling to
-  the root and flashing it was not built.
+  transcript's `LazyListState` in a `rememberSaveable` above the thread switch, so closing the
+  thread finds the reader where they opened it, which is at the root in every case but the
+  approval strip. Scrolling to the root and flashing it was not built.
 
 `ChatThreadBackJvmTest` dispatches back through the window's navigation event dispatcher, the
 way a platform does:
