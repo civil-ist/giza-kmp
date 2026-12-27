@@ -247,7 +247,7 @@ class GizaRuntime(
         manager
     }
 
-    val auxDatabaseManager: AuxDatabaseManager = AuxDatabaseManager(gizaGlobal)
+    val auxDatabaseManager: AuxDatabaseManager = AuxDatabaseManager(gizaGlobal, host.legacyNames)
 
     val nostrRepository: DatabaseNostrRepository by lazy {
         DatabaseNostrRepository(
@@ -274,7 +274,7 @@ class GizaRuntime(
     }
 
     val frostSigningRepository: DatabaseFrostSigningRepository by lazy {
-        DatabaseFrostSigningRepository(database = auxDatabaseManager.auxDatabase, ioScope)
+        DatabaseFrostSigningRepository(database = auxDatabaseManager.auxDatabase, ioScope, activeIdentity = activeIdentity)
     }
 
     val confederationRepository: DatabaseConfederationRepository by lazy {

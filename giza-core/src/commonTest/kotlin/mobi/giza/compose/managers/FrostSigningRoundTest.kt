@@ -472,6 +472,16 @@ class FrostSigningSessionTest {
             ).publicShareList()?.size
         )
     }
+
+    @Test
+    fun `a signer set chosen without this member asks them nothing either`() {
+        // Curare's F1, one stage before the signature, with the same two bad answers. The set is
+        // written once and never revised, so a nonce offered now is one no coordinator will read --
+        // which had half of a 4-of-7 group approving proposals already being signed without them.
+        val chosenWithoutThem = session(signerId = 2, signerIds = "0,1")
+
+        assertFalse(FrostSigningManager.isAwaitingApproval(chosenWithoutThem, items()))
+    }
 }
 
 /**

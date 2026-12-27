@@ -123,6 +123,14 @@ interface ChatRoomDao {
     @Query("SELECT * FROM ChatRoom WHERE id = :id LIMIT 1")
     suspend fun getChatRoomByIdIncludingDeleted(id: String): ChatRoom?
 
+    /**
+     * Names a room that has no name yet, and leaves a named one alone (Curare's fix). In SQL rather
+     * than read-modify-write so it cannot overwrite a name another writer has just given the room, and
+     * conditional so a backlog read newest first cannot replace the name with an older one.
+     */
+    @Query("UPDATE ChatRoom SET subject = :subject WHERE id = :id AND subject IS NULL")
+    suspend fun nameIfUnnamed(id: String, subject: String)
+
     @Query("UPDATE ChatRoom SET mlsGroupState = :mlsGroupState WHERE id = :id")
     suspend fun updateMlsGroupState(id: String, mlsGroupState: String?)
 

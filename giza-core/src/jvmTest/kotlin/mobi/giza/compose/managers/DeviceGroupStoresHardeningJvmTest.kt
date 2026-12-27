@@ -1,6 +1,8 @@
 package mobi.giza.compose.managers
 
 import androidx.room3.Room
+import androidx.room3.immediateTransaction
+import androidx.room3.useWriterConnection
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.execSQL
 import com.vitorpamplona.marmot.appComponents.CurrentProfileGroupFactory
@@ -9,6 +11,7 @@ import com.vitorpamplona.marmot.client.MarmotManager
 import com.vitorpamplona.marmot.client.MarmotPublisher
 import com.vitorpamplona.marmot.client.ingest
 import com.vitorpamplona.marmot.features.deviceGroup.DeviceGroupWork
+import com.vitorpamplona.marmot.features.deviceGroup.PrivateKeyPackages
 import com.vitorpamplona.marmot.features.devicePairing.ExistingDevicePairing
 import com.vitorpamplona.marmot.features.devicePairing.NewDevicePairing
 import com.vitorpamplona.marmot.mip00KeyPackages.KeyPackageBundleStore
@@ -39,9 +42,11 @@ import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Instant
 import kotlinx.coroutines.runBlocking
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
+import mobi.giza.compose.database.model.MarmotCommitResult
 import mobi.giza.compose.database.model.MarmotDeviceGroupBlob
 import mobi.giza.compose.database.model.MarmotDeviceGroupRetainedEpoch
 import mobi.giza.compose.database.model.MarmotDeviceGroupState
@@ -65,10 +70,21 @@ class DeviceGroupStoresHardeningJvmTest {
     @AfterTest
     fun closeDatabases() {
         try {
-            databases.forEach { it.close() }
+            closeOpenDatabases()
         } finally {
             JvmKeyStore.lock()
         }
+    }
+
+    /**
+     * Also called before a test deletes its directory, whether it passed or not. A database left
+     * open there runs Room's invalidation refresh after its last write, and the file hardening on
+     * that refresh's commit puts the deleted directory back, or throws into a later `runTest`
+     * (RoomCloseBeforeDeleteJvmTest).
+     */
+    private fun closeOpenDatabases() {
+        databases.forEach { it.close() }
+        databases.clear()
     }
 
     private inner class PersistentDevice(
@@ -426,6 +442,7 @@ class DeviceGroupStoresHardeningJvmTest {
                 dev.db.close()
             }
         } finally {
+            closeOpenDatabases()
             dir.deleteRecursively()
         }
     }
@@ -552,6 +569,7 @@ class DeviceGroupStoresHardeningJvmTest {
             dev.db.marmotDeviceGroupBlobDao().upsert(MarmotDeviceGroupBlob(owner, "key_package_rotation", validSnapshot))
             dev.stores.preflightRecovery()
         } finally {
+            closeOpenDatabases()
             dir.deleteRecursively()
         }
     }
@@ -652,6 +670,7 @@ class DeviceGroupStoresHardeningJvmTest {
             assertTrue(reopened.db.marmotDeviceGroupRetainedEpochDao().getByOwner(ownerUpper).isEmpty())
             reopened.db.close()
         } finally {
+            closeOpenDatabases()
             dir.deleteRecursively()
         }
     }
@@ -721,6 +740,7 @@ class DeviceGroupStoresHardeningJvmTest {
                 db.close()
             }
         } finally {
+            closeOpenDatabases()
             dir.deleteRecursively()
         }
     }
@@ -785,6 +805,7 @@ class DeviceGroupStoresHardeningJvmTest {
             reopenedA.db.close()
             b.db.close()
         } finally {
+            closeOpenDatabases()
             dir.deleteRecursively()
         }
     }
@@ -937,6 +958,7 @@ class DeviceGroupStoresHardeningJvmTest {
                 corruptDev.db.close()
             }
         } finally {
+            closeOpenDatabases()
             dir.deleteRecursively()
         }
     }
@@ -1074,6 +1096,7 @@ class DeviceGroupStoresHardeningJvmTest {
             assertFalse(dbFilesContainSlice(crashDir, stateSlice))
             reopened.db.close()
         } finally {
+            closeOpenDatabases()
             dir.deleteRecursively()
         }
     }
@@ -1171,6 +1194,7 @@ class DeviceGroupStoresHardeningJvmTest {
             assertNotNull(reopened.manager.groupManager.getGroup(groupIdLower))
             reopened.db.close()
         } finally {
+            closeOpenDatabases()
             dir.deleteRecursively()
         }
     }
@@ -1358,6 +1382,7 @@ class DeviceGroupStoresHardeningJvmTest {
             assertNotNull(dbB.chatRoomDao().findChatRoomById(dmRoomId2))
             dbB.close()
         } finally {
+            closeOpenDatabases()
             dir.deleteRecursively()
         }
     }
@@ -1408,7 +1433,7 @@ class DeviceGroupStoresHardeningJvmTest {
             reopenedDb.close()
 
             // Tamper with work blob and confirm preflightRecovery fails closed.
-            val tamperedDb = openPersistentDb(dir)
+            val tamperedDb = openPersistentDb(dir).also { databases += it }
             val tamperedBytes = rawBlob.bytes.copyOf().also { it[it.lastIndex] = (it[it.lastIndex].toInt() xor 0x01).toByte() }
             tamperedDb.rawMarmotDeviceGroupBlobDao().upsert(rawBlob.copy(bytes = tamperedBytes))
             assertFailsWith<DatabaseSecretDecryptionException> {
@@ -1416,6 +1441,232 @@ class DeviceGroupStoresHardeningJvmTest {
             }
             tamperedDb.close()
         } finally {
+            closeOpenDatabases()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `expireM9PendingSiblingAdd defers epoch finalization under busy reader and scrubs rejectedObligationBytes after flush`() = runBlocking {
+        val dir = Files.createTempDirectory("giza-dg-expire-m9-scrub").toFile()
+        JvmKeyStore.unlock("giza-dg-expire-m9-scrub".toCharArray(), dir)
+        keyStoreEncryption("PHOENIX_KEY_NO_AUTH", byteArrayOf(0))
+        try {
+            val account = KeyPair()
+            val owner = account.pubKey.toHexKey().lowercase()
+            val devDir = dir.resolve("a")
+            val dev = PersistentDevice(account, openPersistentDb(devDir))
+            dev.engine.ensureRestored()
+
+            val now = 1_800_000_000L
+            val obligationId = "11".repeat(32)
+            val carrierId = "22".repeat(32)
+            val routingId = "33".repeat(32)
+            val slot = "44".repeat(32)
+            val kpRef = "55".repeat(32)
+            val rejectedBytes = ByteArray(96) { idx -> (idx * 7 + 13).toByte() }
+            val commitRow = MarmotCommitResult(
+                id = carrierId,
+                userPublicKey = owner,
+                peerKeyPackageEventId = kpRef,
+                chatRoomId = routingId,
+                isOneMemberInitialGroupCreation = false,
+                commitBytes = byteArrayOf(1, 2, 3),
+                welcomeBytes = null,
+                groupInfoBytes = null,
+                obligationId = obligationId,
+                rejectedObligationBytes = rejectedBytes,
+                confirmedAt = null,
+                createdAt = Instant.fromEpochSeconds(now),
+                updatedAt = Instant.fromEpochSeconds(now),
+                savedAt = Instant.fromEpochSeconds(now),
+                deletedAt = null,
+            )
+
+            dev.stores.privateKeyPackages.save(
+                PrivateKeyPackages(
+                    held = listOf(
+                        PrivateKeyPackages.Held(
+                            fromSlot = slot,
+                            ref = kpRef,
+                            notBefore = now - 60L,
+                            notAfter = now + 3_600L,
+                            keyPackage = byteArrayOf(9, 8, 7),
+                        ),
+                    ),
+                ),
+            )
+            dev.db.withMonotonicStateAdvance {
+                dev.db.marmotCommitResultDao().upsert(commitRow)
+                dev.stores.reserveKeyPackageAndSavePendingSiblingAddInTx(
+                    entry = PendingSiblingAdd(
+                        obligationId = obligationId,
+                        carrierId = carrierId,
+                        routingId = routingId,
+                        mlsGroupIdHex = routingId,
+                        slot = slot,
+                        keyPackageRef = kpRef,
+                        keyPackageNotAfter = now + 3_600L,
+                        welcomeBytes = byteArrayOf(4, 5, 6),
+                        relayUrls = listOf("wss://relay.invalid"),
+                        createdAt = now,
+                    ),
+                    now = now,
+                )
+            }
+
+            val rawRow = assertNotNull(dev.db.rawMarmotCommitResultDao().getMarmotCommitRequestById(carrierId))
+            val slice = sliceForWalScan(assertNotNull(rawRow.rejectedObligationBytes))
+            val anchorId = assertNotNull(dev.db.secretCipherHolder.currentAnchorIdForTest())
+            val keyDirPath = devDir.absolutePath.toPath()
+            assertTrue(dbFilesContainSlice(devDir, slice))
+
+            val epochBefore = dev.db.secretCipherHolder.currentCommittedStateEpoch()
+            val reader = openBlockingWalReader(devDir)
+            try {
+                assertFailsWith<DatabaseSecretKeyException> {
+                    dev.stores.expireM9PendingSiblingAdd(
+                        obligationId = obligationId,
+                        carrierId = carrierId,
+                        expiredAt = Instant.fromEpochSeconds(now + 100L),
+                    )
+                }
+                val pendingSnapshot = assertNotNull(loadPlatformStateEpoch(anchorId, keyDirPath, KeyStoreNames.KEY_NO_AUTH))
+                assertEquals(epochBefore, pendingSnapshot.committedEpoch)
+                assertEquals(epochBefore + 1L, pendingSnapshot.pendingEpoch)
+            } finally {
+                closeBlockingWalReader(reader)
+            }
+
+            assertTrue(dev.db.flushPendingStateEpochCommit())
+            val finalizedSnapshot = assertNotNull(loadPlatformStateEpoch(anchorId, keyDirPath, KeyStoreNames.KEY_NO_AUTH))
+            assertEquals(epochBefore + 1L, finalizedSnapshot.committedEpoch)
+            assertNull(finalizedSnapshot.pendingEpoch)
+            assertFalse(dbFilesContainSlice(devDir, slice))
+
+            val expiredRow = assertNotNull(dev.db.marmotCommitResultDao().getMarmotCommitRequestById(carrierId))
+            assertNull(expiredRow.rejectedObligationBytes)
+            assertNotNull(expiredRow.deletedAt)
+            assertTrue(dev.stores.loadPendingSiblingAdds().isEmpty())
+            dev.db.close()
+        } finally {
+            closeOpenDatabases()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `confirmed no-op expireM9PendingSiblingAdd under busy reader does not run scrub or latch pendingFlushFailure`() = runBlocking {
+        val dir = Files.createTempDirectory("giza-dg-expire-noop-scrub").toFile()
+        JvmKeyStore.unlock("giza-dg-expire-noop-scrub".toCharArray(), dir)
+        keyStoreEncryption("PHOENIX_KEY_NO_AUTH", byteArrayOf(0))
+        try {
+            val account = KeyPair()
+            val owner = account.pubKey.toHexKey().lowercase()
+            val devDir = dir.resolve("a")
+            val dev = PersistentDevice(account, openPersistentDb(devDir))
+            dev.engine.ensureRestored()
+
+            val now = 1_800_000_000L
+            val confirmedAt = Instant.fromEpochSeconds(now)
+            val obligationId = "aa".repeat(32)
+            val carrierId = "bb".repeat(32)
+            val routingId = "cc".repeat(32)
+            val slot = "dd".repeat(32)
+            val kpRef = "ee".repeat(32)
+            val rejectedBytes = ByteArray(96) { idx -> (idx * 5 + 3).toByte() }
+            val commitRow = MarmotCommitResult(
+                id = carrierId,
+                userPublicKey = owner,
+                peerKeyPackageEventId = kpRef,
+                chatRoomId = routingId,
+                isOneMemberInitialGroupCreation = false,
+                commitBytes = byteArrayOf(1, 2, 3),
+                welcomeBytes = null,
+                groupInfoBytes = null,
+                obligationId = obligationId,
+                rejectedObligationBytes = rejectedBytes,
+                confirmedAt = confirmedAt,
+                createdAt = confirmedAt,
+                updatedAt = confirmedAt,
+                savedAt = confirmedAt,
+                deletedAt = null,
+            )
+
+            dev.stores.privateKeyPackages.save(
+                PrivateKeyPackages(
+                    held = listOf(
+                        PrivateKeyPackages.Held(
+                            fromSlot = slot,
+                            ref = kpRef,
+                            notBefore = now - 60L,
+                            notAfter = now + 3_600L,
+                            keyPackage = byteArrayOf(9, 8, 7),
+                        ),
+                    ),
+                ),
+            )
+            dev.db.withMonotonicStateAdvance {
+                dev.db.marmotCommitResultDao().upsert(commitRow)
+                dev.stores.reserveKeyPackageAndSavePendingSiblingAddInTx(
+                    entry = PendingSiblingAdd(
+                        obligationId = obligationId,
+                        carrierId = carrierId,
+                        routingId = routingId,
+                        mlsGroupIdHex = routingId,
+                        slot = slot,
+                        keyPackageRef = kpRef,
+                        keyPackageNotAfter = now + 3_600L,
+                        welcomeBytes = byteArrayOf(4, 5, 6),
+                        relayUrls = listOf("wss://relay.invalid"),
+                        createdAt = now,
+                    ),
+                    now = now,
+                )
+            }
+            val pendingBefore = dev.stores.loadPendingSiblingAdds()
+            assertEquals(1, pendingBefore.size)
+
+            val anchorId = assertNotNull(dev.db.secretCipherHolder.currentAnchorIdForTest())
+            val keyDirPath = devDir.absolutePath.toPath()
+            val epochBefore = dev.db.secretCipherHolder.currentCommittedStateEpoch()
+
+            // A confirmed no-op expiry under a busy reader must not run verified scrub or latch pendingFlushFailure.
+            val reader = openBlockingWalReader(devDir)
+            try {
+                val expired = dev.stores.expireM9PendingSiblingAdd(
+                    obligationId = obligationId,
+                    carrierId = carrierId,
+                    expiredAt = Instant.fromEpochSeconds(now + 100L),
+                )
+                assertFalse(expired)
+                val snapshot = assertNotNull(loadPlatformStateEpoch(anchorId, keyDirPath, KeyStoreNames.KEY_NO_AUTH))
+                assertEquals(epochBefore, snapshot.committedEpoch)
+                assertNull(snapshot.pendingEpoch)
+            } finally {
+                closeBlockingWalReader(reader)
+            }
+
+            // Outer-tx monotonic write must succeed without DatabaseStateRollbackException from a latched pendingFlushFailure.
+            val outerWriteOk = dev.db.useWriterConnection { transactor ->
+                transactor.immediateTransaction {
+                    dev.db.withMonotonicStateAdvance { true }
+                }
+            }
+            assertTrue(outerWriteOk)
+            assertTrue(dev.db.flushPendingStateEpochCommit())
+            val afterSnapshot = assertNotNull(loadPlatformStateEpoch(anchorId, keyDirPath, KeyStoreNames.KEY_NO_AUTH))
+            assertEquals(epochBefore + 1L, afterSnapshot.committedEpoch)
+            assertNull(afterSnapshot.pendingEpoch)
+
+            val rowAfter = assertNotNull(dev.db.marmotCommitResultDao().getMarmotCommitRequestById(carrierId))
+            assertEquals(confirmedAt, rowAfter.confirmedAt)
+            assertNull(rowAfter.deletedAt)
+            assertContentEquals(rejectedBytes, rowAfter.rejectedObligationBytes)
+            assertEquals(pendingBefore, dev.stores.loadPendingSiblingAdds())
+            dev.db.close()
+        } finally {
+            closeOpenDatabases()
             dir.deleteRecursively()
         }
     }

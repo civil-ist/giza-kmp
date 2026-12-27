@@ -10,6 +10,7 @@ import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption
 import java.util.concurrent.atomic.AtomicBoolean
+import mobi.giza.compose.HostLegacyNames
 
 /**
  * Exclusive OS-level + intra-JVM advisory lock over a desktop profile's application directory.
@@ -17,24 +18,37 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Acquired for the lifetime of a desktop app (`Main.kt`) or test UI driver (`DesktopUiDriverMain.kt`)
  * so two processes (or app + driver) cannot run concurrent MLS/SQLite/keystore writers against
  * the same profile directory.
+ *
+ * A host whose earlier releases locked the directory under another file name lists it in
+ * [HostLegacyNames.desktopProfileLockFileNames], and every one of those is taken too: an older
+ * release still running on the directory holds its own name, so the upgraded app fails as already
+ * running, and an older release started second finds its name held.
  */
 class DesktopProfileLock private constructor(
     val lockPath: Path,
-    private val canonicalLockPath: Path,
-    private val channel: FileChannel,
-    private val fileLock: FileLock,
+    private val held: List<HeldLock>,
 ) : Closeable {
 
     private val closed = AtomicBoolean(false)
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
-        try {
-            runCatching { fileLock.release() }
-            runCatching { channel.close() }
-        } finally {
-            synchronized(heldLocks) {
-                heldLocks.remove(canonicalLockPath)
+        held.asReversed().forEach { it.release() }
+    }
+
+    private class HeldLock(
+        val path: Path,
+        private val channel: FileChannel,
+        private val fileLock: FileLock,
+    ) {
+        fun release() {
+            try {
+                runCatching { fileLock.release() }
+                runCatching { channel.close() }
+            } finally {
+                synchronized(heldLocks) {
+                    heldLocks.remove(path)
+                }
             }
         }
     }
@@ -43,12 +57,29 @@ class DesktopProfileLock private constructor(
         internal const val LOCK_FILE_NAME: String = ".giza-profile.lock"
         private val heldLocks = mutableSetOf<Path>()
 
-        fun acquire(appDir: File): DesktopProfileLock {
+        /**
+         * Takes the library's lock and each of [legacy]'s lock file names in [appDir], or none of
+         * them: an [IllegalStateException] if any one is held, by this JVM or another process.
+         */
+        fun acquire(appDir: File, legacy: HostLegacyNames = HostLegacyNames.NONE): DesktopProfileLock {
             val dirPath = appDir.toPath().toAbsolutePath().normalize()
             DesktopStoragePermissions.createPrivateDirectory(dirPath)
             val realDir = dirPath.toRealPath(LinkOption.NOFOLLOW_LINKS)
-            val lockPath = realDir.resolve(LOCK_FILE_NAME)
+            val names = (listOf(LOCK_FILE_NAME) + legacy.desktopProfileLockFileNames).distinct()
 
+            val held = mutableListOf<HeldLock>()
+            try {
+                for (name in names) {
+                    held += lockOne(realDir.resolve(name))
+                }
+                return DesktopProfileLock(lockPath = held.first().path, held = held.toList())
+            } catch (t: Throwable) {
+                held.asReversed().forEach { it.release() }
+                throw t
+            }
+        }
+
+        private fun lockOne(lockPath: Path): HeldLock {
             if (Files.isSymbolicLink(lockPath)) {
                 throw SecurityException("Refusing to use symlinked profile lock file: $lockPath")
             }
@@ -88,12 +119,7 @@ class DesktopProfileLock private constructor(
                         "Another desktop process of this app or UI driver already holds profile lock: $lockPath",
                     )
                 }
-                return DesktopProfileLock(
-                    lockPath = lockPath,
-                    canonicalLockPath = lockPath,
-                    channel = channel,
-                    fileLock = lock,
-                )
+                return HeldLock(path = lockPath, channel = channel, fileLock = lock)
             } catch (t: Throwable) {
                 runCatching { lock?.release() }
                 runCatching { channel?.close() }

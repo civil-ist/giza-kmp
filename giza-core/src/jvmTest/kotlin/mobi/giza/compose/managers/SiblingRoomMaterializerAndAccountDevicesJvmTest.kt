@@ -123,8 +123,18 @@ import okio.Path.Companion.toPath
 class SiblingRoomMaterializerAndAccountDevicesJvmTest {
     private val databases = mutableListOf<GizaDatabase>()
 
+    /**
+     * Also called before a test deletes the directory a file-backed [Device] keeps its database in.
+     * A database still open there runs Room's invalidation refresh after its next write, and the
+     * file hardening on that refresh's commit puts the deleted directory back -- or, caught halfway
+     * through `deleteRecursively`, throws into whichever `runTest` comes next. `close()` waits out a
+     * refresh already running and cancels one still queued (RoomCloseBeforeDeleteJvmTest).
+     */
     @AfterTest
-    fun closeDatabases() = databases.forEach { it.close() }
+    fun closeDatabases() {
+        databases.forEach { it.close() }
+        databases.clear()
+    }
 
     private inner class Device(
         val keys: KeyPair = KeyPair(),
@@ -1056,6 +1066,7 @@ class SiblingRoomMaterializerAndAccountDevicesJvmTest {
             assertTrue(leafDict.contains(AppComponentIds.DEVICE_TAG_V1))
             assertFalse(AppComponentIds.NOSTR_WELCOME_WRAP_KEY_V1 in ComponentsList.supportedOrRequired(leafDict))
         } finally {
+            closeDatabases()
             JvmKeyStore.lock()
             dir.deleteRecursively()
         }
@@ -1848,6 +1859,7 @@ class SiblingRoomMaterializerAndAccountDevicesJvmTest {
             assertTrue(aRestarted.stores.loadPendingSiblingWelcomes().isEmpty())
             assertNotNull(aRestarted.db.chatRoomDao().findChatRoomById(createdRoomId))
         } finally {
+            closeDatabases()
             JvmKeyStore.lock()
             dir.deleteRecursively()
         }
@@ -2259,6 +2271,7 @@ class SiblingRoomMaterializerAndAccountDevicesJvmTest {
             assertNotNull(aRestarted.db.chatRoomDao().findChatRoomById(room2Id))
             assertTrue(aRestarted.stores.loadPendingSiblingWelcomes().isEmpty())
         } finally {
+            closeDatabases()
             JvmKeyStore.lock()
             dir.deleteRecursively()
         }
@@ -2396,6 +2409,7 @@ class SiblingRoomMaterializerAndAccountDevicesJvmTest {
             val joinedMlsId = assertNotNull(aRestarted.engine.groupManager.getGroup(room.routingId)).groupId.toHexKey()
             assertTrue(joinedMlsId in aRestarted.manager.deviceGroups!!.smallState().generations)
         } finally {
+            closeDatabases()
             JvmKeyStore.lock()
             dir.deleteRecursively()
         }
@@ -2490,6 +2504,7 @@ class SiblingRoomMaterializerAndAccountDevicesJvmTest {
             assertNotNull(aRestarted.manager.deviceGroups!!.lastActivity(slotB))
             assertTrue(aRestarted.stores.loadPendingAppEvents().isEmpty())
         } finally {
+            closeDatabases()
             JvmKeyStore.lock()
             dir.deleteRecursively()
         }
@@ -2694,6 +2709,7 @@ class SiblingRoomMaterializerAndAccountDevicesJvmTest {
             assertTrue(aRestarted2.manager.deviceGroups!!.heldFrom(slotB, TimeUtils.now()) > 0)
             assertTrue(aRestarted2.stores.loadPendingAppEvents().isEmpty())
         } finally {
+            closeDatabases()
             JvmKeyStore.lock()
             dir.deleteRecursively()
         }
@@ -2804,6 +2820,7 @@ class SiblingRoomMaterializerAndAccountDevicesJvmTest {
             assertNotNull(aRestarted.db.chatRoomDao().findChatRoomById(roomId))
             assertTrue(aRestarted.stores.loadPendingSiblingWelcomes().isEmpty())
         } finally {
+            closeDatabases()
             JvmKeyStore.lock()
             dir.deleteRecursively()
         }
@@ -3066,6 +3083,7 @@ class SiblingRoomMaterializerAndAccountDevicesJvmTest {
             assertTrue(aRestarted.stores.loadPendingAppEvents().isEmpty())
             aRestarted.engine.cancelForWipe()
         } finally {
+            closeDatabases()
             JvmKeyStore.lock()
             dir.deleteRecursively()
         }
@@ -3215,6 +3233,7 @@ class SiblingRoomMaterializerAndAccountDevicesJvmTest {
             assertNotNull(b3.db.chatRoomDao().findChatRoomById(roomId2))
             b3.engine.awaitDrained()
         } finally {
+            closeDatabases()
             JvmKeyStore.lock()
             rootDir.deleteRecursively()
         }
@@ -5368,6 +5387,7 @@ class SiblingRoomMaterializerAndAccountDevicesJvmTest {
             assertTrue(retainedExportersAfter.any { it.contentEquals(epoch0Exporter) })
             assertTrue(dev2.engine.store.loadRetainedEpochs(routingId).size >= 2)
         } finally {
+            closeDatabases()
             JvmKeyStore.lock()
             dbDir.deleteRecursively()
         }
@@ -5464,6 +5484,7 @@ class SiblingRoomMaterializerAndAccountDevicesJvmTest {
             assertTrue(retainedExportersAfter.any { it.contentEquals(epoch0Exporter) })
             assertTrue(dev2.engine.store.loadRetainedEpochs(routingId).size >= 2)
         } finally {
+            closeDatabases()
             JvmKeyStore.lock()
             dbDir.deleteRecursively()
         }
@@ -5558,6 +5579,7 @@ class SiblingRoomMaterializerAndAccountDevicesJvmTest {
             assertContentEquals(delayedPlaintext, assertNotNull(dev2.engine.groupManager.decryptOrNull(routingId, delayedCiphertext)).content)
             assertTrue(dev2.engine.manager!!.subscriptionManager.activeGroupIdsSnapshot().contains(routingId))
         } finally {
+            closeDatabases()
             JvmKeyStore.lock()
             dbDir.deleteRecursively()
         }
@@ -5644,6 +5666,7 @@ class SiblingRoomMaterializerAndAccountDevicesJvmTest {
             assertTrue(dev2.engine.groupManager.retainedExporterSecrets(routingId).any { it.contentEquals(epoch0Exporter) })
             assertTrue(dev2.engine.store.loadRetainedEpochs(routingId).size >= 2)
         } finally {
+            closeDatabases()
             JvmKeyStore.lock()
             dbDir.deleteRecursively()
         }
@@ -5704,6 +5727,7 @@ class SiblingRoomMaterializerAndAccountDevicesJvmTest {
             dev2.engine.ensureRestored()
             assertTrue(dev2.engine.manager!!.subscriptionManager.activeGroupIdsSnapshot().contains(routingId))
         } finally {
+            closeDatabases()
             JvmKeyStore.lock()
             dbDir.deleteRecursively()
         }
@@ -6171,6 +6195,7 @@ class SiblingRoomMaterializerAndAccountDevicesJvmTest {
             assertNotNull(dev6.engine.groupManager.getGroup(healthyRoutingId))
             assertTrue(dev6.engine.manager!!.subscriptionManager.activeGroupIdsSnapshot().contains(healthyRoutingId))
         } finally {
+            closeDatabases()
             JvmKeyStore.lock()
             dbDir.deleteRecursively()
         }
@@ -6268,6 +6293,7 @@ class SiblingRoomMaterializerAndAccountDevicesJvmTest {
             assertNotNull(dev3.engine.groupManager.getGroup(healthyRoutingId))
             assertTrue(dev3.engine.manager!!.subscriptionManager.activeGroupIdsSnapshot().contains(healthyRoutingId))
         } finally {
+            closeDatabases()
             JvmKeyStore.lock()
             dbDir.deleteRecursively()
         }
@@ -6327,6 +6353,7 @@ class SiblingRoomMaterializerAndAccountDevicesJvmTest {
             assertTrue(a2.engine.manager!!.subscriptionManager.activeGroupIdsSnapshot().contains(healthyRoutingId))
             assertFalse(a2.engine.manager!!.subscriptionManager.activeGroupIdsSnapshot().contains(dgId))
         } finally {
+            closeDatabases()
             JvmKeyStore.lock()
             dbDir.deleteRecursively()
         }

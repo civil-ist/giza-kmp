@@ -213,6 +213,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -886,6 +887,18 @@ abstract class GizaDatabase: RoomDatabase() {
     internal val deviceGroupOwner: String?
         get() = marmotEngineRef.load().deviceGroupOwner
 
+    /**
+     * Ends when the database closes: Room cancels the scope this is the job of in `close()`.
+     * Work that writes here but runs on someone else's scope -- the repository's deferred
+     * retries -- stops on it, so a scope that outlives the database cannot keep querying it.
+     *
+     * Room 3 has no public "is open" any more; `getCoroutineScope()` is public but marked
+     * `@RestrictTo(LIBRARY_GROUP)`, so it is read here and nowhere else.
+     * `DeferredRetryOutlivesDatabaseJvmTest` fails if a Room update changes what it means.
+     */
+    internal val lifetime: Job
+        get() = getCoroutineScope().coroutineContext.job
+
     private fun beginEngineWipe() {
         while (true) {
             val current = marmotEngineRef.load()
@@ -1055,6 +1068,14 @@ abstract class GizaDatabase: RoomDatabase() {
                 created.cancelForWipe()
             }
         }
+
+    /**
+     * The owners a host's earlier releases wrote this database's marker rows under, besides the
+     * library's own ([mobi.giza.compose.HostLegacyNames]). Attached by whoever opens the database,
+     * before it is handed to anything else; none for a database a test or Giza opened.
+     */
+    @kotlin.concurrent.Volatile
+    internal var hostLegacyNames: mobi.giza.compose.HostLegacyNames = mobi.giza.compose.HostLegacyNames.NONE
 
     internal lateinit var secretCipherHolder: DatabaseSecretCipherHolder
         private set

@@ -100,9 +100,18 @@ class LinkPreviewSettingsStore(private val database: GizaDatabase) {
         )
     }
 
-    internal suspend fun isBroadcastEventRevoked(nostrEventId: HexKey): Boolean =
-        database.marmotDeviceGroupBlobDao()
-            .get(REVOKED_BROADCAST_OWNER, revokedBroadcastBlobName(nostrEventId)) != null
+    /**
+     * Whether [nostrEventId]'s broadcast was revoked: a tombstone under the library's owner, or
+     * under one an earlier release of the host wrote it with
+     * ([mobi.giza.compose.HostLegacyNames.revokedLinkPreviewOwners]). Those are read where they
+     * lie, never moved, so the old fence stands for as long as the database does.
+     */
+    internal suspend fun isBroadcastEventRevoked(nostrEventId: HexKey): Boolean {
+        val dao = database.marmotDeviceGroupBlobDao()
+        val name = revokedBroadcastBlobName(nostrEventId)
+        if (dao.get(REVOKED_BROADCAST_OWNER, name) != null) return true
+        return database.hostLegacyNames.revokedLinkPreviewOwners.any { owner -> dao.get(owner, name) != null }
+    }
 
     internal suspend fun revokeUnfinishedPreviewBroadcastsInTx(userPublicKey: HexKey) {
         val marmotEventIds = database.marmotInnerEventDao()
@@ -331,7 +340,7 @@ class LinkPreviewSettingsStore(private val database: GizaDatabase) {
         private fun rekeyBlobName(scope: String, oldId: HexKey): String =
             "link_preview_rekey:$scope:${oldId.lowercase()}"
 
-        private fun revokedBroadcastBlobName(nostrEventId: HexKey): String =
+        internal fun revokedBroadcastBlobName(nostrEventId: HexKey): String =
             "link_preview_revoked:${nostrEventId.lowercase()}"
 
         internal fun rewriteEventReferenceTags(

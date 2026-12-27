@@ -1,5 +1,6 @@
 package mobi.giza.compose.database.dao
 
+import mobi.giza.compose.managers.MlsGroupCache
 import mobi.giza.compose.database.repository.DeliveryReceiptSettingsStore
 import mobi.giza.compose.database.repository.DisappearingSettingsStore
 import mobi.giza.compose.database.repository.LinkPreviewSettingsStore
@@ -2044,52 +2045,67 @@ abstract class MarmotOutboundDao(
             }
             built.signedEvent to (built.epoch ?: liveGroup.epoch)
         } else {
-            // This is the group that encrypts, so its epoch is the one the message goes out in.
-            if (pinnedEpoch != null && mlsGroup.epoch != pinnedEpoch) {
-                AttachmentEpochs.report(effectiveInnerEvent.id)
-                throw AttachmentEpochMovedException(effectiveInnerEvent.id, pinnedEpoch, mlsGroup.epoch)
-            }
+            // Through the cache the inbound path reads with, not the `mlsGroup` this function was
+            // handed (Curare's F3, docs/mls-skipped-keys.md). That one is rebuilt from a row the
+            // caller read earlier, so encrypting with it and writing it back both looked to the cache
+            // like another writer -- costing the receiver's skipped keys -- and wound the ratchet back
+            // to wherever that row was: two sends from one stale room went out at one generation, and
+            // the other side could read only the first.
+            //
+            // The state is read here, inside this transaction, and only the state column is written.
+            // The key and the column are the inbound path's (NostrDao.indexLegacyMarmotGroupEvent),
+            // which takes the writer connection before the cache's lock as this transaction does -- on
+            // a reindex and a publish too, which are not transactions -- so the order is the same
+            // every way in. Taking this lock outside the transaction would only turn the cycle round.
+            val chatRoomId = localChatRoom.chatRoom.id
+            val storedStateHex = database.chatRoomDao().getMlsGroupState(chatRoomId)
+            MlsGroupCache.withGroup(
+                chatRoomId = chatRoomId,
+                storedStateHex = storedStateHex,
+                build = { localChatRoom.chatRoom.copy(mlsGroupState = storedStateHex).toMlsGroup() },
+                // The ratchet advanced; persist it, or the next message reuses a key.
+                save = { stateHex -> database.chatRoomDao().updateMlsGroupState(chatRoomId, stateHex) },
+            ) { liveGroup ->
+                // This is the group that encrypts, so its epoch is the one the message goes out in.
+                if (pinnedEpoch != null && liveGroup.epoch != pinnedEpoch) {
+                    AttachmentEpochs.report(effectiveInnerEvent.id)
+                    throw AttachmentEpochMovedException(effectiveInnerEvent.id, pinnedEpoch, liveGroup.epoch)
+                }
 
-            // Step 1: MLS encrypt
-            val mlsCipherText = mlsGroup.encrypt(plainTextBytes)
-            logger.d("mlsCipherText: ${mlsCipherText.size}B")
+                // Step 1: MLS encrypt
+                val mlsCipherText = liveGroup.encrypt(plainTextBytes)
+                logger.d("mlsCipherText: ${mlsCipherText.size}B")
 
-            // Step 2: Outer ChaCha20-Poly1305 encryption
-            val exportKey = mlsGroup.exporterSecret()
-            val encryptedContent = GroupEventEncryption.encrypt(
-                mlsMessageBytes = mlsCipherText,
-                groupKey = exportKey
-            )
-
-            // Step 3: Build the GroupEvent template (auto-apply NIP-40 expiration
-            // if the group has disappearing_message_secs configured per MIP-01/03).
-            val createdAt = TimeUtils.now()
-            val expirationTime = disappearingExpiration(mlsGroup, createdAt)
-
-            // No `encoding` tag. `transports/nostr.md`: a sender MUST NOT add one to any
-            // event shape -- a receiver that switched decoders on it could be steered
-            // into a different parse of the same bytes -- and the commit template below
-            // never carried one either.
-            val template = GroupEvent.build(
-                encryptedContentBase64 = encryptedContent,
-                nostrGroupId = localChatRoom.routingId,
-                createdAt = createdAt,
-            ) {
-                if (expirationTime != null) expiration(expirationTime)
-            }
-
-            // Step 4: Sign with a fresh ephemeral keypair
-            val ephemeralSigner = NostrSignerInternal(KeyPair())
-            val signed: GroupEvent = ephemeralSigner.sign(template)
-
-            // The ratchet advanced; persist it, or the next message reuses a key.
-            database.chatRoomDao().upsert(
-                localChatRoom.chatRoom.copy(
-                    mlsGroupState = mlsGroup.saveState().encodeTls().toHex()
+                // Step 2: Outer ChaCha20-Poly1305 encryption
+                val exportKey = liveGroup.exporterSecret()
+                val encryptedContent = GroupEventEncryption.encrypt(
+                    mlsMessageBytes = mlsCipherText,
+                    groupKey = exportKey
                 )
-            )
 
-            signed to mlsGroup.epoch
+                // Step 3: Build the GroupEvent template (auto-apply NIP-40 expiration
+                // if the group has disappearing_message_secs configured per MIP-01/03).
+                val createdAt = TimeUtils.now()
+                val expirationTime = disappearingExpiration(liveGroup, createdAt)
+
+                // No `encoding` tag. `transports/nostr.md`: a sender MUST NOT add one to any
+                // event shape -- a receiver that switched decoders on it could be steered
+                // into a different parse of the same bytes -- and the commit template below
+                // never carried one either.
+                val template = GroupEvent.build(
+                    encryptedContentBase64 = encryptedContent,
+                    nostrGroupId = localChatRoom.routingId,
+                    createdAt = createdAt,
+                ) {
+                    if (expirationTime != null) expiration(expirationTime)
+                }
+
+                // Step 4: Sign with a fresh ephemeral keypair
+                val ephemeralSigner = NostrSignerInternal(KeyPair())
+                val signed: GroupEvent = ephemeralSigner.sign(template)
+
+                signed to liveGroup.epoch
+            } ?: throw MarmotMissingChatGroupException("No usable group state for $chatRoomId")
         }
         logger.d("groupEvent: id=${groupEvent.id.take(8)}… kind=${groupEvent.kind}")
 

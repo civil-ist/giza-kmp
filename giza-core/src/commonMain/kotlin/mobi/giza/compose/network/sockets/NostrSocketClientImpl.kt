@@ -245,6 +245,15 @@ internal class NostrSocketClientImpl(
 
     internal fun isClosedByClientForTest(): Boolean = closedByClient
 
+    /**
+     * Joins the current inbound dispatcher. It releases each message's lease only after
+     * `emit` has handed the message to collectors, so a collector seeing a message does not
+     * mean its bytes are back in [inboundByteBudget]; the dispatcher finishing does.
+     */
+    internal suspend fun joinInboundDispatcherForTest() {
+        queueMutex.withLock { inboundDispatcherJob }?.join()
+    }
+
     internal suspend fun attemptReconnectForTest(): Boolean =
         connectInternal(isReconnect = true) != ConnectOutcome.ABORTED_CLOSED
 

@@ -41,6 +41,10 @@ interface BroadcastNostrEventRequestDao {
     // own start second — i.e. the entire profile-creation burst — plus everything left
     // pending by a previous session. Nothing else drains this table, so those events were
     // never sent to any relay.
+    //
+    // A transaction so the request and its event are read from one snapshot: a relation is a second
+    // SELECT, and without one the two could see different commits (Curare's F8).
+    @Transaction
     @Query("SELECT * FROM BroadcastNostrEventRequest WHERE status = :status ORDER BY createdAt ASC, id ASC LIMIT 1")
     fun observeBroadcastNostrEventRequestsByStatus(status: String): Flow<LocalBroadcastNostrEventRequest?>
 
