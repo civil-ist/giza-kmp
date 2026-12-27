@@ -187,6 +187,7 @@ class ChatRoomDetailViewModel(
                     canAddSubgroup = canSign && !subgroupsNeedAWallet,
                     groupNostrProfile = chatRepository.groupNostrProfile(chatRoomId),
                     groupPosts = chatRepository.groupPosts(chatRoomId),
+                    groupRelayLists = chatRepository.groupRelayLists(chatRoomId),
                     confederationProposalCount = chatRepository.confederationProposalCount(chatRoomId),
                     inbox = chatRepository.inboxSummary(localChatRoom),
                     memberConfederations = chatRepository.memberConfederations(chatRoomId),

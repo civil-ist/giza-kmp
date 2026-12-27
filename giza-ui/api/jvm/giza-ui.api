@@ -146,6 +146,13 @@ public final class mobi/giza/compose/resources/String0_commonMainKt {
 }
 
 public final class mobi/giza/compose/resources/String10_commonMainKt {
+	public static final fun getPropose_the_charter (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getPropose_to_the_groups (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getPropose_withdrawing (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getProposing_shows_admins_to_the_groups (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getPublic_key (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getPublish_new_key_package (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getQr_code (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getQuoted_message_has_link_preview (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getRe_broadcast (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getReact_with (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
@@ -177,11 +184,22 @@ public final class mobi/giza/compose/resources/String10_commonMainKt {
 	public static final fun getRelay_accepted (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getRelay_could_not_send (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getRelay_no_answer (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getRelay_read (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getRelay_refused (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getRelay_rejected (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getRelay_sending (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getRelay_set_blocked (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getRelay_set_blocked_purpose (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getRelay_set_general (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getRelay_set_general_purpose (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getRelay_set_messages (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getRelay_set_messages_purpose (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getRelay_set_search (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getRelay_set_search_purpose (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getRelay_url (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getRelay_write (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getRelays (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getRelays_are_public_a_group_cannot_encrypt (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getRemote_signer (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getRemote_signer_relays (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getRemote_signer_repair_required (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
@@ -194,6 +212,7 @@ public final class mobi/giza/compose/resources/String10_commonMainKt {
 	public static final fun getRemove_group (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getRemove_link_preview (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getRemove_mention (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getRemove_relay (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getRemove_the_key_from_this_device_the_profile (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getReply (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getReply_as_the_group (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
@@ -227,6 +246,9 @@ public final class mobi/giza/compose/resources/String10_commonMainKt {
 	public static final fun getRotation_proposing_is_taking_part (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getRotation_running (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getRotation_step_dealing (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+}
+
+public final class mobi/giza/compose/resources/String11_commonMainKt {
 	public static final fun getRotation_step_signing (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getRotation_step_storing (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getRotation_taking_away (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
@@ -246,9 +268,6 @@ public final class mobi/giza/compose/resources/String10_commonMainKt {
 	public static final fun getSay_what_now (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getScan_with_amber_or_remote_signer (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getScroll_to_bottom (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-}
-
-public final class mobi/giza/compose/resources/String11_commonMainKt {
 	public static final fun getSearch (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getSearch_emojis (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getSearch_for_people_and_chat_with_them_first (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
@@ -282,6 +301,7 @@ public final class mobi/giza/compose/resources/String11_commonMainKt {
 	public static final fun getSent_again (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getSet_up_a_profile (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getSet_up_an_inbox (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getSet_up_the_group_s_inbox_before_its_relays (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getShare_being_rotated_away (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getShare_generation (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getShare_profile (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
@@ -329,6 +349,9 @@ public final class mobi/giza/compose/resources/String11_commonMainKt {
 	public static final fun getSomething_went_wrong_and_we_were_unable_to (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getSomething_went_wrong_and_we_were_unable_to_2 (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getSomething_went_wrong_and_we_were_unable_to_3 (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+}
+
+public final class mobi/giza/compose/resources/String12_commonMainKt {
 	public static final fun getStart (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getStart_a_group_chat (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getStart_chat_via_npub_or_nip05 (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
@@ -349,9 +372,6 @@ public final class mobi/giza/compose/resources/String11_commonMainKt {
 	public static final fun getStep_down_title (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getStepping_down_to_leave (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getStill_running (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-}
-
-public final class mobi/giza/compose/resources/String12_commonMainKt {
 	public static final fun getStill_running_detail (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getStorage_integrity_error_body_decryption (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getStorage_integrity_error_body_key (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
@@ -432,6 +452,9 @@ public final class mobi/giza/compose/resources/String12_commonMainKt {
 	public static final fun getStored_secret_state_failed (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getStored_secret_state_held (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getStored_secret_state_retired (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+}
+
+public final class mobi/giza/compose/resources/String13_commonMainKt {
 	public static final fun getStored_secret_stored_by (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getStored_secret_threshold (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getStored_secret_title (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
@@ -452,9 +475,6 @@ public final class mobi/giza/compose/resources/String12_commonMainKt {
 	public static final fun getThat_is_an_older_eight_block_code (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getThat_is_not_a_nostr_key (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getThat_is_not_a_recovery_code_check_it_has_nine_blocks (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-}
-
-public final class mobi/giza/compose/resources/String13_commonMainKt {
 	public static final fun getThat_is_not_a_recovery_phrase_or_a_nostr_key (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getThat_is_not_a_relay_address (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getThat_is_not_an_npub (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
@@ -485,12 +505,14 @@ public final class mobi/giza/compose/resources/String13_commonMainKt {
 	public static final fun getThe_group_signs_a_post_so_it_takes_a_quorum (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getThe_group_signs_a_reply (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getThe_group_signs_an_event_so_it_takes_a_quorum (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getThe_group_signs_each_list_so_it_takes_a_quorum (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getThe_group_signs_its_profile_so_it_takes_a_quorum (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getThe_group_signs_where_it_receives_messages (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getThe_group_this_one_is_a_subgroup_of (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getThe_group_wrote (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getThe_groups_quorum_has_to_sign_before_anything_is_sent (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getThe_inbox_key_ceremony_started (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getThe_inbox_needs_at_least_one_relay (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getThe_key_ceremony_for_needs_you (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getThe_key_ceremony_needs_you (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getThe_key_could_not_be_saved_on_this_device (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
@@ -533,6 +555,10 @@ public final class mobi/giza/compose/resources/String13_commonMainKt {
 	public static final fun getThis_group_has_no_shared_key_to_sign_a_post (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getThis_group_has_no_shared_key_to_sign_a_profile (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getThis_group_has_no_shared_key_to_sign_an_event (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+}
+
+public final class mobi/giza/compose/resources/String14_commonMainKt {
+	public static final fun getThis_group_has_no_shared_key_to_sign_relays (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getThis_group_has_not_been_asked_to_sign (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getThis_group_has_not_signed_anything_yet (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getThis_group_receives_direct_messages (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
@@ -555,9 +581,6 @@ public final class mobi/giza/compose/resources/String13_commonMainKt {
 	public static final fun getThread_one_reply (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getThread_one_status_update (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getThread_reply_placeholder (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-}
-
-public final class mobi/giza/compose/resources/String14_commonMainKt {
 	public static final fun getThread_reply_summary (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getThread_title (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getTo_join_the_chat_room (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
@@ -628,11 +651,16 @@ public final class mobi/giza/compose/resources/String14_commonMainKt {
 	public static final fun getWhat_vibrations_do_you_want_to_send_out (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getWhat_will_be_discussed_in_this_chat_room (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getWhere_mail_should_arrive (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getWhere_the_group_has_said_it_lives_is_filled_in (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getWhere_the_group_lives_on_nostr (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getWho_runs_the_subgroup (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getWho_will_you_be_passing_the_aux_to (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getWhy_a_message_can_t_be_opened (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getWhy_this_is_unavailable (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getWithdraw_the_proposal (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+}
+
+public final class mobi/giza/compose/resources/String15_commonMainKt {
 	public static final fun getWord_position (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getWrite_a_message (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getWrite_down_and_secure_the_12_word_phrase (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
@@ -658,9 +686,6 @@ public final class mobi/giza/compose/resources/String14_commonMainKt {
 	public static final fun getYou_declined (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getYou_have_not_backed_up_your_nostr_secret_key (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getYou_have_not_backed_up_your_recovery_code (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-}
-
-public final class mobi/giza/compose/resources/String15_commonMainKt {
 	public static final fun getYou_have_not_backed_up_your_recovery_phrase (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getYou_only_live_once_lose_this_phone_and_the (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getYou_said_you_stored_it (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
@@ -771,13 +796,14 @@ public final class mobi/giza/compose/resources/String1_commonMainKt {
 	public static final fun getCould_not_ask_the_group_to_answer (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getCould_not_ask_the_group_to_send_this (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getCould_not_ask_the_group_to_sign_its_message_relays (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getCould_not_ask_the_group_to_sign_these_relays (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getCould_not_ask_the_group_to_sign_this_event (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getCould_not_ask_the_group_to_sign_this_post (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getCould_not_ask_the_group_to_sign_this_profile (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-	public static final fun getCould_not_ask_the_group_to_sign_this_reply (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 }
 
 public final class mobi/giza/compose/resources/String2_commonMainKt {
+	public static final fun getCould_not_ask_the_group_to_sign_this_reply (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getCould_not_connect_to_remote_signer (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getCould_not_forget_the_key_please_try_again (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getCould_not_join_the_key_ceremony (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
@@ -877,10 +903,10 @@ public final class mobi/giza/compose/resources/String2_commonMainKt {
 	public static final fun getDevice_group_rename_label (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getDevice_group_rename_save (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getDevice_group_retry (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-	public static final fun getDevice_group_review_request (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 }
 
 public final class mobi/giza/compose/resources/String3_commonMainKt {
+	public static final fun getDevice_group_review_request (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getDevice_group_section_being_removed (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getDevice_group_section_other_devices (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getDevice_group_section_this_device (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
@@ -961,6 +987,7 @@ public final class mobi/giza/compose/resources/String3_commonMainKt {
 	public static final fun getEdit_confederation_profile (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getEdit_nostr_profile (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getEdit_profile (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getEdit_relays (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getEdit_the_confederations_profile (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getEg_a_group_translating_hard_books (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getEg_group_example_com (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
@@ -979,11 +1006,11 @@ public final class mobi/giza/compose/resources/String3_commonMainKt {
 	public static final fun getEmoji_category_smileys (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getEmoji_category_symbols (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getEmoji_category_travel (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-	public static final fun getEncrypt_and_back_your_recovery_information (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-	public static final fun getEnded (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 }
 
 public final class mobi/giza/compose/resources/String4_commonMainKt {
+	public static final fun getEncrypt_and_back_your_recovery_information (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getEnded (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getEndorse (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getEndorsing_lets_the_confederation_sign (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getEnough_members_took_part_without_you (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
@@ -1082,11 +1109,11 @@ public final class mobi/giza/compose/resources/String4_commonMainKt {
 	public static final fun getGroup_bunker_scan_qr (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getGroup_bunker_scanner_close (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getGroup_bunker_signing_as_label (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-	public static final fun getGroup_bunker_start (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-	public static final fun getGroup_bunker_stop (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 }
 
 public final class mobi/giza/compose/resources/String5_commonMainKt {
+	public static final fun getGroup_bunker_start (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getGroup_bunker_stop (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getGroup_bunker_stored_secret_description (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getGroup_bunker_title (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getGroup_bunker_title_short (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
@@ -1185,11 +1212,11 @@ public final class mobi/giza/compose/resources/String5_commonMainKt {
 	public static final fun getJoin_the_ceremony_by_publishing_your_key (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getJoin_the_key_ceremony (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getJoin_the_key_ceremony_question (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-	public static final fun getJoining_gives_you_a_share (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-	public static final fun getKeep_the_feed_alive (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 }
 
 public final class mobi/giza/compose/resources/String6_commonMainKt {
+	public static final fun getJoining_gives_you_a_share (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getKeep_the_feed_alive (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getKeep_this_code_safe_do_not_share_it (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getKeep_this_key_safe_do_not_share_it (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getKeep_this_phrase_safe_do_not_share_it (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
@@ -1288,11 +1315,11 @@ public final class mobi/giza/compose/resources/String6_commonMainKt {
 	public static final fun getMember_action_disbanded_body (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getMember_action_disbanded_title (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getMember_action_legacy_body (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-	public static final fun getMember_action_legacy_title (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-	public static final fun getMember_action_no_admins_body (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 }
 
 public final class mobi/giza/compose/resources/String7_commonMainKt {
+	public static final fun getMember_action_legacy_title (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getMember_action_no_admins_body (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getMember_action_no_admins_title (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getMember_action_not_an_admin_body (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getMember_action_not_an_admin_title (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
@@ -1357,6 +1384,7 @@ public final class mobi/giza/compose/resources/String7_commonMainKt {
 	public static final fun getN_more_are_queued (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getN_new_messages (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getN_of_m_endorsements (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getN_of_m_relay_lists_agreed (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getN_posts (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getN_unread (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getName (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
@@ -1390,12 +1418,12 @@ public final class mobi/giza/compose/resources/String7_commonMainKt {
 	public static final fun getNip34_open_commit (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getNip34_open_repo (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getNip34_partial_direct_push_warning (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-	public static final fun getNip34_ref_added (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-	public static final fun getNip34_ref_changes (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-	public static final fun getNip34_ref_deleted (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 }
 
 public final class mobi/giza/compose/resources/String8_commonMainKt {
+	public static final fun getNip34_ref_added (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getNip34_ref_changes (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getNip34_ref_deleted (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getNip34_ref_force_push (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getNip34_ref_unchanged (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getNip34_ref_updated (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
@@ -1426,6 +1454,7 @@ public final class mobi/giza/compose/resources/String8_commonMainKt {
 	public static final fun getNo_proposal_is_waiting_on_members (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getNo_proposals_yet (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getNo_public_profile_found (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getNo_relays_in_this_list (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getNo_relays_to_broadcast_to (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getNo_replies_to_this_yet (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getNo_subgroups_have_been_made_by_this_group (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
@@ -1444,6 +1473,7 @@ public final class mobi/giza/compose/resources/String8_commonMainKt {
 	public static final fun getNot_every_founding_member_was_invited (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getNot_following_anyone_yet (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getNot_now (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getNot_set_yet (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getNot_yet_answered_by (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getNot_yet_on_a_relay (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getNotes_to_self (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
@@ -1461,6 +1491,7 @@ public final class mobi/giza/compose/resources/String8_commonMainKt {
 	public static final fun getNotes_to_self_storage (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getNotes_to_self_storage_supporting (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getNothing_has_been_published_from_this_device_yet_declining (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getNothing_has_changed_to_propose (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getNothing_in_this_feed_yet (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getNothing_is_waiting_for_your_signature (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getNothing_matched_that_search (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
@@ -1490,15 +1521,15 @@ public final class mobi/giza/compose/resources/String8_commonMainKt {
 	public static final fun getNotifications_start_after_first_sync (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getNpub_copied (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getObject_to_the_change (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+}
+
+public final class mobi/giza/compose/resources/String9_commonMainKt {
 	public static final fun getOf (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getOf_members_have_offered_to_sign (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getOf_members_will_be_needed_to_sign_with_this (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getOf_signatures_are_in (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getOf_them_could_not_be_read (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getOnce_everyone_has_joined_each_member_s_device_commits (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-}
-
-public final class mobi/giza/compose/resources/String9_commonMainKt {
 	public static final fun getOnce_everyone_has_joined_your_device_contributes_to (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getOnce_invited_will_be_able_to_receive_and (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getOnce_restored_here_stop_using_this_phrase (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
@@ -1592,13 +1623,7 @@ public final class mobi/giza/compose/resources/String9_commonMainKt {
 	public static final fun getPropose_from (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getPropose_nostr_profile (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getPropose_post (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-	public static final fun getPropose_the_charter (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-	public static final fun getPropose_to_the_groups (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-	public static final fun getPropose_withdrawing (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-	public static final fun getProposing_shows_admins_to_the_groups (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-	public static final fun getPublic_key (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-	public static final fun getPublish_new_key_package (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-	public static final fun getQr_code (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getPropose_relays (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 }
 
 public final class mobi/giza/compose/ui/BlurHashDecoder {
@@ -1727,6 +1752,10 @@ public final class mobi/giza/compose/ui/composable/EditGroupNostrProfileScreenKt
 	public static final fun EditGroupNostrProfileScreen (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lmobi/giza/compose/ui/view/state/EditGroupNostrProfileUIState;Lmobi/giza/compose/repository/ChatRepository;Lmobi/giza/compose/repository/FrostSigningRepository;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function0;Landroidx/compose/runtime/Composer;II)V
 }
 
+public final class mobi/giza/compose/ui/composable/EditGroupRelaysScreenKt {
+	public static final fun EditGroupRelaysScreen (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lmobi/giza/compose/ui/view/state/EditGroupRelaysUIState;Lmobi/giza/compose/repository/ChatRepository;Lmobi/giza/compose/repository/FrostSigningRepository;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function0;Landroidx/compose/runtime/Composer;II)V
+}
+
 public final class mobi/giza/compose/ui/composable/FrostSigningScreenKt {
 	public static final fun FrostSigningScreen (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lmobi/giza/compose/ui/view/state/FrostSigningUIState;Lmobi/giza/compose/repository/ChatRepository;Lmobi/giza/compose/repository/FrostSigningRepository;Lmobi/giza/compose/repository/ConfederationRepository;Lkotlin/jvm/functions/Function0;Landroidx/compose/runtime/Composer;II)V
 }
@@ -1758,6 +1787,10 @@ public final class mobi/giza/compose/ui/composable/GroupNostrProfileScreenKt {
 
 public final class mobi/giza/compose/ui/composable/GroupPostsScreenKt {
 	public static final fun GroupPostsScreen (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lmobi/giza/compose/ui/view/state/GroupPostsUIState;Lmobi/giza/compose/repository/ChatRepository;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function0;Landroidx/compose/runtime/Composer;II)V
+}
+
+public final class mobi/giza/compose/ui/composable/GroupRelaysScreenKt {
+	public static final fun GroupRelaysScreen (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lmobi/giza/compose/ui/view/state/GroupRelaysUIState;Lmobi/giza/compose/repository/ChatRepository;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function0;Landroidx/compose/runtime/Composer;II)V
 }
 
 public final class mobi/giza/compose/ui/composable/GroupSecretScreenKt {
@@ -2680,6 +2713,39 @@ public final class mobi/giza/compose/ui/composable/navigation/routes/EditGroupNo
 	public final fun serializer ()Lkotlinx/serialization/KSerializer;
 }
 
+public final class mobi/giza/compose/ui/composable/navigation/routes/EditGroupRelaysRoute : mobi/giza/compose/ui/composable/navigation/routes/Route {
+	public static final field $stable I
+	public static final field Companion Lmobi/giza/compose/ui/composable/navigation/routes/EditGroupRelaysRoute$Companion;
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Lmobi/giza/compose/ui/composable/navigation/routes/EditGroupRelaysRoute;
+	public static synthetic fun copy$default (Lmobi/giza/compose/ui/composable/navigation/routes/EditGroupRelaysRoute;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Lmobi/giza/compose/ui/composable/navigation/routes/EditGroupRelaysRoute;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getActiveUserPublicKey ()Ljava/lang/String;
+	public final fun getChatRoomId ()Ljava/lang/String;
+	public final fun getRelayHint ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class mobi/giza/compose/ui/composable/navigation/routes/EditGroupRelaysRoute$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field $stable I
+	public static final field INSTANCE Lmobi/giza/compose/ui/composable/navigation/routes/EditGroupRelaysRoute$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lmobi/giza/compose/ui/composable/navigation/routes/EditGroupRelaysRoute;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lmobi/giza/compose/ui/composable/navigation/routes/EditGroupRelaysRoute;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class mobi/giza/compose/ui/composable/navigation/routes/EditGroupRelaysRoute$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
 public final class mobi/giza/compose/ui/composable/navigation/routes/FrostSigningRoute : mobi/giza/compose/ui/composable/navigation/routes/Route {
 	public static final field $stable I
 	public static final field Companion Lmobi/giza/compose/ui/composable/navigation/routes/FrostSigningRoute$Companion;
@@ -2975,6 +3041,39 @@ public final synthetic class mobi/giza/compose/ui/composable/navigation/routes/G
 }
 
 public final class mobi/giza/compose/ui/composable/navigation/routes/GroupPostsRoute$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class mobi/giza/compose/ui/composable/navigation/routes/GroupRelaysRoute : mobi/giza/compose/ui/composable/navigation/routes/Route {
+	public static final field $stable I
+	public static final field Companion Lmobi/giza/compose/ui/composable/navigation/routes/GroupRelaysRoute$Companion;
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Lmobi/giza/compose/ui/composable/navigation/routes/GroupRelaysRoute;
+	public static synthetic fun copy$default (Lmobi/giza/compose/ui/composable/navigation/routes/GroupRelaysRoute;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Lmobi/giza/compose/ui/composable/navigation/routes/GroupRelaysRoute;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getActiveUserPublicKey ()Ljava/lang/String;
+	public final fun getChatRoomId ()Ljava/lang/String;
+	public final fun getRelayHint ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class mobi/giza/compose/ui/composable/navigation/routes/GroupRelaysRoute$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field $stable I
+	public static final field INSTANCE Lmobi/giza/compose/ui/composable/navigation/routes/GroupRelaysRoute$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lmobi/giza/compose/ui/composable/navigation/routes/GroupRelaysRoute;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lmobi/giza/compose/ui/composable/navigation/routes/GroupRelaysRoute;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class mobi/giza/compose/ui/composable/navigation/routes/GroupRelaysRoute$Companion {
 	public final fun serializer ()Lkotlinx/serialization/KSerializer;
 }
 
@@ -6006,6 +6105,47 @@ public final class mobi/giza/compose/ui/view/model/EditGroupNostrProfileViewMode
 	public static synthetic fun factory$default (Lmobi/giza/compose/ui/view/model/EditGroupNostrProfileViewModel$Companion;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lmobi/giza/compose/ui/view/state/EditGroupNostrProfileUIState;Lmobi/giza/compose/repository/ChatRepository;Lmobi/giza/compose/repository/FrostSigningRepository;ILjava/lang/Object;)Landroidx/lifecycle/ViewModelProvider$Factory;
 }
 
+public final class mobi/giza/compose/ui/view/model/EditGroupRelaysViewModel : androidx/lifecycle/ViewModel {
+	public static final field $stable I
+	public static final field Companion Lmobi/giza/compose/ui/view/model/EditGroupRelaysViewModel$Companion;
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lmobi/giza/compose/ui/view/state/EditGroupRelaysUIState;Lmobi/giza/compose/repository/ChatRepository;Lmobi/giza/compose/repository/FrostSigningRepository;)V
+	public final fun addRelay (Ljava/lang/String;)Z
+	public final fun changedSets (Ljava/util/List;)Ljava/util/List;
+	public final fun clearAddFailure ()V
+	public final fun getActiveUserPublicKey ()Ljava/lang/String;
+	public final fun getAddFailure ()Lmobi/giza/compose/ui/view/model/EditGroupRelaysViewModel$AddFailure;
+	public final fun getChatRepository ()Lmobi/giza/compose/repository/ChatRepository;
+	public final fun getChatRoomId ()Ljava/lang/String;
+	public final fun getEditGroupRelaysUIState ()Lmobi/giza/compose/ui/view/state/EditGroupRelaysUIState;
+	public final fun getFrostSigningRepository ()Lmobi/giza/compose/repository/FrostSigningRepository;
+	public final fun getRelayHint ()Ljava/lang/String;
+	public final fun getSelectedSet ()Lmobi/giza/compose/nostr/GroupRelaySet;
+	public final fun getWorking ()Landroidx/compose/runtime/snapshots/SnapshotStateMap;
+	public final fun initiateEditGroupRelays ()V
+	public final fun isActionPending ()Landroidx/compose/runtime/MutableState;
+	public final fun proposeRelayLists (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/util/List;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;)V
+	public final fun relaysOf (Lmobi/giza/compose/nostr/GroupRelaySet;)Ljava/util/List;
+	public final fun removeRelay (Lmobi/giza/compose/nostr/GroupRelaySet;Lmobi/giza/compose/nostr/GroupRelay;)V
+	public final fun seedWorkingCopy (Ljava/util/List;)V
+	public final fun selectSet (Lmobi/giza/compose/nostr/GroupRelaySet;)V
+	public final fun toggleRead (Lmobi/giza/compose/nostr/GroupRelaySet;Lmobi/giza/compose/nostr/GroupRelay;)V
+	public final fun toggleWrite (Lmobi/giza/compose/nostr/GroupRelaySet;Lmobi/giza/compose/nostr/GroupRelay;)V
+}
+
+public final class mobi/giza/compose/ui/view/model/EditGroupRelaysViewModel$AddFailure : java/lang/Enum {
+	public static final field AlreadyListed Lmobi/giza/compose/ui/view/model/EditGroupRelaysViewModel$AddFailure;
+	public static final field NoInboxYet Lmobi/giza/compose/ui/view/model/EditGroupRelaysViewModel$AddFailure;
+	public static final field NotARelay Lmobi/giza/compose/ui/view/model/EditGroupRelaysViewModel$AddFailure;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lmobi/giza/compose/ui/view/model/EditGroupRelaysViewModel$AddFailure;
+	public static fun values ()[Lmobi/giza/compose/ui/view/model/EditGroupRelaysViewModel$AddFailure;
+}
+
+public final class mobi/giza/compose/ui/view/model/EditGroupRelaysViewModel$Companion {
+	public final fun factory (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lmobi/giza/compose/ui/view/state/EditGroupRelaysUIState;Lmobi/giza/compose/repository/ChatRepository;Lmobi/giza/compose/repository/FrostSigningRepository;)Landroidx/lifecycle/ViewModelProvider$Factory;
+	public static synthetic fun factory$default (Lmobi/giza/compose/ui/view/model/EditGroupRelaysViewModel$Companion;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lmobi/giza/compose/ui/view/state/EditGroupRelaysUIState;Lmobi/giza/compose/repository/ChatRepository;Lmobi/giza/compose/repository/FrostSigningRepository;ILjava/lang/Object;)Landroidx/lifecycle/ViewModelProvider$Factory;
+}
+
 public final class mobi/giza/compose/ui/view/model/FeedListViewModel : androidx/lifecycle/ViewModel {
 	public static final field $stable I
 	public static final field Companion Lmobi/giza/compose/ui/view/model/FeedListViewModel$Companion;
@@ -6246,6 +6386,21 @@ public final class mobi/giza/compose/ui/view/model/GroupPostsViewModel : android
 public final class mobi/giza/compose/ui/view/model/GroupPostsViewModel$Companion {
 	public final fun factory (Ljava/lang/String;Lmobi/giza/compose/ui/view/state/GroupPostsUIState;Lmobi/giza/compose/repository/ChatRepository;)Landroidx/lifecycle/ViewModelProvider$Factory;
 	public static synthetic fun factory$default (Lmobi/giza/compose/ui/view/model/GroupPostsViewModel$Companion;Ljava/lang/String;Lmobi/giza/compose/ui/view/state/GroupPostsUIState;Lmobi/giza/compose/repository/ChatRepository;ILjava/lang/Object;)Landroidx/lifecycle/ViewModelProvider$Factory;
+}
+
+public final class mobi/giza/compose/ui/view/model/GroupRelaysViewModel : androidx/lifecycle/ViewModel {
+	public static final field $stable I
+	public static final field Companion Lmobi/giza/compose/ui/view/model/GroupRelaysViewModel$Companion;
+	public fun <init> (Ljava/lang/String;Lmobi/giza/compose/ui/view/state/GroupRelaysUIState;Lmobi/giza/compose/repository/ChatRepository;)V
+	public final fun getChatRepository ()Lmobi/giza/compose/repository/ChatRepository;
+	public final fun getChatRoomId ()Ljava/lang/String;
+	public final fun getGroupRelaysUIState ()Lmobi/giza/compose/ui/view/state/GroupRelaysUIState;
+	public final fun initiate ()V
+}
+
+public final class mobi/giza/compose/ui/view/model/GroupRelaysViewModel$Companion {
+	public final fun factory (Ljava/lang/String;Lmobi/giza/compose/ui/view/state/GroupRelaysUIState;Lmobi/giza/compose/repository/ChatRepository;)Landroidx/lifecycle/ViewModelProvider$Factory;
+	public static synthetic fun factory$default (Lmobi/giza/compose/ui/view/model/GroupRelaysViewModel$Companion;Ljava/lang/String;Lmobi/giza/compose/ui/view/state/GroupRelaysUIState;Lmobi/giza/compose/repository/ChatRepository;ILjava/lang/Object;)Landroidx/lifecycle/ViewModelProvider$Factory;
 }
 
 public final class mobi/giza/compose/ui/view/model/GroupSecretViewModel : androidx/lifecycle/ViewModel {
@@ -7369,41 +7524,42 @@ public final class mobi/giza/compose/ui/view/state/ChatRoomDetailUIState$Error :
 
 public final class mobi/giza/compose/ui/view/state/ChatRoomDetailUIState$Loaded : mobi/giza/compose/ui/view/state/ChatRoomDetailUIState {
 	public static final field $stable I
-	public fun <init> (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lmobi/giza/compose/database/model/GroupKeyState;Lmobi/giza/compose/database/model/GroupSignedEvent;Ljava/util/List;Ljava/lang/String;ZLmobi/giza/compose/nostr/GroupNostrProfile;Ljava/util/List;ILmobi/giza/compose/repository/model/InboxRowSummary;Ljava/util/List;Lmobi/giza/compose/repository/model/GroupDmRow;ZZZLjava/lang/Boolean;ZZZLmobi/giza/compose/repository/model/SharesSummary;Ljava/util/Set;Ljava/util/Set;Ljava/util/Map;Lmobi/giza/compose/repository/model/AdminLeave;Lmobi/giza/compose/repository/model/GovernanceStatus;Lkotlin/Pair;Ljava/util/Set;Ljava/util/Map;Ljava/util/List;Ljava/lang/String;Lmobi/giza/compose/ui/view/state/MultiDeviceRoomStatus;)V
-	public synthetic fun <init> (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lmobi/giza/compose/database/model/GroupKeyState;Lmobi/giza/compose/database/model/GroupSignedEvent;Ljava/util/List;Ljava/lang/String;ZLmobi/giza/compose/nostr/GroupNostrProfile;Ljava/util/List;ILmobi/giza/compose/repository/model/InboxRowSummary;Ljava/util/List;Lmobi/giza/compose/repository/model/GroupDmRow;ZZZLjava/lang/Boolean;ZZZLmobi/giza/compose/repository/model/SharesSummary;Ljava/util/Set;Ljava/util/Set;Ljava/util/Map;Lmobi/giza/compose/repository/model/AdminLeave;Lmobi/giza/compose/repository/model/GovernanceStatus;Lkotlin/Pair;Ljava/util/Set;Ljava/util/Map;Ljava/util/List;Ljava/lang/String;Lmobi/giza/compose/ui/view/state/MultiDeviceRoomStatus;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lmobi/giza/compose/database/model/GroupKeyState;Lmobi/giza/compose/database/model/GroupSignedEvent;Ljava/util/List;Ljava/lang/String;ZLmobi/giza/compose/nostr/GroupNostrProfile;Ljava/util/List;Ljava/util/List;ILmobi/giza/compose/repository/model/InboxRowSummary;Ljava/util/List;Lmobi/giza/compose/repository/model/GroupDmRow;ZZZLjava/lang/Boolean;ZZZLmobi/giza/compose/repository/model/SharesSummary;Ljava/util/Set;Ljava/util/Set;Ljava/util/Map;Lmobi/giza/compose/repository/model/AdminLeave;Lmobi/giza/compose/repository/model/GovernanceStatus;Lkotlin/Pair;Ljava/util/Set;Ljava/util/Map;Ljava/util/List;Ljava/lang/String;Lmobi/giza/compose/ui/view/state/MultiDeviceRoomStatus;)V
+	public synthetic fun <init> (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lmobi/giza/compose/database/model/GroupKeyState;Lmobi/giza/compose/database/model/GroupSignedEvent;Ljava/util/List;Ljava/lang/String;ZLmobi/giza/compose/nostr/GroupNostrProfile;Ljava/util/List;Ljava/util/List;ILmobi/giza/compose/repository/model/InboxRowSummary;Ljava/util/List;Lmobi/giza/compose/repository/model/GroupDmRow;ZZZLjava/lang/Boolean;ZZZLmobi/giza/compose/repository/model/SharesSummary;Ljava/util/Set;Ljava/util/Set;Ljava/util/Map;Lmobi/giza/compose/repository/model/AdminLeave;Lmobi/giza/compose/repository/model/GovernanceStatus;Lkotlin/Pair;Ljava/util/Set;Ljava/util/Map;Ljava/util/List;Ljava/lang/String;Lmobi/giza/compose/ui/view/state/MultiDeviceRoomStatus;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun component1 ()Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;
-	public final fun component10 ()Lmobi/giza/compose/repository/model/InboxRowSummary;
-	public final fun component11 ()Ljava/util/List;
-	public final fun component12 ()Lmobi/giza/compose/repository/model/GroupDmRow;
-	public final fun component13 ()Z
+	public final fun component10 ()I
+	public final fun component11 ()Lmobi/giza/compose/repository/model/InboxRowSummary;
+	public final fun component12 ()Ljava/util/List;
+	public final fun component13 ()Lmobi/giza/compose/repository/model/GroupDmRow;
 	public final fun component14 ()Z
 	public final fun component15 ()Z
-	public final fun component16 ()Ljava/lang/Boolean;
-	public final fun component17 ()Z
+	public final fun component16 ()Z
+	public final fun component17 ()Ljava/lang/Boolean;
 	public final fun component18 ()Z
 	public final fun component19 ()Z
 	public final fun component2 ()Lmobi/giza/compose/database/model/GroupKeyState;
-	public final fun component20 ()Lmobi/giza/compose/repository/model/SharesSummary;
-	public final fun component21 ()Ljava/util/Set;
+	public final fun component20 ()Z
+	public final fun component21 ()Lmobi/giza/compose/repository/model/SharesSummary;
 	public final fun component22 ()Ljava/util/Set;
-	public final fun component23 ()Ljava/util/Map;
-	public final fun component24 ()Lmobi/giza/compose/repository/model/AdminLeave;
-	public final fun component25 ()Lmobi/giza/compose/repository/model/GovernanceStatus;
-	public final fun component26 ()Lkotlin/Pair;
-	public final fun component27 ()Ljava/util/Set;
-	public final fun component28 ()Ljava/util/Map;
-	public final fun component29 ()Ljava/util/List;
+	public final fun component23 ()Ljava/util/Set;
+	public final fun component24 ()Ljava/util/Map;
+	public final fun component25 ()Lmobi/giza/compose/repository/model/AdminLeave;
+	public final fun component26 ()Lmobi/giza/compose/repository/model/GovernanceStatus;
+	public final fun component27 ()Lkotlin/Pair;
+	public final fun component28 ()Ljava/util/Set;
+	public final fun component29 ()Ljava/util/Map;
 	public final fun component3 ()Lmobi/giza/compose/database/model/GroupSignedEvent;
-	public final fun component30 ()Ljava/lang/String;
-	public final fun component31 ()Lmobi/giza/compose/ui/view/state/MultiDeviceRoomStatus;
+	public final fun component30 ()Ljava/util/List;
+	public final fun component31 ()Ljava/lang/String;
+	public final fun component32 ()Lmobi/giza/compose/ui/view/state/MultiDeviceRoomStatus;
 	public final fun component4 ()Ljava/util/List;
 	public final fun component5 ()Ljava/lang/String;
 	public final fun component6 ()Z
 	public final fun component7 ()Lmobi/giza/compose/nostr/GroupNostrProfile;
 	public final fun component8 ()Ljava/util/List;
-	public final fun component9 ()I
-	public final fun copy (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lmobi/giza/compose/database/model/GroupKeyState;Lmobi/giza/compose/database/model/GroupSignedEvent;Ljava/util/List;Ljava/lang/String;ZLmobi/giza/compose/nostr/GroupNostrProfile;Ljava/util/List;ILmobi/giza/compose/repository/model/InboxRowSummary;Ljava/util/List;Lmobi/giza/compose/repository/model/GroupDmRow;ZZZLjava/lang/Boolean;ZZZLmobi/giza/compose/repository/model/SharesSummary;Ljava/util/Set;Ljava/util/Set;Ljava/util/Map;Lmobi/giza/compose/repository/model/AdminLeave;Lmobi/giza/compose/repository/model/GovernanceStatus;Lkotlin/Pair;Ljava/util/Set;Ljava/util/Map;Ljava/util/List;Ljava/lang/String;Lmobi/giza/compose/ui/view/state/MultiDeviceRoomStatus;)Lmobi/giza/compose/ui/view/state/ChatRoomDetailUIState$Loaded;
-	public static synthetic fun copy$default (Lmobi/giza/compose/ui/view/state/ChatRoomDetailUIState$Loaded;Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lmobi/giza/compose/database/model/GroupKeyState;Lmobi/giza/compose/database/model/GroupSignedEvent;Ljava/util/List;Ljava/lang/String;ZLmobi/giza/compose/nostr/GroupNostrProfile;Ljava/util/List;ILmobi/giza/compose/repository/model/InboxRowSummary;Ljava/util/List;Lmobi/giza/compose/repository/model/GroupDmRow;ZZZLjava/lang/Boolean;ZZZLmobi/giza/compose/repository/model/SharesSummary;Ljava/util/Set;Ljava/util/Set;Ljava/util/Map;Lmobi/giza/compose/repository/model/AdminLeave;Lmobi/giza/compose/repository/model/GovernanceStatus;Lkotlin/Pair;Ljava/util/Set;Ljava/util/Map;Ljava/util/List;Ljava/lang/String;Lmobi/giza/compose/ui/view/state/MultiDeviceRoomStatus;ILjava/lang/Object;)Lmobi/giza/compose/ui/view/state/ChatRoomDetailUIState$Loaded;
+	public final fun component9 ()Ljava/util/List;
+	public final fun copy (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lmobi/giza/compose/database/model/GroupKeyState;Lmobi/giza/compose/database/model/GroupSignedEvent;Ljava/util/List;Ljava/lang/String;ZLmobi/giza/compose/nostr/GroupNostrProfile;Ljava/util/List;Ljava/util/List;ILmobi/giza/compose/repository/model/InboxRowSummary;Ljava/util/List;Lmobi/giza/compose/repository/model/GroupDmRow;ZZZLjava/lang/Boolean;ZZZLmobi/giza/compose/repository/model/SharesSummary;Ljava/util/Set;Ljava/util/Set;Ljava/util/Map;Lmobi/giza/compose/repository/model/AdminLeave;Lmobi/giza/compose/repository/model/GovernanceStatus;Lkotlin/Pair;Ljava/util/Set;Ljava/util/Map;Ljava/util/List;Ljava/lang/String;Lmobi/giza/compose/ui/view/state/MultiDeviceRoomStatus;)Lmobi/giza/compose/ui/view/state/ChatRoomDetailUIState$Loaded;
+	public static synthetic fun copy$default (Lmobi/giza/compose/ui/view/state/ChatRoomDetailUIState$Loaded;Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lmobi/giza/compose/database/model/GroupKeyState;Lmobi/giza/compose/database/model/GroupSignedEvent;Ljava/util/List;Ljava/lang/String;ZLmobi/giza/compose/nostr/GroupNostrProfile;Ljava/util/List;Ljava/util/List;ILmobi/giza/compose/repository/model/InboxRowSummary;Ljava/util/List;Lmobi/giza/compose/repository/model/GroupDmRow;ZZZLjava/lang/Boolean;ZZZLmobi/giza/compose/repository/model/SharesSummary;Ljava/util/Set;Ljava/util/Set;Ljava/util/Map;Lmobi/giza/compose/repository/model/AdminLeave;Lmobi/giza/compose/repository/model/GovernanceStatus;Lkotlin/Pair;Ljava/util/Set;Ljava/util/Map;Ljava/util/List;Ljava/lang/String;Lmobi/giza/compose/ui/view/state/MultiDeviceRoomStatus;ILjava/lang/Object;)Lmobi/giza/compose/ui/view/state/ChatRoomDetailUIState$Loaded;
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getAdminLeave ()Lmobi/giza/compose/repository/model/AdminLeave;
 	public final fun getAdminPublicKeys ()Ljava/util/Set;
@@ -7418,6 +7574,7 @@ public final class mobi/giza/compose/ui/view/state/ChatRoomDetailUIState$Loaded 
 	public final fun getGroupKeyState ()Lmobi/giza/compose/database/model/GroupKeyState;
 	public final fun getGroupNostrProfile ()Lmobi/giza/compose/nostr/GroupNostrProfile;
 	public final fun getGroupPosts ()Ljava/util/List;
+	public final fun getGroupRelayLists ()Ljava/util/List;
 	public final fun getGroups ()Ljava/util/List;
 	public final fun getInbox ()Lmobi/giza/compose/repository/model/InboxRowSummary;
 	public final fun getLocalChatRoom ()Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;
@@ -8288,6 +8445,46 @@ public final class mobi/giza/compose/ui/view/state/EditGroupNostrProfileUIState$
 	public fun toString ()Ljava/lang/String;
 }
 
+public abstract interface class mobi/giza/compose/ui/view/state/EditGroupRelaysUIState {
+}
+
+public final class mobi/giza/compose/ui/view/state/EditGroupRelaysUIState$Error : mobi/giza/compose/ui/view/state/EditGroupRelaysUIState {
+	public static final field $stable I
+	public fun <init> (Ljava/lang/String;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;)Lmobi/giza/compose/ui/view/state/EditGroupRelaysUIState$Error;
+	public static synthetic fun copy$default (Lmobi/giza/compose/ui/view/state/EditGroupRelaysUIState$Error;Ljava/lang/String;ILjava/lang/Object;)Lmobi/giza/compose/ui/view/state/EditGroupRelaysUIState$Error;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getMessage ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/ui/view/state/EditGroupRelaysUIState$Loaded : mobi/giza/compose/ui/view/state/EditGroupRelaysUIState {
+	public static final field $stable I
+	public fun <init> (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/util/List;Z)V
+	public synthetic fun <init> (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/util/List;ZILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;
+	public final fun component2 ()Ljava/util/List;
+	public final fun component3 ()Z
+	public final fun copy (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/util/List;Z)Lmobi/giza/compose/ui/view/state/EditGroupRelaysUIState$Loaded;
+	public static synthetic fun copy$default (Lmobi/giza/compose/ui/view/state/EditGroupRelaysUIState$Loaded;Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/util/List;ZILjava/lang/Object;)Lmobi/giza/compose/ui/view/state/EditGroupRelaysUIState$Loaded;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getCanSign ()Z
+	public final fun getLocalChatRoom ()Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;
+	public final fun getSigned ()Ljava/util/List;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/ui/view/state/EditGroupRelaysUIState$Loading : mobi/giza/compose/ui/view/state/EditGroupRelaysUIState {
+	public static final field $stable I
+	public static final field INSTANCE Lmobi/giza/compose/ui/view/state/EditGroupRelaysUIState$Loading;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
 public abstract interface class mobi/giza/compose/ui/view/state/FeedListUIState {
 }
 
@@ -8790,6 +8987,46 @@ public final class mobi/giza/compose/ui/view/state/GroupPostsUIState$Loaded : mo
 public final class mobi/giza/compose/ui/view/state/GroupPostsUIState$Loading : mobi/giza/compose/ui/view/state/GroupPostsUIState {
 	public static final field $stable I
 	public static final field INSTANCE Lmobi/giza/compose/ui/view/state/GroupPostsUIState$Loading;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public abstract interface class mobi/giza/compose/ui/view/state/GroupRelaysUIState {
+}
+
+public final class mobi/giza/compose/ui/view/state/GroupRelaysUIState$Error : mobi/giza/compose/ui/view/state/GroupRelaysUIState {
+	public static final field $stable I
+	public fun <init> (Ljava/lang/String;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;)Lmobi/giza/compose/ui/view/state/GroupRelaysUIState$Error;
+	public static synthetic fun copy$default (Lmobi/giza/compose/ui/view/state/GroupRelaysUIState$Error;Ljava/lang/String;ILjava/lang/Object;)Lmobi/giza/compose/ui/view/state/GroupRelaysUIState$Error;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getMessage ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/ui/view/state/GroupRelaysUIState$Loaded : mobi/giza/compose/ui/view/state/GroupRelaysUIState {
+	public static final field $stable I
+	public fun <init> (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/util/List;Z)V
+	public synthetic fun <init> (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/util/List;ZILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;
+	public final fun component2 ()Ljava/util/List;
+	public final fun component3 ()Z
+	public final fun copy (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/util/List;Z)Lmobi/giza/compose/ui/view/state/GroupRelaysUIState$Loaded;
+	public static synthetic fun copy$default (Lmobi/giza/compose/ui/view/state/GroupRelaysUIState$Loaded;Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/util/List;ZILjava/lang/Object;)Lmobi/giza/compose/ui/view/state/GroupRelaysUIState$Loaded;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getCanSign ()Z
+	public final fun getGroupRelayLists ()Ljava/util/List;
+	public final fun getLocalChatRoom ()Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/ui/view/state/GroupRelaysUIState$Loading : mobi/giza/compose/ui/view/state/GroupRelaysUIState {
+	public static final field $stable I
+	public static final field INSTANCE Lmobi/giza/compose/ui/view/state/GroupRelaysUIState$Loading;
 	public fun equals (Ljava/lang/Object;)Z
 	public fun hashCode ()I
 	public fun toString ()Ljava/lang/String;
