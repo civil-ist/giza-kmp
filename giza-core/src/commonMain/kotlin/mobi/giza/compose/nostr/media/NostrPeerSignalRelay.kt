@@ -159,7 +159,8 @@ class NostrPeerSignalRelay(
     suspend fun receive(wrap: Event): Boolean {
         val opened = PeerSignalWraps.open(wrap, signer)
         if (opened == null) {
-            logger.w { "receive wrap id=${wrap.id.take(8)} kind=${wrap.kind} open() returned null" }
+            // The same subscription carries NIP-AC's call events, which hold no seal.
+            logger.d { "receive wrap id=${wrap.id.take(8)} kind=${wrap.kind}: not a file's peer signal" }
             return false
         }
         return receiveOpened(opened)

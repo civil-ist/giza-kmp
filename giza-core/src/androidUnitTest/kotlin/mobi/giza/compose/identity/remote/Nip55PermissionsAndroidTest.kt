@@ -26,5 +26,6 @@ class Nip55PermissionsAndroidTest {
         assertTrue(450 in signedKinds)
         assertTrue(setOf(30381, 30382, 30384, 30385, 30387).all { it in signedKinds })
         assertTrue(setOf(30390, 30391, 30392, 30393, 30394, 30395, 30399).all { it in signedKinds })
+        assertTrue((25050..25055).all { it in signedKinds }, "NIP-AC call signals, one prompt per call otherwise")
     }
 }
