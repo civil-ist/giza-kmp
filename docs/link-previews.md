@@ -43,7 +43,7 @@ recipient's approximate location, without the recipient doing anything
 
 ## Where Giza is today
 
-- **No previews in chat.** `ChatTranscript` and `ChatThreadPanel` render the message text with
+- **No previews in chat.** `ChatTranscript` and `ChatThreadContent` render the message text with
   `ChatMarkdownText` and nothing else.
 - **Bare URLs are not even links.** `ChatMarkdown.parseInlines` links only the Markdown form
   `[label](https://…)`. A plain `https://example.com/page` in a chat message is shown as plain text
@@ -535,7 +535,7 @@ filed as before. Where it differs from the plan:
 
 - **`widgets/chat/LinkPreviewCard.kt`** renders a `ChatLinkPreview`, under the message text and
   above the time row, in `ChatTranscript` (beside the `ChatMarkdownText` around line 1018) and in
-  `ChatThreadPanel`. It has two layouts, the way Signal does:
+  `ChatThreadContent`. It has two layouts, the way Signal does:
   - **Wide.** When the image is at least 1.6:1 and at least 300 px wide, the image sits across the
     top of the card, then the title, the description and the domain.
   - **Compact.** Otherwise a square of `56.dp`, which is a dimension and not spacing, sits at the
@@ -661,7 +661,7 @@ from the plan:
 
 ### Phase 6: the edges
 
-- Thread replies in `ChatThreadPanel` get the composer card too, using the same state holder.
+- Thread replies in `ChatThreadContent` get the composer card too, using the same state holder.
 - The chat list and notifications show the text unchanged. If a message is nothing but a URL, the
   chat-list line shows the preview's title instead. That matches Signal and costs one join, which
   only that row needs.
