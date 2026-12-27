@@ -46,10 +46,16 @@ class HostLegacyMarkersJvmTest {
     private val databases = mutableListOf<GizaDatabase>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
+    /**
+     * Also called before a test deletes the directory a file-backed database lives in: one left open
+     * runs Room's invalidation refresh after its last write, and the file hardening on that refresh's
+     * commit puts the deleted directory back (RoomCloseBeforeDeleteJvmTest).
+     */
     @AfterTest
     fun cleanUp() {
         scope.cancel()
         databases.forEach { runCatching { it.close() } }
+        databases.clear()
     }
 
     // --- the pending WAL scrub ------------------------------------------------------------------
@@ -88,6 +94,7 @@ class HostLegacyMarkersJvmTest {
             assertTrue(engine.flushPendingDurableWalScrubIfNeeded())
             assertEquals(2, scrubs)
         } finally {
+            cleanUp()
             JvmKeyStore.lock()
             dbDir.deleteRecursively()
         }

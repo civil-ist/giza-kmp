@@ -70,10 +70,21 @@ class DeviceGroupStoresHardeningJvmTest {
     @AfterTest
     fun closeDatabases() {
         try {
-            databases.forEach { it.close() }
+            closeOpenDatabases()
         } finally {
             JvmKeyStore.lock()
         }
+    }
+
+    /**
+     * Also called before a test deletes its directory, whether it passed or not. A database left
+     * open there runs Room's invalidation refresh after its last write, and the file hardening on
+     * that refresh's commit puts the deleted directory back, or throws into a later `runTest`
+     * (RoomCloseBeforeDeleteJvmTest).
+     */
+    private fun closeOpenDatabases() {
+        databases.forEach { it.close() }
+        databases.clear()
     }
 
     private inner class PersistentDevice(
@@ -431,6 +442,7 @@ class DeviceGroupStoresHardeningJvmTest {
                 dev.db.close()
             }
         } finally {
+            closeOpenDatabases()
             dir.deleteRecursively()
         }
     }
@@ -557,6 +569,7 @@ class DeviceGroupStoresHardeningJvmTest {
             dev.db.marmotDeviceGroupBlobDao().upsert(MarmotDeviceGroupBlob(owner, "key_package_rotation", validSnapshot))
             dev.stores.preflightRecovery()
         } finally {
+            closeOpenDatabases()
             dir.deleteRecursively()
         }
     }
@@ -657,6 +670,7 @@ class DeviceGroupStoresHardeningJvmTest {
             assertTrue(reopened.db.marmotDeviceGroupRetainedEpochDao().getByOwner(ownerUpper).isEmpty())
             reopened.db.close()
         } finally {
+            closeOpenDatabases()
             dir.deleteRecursively()
         }
     }
@@ -726,6 +740,7 @@ class DeviceGroupStoresHardeningJvmTest {
                 db.close()
             }
         } finally {
+            closeOpenDatabases()
             dir.deleteRecursively()
         }
     }
@@ -790,6 +805,7 @@ class DeviceGroupStoresHardeningJvmTest {
             reopenedA.db.close()
             b.db.close()
         } finally {
+            closeOpenDatabases()
             dir.deleteRecursively()
         }
     }
@@ -942,6 +958,7 @@ class DeviceGroupStoresHardeningJvmTest {
                 corruptDev.db.close()
             }
         } finally {
+            closeOpenDatabases()
             dir.deleteRecursively()
         }
     }
@@ -1079,6 +1096,7 @@ class DeviceGroupStoresHardeningJvmTest {
             assertFalse(dbFilesContainSlice(crashDir, stateSlice))
             reopened.db.close()
         } finally {
+            closeOpenDatabases()
             dir.deleteRecursively()
         }
     }
@@ -1176,6 +1194,7 @@ class DeviceGroupStoresHardeningJvmTest {
             assertNotNull(reopened.manager.groupManager.getGroup(groupIdLower))
             reopened.db.close()
         } finally {
+            closeOpenDatabases()
             dir.deleteRecursively()
         }
     }
@@ -1363,6 +1382,7 @@ class DeviceGroupStoresHardeningJvmTest {
             assertNotNull(dbB.chatRoomDao().findChatRoomById(dmRoomId2))
             dbB.close()
         } finally {
+            closeOpenDatabases()
             dir.deleteRecursively()
         }
     }
@@ -1413,7 +1433,7 @@ class DeviceGroupStoresHardeningJvmTest {
             reopenedDb.close()
 
             // Tamper with work blob and confirm preflightRecovery fails closed.
-            val tamperedDb = openPersistentDb(dir)
+            val tamperedDb = openPersistentDb(dir).also { databases += it }
             val tamperedBytes = rawBlob.bytes.copyOf().also { it[it.lastIndex] = (it[it.lastIndex].toInt() xor 0x01).toByte() }
             tamperedDb.rawMarmotDeviceGroupBlobDao().upsert(rawBlob.copy(bytes = tamperedBytes))
             assertFailsWith<DatabaseSecretDecryptionException> {
@@ -1421,6 +1441,7 @@ class DeviceGroupStoresHardeningJvmTest {
             }
             tamperedDb.close()
         } finally {
+            closeOpenDatabases()
             dir.deleteRecursively()
         }
     }
@@ -1529,6 +1550,7 @@ class DeviceGroupStoresHardeningJvmTest {
             assertTrue(dev.stores.loadPendingSiblingAdds().isEmpty())
             dev.db.close()
         } finally {
+            closeOpenDatabases()
             dir.deleteRecursively()
         }
     }
@@ -1644,6 +1666,7 @@ class DeviceGroupStoresHardeningJvmTest {
             assertEquals(pendingBefore, dev.stores.loadPendingSiblingAdds())
             dev.db.close()
         } finally {
+            closeOpenDatabases()
             dir.deleteRecursively()
         }
     }
