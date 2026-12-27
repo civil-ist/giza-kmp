@@ -261,6 +261,11 @@ The room shows a `SmallFloatingActionButton` with an unread badge once the reade
 Test: in a thread scrolled up, a new reply shows the badge "1", and tapping the button displays
 that reply.
 
+**Built** as `JumpToLatest` in `widgets/chat/JumpToLatest.kt`, taking the list state, the visible
+messages and a modifier for placement. The transcript lost its 70 lines of the same. The thread
+counts `visibleReplies`, the replies left after approval answers are folded into their prompts.
+The test is in `ChatThreadOrderJvmTest`.
+
 ## Checking
 
 ```bash

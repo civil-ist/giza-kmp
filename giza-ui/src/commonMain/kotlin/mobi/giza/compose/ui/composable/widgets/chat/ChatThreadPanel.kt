@@ -408,6 +408,14 @@ private fun ChatThreadContent(
                     .align(Alignment.CenterEnd)
                     .fillMaxHeight(),
             )
+
+            // As the room has it: once the reader scrolls up, a way back to the newest reply
+            // and a count of those that came since (docs/thread-message-rendering.md, Phase 5).
+            JumpToLatest(
+                listState = listState,
+                visibleMessages = visibleReplies,
+                modifier = Modifier.align(Alignment.BottomEnd),
+            )
         }
 
         // Pinned pending approvals strip above the thread composer (never buried in scrollback)

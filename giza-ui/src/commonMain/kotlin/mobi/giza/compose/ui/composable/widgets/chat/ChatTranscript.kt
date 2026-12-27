@@ -90,8 +90,6 @@ import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material.icons.outlined.Forum
-import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenuItem
@@ -101,13 +99,11 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -149,7 +145,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.setValue
 import kotlin.time.Clock
-import kotlin.time.Instant
 import kotlinx.coroutines.delay
 import mobi.giza.compose.resources.Res
 import mobi.giza.compose.resources.agent_notice_hide_earlier_updates
@@ -165,7 +160,6 @@ import mobi.giza.compose.resources.original_message_unavailable
 import mobi.giza.compose.resources.previous_match
 import mobi.giza.compose.resources.reply
 import mobi.giza.compose.resources.reply_in_thread
-import mobi.giza.compose.resources.scroll_to_bottom
 import mobi.giza.compose.resources.search_in_room
 import mobi.giza.compose.resources.search_match_counter
 import mobi.giza.compose.resources.message_info
@@ -385,41 +379,6 @@ fun ChatTranscript(
                         expandedNoticeRuns[target.entryStableKey] = true
                     }
                     listState.animateScrollToItem(leadingHeaderCount + target.entryIndex)
-                }
-
-                val isScrolledUp by remember {
-                    derivedStateOf {
-                        listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0
-                    }
-                }
-                var baselineInitialized by remember { mutableStateOf(false) }
-                var baselineMessageIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
-                var baselineNewestCreatedAt by remember { mutableStateOf<Instant?>(null) }
-                val unreadWhileScrolledUp by remember(
-                    visibleMainMessages,
-                    isScrolledUp,
-                    baselineInitialized,
-                    baselineMessageIds,
-                    baselineNewestCreatedAt,
-                ) {
-                    derivedStateOf {
-                        if (!isScrolledUp || !baselineInitialized) {
-                            0
-                        } else {
-                            ChatReplies.countUnreadSinceBaseline(
-                                visibleMessages = visibleMainMessages,
-                                baselineMessageIds = baselineMessageIds,
-                                baselineNewestCreatedAt = baselineNewestCreatedAt,
-                            )
-                        }
-                    }
-                }
-                LaunchedEffect(isScrolledUp, visibleMainMessages) {
-                    if (!isScrolledUp || !baselineInitialized) {
-                        baselineMessageIds = visibleMainMessages.mapTo(mutableSetOf()) { it.chatMessage.id }
-                        baselineNewestCreatedAt = visibleMainMessages.maxOfOrNull { it.chatMessage.createdAt }
-                        baselineInitialized = true
-                    }
                 }
 
                 if (viewModel.isSearchOpen) {
@@ -1131,38 +1090,11 @@ fun ChatTranscript(
                                 )
                             }
                         }
-                        if (isScrolledUp) {
-                            SmallFloatingActionButton(
-                                onClick = {
-                                    coroutineScope.launch {
-                                        listState.animateScrollToItem(0)
-                                    }
-                                },
-                                modifier = Modifier
-                                    .align(Alignment.BottomEnd)
-                                    .padding(MaterialTheme.spacing.space150),
-                            ) {
-                                if (unreadWhileScrolledUp > 0) {
-                                    BadgedBox(
-                                        badge = {
-                                            Badge {
-                                                Text(text = unreadWhileScrolledUp.toString())
-                                            }
-                                        }
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.KeyboardArrowDown,
-                                            contentDescription = stringResource(Res.string.scroll_to_bottom),
-                                        )
-                                    }
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.Default.KeyboardArrowDown,
-                                        contentDescription = stringResource(Res.string.scroll_to_bottom),
-                                    )
-                                }
-                            }
-                        }
+                        JumpToLatest(
+                            listState = listState,
+                            visibleMessages = visibleMainMessages,
+                            modifier = Modifier.align(Alignment.BottomEnd),
+                        )
                         }
                     }
                 }
