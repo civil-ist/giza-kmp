@@ -134,13 +134,18 @@ Four things already exist and need no change:
 > | a relay is `wss://` and not loopback | `RelayUrlInput`, which is `wss://` and then `DmRelayRouting.publicRelayOrNull` (`RelayUrlSecurity`, not local, dialable from others). Broadcast and the inbox share it, so LAN addresses and URL credentials are refused there too |
 > | a signed list reads back whatever its tags name | entries a stranger could not dial are dropped on read, so neither the screen nor broadcast offers one |
 > | Messages (10050) is seeded with the app's relay and may be emptied | it is the group inbox's 10050 ([group-inbox.md](./group-inbox.md), D6): it starts empty, cannot be started before the inbox says it, and cannot be emptied (`InboxRefusal` would decline it) |
-> | the signer accepts any relay list | `GroupStatementRefusal` declines a General, Search or Blocked list naming an unreachable relay or carrying content (D5's rule, `RELAYS_REASON`) |
+> | the signer accepts any relay list | `GroupStatementRefusal` declines a General, Search or Blocked list naming an unreachable relay, with a relay tag of a shape `template()` never writes, or carrying content (D5's rule, `RELAYS_REASON`); this device also refuses to propose one |
+> | a same-second tie goes to the higher id | the lower id, as NIP-01 relays keep it and `InboxAnnouncement.newest` picks |
+> | a failed read is four lists never agreed | an error on every screen that reads them; broadcast offers no send, since the Blocked list is unknown |
+> | the signing screen shows the summary | the raw event too, whenever a tag is of another shape or name, a relay repeats, or a character is a control or bidi one |
 > | the editor is gated on a share | also `roomIsOpen` (not left, not disbanded) and `LocalCanSign` (D4) |
 > | the transcript line under `groupRelaysSigned` | the same stored string, now `TYPE_GROUP_RELAYS_SIGNED`; the 10050 keeps the inbox's line |
 > | defaults also feed curated schemas' relays to broadcast | not ported: schemas are Curare's |
 >
 > `KindRegistry` and `DisappearingMessages.classOf` need nothing: these are NIP kinds outside
-> the library's bands, and they travel only inside FROST signing rounds, which are classified.
+> the library's bands, and within a NIP-17 wrap they travel only inside FROST signing rounds,
+> which are classified. Signed, they reach relays as public events through broadcast, never in
+> a wrap.
 > The paste screen (D9) still refuses relay lists: the editor is their way in. Nothing here has
 > run on a device. What follows is the decision as it was made for profile and posts.
 
