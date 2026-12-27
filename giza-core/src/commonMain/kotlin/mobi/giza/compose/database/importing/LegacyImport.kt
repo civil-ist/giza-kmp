@@ -13,8 +13,16 @@ import co.touchlab.kermit.Logger
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.crypto.DatabaseSecretMigration
 import mobi.giza.compose.database.crypto.FrostSigningStateAuth
+import mobi.giza.compose.database.model.LegacyImportRecord
+import mobi.giza.compose.database.model.types.DkgApprovalStep
+import mobi.giza.compose.database.model.types.DkgRitualStage
 import mobi.giza.compose.database.model.types.FrostSigningStage
+import mobi.giza.compose.database.model.types.FrostSigningSubject
+import mobi.giza.compose.database.model.types.KeyOrigin
+import mobi.giza.compose.database.model.types.ShareGenerationState
+import mobi.giza.compose.database.model.types.ShareStanding
 import mobi.giza.compose.security.DatabaseSecretCipher
+import kotlin.time.Clock
 
 /**
  * An adopting app's old database, read once into the library's (docs/giza-library.md, D11).
@@ -56,6 +64,12 @@ import mobi.giza.compose.security.DatabaseSecretCipher
  * settings. Foreign keys cross that order (a profile names its metadata event, which is a nostr
  * event), so they are checked at the end rather than per row, and a row whose parent never
  * arrived is dropped as [LegacyImportDrop.Reason.ORPHANED].
+ *
+ * ### The record
+ *
+ * The same transaction writes a [LegacyImportRecord], so a committed import is always recorded
+ * and an uncommitted one never is. [LegacyImportLedger] reads it; nothing has to be inferred from
+ * the database being in use.
  */
 public suspend fun GizaDatabase.importLegacy(
     source: SQLiteConnection,
@@ -63,9 +77,9 @@ public suspend fun GizaDatabase.importLegacy(
 ): LegacyImportReport = LegacyImport(this, plan).run(source)
 
 /**
- * Whether this library database holds nothing an import could collide with: no profile, room,
- * ceremony, signing session or signed event. An import is refused otherwise. A host that finds its
- * ledger unwritten but this false had an import commit before it could record it.
+ * Whether this library database holds nothing an import could collide with: no import already, and
+ * no profile, room, ceremony, signing session or signed event. An import is refused otherwise.
+ * Being in use is not proof of an import; [LegacyImportLedger] reads the record an import leaves.
  */
 public suspend fun GizaDatabase.isEmptyForLegacyImport(): Boolean =
     useWriterConnection { t -> LegacyImport.OCCUPIED_WHEN_ANY.none { table -> t.hasRows(table) } }
@@ -140,7 +154,7 @@ public class LegacyImportPlan(
 /** What did not come across, and why. */
 public class LegacyImportDrop(
     public val table: String,
-    /** The column, for [Reason.NO_COLUMN]; null where whole rows were dropped. */
+    /** The column, for [Reason.NO_COLUMN] and [Reason.UNKNOWN_VALUE]; null otherwise. */
     public val column: String?,
     /** Rows dropped, or for [Reason.NO_COLUMN] the rows whose value in [column] was lost. */
     public val rows: Long,
@@ -164,6 +178,9 @@ public class LegacyImportDrop(
 
         /** A secret already sealed under another database's key, which cannot be opened here. */
         SEALED_ELSEWHERE,
+
+        /** A value in [column] the library has no name for, which it could not read back. */
+        UNKNOWN_VALUE,
     }
 
     override fun toString(): String = "$table${column?.let { ".$it" } ?: ""}: $rows ($reason)"
@@ -193,6 +210,8 @@ public class LegacyImportRefusedException(message: String) : IllegalStateExcepti
 internal class LegacyImport(
     private val database: GizaDatabase,
     private val plan: LegacyImportPlan,
+    /** The process importing, recorded so [LegacyImportLedger] knows a later launch from this one. */
+    private val launch: String = ThisLaunch.id,
 ) {
     private val logger = Logger.withTag("LegacyImport")
 
@@ -239,6 +258,7 @@ internal class LegacyImport(
 
         for (table in sourceTables) {
             if (table in planned || table in LIBRARY_ONLY) continue
+            // A name no library table has; it is counted, under its own quoting, and never copied.
             val reason = if (table in targetTables) LegacyImportDrop.Reason.NOT_IN_PLAN else LegacyImportDrop.Reason.NO_TABLE
             dropped += LegacyImportDrop(table, null, source.count(table), reason)
         }
@@ -252,11 +272,27 @@ internal class LegacyImport(
 
         val closed = if ("FrostSigningSession" in copied) authenticateSigningSessions(target, cipher) else 0
 
-        return LegacyImportReport(
+        val report = LegacyImportReport(
             imported = copied.associateWith { target.count(it) },
             dropped = dropped,
             closedSigningSessions = closed,
         )
+        writeRecord(target, report)
+        return report
+    }
+
+    private suspend fun writeRecord(target: androidx.room3.Transactor, report: LegacyImportReport) {
+        target.usePrepared(
+            "INSERT INTO `LegacyImportRecord` (`id`, `importedAt`, `importLaunch`, `importedRows`, `droppedRows`) " +
+                "VALUES (?, ?, ?, ?, ?)",
+        ) { insert ->
+            insert.bindLong(1, LegacyImportRecord.SINGLETON_ID.toLong())
+            insert.bindLong(2, Clock.System.now().epochSeconds)
+            insert.bindText(3, launch)
+            insert.bindLong(4, report.importedRows)
+            insert.bindLong(5, report.droppedRows)
+            insert.step()
+        }
     }
 
     private suspend fun copyTable(
@@ -282,6 +318,10 @@ internal class LegacyImport(
             return
         }
 
+        val enumColumns = ENUM_COLUMNS[table].orEmpty().filterKeys { it in columns }
+        val unknownValues = mutableMapOf<String, Long>()
+        val lowercased = LOWERCASE_COLUMNS[table].orEmpty().map { columns.indexOf(it) }.filter { it >= 0 }
+
         val before = target.count(table)
         var attempted = 0L
         var sealedElsewhere = 0L
@@ -292,6 +332,15 @@ internal class LegacyImport(
         source.prepare("SELECT $columnList FROM `$table`").use { read ->
             while (read.step()) {
                 val values = Array(columns.size) { read.valueAt(it) }
+                val unknown = enumColumns.entries.firstOrNull { (column, names) ->
+                    values[columns.indexOf(column)]?.let { it.toString() !in names } ?: false
+                }
+                if (unknown != null) {
+                    unknownValues[unknown.key] = (unknownValues[unknown.key] ?: 0L) + 1
+                    continue
+                }
+                // The library's writers keep these keys lowercase, and seal under the lowered key.
+                for (index in lowercased) values[index] = (values[index] as? String)?.lowercase() ?: values[index]
                 if (secrets != null && !seal(table, columns, values, secrets, cipher)) {
                     sealedElsewhere++
                     continue
@@ -308,6 +357,9 @@ internal class LegacyImport(
         if (conflicts > 0) dropped += LegacyImportDrop(table, null, conflicts, LegacyImportDrop.Reason.CONFLICT)
         if (sealedElsewhere > 0) {
             dropped += LegacyImportDrop(table, null, sealedElsewhere, LegacyImportDrop.Reason.SEALED_ELSEWHERE)
+        }
+        for ((column, rows) in unknownValues) {
+            dropped += LegacyImportDrop(table, column, rows, LegacyImportDrop.Reason.UNKNOWN_VALUE)
         }
     }
 
@@ -500,10 +552,36 @@ internal class LegacyImport(
 
     internal companion object {
         /** The library's own bookkeeping, never taken from a source even if one has it. */
-        val LIBRARY_ONLY = setOf("DatabaseStateEpoch", "FrostSigningSessionLedger")
+        val LIBRARY_ONLY = setOf("DatabaseStateEpoch", "FrostSigningSessionLedger", "LegacyImportRecord")
 
         /** Any row in one of these means the library database is in use. */
-        val OCCUPIED_WHEN_ANY = listOf("Profile", "ChatRoom", "DkgSession", "FrostSigningSession", "GroupSignedEvent")
+        val OCCUPIED_WHEN_ANY =
+            listOf("LegacyImportRecord", "Profile", "ChatRoom", "DkgSession", "FrostSigningSession", "GroupSignedEvent")
+
+        /**
+         * Columns Room reads by enum name, which throw on a name the library lacks. A row with one
+         * is dropped rather than left to fail the first read. FrostSigningSession.stage is not
+         * here: an unfinished stage, known or not, is closed as failed.
+         */
+        val ENUM_COLUMNS: Map<String, Map<String, Set<String>>> = mapOf(
+            "DkgSession" to mapOf(
+                "stage" to DkgRitualStage.entries.names(),
+                "approvalRequestedThrough" to DkgApprovalStep.entries.names(),
+                "origin" to KeyOrigin.entries.names(),
+            ),
+            "KeyShareGeneration" to mapOf("state" to ShareGenerationState.entries.names()),
+            "KeyShareMember" to mapOf("standing" to ShareStanding.entries.names()),
+            "FrostSigningSession" to mapOf("subject" to FrostSigningSubject.entries.names()),
+        )
+
+        /** Keys the library's device-group codec lowercases before it writes or seals a row. */
+        val LOWERCASE_COLUMNS: Map<String, List<String>> = mapOf(
+            "MarmotDeviceGroupBlob" to listOf("ownerPublicKey"),
+            "MarmotDeviceGroupState" to listOf("ownerPublicKey", "nostrGroupId"),
+            "MarmotDeviceGroupRetainedEpoch" to listOf("ownerPublicKey", "nostrGroupId"),
+        )
+
+        private fun List<Enum<*>>.names(): Set<String> = mapTo(mutableSetOf()) { it.name }
 
         const val CLOSED_ON_IMPORT =
             "Unfinished when this device moved to a new database. Its nonces were retired; propose it again."
@@ -522,27 +600,34 @@ private fun requireSafeName(name: String): String {
 
 private val SKIPPED_TABLES = setOf("room_master_table", "android_metadata")
 
+/**
+ * A source's own name, quoted. A source table or column the library has no counterpart for may be
+ * named anything SQLite allows; it is only ever counted, so it is quoted rather than refused, and
+ * one odd name does not fail the whole import. What is copied is named by the library's tables.
+ */
+private fun quoted(name: String): String = "\"" + name.replace("\"", "\"\"") + "\""
+
 private fun SQLiteConnection.tableNames(): Set<String> = prepare(
     "SELECT `name` FROM `sqlite_master` WHERE `type` = 'table' AND `name` NOT LIKE 'sqlite_%'",
 ).use { stmt ->
     buildSet {
         while (stmt.step()) {
             val name = stmt.getText(0)
-            if (name !in SKIPPED_TABLES) add(requireSafeName(name))
+            if (name !in SKIPPED_TABLES) add(name)
         }
     }
 }
 
 private fun SQLiteConnection.columnNames(table: String): List<String> =
-    prepare("PRAGMA table_info(`${requireSafeName(table)}`)").use { stmt ->
-        buildList { while (stmt.step()) add(requireSafeName(stmt.getText(1))) }
+    prepare("PRAGMA table_info(${quoted(table)})").use { stmt ->
+        buildList { while (stmt.step()) add(stmt.getText(1)) }
     }
 
 private fun SQLiteConnection.count(table: String): Long =
-    prepare("SELECT COUNT(*) FROM `${requireSafeName(table)}`").use { it.step(); it.getLong(0) }
+    prepare("SELECT COUNT(*) FROM ${quoted(table)}").use { it.step(); it.getLong(0) }
 
 private fun SQLiteConnection.countNonNull(table: String, column: String): Long =
-    prepare("SELECT COUNT(*) FROM `${requireSafeName(table)}` WHERE `${requireSafeName(column)}` IS NOT NULL")
+    prepare("SELECT COUNT(*) FROM ${quoted(table)} WHERE ${quoted(column)} IS NOT NULL")
         .use { it.step(); it.getLong(0) }
 
 private suspend fun androidx.room3.Transactor.exec(sql: String) {

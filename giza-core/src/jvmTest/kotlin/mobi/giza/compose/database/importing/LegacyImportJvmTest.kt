@@ -34,7 +34,7 @@ import kotlin.test.assertTrue
  * A legacy database read into the library's, once (docs/giza-library.md, D11).
  *
  * The source is built from the library's own exported schema, which is what a Bennu-family host's
- * tables are (Curare's v26 is column for column a subset of v72), plus what a host has and the
+ * tables are (Curare's v26 is column for column a subset of v73), plus what a host has and the
  * library does not: a column, a table. Its secrets are in the clear, as a host without the
  * library's at-rest sealing keeps them. Each test reads the result back through the library's own
  * DAOs, which open sealed columns and verify FROST state, so a row that came across wrongly sealed
@@ -51,82 +51,13 @@ class LegacyImportJvmTest {
         target.close()
     }
 
-    private val schemas: File =
-        (File("schemas").takeIf { it.isDirectory } ?: File("giza-core/schemas"))
-            .resolve("mobi.giza.compose.database.GizaDatabase")
+    private val library get() = LegacyFixture.library
+    private val user = LegacyFixture.user
+    private val roomId = LegacyFixture.roomId
 
-    private val library: Map<String, JsonObject> by lazy {
-        Json.parseToJsonElement(schemas.resolve("72.json").readText())
-            .jsonObject["database"]!!.jsonObject["entities"]!!.jsonArray
-            .map { it.jsonObject }
-            .associateBy { it["tableName"]!!.jsonPrimitive.content }
-    }
+    private fun create(vararg tables: String) = LegacyFixture.create(source, *tables)
 
-    private fun create(vararg tables: String) {
-        for (table in tables) {
-            val sql = library.getValue(table)["createSql"]!!.jsonPrimitive.content.replace("\${TABLE_NAME}", table)
-            source.execSQL(sql)
-        }
-    }
-
-    private val user = "a".repeat(64)
-    private val roomId = "b".repeat(64)
-    private val profileEvent = "c".repeat(64)
-
-    /** A small legacy profile with one group: a room, a member, a ceremony, two signing sessions, a signed event. */
-    private fun seedLegacy() {
-        create(
-            "NostrEvent", "Profile", "ChatRoom", "Participant", "DkgSession",
-            "FrostSigningSession", "FrostSigningItem", "GroupSignedEvent", "Relay",
-        )
-        // What a host has and the library does not.
-        source.execSQL("ALTER TABLE `Profile` ADD COLUMN `legacyNickname` TEXT")
-        source.execSQL("CREATE TABLE `CuratedThing` (`id` TEXT NOT NULL PRIMARY KEY, `body` TEXT)")
-        source.execSQL("INSERT INTO `CuratedThing` VALUES ('one', 'x'), ('two', 'y')")
-
-        source.execSQL(
-            "INSERT INTO `NostrEvent` (`id`, `pubKey`, `kind`, `tags`, `content`, `sig`, `createdAt`, `updatedAt`, `savedAt`) " +
-                "VALUES ('$profileEvent', '$user', 0, '[]', '{\"name\":\"Owner\"}', '${"d".repeat(128)}', 1, 1, 1)",
-        )
-        source.execSQL(
-            "INSERT INTO `Profile` (`publicKey`, `nostrEventId`, `createdAt`, `updatedAt`, `savedAt`, `legacyNickname`) " +
-                "VALUES ('$user', '$profileEvent', 1, 1, 1, 'owner')",
-        )
-        source.execSQL(
-            "INSERT INTO `ChatRoom` (`id`, `userPublicKey`, `mlsGroupState`, `createdAt`, `updatedAt`, `savedAt`) " +
-                "VALUES ('$roomId', '$user', 'plain-mls-state', 1, 1, 1)",
-        )
-        source.execSQL(
-            "INSERT INTO `Participant` (`id`, `participantPublicKey`, `chatRoomId`, `createdAt`, `updatedAt`, `savedAt`) " +
-                "VALUES (1, '$user', '$roomId', 1, 1, 1), (2, '$user', 'a-room-that-never-came', 1, 1, 1)",
-        )
-        source.execSQL(
-            "INSERT INTO `DkgSession` (`id`, `chatRoomId`, `coordinatorPublicKey`, `userPublicKey`, `threshold`, " +
-                "`participantCount`, `stage`, `hostPublicKey`, `round1Random`, `round2AuxRandom`, `secretShare`, " +
-                "`createdAt`, `updatedAt`, `savedAt`) " +
-                "VALUES ('dkg', '$roomId', '$user', '$user', 2, 3, 'COMPLETE', '$user', 'r1-random', 'r2-random', " +
-                "'the-share', 1, 1, 1)",
-        )
-        for ((id, stage) in listOf("signed" to "COMPLETE", "open" to "COLLECTING_NONCES")) {
-            source.execSQL(
-                "INSERT INTO `FrostSigningSession` (`id`, `chatRoomId`, `coordinatorPublicKey`, `userPublicKey`, " +
-                    "`dkgSessionId`, `threshold`, `participantCount`, `signerId`, `stage`, `createdAt`, `updatedAt`, `savedAt`) " +
-                    "VALUES ('$id', '$roomId', '$user', '$user', 'dkg', 2, 3, 1, '$stage', 1, 1, 1)",
-            )
-            source.execSQL(
-                "INSERT INTO `FrostSigningItem` (`sessionId`, `itemIndex`, `unsignedEventJson`, `eventId`, `nonceRandom`) " +
-                    "VALUES ('$id', 0, '{}', '${"e".repeat(64)}', 'a-live-nonce')",
-            )
-        }
-        source.execSQL(
-            "INSERT INTO `GroupSignedEvent` (`id`, `chatRoomId`, `publicKey`, `kind`, `tags`, `content`, `signature`, " +
-                "`createdAt`, `updatedAt`, `savedAt`) " +
-                "VALUES ('${"f".repeat(64)}', '$roomId', '$roomId', 1, '[]', 'hello', '${"0".repeat(128)}', 1, 1, 1)",
-        )
-        source.execSQL(
-            "INSERT INTO `Relay` (`publicKey`, `type`, `url`, `read`, `write`) VALUES ('$user', 'GENERAL', 'wss://relay.example', 1, 1)",
-        )
-    }
+    private fun seedLegacy() = LegacyFixture.seedLegacy(source)
 
     private fun LegacyImportReport.drop(table: String, reason: LegacyImportDrop.Reason) =
         dropped.single { it.table == table && it.reason == reason }
@@ -202,6 +133,98 @@ class LegacyImportJvmTest {
 
         assertEquals(1, report.drop("ChatRoom", LegacyImportDrop.Reason.SEALED_ELSEWHERE).rows)
         assertEquals(1, report.imported["ChatRoom"])
+    }
+
+    @Test
+    fun `rows the library's constraints refuse are counted as conflicts`(): Unit = runBlocking {
+        // A host's own looser table: no primary key, nothing required.
+        source.execSQL("CREATE TABLE `Relay` (`publicKey` TEXT, `type` TEXT, `url` TEXT, `read` INTEGER, `write` INTEGER)")
+        source.execSQL(
+            "INSERT INTO `Relay` VALUES ('$user', 'GENERAL', 'wss://one.example', 1, 1), " +
+                "('$user', 'GENERAL', 'wss://one.example', 1, 1), ('$user', 'GENERAL', NULL, 1, 1)",
+        )
+
+        val report = target.importLegacy(source)
+
+        assertEquals(1, report.imported["Relay"])
+        assertEquals(2, report.drop("Relay", LegacyImportDrop.Reason.CONFLICT).rows, "a duplicate key and a missing url")
+    }
+
+    @Test
+    fun `a library table the plan does not copy is counted, not copied`(): Unit = runBlocking {
+        seedLegacy()
+        create("InboxKey")
+        source.execSQL(
+            "INSERT INTO `InboxKey` (`chatRoomId`, `userPublicKey`, `generation`, `publicKey`, `ceremonyId`, `state`, `createdAt`) " +
+                "VALUES ('$roomId', '$user', 0, '$user', 'c', 'ACTIVE', 1)",
+        )
+
+        val report = target.importLegacy(source)
+
+        assertEquals(1, report.drop("InboxKey", LegacyImportDrop.Reason.NOT_IN_PLAN).rows)
+        assertEquals(null, report.imported["InboxKey"])
+    }
+
+    @Test
+    fun `blob secrets arrive sealed, and device-group keys lowercased as the library keeps them`(): Unit = runBlocking {
+        seedLegacy()
+        create("MarmotSenderRatchet", "MarmotDeviceGroupState")
+        val ratchet = byteArrayOf(1, 2, 3, 4)
+        val deviceState = byteArrayOf(9, 8, 7)
+        val owner = "AB".repeat(32)
+        val group = "CD".repeat(16)
+        source.prepare("INSERT INTO `MarmotSenderRatchet` VALUES (?, 3, 0, 7, ?)").use {
+            it.bindText(1, roomId)
+            it.bindBlob(2, ratchet)
+            it.step()
+        }
+        source.prepare("INSERT INTO `MarmotDeviceGroupState` (`ownerPublicKey`, `nostrGroupId`, `state`) VALUES (?, ?, ?)").use {
+            it.bindText(1, owner)
+            it.bindText(2, group)
+            it.bindBlob(3, deviceState)
+            it.step()
+        }
+
+        target.importLegacy(source)
+
+        assertTrue(ratchet.contentEquals(target.marmotSenderRatchetDao().forChatRoomId(roomId)!!.record))
+        val state = target.marmotDeviceGroupStateDao().get(owner.lowercase(), group.lowercase())!!
+        assertTrue(deviceState.contentEquals(state.state))
+        val (rawOwner, rawRecord) = target.useReaderConnection { c ->
+            c.usePrepared("SELECT `ownerPublicKey`, `state` FROM `MarmotDeviceGroupState`") { it.step(); it.getText(0) to it.getBlob(1) }
+        }
+        assertEquals(owner.lowercase(), rawOwner)
+        assertTrue(DatabaseSecretCipher.hasEncryptedBlobMagic(rawRecord))
+    }
+
+    @Test
+    fun `a value the library has no name for drops its row instead of failing the first read`(): Unit = runBlocking {
+        seedLegacy()
+        source.execSQL(
+            "INSERT INTO `DkgSession` (`id`, `chatRoomId`, `coordinatorPublicKey`, `userPublicKey`, `threshold`, " +
+                "`participantCount`, `stage`, `hostPublicKey`, `round1Random`, `round2AuxRandom`, `createdAt`, `updatedAt`, `savedAt`) " +
+                "VALUES ('odd', '$roomId', '$user', '$user', 2, 3, 'A_STAGE_ONLY_THE_HOST_HAD', '$user', 'r', 'r', 1, 1, 1)",
+        )
+
+        val report = target.importLegacy(source)
+
+        val drop = report.drop("DkgSession", LegacyImportDrop.Reason.UNKNOWN_VALUE)
+        assertEquals("stage" to 1L, drop.column to drop.rows)
+        assertEquals(1, report.imported["DkgSession"])
+        assertEquals(null, target.dkgSessionDao().getSessionById("odd"))
+        assertEquals("the-share", target.dkgSessionDao().getSessionById("dkg")!!.secretShare)
+    }
+
+    @Test
+    fun `a host table with an odd name is counted, and does not stop the import`(): Unit = runBlocking {
+        seedLegacy()
+        source.execSQL("CREATE TABLE \"odd `name\"\" here\" (`x` INTEGER)")
+        source.execSQL("INSERT INTO \"odd `name\"\" here\" VALUES (1), (2)")
+
+        val report = target.importLegacy(source)
+
+        assertEquals(2, report.drop("odd `name\" here", LegacyImportDrop.Reason.NO_TABLE).rows)
+        assertEquals(1, report.imported["Profile"])
     }
 
     @Test
@@ -286,5 +309,86 @@ class LegacyImportJvmTest {
     fun `every table the plan names is a library table`() {
         val unknown = LegacyImportPlan.Default.stages.flatMap { it.tables }.filter { it !in library }
         assertEquals(emptyList(), unknown)
+    }
+}
+
+/** A legacy database built from the library's own exported schema; shared with the ledger's tests. */
+internal object LegacyFixture {
+    private val schemas: File =
+        (File("schemas").takeIf { it.isDirectory } ?: File("giza-core/schemas"))
+            .resolve("mobi.giza.compose.database.GizaDatabase")
+
+    val library: Map<String, JsonObject> by lazy {
+        Json.parseToJsonElement(schemas.resolve("73.json").readText())
+            .jsonObject["database"]!!.jsonObject["entities"]!!.jsonArray
+            .map { it.jsonObject }
+            .associateBy { it["tableName"]!!.jsonPrimitive.content }
+    }
+
+    fun create(source: SQLiteConnection, vararg tables: String) {
+        for (table in tables) {
+            val sql = library.getValue(table)["createSql"]!!.jsonPrimitive.content.replace("\${TABLE_NAME}", table)
+            source.execSQL(sql)
+        }
+    }
+
+    val user = "a".repeat(64)
+    val roomId = "b".repeat(64)
+    val profileEvent = "c".repeat(64)
+
+    /** A small legacy profile with one group: a room, a member, a ceremony, two signing sessions, a signed event. */
+    fun seedLegacy(source: SQLiteConnection) {
+        create(
+            source,
+            "NostrEvent", "Profile", "ChatRoom", "Participant", "DkgSession",
+            "FrostSigningSession", "FrostSigningItem", "GroupSignedEvent", "Relay",
+        )
+        // What a host has and the library does not.
+        source.execSQL("ALTER TABLE `Profile` ADD COLUMN `legacyNickname` TEXT")
+        source.execSQL("CREATE TABLE `CuratedThing` (`id` TEXT NOT NULL PRIMARY KEY, `body` TEXT)")
+        source.execSQL("INSERT INTO `CuratedThing` VALUES ('one', 'x'), ('two', 'y')")
+
+        source.execSQL(
+            "INSERT INTO `NostrEvent` (`id`, `pubKey`, `kind`, `tags`, `content`, `sig`, `createdAt`, `updatedAt`, `savedAt`) " +
+                "VALUES ('$profileEvent', '$user', 0, '[]', '{\"name\":\"Owner\"}', '${"d".repeat(128)}', 1, 1, 1)",
+        )
+        source.execSQL(
+            "INSERT INTO `Profile` (`publicKey`, `nostrEventId`, `createdAt`, `updatedAt`, `savedAt`, `legacyNickname`) " +
+                "VALUES ('$user', '$profileEvent', 1, 1, 1, 'owner')",
+        )
+        source.execSQL(
+            "INSERT INTO `ChatRoom` (`id`, `userPublicKey`, `mlsGroupState`, `createdAt`, `updatedAt`, `savedAt`) " +
+                "VALUES ('$roomId', '$user', 'plain-mls-state', 1, 1, 1)",
+        )
+        source.execSQL(
+            "INSERT INTO `Participant` (`id`, `participantPublicKey`, `chatRoomId`, `createdAt`, `updatedAt`, `savedAt`) " +
+                "VALUES (1, '$user', '$roomId', 1, 1, 1), (2, '$user', 'a-room-that-never-came', 1, 1, 1)",
+        )
+        source.execSQL(
+            "INSERT INTO `DkgSession` (`id`, `chatRoomId`, `coordinatorPublicKey`, `userPublicKey`, `threshold`, " +
+                "`participantCount`, `stage`, `hostPublicKey`, `round1Random`, `round2AuxRandom`, `secretShare`, " +
+                "`createdAt`, `updatedAt`, `savedAt`) " +
+                "VALUES ('dkg', '$roomId', '$user', '$user', 2, 3, 'COMPLETE', '$user', 'r1-random', 'r2-random', " +
+                "'the-share', 1, 1, 1)",
+        )
+        for ((id, stage) in listOf("signed" to "COMPLETE", "open" to "COLLECTING_NONCES")) {
+            source.execSQL(
+                "INSERT INTO `FrostSigningSession` (`id`, `chatRoomId`, `coordinatorPublicKey`, `userPublicKey`, " +
+                    "`dkgSessionId`, `threshold`, `participantCount`, `signerId`, `stage`, `createdAt`, `updatedAt`, `savedAt`) " +
+                    "VALUES ('$id', '$roomId', '$user', '$user', 'dkg', 2, 3, 1, '$stage', 1, 1, 1)",
+            )
+            source.execSQL(
+                "INSERT INTO `FrostSigningItem` (`sessionId`, `itemIndex`, `unsignedEventJson`, `eventId`, `nonceRandom`) " +
+                    "VALUES ('$id', 0, '{}', '${"e".repeat(64)}', 'a-live-nonce')",
+            )
+        }
+        source.execSQL(
+            "INSERT INTO `GroupSignedEvent` (`id`, `chatRoomId`, `publicKey`, `kind`, `tags`, `content`, `signature`, " +
+                "`createdAt`, `updatedAt`, `savedAt`) " +
+                "VALUES ('${"f".repeat(64)}', '$roomId', '$roomId', 1, '[]', 'hello', '${"0".repeat(128)}', 1, 1, 1)",
+        )
+        source.execSQL(
+            "INSERT INTO `Relay` (`publicKey`, `type`, `url`, `read`, `write`) VALUES ('$user', 'GENERAL', 'wss://relay.example', 1, 1)",
+        )
     }
 }

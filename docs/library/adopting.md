@@ -147,26 +147,31 @@ cannot: those numbers mean other tables. It imports once (D11), through
 `mobi.giza.compose.database.importing`:
 
 ```kotlin
-val ledger = LegacyImportLedger(store)                     // the host keeps one short string
-when (ledger.onLaunch()) {
-    NOT_IMPORTED -> if (oldFile.exists()) {
-        if (!database.isEmptyForLegacyImport()) ledger.recordImported()   // committed, unrecorded
-        else openLegacyReadOnly(oldFile.path).use { old ->
-            val report = database.importLegacy(old)         // all or nothing; throws and leaves nothing
-            log(report)                                    // what came across, what was dropped and why
-            ledger.recordImported()
-        }
+val ledger = LegacyImportLedger(database)
+when (ledger.onLaunch()) {                          // opens and verifies the library database; throws if it fails
+    NOT_IMPORTED -> if (oldFile.exists()) openLegacyReadOnly(oldFile.path).use { old ->
+        log(database.importLegacy(old))             // all or nothing; what came across, what was dropped and why
     }
-    READY_TO_RETIRE -> { oldFile.delete(); ledger.recordRetired() }   // the launch after the import
+    READY_TO_RETIRE -> ledger.retire(oldFile.path)  // false if a file survived: tried again next launch
     IMPORTED, RETIRED -> Unit
 }
 ```
 
+- Nothing is taken on the host's word. The import's own transaction writes a `LegacyImportRecord`, so
+  an import is recorded exactly when it committed. `onLaunch` opens the library database -- its key,
+  the state epoch, every FROST session against the ledger -- before it reads that record, and a
+  database that fails the check throws there, before anything is deleted.
+- The old file may go only in a launch after the import's, once that check has passed. `retire`
+  deletes it with its `-wal`, `-shm` and `-journal`, and records it retired only when none is left.
+- A library database in use with no record is not an import: `importLegacy` refuses it
+  (`LegacyImportRefusedException`), and the old file stays.
 - The old file is opened read-only and never written. A failure rolls the whole import back, so the
   old database stays in charge; the host retries, or keeps its old build.
 - Tables and columns are matched by name, which holds for a Bennu-family schema: Curare's v26 is
-  column for column a subset of v72. What the library has no table or column for, rows whose parent
-  never came, and rows its constraints refuse are dropped and counted in the `LegacyImportReport`.
+  column for column a subset of v73, and every one of its 45 tables is in the plan. What the library
+  has no table or column for, rows whose parent never came, rows its constraints refuse, and rows
+  with an enum name the library lacks (which Room could not read back) are dropped and counted in
+  the `LegacyImportReport`. A host table is only ever counted, whatever it is named.
 - Secrets (MLS state, key-package private keys, DKG randomness and shares) are sealed under the
   library's key as they are inserted. One already sealed under another database's key is dropped.
 - Every FROST nonce is retired, and a signing session that had not finished comes in failed: if an

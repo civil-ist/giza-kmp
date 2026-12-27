@@ -1,60 +1,115 @@
 package mobi.giza.compose.database.importing
 
+import androidx.room3.useReaderConnection
+import androidx.room3.useWriterConnection
+import co.touchlab.kermit.Logger
+import com.vitorpamplona.crypto.random.RandomInstance
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.model.LegacyImportRecord
+import okio.FileSystem
+import okio.Path.Companion.toPath
+import kotlin.time.Clock
+
 /**
  * Where an adopting host stands with its old database (docs/giza-library.md, D11): not imported
- * yet, imported and waiting for one more launch, ready to retire, or retired.
+ * yet, imported this launch, ready to retire, or retired.
  *
- * The old file is deleted only after a confirmed import *and* one more launch: the launch after an
- * import is the one that proves the library database opens on its own. Until then the old file
- * stays, so a crash between the import and that launch still has it to fall back on.
+ * Nothing here is taken on the host's word. That an import committed is a [LegacyImportRecord]
+ * row, written by [GizaDatabase.importLegacy]'s own transaction, so it is there exactly when the
+ * rows are. That the library database works on its own is [onLaunch] opening it -- which loads its
+ * key and checks the state epoch and every FROST session against the ledger -- and reading that
+ * row back, in a process other than the one that imported. Only then may the old file go, and
+ * only once it is found gone ([retire]) is it recorded as retired.
  *
- * The host owns the old file and where this is written ([Store]); the library owns the order. A
- * host calls [onLaunch] once per process start, before deciding whether to import, and acts on
- * what it returns.
+ * A host calls [onLaunch] on each start, before deciding whether to import, and acts on what it
+ * returns. If the library database does not open, [onLaunch] throws, and the old file stays.
  */
-public class LegacyImportLedger(private val store: Store) {
+public class LegacyImportLedger internal constructor(
+    private val database: GizaDatabase,
+    private val launch: String,
+    private val fileSystem: FileSystem,
+) {
+    public constructor(database: GizaDatabase) : this(database, ThisLaunch.id, FileSystem.SYSTEM)
 
-    /** Somewhere a host keeps one short string: a file beside its old database, or a preference. */
-    public interface Store {
-        public fun read(): String?
-        public fun write(value: String)
-    }
+    private val logger = Logger.withTag("LegacyImportLedger")
 
     public enum class State {
         /** Nothing imported. The host imports, if there is an old database. */
         NOT_IMPORTED,
 
-        /** Imported this launch. The old file stays until the next one. */
+        /** Imported by this process. The old file stays until a later launch has opened the result. */
         IMPORTED,
 
-        /** Imported on an earlier launch, and this one opened. The host may delete the old file. */
+        /** Imported by an earlier launch, and this one opened and verified it. The old file may go. */
         READY_TO_RETIRE,
 
         /** The old file is gone. Nothing more to do. */
         RETIRED,
     }
 
-    public val state: State
-        get() = store.read()?.let { raw -> State.entries.firstOrNull { it.name == raw.trim() } } ?: State.NOT_IMPORTED
+    /**
+     * Opens and verifies the library database, then reads where the import stands. Throws when
+     * the database does not open, and then nothing may be deleted.
+     */
+    public suspend fun onLaunch(): State {
+        // Opening runs the library's whole open-time check: the key, the state epoch, the FROST
+        // sessions against the ledger. A database that fails it throws here.
+        database.secretCipherHolder.ensureReady(database)
+        val record = readRecord() ?: return State.NOT_IMPORTED
+        return when {
+            record.retiredAt != null -> State.RETIRED
+            record.importLaunch == launch -> State.IMPORTED
+            else -> State.READY_TO_RETIRE
+        }
+    }
 
     /**
-     * Advances on a new launch: a launch after an import makes the old file ready to retire.
-     * Returns the state the host acts on.
+     * Deletes the old database at [oldDatabasePath] with its `-wal`, `-shm` and `-journal`, and
+     * records it retired once none of them is left. False when one survives: the state stays
+     * [State.READY_TO_RETIRE] and the next launch tries again.
      */
-    public fun onLaunch(): State {
-        if (state == State.IMPORTED) store.write(State.READY_TO_RETIRE.name)
-        return state
-    }
-
-    /** Call once [GizaDatabase.importLegacy] has returned, or when it is found to have committed unrecorded. */
-    public fun recordImported() {
-        check(state == State.NOT_IMPORTED) { "Already $state" }
-        store.write(State.IMPORTED.name)
-    }
-
-    /** Call once the old file is deleted. */
-    public fun recordRetired() {
+    public suspend fun retire(oldDatabasePath: String): Boolean {
+        val state = onLaunch()
         check(state == State.READY_TO_RETIRE) { "The old database is not ready to retire: $state" }
-        store.write(State.RETIRED.name)
+        val files = SIDECARS.map { (oldDatabasePath + it).toPath() }
+        for (file in files) {
+            runCatching { fileSystem.delete(file, mustExist = false) }
+                .onFailure { logger.w(it) { "Could not delete $file" } }
+        }
+        if (files.any { fileSystem.exists(it) }) return false
+        database.useWriterConnection { t ->
+            t.usePrepared("UPDATE `LegacyImportRecord` SET `retiredAt` = ? WHERE `id` = ?") { update ->
+                update.bindLong(1, Clock.System.now().epochSeconds)
+                update.bindLong(2, LegacyImportRecord.SINGLETON_ID.toLong())
+                update.step()
+            }
+        }
+        return true
     }
+
+    private suspend fun readRecord(): LegacyImportRecord? = database.useReaderConnection { t ->
+        t.usePrepared(
+            "SELECT `importedAt`, `importLaunch`, `importedRows`, `droppedRows`, `retiredAt` " +
+                "FROM `LegacyImportRecord` WHERE `id` = ?",
+        ) { stmt ->
+            stmt.bindLong(1, LegacyImportRecord.SINGLETON_ID.toLong())
+            if (!stmt.step()) return@usePrepared null
+            LegacyImportRecord(
+                importedAt = stmt.getLong(0),
+                importLaunch = stmt.getText(1),
+                importedRows = stmt.getLong(2),
+                droppedRows = stmt.getLong(3),
+                retiredAt = if (stmt.isNull(4)) null else stmt.getLong(4),
+            )
+        }
+    }
+
+    private companion object {
+        val SIDECARS = listOf("", "-wal", "-shm", "-journal")
+    }
+}
+
+/** This process: an import made by it is retired only by another. */
+internal object ThisLaunch {
+    val id: String = RandomInstance.bytes(16).joinToString("") { (it.toInt() and 0xff).toString(16).padStart(2, '0') }
 }
