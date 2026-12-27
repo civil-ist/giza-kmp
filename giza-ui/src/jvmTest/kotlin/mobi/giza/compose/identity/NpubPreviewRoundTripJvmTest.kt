@@ -32,12 +32,12 @@ import kotlin.time.Instant
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import mobi.giza.compose.database.closeAfterJoining
 import mobi.giza.compose.database.GENESIS_AT
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
@@ -105,8 +105,7 @@ class NpubPreviewRoundTripJvmTest {
 
     @AfterTest
     fun tearDown() {
-        scope.cancel()
-        db.close()
+        runBlocking { db.closeAfterJoining(scope) }
         JvmKeyStore.lock()
         storeDir.deleteRecursively()
         appDir.deleteRecursively()

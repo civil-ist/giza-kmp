@@ -27,11 +27,11 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import mobi.giza.compose.database.closeAfterJoining
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
 import mobi.giza.compose.database.model.UnsignedNostrEvent
@@ -90,8 +90,7 @@ class IdentitySwitchJvmTest {
 
     @AfterTest
     fun tearDown() {
-        scope.cancel()
-        db.close()
+        runBlocking { db.closeAfterJoining(scope) }
         JvmKeyStore.lock()
         storeDir.deleteRecursively()
         appDir.deleteRecursively()
