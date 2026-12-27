@@ -119,6 +119,9 @@ fun HomeScreen(
     // a `@Serializable` route would need a Saver to survive.
     var selectedChatRoomId by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedRelayHint by rememberSaveable { mutableStateOf<String?>(null) }
+    // The thread a route asked the room to open at (docs/thread-screen.md, D5), handed on to
+    // the pane as a pushed room would get it.
+    var selectedThreadRoot by rememberSaveable { mutableStateOf<String?>(null) }
 
     // Tapping a room means two different things at two widths, and the list does not need
     // to know which: it hands over a `ChatRoomMessagingRoute` either way, and this decides
@@ -127,6 +130,7 @@ fun HomeScreen(
         if (listPaneWidth != null && route is ChatRoomMessagingRoute) {
             selectedChatRoomId = route.chatRoomId
             selectedRelayHint = route.relayHint
+            selectedThreadRoot = route.threadRootEventId
         } else {
             onNavigateToDirectMessageDetail(route)
         }
@@ -346,6 +350,7 @@ fun HomeScreen(
                                                 activeUserPublicKey = activeUserPublicKey,
                                                 chatRoomId = chatRoomId,
                                                 relayHint = selectedRelayHint,
+                                                initialThreadRootEventId = selectedThreadRoot,
                                                 nostrRepository = nostrRepository,
                                                 chatRepository = chatRepository,
                                                 frostSigningRepository = frostSigningRepository,

@@ -43,6 +43,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -241,6 +242,11 @@ fun ChatTranscript(
     onOpenKeyCeremony: (proposalId: String) -> Unit = {},
     /** Opens the room's proposals, all of them, whatever their state. */
     onOpenProposals: () -> Unit,
+    /**
+     * Where the transcript is scrolled. The room holds it, so that a thread opened on its own
+     * screen and closed again finds the transcript where it was (docs/thread-screen.md, Phase 3).
+     */
+    listState: LazyListState = rememberLazyListState(),
 ) {
     val clipboardManager = LocalClipboardManager.current
     val snackbarHostState = LocalSnackbarHostState.current
@@ -312,7 +318,6 @@ fun ChatTranscript(
                         }
                 }
 
-                val listState = rememberLazyListState()
                 var highlightedMessageId by remember { mutableStateOf<Long?>(null) }
                 var highlightNonce by remember { mutableIntStateOf(0) }
                 LaunchedEffect(highlightedMessageId, highlightNonce) {

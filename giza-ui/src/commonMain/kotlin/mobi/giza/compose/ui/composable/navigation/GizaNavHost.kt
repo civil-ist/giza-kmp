@@ -1210,6 +1210,7 @@ fun GizaNavHost(
                     activeUserPublicKey = route.activeUserPublicKey,
                     chatRoomId = route.chatRoomId,
                     relayHint = route.relayHint,
+                    initialThreadRootEventId = route.threadRootEventId,
                     nostrRepository = databaseNostrRepository,
                     chatRepository = databaseChatRepository,
                     frostSigningRepository = databaseFrostSigningRepository,
