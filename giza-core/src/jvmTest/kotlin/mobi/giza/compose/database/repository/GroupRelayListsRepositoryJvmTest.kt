@@ -5,6 +5,7 @@ import com.vitorpamplona.quartz.nip01Core.relay.normalizer.RelayUrlNormalizer
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
@@ -32,8 +33,12 @@ class GroupRelayListsRepositoryJvmTest {
     private val one = RelayUrlNormalizer.normalize("wss://relay.one.example")
     private val two = RelayUrlNormalizer.normalize("wss://relay.two.example")
 
+    private var closed = false
+
     @AfterTest
-    fun closeDb() = db.close()
+    fun closeDb() {
+        if (!closed) db.close()
+    }
 
     /**
      * The room the rows hang off, and the two it hangs off in turn: `ChatRoom.userPublicKey`
@@ -79,5 +84,15 @@ class GroupRelayListsRepositoryJvmTest {
         db.groupSignedEventDao().upsert(forged)
 
         assertFalse(repository.groupRelayLists(group.chatRoomId).first { it.set == GroupRelaySet.General }.isAgreed)
+    }
+
+    @Test
+    fun `a read that fails says so, rather than reading as four lists never agreed`() = runTest {
+        // Never-agreed would lose the Blocked list, and broadcast would seed relays
+        // the group refused. A caller that routes by these has to know it cannot.
+        db.close()
+        closed = true
+
+        assertFailsWith<Throwable> { repository.groupRelayLists(group.chatRoomId) }
     }
 }

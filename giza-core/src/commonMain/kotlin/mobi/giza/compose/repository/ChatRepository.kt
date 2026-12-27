@@ -136,6 +136,10 @@ interface ChatRepository {
      * Never short. A set the group has never agreed reads back unsigned and empty,
      * so a screen always has a row per set and `GroupRelayList.isAgreed` separates
      * "never said" from "said nothing". docs/group-nostr-profile-and-posts.md, D1.
+     *
+     * Throws when the lists cannot be read, rather than answering "never agreed":
+     * broadcast drops what the group blocked, and a failed read must not look like
+     * a group that blocked nothing.
      */
     suspend fun groupRelayLists(chatRoomId: String): List<GroupRelayList> =
         GroupRelayList.allAmong(emptyList(), chatRoomId)

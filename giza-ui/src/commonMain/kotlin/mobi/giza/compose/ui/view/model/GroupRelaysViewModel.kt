@@ -8,6 +8,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.launch
@@ -29,22 +30,34 @@ class GroupRelaysViewModel(
 
     fun initiate() {
         viewModelScope.launch(Dispatchers.IO) {
-            val localChatRoom = chatRepository.getChatRoomByIdentifier(chatRoomId)
-
-            groupRelaysUIState = if (localChatRoom == null) {
-                GroupRelaysUIState.Error("Couldn't find the group")
-            } else {
-                GroupRelaysUIState.Loaded(
-                    localChatRoom = localChatRoom,
-                    groupRelayLists = chatRepository.groupRelayLists(chatRoomId),
-                    // Giza's gate (docs/group-nostr-profile-and-posts.md, D4): a
-                    // Marmot room this member has not left, not disbanded, where
-                    // this device holds a share.
-                    canSign = GroupStatementCapability.roomIsOpen(localChatRoom) &&
-                        chatRepository.canSign(chatRoomId),
-                )
-            }
+            groupRelaysUIState = load()
         }
+    }
+
+    /**
+     * The screen's state, read once. A failed read of the lists is an error rather
+     * than four lists the group never agreed, which would say something untrue.
+     */
+    internal suspend fun load(): GroupRelaysUIState {
+        val localChatRoom = chatRepository.getChatRoomByIdentifier(chatRoomId)
+            ?: return GroupRelaysUIState.Error("Couldn't find the group")
+        val groupRelayLists = try {
+            chatRepository.groupRelayLists(chatRoomId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            return GroupRelaysUIState.Error("Couldn't read the group's relay lists")
+        }
+
+        return GroupRelaysUIState.Loaded(
+            localChatRoom = localChatRoom,
+            groupRelayLists = groupRelayLists,
+            // Giza's gate (docs/group-nostr-profile-and-posts.md, D4): a
+            // Marmot room this member has not left, not disbanded, where
+            // this device holds a share.
+            canSign = GroupStatementCapability.roomIsOpen(localChatRoom) &&
+                chatRepository.canSign(chatRoomId),
+        )
     }
 
     companion object {

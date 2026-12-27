@@ -187,7 +187,11 @@ class ChatRoomDetailViewModel(
                     canAddSubgroup = canSign && !subgroupsNeedAWallet,
                     groupNostrProfile = chatRepository.groupNostrProfile(chatRoomId),
                     groupPosts = chatRepository.groupPosts(chatRoomId),
-                    groupRelayLists = chatRepository.groupRelayLists(chatRoomId),
+                    // Only the row's count: a failed read shows "0 of 4" here, and the
+                    // relays screen, which acts on the lists, says it could not read them.
+                    groupRelayLists = runCatching { chatRepository.groupRelayLists(chatRoomId) }
+                        .onFailure { if (it is CancellationException) throw it else logger.w(throwable = it) { "Couldn't read $chatRoomId's relay lists" } }
+                        .getOrDefault(emptyList()),
                     confederationProposalCount = chatRepository.confederationProposalCount(chatRoomId),
                     inbox = chatRepository.inboxSummary(localChatRoom),
                     memberConfederations = chatRepository.memberConfederations(chatRoomId),

@@ -19,6 +19,7 @@ import mobi.giza.compose.repository.ChatRepository
 import mobi.giza.compose.repository.FrostSigningRepository
 import mobi.giza.compose.ui.view.state.EditGroupRelaysUIState
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.launch
@@ -116,19 +117,33 @@ class EditGroupRelaysViewModel(
 
     fun initiateEditGroupRelays() {
         viewModelScope.launch(Dispatchers.IO) {
-            val localChatRoom = chatRepository.getChatRoomByIdentifier(chatRoomId)
-
-            editGroupRelaysUIState = if (localChatRoom == null) {
-                EditGroupRelaysUIState.Error("Couldn't find the chat room")
-            } else {
-                EditGroupRelaysUIState.Loaded(
-                    localChatRoom = localChatRoom,
-                    signed = chatRepository.groupRelayLists(chatRoomId),
-                    canSign = GroupStatementCapability.roomIsOpen(localChatRoom) &&
-                        frostSigningRepository.canSign(chatRoomId),
-                )
-            }
+            editGroupRelaysUIState = load()
         }
+    }
+
+    /**
+     * The editor's state, read once. A failed read of the lists is an error: seeded
+     * as never agreed, the editor would offer defaults that a proposal would put over
+     * lists the group did agree.
+     */
+    internal suspend fun load(): EditGroupRelaysUIState {
+        val localChatRoom = chatRepository.getChatRoomByIdentifier(chatRoomId)
+            ?: return EditGroupRelaysUIState.Error("Couldn't find the chat room")
+        val signed = try {
+            chatRepository.groupRelayLists(chatRoomId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            logger.e("Couldn't read the relay lists of $chatRoomId", e)
+            return EditGroupRelaysUIState.Error("Couldn't read the group's relay lists")
+        }
+
+        return EditGroupRelaysUIState.Loaded(
+            localChatRoom = localChatRoom,
+            signed = signed,
+            canSign = GroupStatementCapability.roomIsOpen(localChatRoom) &&
+                frostSigningRepository.canSign(chatRoomId),
+        )
     }
 
     /**

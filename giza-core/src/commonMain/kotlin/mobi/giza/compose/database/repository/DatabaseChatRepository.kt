@@ -394,10 +394,11 @@ class DatabaseChatRepository(
         emptyList()
     }
 
-    override suspend fun groupRelayLists(chatRoomId: String): List<GroupRelayList> = try {
+    override suspend fun groupRelayLists(chatRoomId: String): List<GroupRelayList> =
         // One query per set rather than one for the room: the four kinds are
         // indexed, and a room's whole signed history is every statement it has
-        // ever agreed.
+        // ever agreed. Not caught, unlike the readings above: four unsigned sets
+        // would lose the Blocked list, and broadcast routes by it.
         GroupRelaySet.entries.map { set ->
             GroupRelayList.newestAmong(
                 signedEvents = database.groupSignedEventDao().getByChatRoomIdAndKind(chatRoomId, set.kind),
@@ -405,12 +406,6 @@ class DatabaseChatRepository(
                 set = set,
             )
         }
-    } catch (e: Throwable) {
-        logger.e("Error reading the relay lists of $chatRoomId", e)
-        // Four unsigned, empty sets: the screen draws "not set yet" rather than
-        // failing to draw, which is the trade every reading above makes.
-        GroupRelayList.allAmong(emptyList(), chatRoomId)
-    }
 
     override suspend fun groupSignedEvent(chatRoomId: String, id: HexKey): GroupSignedEvent? = try {
         database.groupSignedEventDao().getById(id)?.takeIf { it.chatRoomId == chatRoomId }

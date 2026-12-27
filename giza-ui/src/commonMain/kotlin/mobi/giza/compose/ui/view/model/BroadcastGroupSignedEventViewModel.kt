@@ -162,37 +162,60 @@ class BroadcastGroupSignedEventViewModel(
 
     fun initiateBroadcastGroupSignedEvent() {
         viewModelScope.launch(Dispatchers.IO) {
-            val localChatRoom = chatRepository.getChatRoomByIdentifier(chatRoomId)
-            val signedEvent = chatRepository.groupSignedEvent(chatRoomId, signedEventId)
+            broadcastGroupSignedEventUIState = load()
+        }
+    }
 
-            broadcastGroupSignedEventUIState = when {
-                localChatRoom == null ->
-                    BroadcastGroupSignedEventUIState.Error("Couldn't find the chat room")
+    /** The screen's state, read once. */
+    internal suspend fun load(): BroadcastGroupSignedEventUIState {
+        val localChatRoom = chatRepository.getChatRoomByIdentifier(chatRoomId)
+        val signedEvent = chatRepository.groupSignedEvent(chatRoomId, signedEventId)
 
-                signedEvent == null ->
-                    BroadcastGroupSignedEventUIState.Error(
-                        "This device doesn't hold that signed event"
+        return when {
+            localChatRoom == null ->
+                BroadcastGroupSignedEventUIState.Error("Couldn't find the chat room")
+
+            signedEvent == null ->
+                BroadcastGroupSignedEventUIState.Error(
+                    "This device doesn't hold that signed event"
+                )
+
+            // Only what the group says publicly ([BROADCASTABLE_KINDS]). The id
+            // arrives as a navigation argument, and this device still holds
+            // events of other kinds the group signed -- a Bennu-era wallet's,
+            // kept by the wallet removal, whose xpub on a public relay would be
+            // the group's whole history on chain to anyone. Curare's screen
+            // refused the wallet's kind; this refuses everything not on the
+            // list. docs/group-nostr-profile-and-posts.md, D7.
+            signedEvent.kind !in BROADCASTABLE_KINDS ->
+                BroadcastGroupSignedEventUIState.Error(
+                    "Only what the group says publicly is sent from here"
+                )
+
+            else -> {
+                // A list that cannot be read is not one the group never agreed:
+                // read as that, the Blocked list would be lost and the seeded
+                // relays could include one the group refused. So no send.
+                val relayLists = readRelayLists()
+                    ?: return BroadcastGroupSignedEventUIState.Error(
+                        "Couldn't read where the group has said it lives, so nothing can be sent"
                     )
-
-                // Only what the group says publicly: its profile and its posts. The
-                // id arrives as a navigation argument, and this device still holds
-                // events of other kinds the group signed -- a Bennu-era wallet's,
-                // kept by the wallet removal, whose xpub on a public relay would be
-                // the group's whole history on chain to anyone. Curare's screen
-                // refused the wallet's kind; this refuses everything that is not
-                // one of the two. docs/group-nostr-profile-and-posts.md, D7.
-                signedEvent.kind !in BROADCASTABLE_KINDS ->
-                    BroadcastGroupSignedEventUIState.Error(
-                        "Only the group's profile and its posts are sent from here"
-                    )
-
-                else -> BroadcastGroupSignedEventUIState.Loaded(
+                BroadcastGroupSignedEventUIState.Loaded(
                     localChatRoom = localChatRoom,
                     signedEvent = signedEvent,
-                    relayLists = chatRepository.groupRelayLists(chatRoomId),
+                    relayLists = relayLists,
                 )
             }
         }
+    }
+
+    private suspend fun readRelayLists(): List<GroupRelayList>? = try {
+        chatRepository.groupRelayLists(chatRoomId)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        logger.e("Couldn't read the relay lists of $chatRoomId", e)
+        null
     }
 
     /**
