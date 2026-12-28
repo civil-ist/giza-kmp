@@ -4300,7 +4300,7 @@ public final class mobi/giza/compose/ui/composable/widgets/NostrProfileFieldsKt 
 }
 
 public final class mobi/giza/compose/ui/composable/widgets/PlatformScrollbar_jvmKt {
-	public static final fun VerticalLazyListScrollbar (Landroidx/compose/foundation/lazy/LazyListState;Landroidx/compose/ui/Modifier;Landroidx/compose/runtime/Composer;II)V
+	public static final fun VerticalLazyListScrollbar (Landroidx/compose/foundation/lazy/LazyListState;Landroidx/compose/ui/Modifier;ZLandroidx/compose/runtime/Composer;II)V
 }
 
 public final class mobi/giza/compose/ui/composable/widgets/QRCodeBackgroundPainter : androidx/compose/ui/graphics/painter/Painter {
