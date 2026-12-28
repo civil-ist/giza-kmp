@@ -77,8 +77,9 @@ object AgentNotices {
          * A consecutive run of >= 2 agent system notices from the same sender, collapsed to
          * [latest] with [earlier] expandable on demand.
          *
-         * [earlier] keeps the caller's ordering (`newestFirst` for main transcript `reverseLayout = true`,
-         * or chronological oldest-first for the thread panel).
+         * [earlier] keeps the caller's ordering: newest first when `newestFirst` is set, as both the
+         * room's transcript and the thread are, being `reverseLayout = true` lists; oldest first
+         * otherwise.
          */
         data class AgentNoticeRun(
             val latest: LocalChatMessage,

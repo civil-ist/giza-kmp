@@ -106,8 +106,8 @@ Phase 5 is optional and can land on its own.
    `newestFirst = true`.
 2. Make the `LazyColumn` `reverseLayout = true`, and emit its items in D1's order:
    `item("thread-bottom-spacer")`, then `items(collapsedReplies)`, then `item("thread-root")`.
-   Inside the root item, the divider row now comes *after* the root card in code, because a
-   reversed list reverses only the order of its items, not what is inside one.
+   Inside the root item, the divider row stays *after* the root card in code, as it already is,
+   because a reversed list reverses only the order of its items, not what is inside one.
 3. Delete the `LaunchedEffect` that scrolls to the last reply (`:326–332`).
 4. Delete `KeepThreadAnchoredOnViewportShrink` and its call. A reversed list stays at its bottom
    when the viewport shrinks.
@@ -146,13 +146,20 @@ in D1's order. `ChatThreadScreen` takes the `listState` too, which is how
 `ChatThreadOrderJvmTest` drives the thread without the room around it. `ThreadFixture` gained
 `threadMessages`, `threadOf` and `viewModel` for that, and a `live` flow for the transcript's
 case. The old code cannot run against the first test, since it had no `listState` to hand in.
+
+Review added two things. The side pane stays in composition when the reader opens another thread
+from the transcript beside it, so the default state is remembered per root
+(`rememberThreadListState`), or the second thread would open where the first was left. And the
+removed scrolled-up keyboard test has a replacement: scrolled up, the shrink keeps the reader's item
+and offset, since a reversed list holds its bottom edge.
 What the test pins is the behaviour: the newest reply is on screen before any frame has passed,
 and the position never leaves `0 to 0`.
 
 ### Phase 2: the scrollbar knows the list is reversed
 
-The thread is the only list that draws `VerticalLazyListScrollbar`. Reversed, the desktop thumb
-would sit at the top while the reader is at the bottom.
+The thread is the only reversed list that draws `VerticalLazyListScrollbar`; the member search
+draws one too, unreversed. Reversed, the desktop thumb would sit at the top while the reader is at
+the bottom.
 
 1. Add `reverseLayout: Boolean = false` to the `expect fun VerticalLazyListScrollbar`
    (`PlatformScrollbar.kt:12`).
@@ -165,7 +172,8 @@ reaches the root.
 
 **Built** as planned. It compiles for the desktop and Android. iOS has nothing to compile against,
 since its scrollbar is `Unit`. The thumb's position is not under test and stays among the checks by
-hand.
+hand. The function is public, so the new parameter changes its descriptor and giza-ui's ABI dumps
+(`giza-ui/api/`) are regenerated with it.
 
 ### Phase 3: the room's bubble becomes a composable of its own
 

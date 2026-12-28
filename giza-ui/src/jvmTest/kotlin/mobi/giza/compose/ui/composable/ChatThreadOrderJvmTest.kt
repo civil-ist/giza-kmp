@@ -9,6 +9,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -16,11 +17,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.runDesktopComposeUiTest
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
@@ -30,6 +33,10 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import mobi.giza.compose.nostr.ChatThreads
+import mobi.giza.compose.ui.composable.widgets.ProvideSnackbarHost
+import mobi.giza.compose.ui.composable.widgets.chat.ChatThreadPane
+import mobi.giza.compose.ui.composable.widgets.chat.ThreadDrafts
+import mobi.giza.compose.ui.theme.GizaTheme
 import mobi.giza.compose.ui.view.model.ChatMessageListViewModel
 
 /**
@@ -165,6 +172,81 @@ class ChatThreadOrderJvmTest {
 
         onNodeWithText(ThreadFixture.replyText(replies)).assertIsDisplayed()
     }
+
+    @Test
+    fun `the keyboard opening while reading older replies keeps the reader's place`() =
+        runDesktopComposeUiTest(400, 900) {
+            val messages = ThreadFixture.threadMessages(replies)
+            val viewModel = ThreadFixture.viewModel(messages)
+            var height by mutableStateOf(900.dp)
+            lateinit var state: LazyListState
+            lateinit var scope: CoroutineScope
+            setContent {
+                Box(Modifier.fillMaxWidth().height(height)) {
+                    Thread(viewModel, ThreadFixture.threadOf(messages)) { listState, coroutineScope ->
+                        state = listState
+                        scope = coroutineScope
+                    }
+                }
+            }
+            waitForIdle()
+            scope.launch { state.scrollToItem(12, scrollOffset = 40) }
+            waitForIdle()
+            val readingKey = state.layoutInfo.visibleItemsInfo.first().key
+            val readingOffset = state.firstVisibleItemScrollOffset
+
+            height = 450.dp
+            waitForIdle()
+
+            // The reversed list keeps its bottom edge, which the keyboard does not move.
+            assertEquals(readingKey, state.layoutInfo.visibleItemsInfo.first().key)
+            assertEquals(readingOffset, state.firstVisibleItemScrollOffset)
+            assertTrue(
+                onAllNodes(hasText(ThreadFixture.replyText(replies))).fetchSemanticsNodes().isEmpty(),
+                "the list did not jump down to the newest reply",
+            )
+        }
+
+    @Test
+    fun `opening another thread in the same pane opens it on its newest reply`() =
+        runDesktopComposeUiTest(400, 900) {
+            val messages = ThreadFixture.threadMessages(replies)
+            val viewModel = ThreadFixture.viewModel(messages)
+            val first = ThreadFixture.threadOf(messages)
+            val second = first.copy(
+                root = first.root.copy(chatMessage = first.root.chatMessage.copy(id = first.root.chatMessage.id + 1)),
+            )
+            var thread by mutableStateOf(first)
+            setContent {
+                GizaTheme {
+                    ProvideSnackbarHost {
+                        // No list state handed in: the pane keeps its own, as the side-by-side
+                        // layout leaves it, and stays in composition as the thread changes.
+                        ChatThreadPane(
+                            viewModel = viewModel,
+                            activeUserPublicKey = ThreadFixture.ME,
+                            thread = thread,
+                            drafts = remember { ThreadDrafts() },
+                            onClose = {},
+                        )
+                    }
+                }
+            }
+            waitForIdle()
+            onNodeWithText(ThreadFixture.replyText(replies)).assertIsDisplayed()
+            // Only a lazy list offers to scroll to an index; the composer does not.
+            onNode(hasScrollToIndexAction()).performScrollToIndex(12)
+            waitForIdle()
+            assertTrue(
+                onAllNodes(hasText(ThreadFixture.replyText(replies))).fetchSemanticsNodes().isEmpty(),
+                "the first thread was scrolled up",
+            )
+
+            thread = second
+            waitForIdle()
+
+            onNodeWithText(ThreadFixture.replyText(replies)).assertIsDisplayed()
+        }
 
     @Test
     fun `a message arriving at the bottom of the transcript is shown`() = runDesktopComposeUiTest(400, 900) {
