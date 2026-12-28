@@ -9,12 +9,14 @@ import kotlinx.coroutines.flow.asStateFlow
 /**
  * User-controlled preferences for automatic remote media loading.
  *
- * Defaults fail closed to protect viewer IP/timing privacy and prevent automatic
- * client-side requests triggered by untrusted posts or profiles.
+ * Post media defaults to tap-to-load (`false`) to protect viewer IP/timing privacy against
+ * untrusted posts. Profile avatars default to loading (`true`) over [SafeRemoteMediaHttpClient]
+ * so profiles that already have a relay photo display it and Jdenticon acts strictly as a
+ * fallback; callers may still opt out via [RemoteMediaPolicy.setAutoLoadProfileAvatars].
  */
 data class RemoteMediaPreferences(
     val autoLoadPostMedia: Boolean = false,
-    val autoLoadProfileAvatars: Boolean = false,
+    val autoLoadProfileAvatars: Boolean = true,
 )
 
 /**
@@ -129,6 +131,44 @@ object RemoteMediaPolicy {
         val state = currentEffectiveNat64State()
         return isDisallowedLocalOrPrivateHost(rawHost, state.prefixes) ||
             isUnverifiedNat64RiskHost(rawHost, state.verified, state.prefixes)
+    }
+
+    internal enum class ResolvedIpDecision {
+        ALLOW,
+        SKIP_UNVERIFIED_NAT64_IPV6,
+        REJECT_HOST,
+    }
+
+    private fun classifyResolvedRemoteMediaIp(
+        rawIp: String,
+        state: EffectiveNat64State,
+    ): ResolvedIpDecision = when {
+        isDisallowedLocalOrPrivateHost(rawIp, state.prefixes) -> ResolvedIpDecision.REJECT_HOST
+        isUnverifiedNat64RiskHost(rawIp, state.verified, state.prefixes) -> ResolvedIpDecision.SKIP_UNVERIFIED_NAT64_IPV6
+        else -> ResolvedIpDecision.ALLOW
+    }
+
+    /**
+     * Filters DNS-resolved IP strings against a single immutable NAT64 snapshot.
+     *
+     * Any disallowed local/private IP (including private IPv4 embedded in a known/stale NAT64
+     * prefix) rejects the entire host and returns an empty list to block split-horizon or
+     * dual-record SSRF. On networks where NAT64 prefix verification is unavailable, unverified
+     * non-WKP IPv6 candidates are skipped so dual-stack CDN hosts can still connect via safe
+     * public IPv4 addresses, while IPv6-only hosts still fail closed with an empty list.
+     */
+    internal fun filterValidatedRemoteMediaIps(rawIps: Collection<String>): List<String> {
+        if (rawIps.isEmpty()) return emptyList()
+        val state = currentEffectiveNat64State()
+        val validated = ArrayList<String>(rawIps.size)
+        for (rawIp in rawIps) {
+            when (classifyResolvedRemoteMediaIp(rawIp, state)) {
+                ResolvedIpDecision.REJECT_HOST -> return emptyList()
+                ResolvedIpDecision.SKIP_UNVERIFIED_NAT64_IPV6 -> Unit
+                ResolvedIpDecision.ALLOW -> validated += rawIp
+            }
+        }
+        return validated
     }
 
     /**
