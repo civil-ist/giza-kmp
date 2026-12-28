@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
@@ -51,6 +50,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -149,7 +149,7 @@ internal fun ChatThreadScreen(
     onNavigateBack: () -> Unit,
     modifier: Modifier = Modifier,
     /** Where the replies are scrolled; index 0 is the newest, at the bottom. */
-    listState: LazyListState = rememberLazyListState(),
+    listState: LazyListState = rememberThreadListState(thread),
 ) {
     val dismissKeyboard = rememberDismissKeyboard()
     Scaffold(
@@ -234,6 +234,16 @@ internal fun ChatThreadPane(
     }
 }
 
+/**
+ * Where a thread is scrolled, remembered per root. The side pane stays in composition when the
+ * reader opens another thread from the transcript beside it, and a state remembered without the
+ * root would carry the first thread's position into the second, which would then open wherever
+ * the first was left rather than on its newest reply.
+ */
+@Composable
+internal fun rememberThreadListState(thread: ChatThreads.ThreadData): LazyListState =
+    rememberSaveable(thread.root.chatMessage.id, saver = LazyListState.Saver) { LazyListState() }
+
 /** "Thread", and how many replies it has. The same in the app bar and in the pane's header. */
 @Composable
 private fun ThreadTitle(thread: ChatThreads.ThreadData) {
@@ -275,7 +285,7 @@ private fun ChatThreadContent(
     thread: ChatThreads.ThreadData,
     drafts: ThreadDrafts,
     modifier: Modifier = Modifier,
-    listState: LazyListState = rememberLazyListState(),
+    listState: LazyListState = rememberThreadListState(thread),
 ) {
     val rootEventId = ChatThreads.normalizeEventIdOrNull(thread.root.chatMessage.marmotInnerEventId)
     val clipboardManager = LocalClipboardManager.current
