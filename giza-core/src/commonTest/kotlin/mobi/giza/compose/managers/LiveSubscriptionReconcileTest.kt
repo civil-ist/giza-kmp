@@ -9,6 +9,7 @@ import com.vitorpamplona.quartz.nip01Core.relay.normalizer.RelayUrlNormalizer
 import com.vitorpamplona.marmot.groups.MarmotGroupPolicy
 import com.vitorpamplona.marmot.mip01Groups.MarmotGroupData
 import com.vitorpamplona.mls.group.MlsGroup
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
@@ -830,6 +831,82 @@ class LiveSubscriptionReconcileTest {
         running.cancelAndJoin()
     }
 
+    @Test
+    fun `re-adding a removed DM relay after retry empty decision and before cleanup queues exactly one catch-up`() = runTest {
+        val transport = FakeTransport()
+        val relayOne = RelayUrlNormalizer.normalize("wss://dm-stay-latch.example")
+        val relayTwo = RelayUrlNormalizer.normalize("wss://dm-cycle-latch.example")
+        var failRelayTwoOnce = true
+        val nostr = object : RecordingNostrRepository() {
+            override suspend fun queueNegentropySynchronizeRequest(
+                negentropySynchronizeRequests: List<NegentropySynchronizeRequest>,
+            ) {
+                if (
+                    failRelayTwoOnce &&
+                    negentropySynchronizeRequests.any { it.purpose == "chat" && it.relayURL == relayTwo.url }
+                ) {
+                    failRelayTwoOnce = false
+                    throw IllegalStateException("simulated initial chat catch-up failure for relayTwo")
+                }
+                super.queueNegentropySynchronizeRequest(negentropySynchronizeRequests)
+            }
+        }
+        val emptyDecisionReached = CompletableDeferred<Unit>()
+        val allowCleanup = CompletableDeferred<Unit>()
+        val dmRelays = MutableStateFlow(listOf(relayOne))
+        val running = start(
+            transport = transport,
+            rooms = MutableStateFlow(listOf(room("group-latch"))),
+            nostr = nostr,
+            dmRelays = dmRelays,
+            configure = { manager ->
+                manager.onGiftWrapCatchUpRetryEmptyForTest = {
+                    emptyDecisionReached.complete(Unit)
+                    allowCleanup.await()
+                }
+            },
+        )
+        settle()
+
+        // Add relayTwo in isolation so the failing worker owns only relayTwo (relayOne is already caught up).
+        dmRelays.value = listOf(relayOne, relayTwo)
+        settle()
+
+        // Remove relayTwo and advance to the first retry delay so the retry worker hits the empty decision
+        // and pauses right before its `finally` block.
+        dmRelays.value = listOf(relayOne)
+        settle(2.seconds)
+
+        assertTrue(emptyDecisionReached.isCompleted, "retry worker must reach empty decision before re-add")
+        assertEquals(0, nostr.queued.count { it.purpose == "chat" && it.relayURL == relayTwo.url })
+
+        // Re-add relayTwo while the old retry worker is still paused before `finally`.
+        dmRelays.value = listOf(relayOne, relayTwo)
+        settle()
+
+        assertEquals(
+            1,
+            nostr.queued.count { it.purpose == "chat" && it.relayURL == relayTwo.url },
+            "re-adding relayTwo before old worker cleanup must immediately queue one fresh catch-up",
+        )
+
+        // Release the old retry worker so its `finally` executes; no duplicate or dropped request.
+        allowCleanup.complete(Unit)
+        settle(5.seconds)
+
+        assertEquals(
+            1,
+            nostr.queued.count { it.purpose == "chat" && it.relayURL == relayTwo.url },
+            "old worker cleanup must neither drop nor duplicate the fresh catch-up request",
+        )
+        assertTrue(
+            transport.opened.any { it.reqCommand.subId == GIFT_WRAP_SUB_ID && it.relayUrl == relayTwo.url },
+            "relayTwo gift-wrap live subscription must be open after re-add",
+        )
+
+        running.cancelAndJoin()
+    }
+
     // --- harness -------------------------------------------------------------------------
 
     /**
@@ -851,13 +928,14 @@ class LiveSubscriptionReconcileTest {
         nostr: RecordingNostrRepository = RecordingNostrRepository(),
         holdConnections: MutableStateFlow<Boolean> = MutableStateFlow(true),
         dmRelays: StateFlow<List<NormalizedRelayUrl>> = MutableStateFlow(mobi.giza.compose.nostr.Relays.DefaultDMRelayList),
+        configure: (LiveSubscriptionManager) -> Unit = {},
     ) = launch {
         LiveSubscriptionManager(
             relaysSocketManager = transport,
             nostrRepository = nostr,
             chatRepository = FakeChatRepository(rooms, dmRelays),
             holdConnections = holdConnections,
-        ).observe(keyPair)
+        ).also(configure).observe(keyPair)
     }
 
     private fun room(

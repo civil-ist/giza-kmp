@@ -338,6 +338,8 @@ class LiveSubscriptionManager(
     @Volatile
     private var groupIdChunks: List<List<HexKey>> = emptyList()
 
+    internal var onGiftWrapCatchUpRetryEmptyForTest: (suspend () -> Unit)? = null
+
     /**
      * Runs until cancelled. Cancellation is the only exit: the caller scopes this to the
      * active wallet, so a wallet switch tears every subscription down and the new wallet's
@@ -369,6 +371,7 @@ class LiveSubscriptionManager(
         val inFlightProfileKeys = mutableSetOf<HexKey>()
         val caughtUpGiftWrapRelays = mutableSetOf<String>()
         val inFlightGiftWrapRelays = mutableSetOf<String>()
+        val pendingGiftWrapRequeueRelays = mutableSetOf<String>()
         var desiredGiftWrapRelays: Set<String>? = null
     }
 
@@ -636,7 +639,7 @@ class LiveSubscriptionManager(
                 .filter { it !in syncState.caughtUpGiftWrapRelays && syncState.inFlightGiftWrapRelays.add(it) }
         }
         if (unreconciled.isEmpty()) return
-        val unreconciledSet = unreconciled.toSet()
+        val ownedRelays = unreconciled.toMutableSet()
 
         fun buildRequests(targets: List<String>): List<NegentropySynchronizeRequest> {
             val giftWrapFilter = Nip17Filters.inbox(publicKey)
@@ -662,7 +665,12 @@ class LiveSubscriptionManager(
         } catch (e: CancellationException) {
             withContext(NonCancellable) {
                 syncState.mutex.withLock {
-                    syncState.inFlightGiftWrapRelays.removeAll(unreconciledSet)
+                    if (ownedRelays.isNotEmpty()) {
+                        val ownedSnapshot = ownedRelays.toSet()
+                        syncState.inFlightGiftWrapRelays.removeAll(ownedSnapshot)
+                        syncState.pendingGiftWrapRequeueRelays.removeAll(ownedSnapshot)
+                        ownedRelays.clear()
+                    }
                 }
             }
             throw e
@@ -672,31 +680,65 @@ class LiveSubscriptionManager(
         }
 
         if (initialSuccess) {
-            syncState.mutex.withLock {
-                syncState.inFlightGiftWrapRelays.removeAll(unreconciledSet)
+            val requeueTargets = syncState.mutex.withLock {
                 val desired = syncState.desiredGiftWrapRelays
-                unreconciled.filterTo(syncState.caughtUpGiftWrapRelays) { desired == null || it in desired }
+                val toRequeue = ownedRelays.filter { relay ->
+                    relay in syncState.pendingGiftWrapRequeueRelays &&
+                        relay !in syncState.caughtUpGiftWrapRelays &&
+                        (desired == null || relay in desired)
+                }
+                val toRequeueSet = toRequeue.toSet()
+                ownedRelays.filterTo(syncState.caughtUpGiftWrapRelays) { relay ->
+                    relay !in toRequeueSet && (desired == null || relay in desired)
+                }
+                val ownedSnapshot = ownedRelays.toSet()
+                syncState.inFlightGiftWrapRelays.removeAll(ownedSnapshot)
+                syncState.pendingGiftWrapRequeueRelays.removeAll(ownedSnapshot)
+                ownedRelays.clear()
+                toRequeue
+            }
+            if (requeueTargets.isNotEmpty()) {
+                queueGiftWrapCatchUp(
+                    relayUrls = requeueTargets,
+                    publicKey = publicKey,
+                    scope = scope,
+                    syncState = syncState,
+                )
             }
             return
         }
 
         scope.launch {
+            var cancelled = false
             try {
                 for (retryDelay in QUEUE_RETRY_DELAYS) {
                     delay(retryDelay)
                     val stillDesired = syncState.mutex.withLock {
                         val desired = syncState.desiredGiftWrapRelays
-                        unreconciled.filter {
-                            it !in syncState.caughtUpGiftWrapRelays && (desired == null || it in desired)
+                        val next = ownedRelays.filter { relay ->
+                            relay !in syncState.caughtUpGiftWrapRelays && (desired == null || relay in desired)
                         }
+                        val toRelease = ownedRelays.filter { it !in next }
+                        if (toRelease.isNotEmpty()) {
+                            val releaseSet = toRelease.toSet()
+                            ownedRelays.removeAll(releaseSet)
+                            syncState.inFlightGiftWrapRelays.removeAll(releaseSet)
+                            syncState.pendingGiftWrapRequeueRelays.removeAll(releaseSet)
+                        }
+                        syncState.pendingGiftWrapRequeueRelays.removeAll(next.toSet())
+                        next
                     }
-                    if (stillDesired.isEmpty()) break
+                    if (stillDesired.isEmpty()) {
+                        onGiftWrapCatchUpRetryEmptyForTest?.invoke()
+                        break
+                    }
                     val succeeded = try {
                         val catchUpRequests = buildRequests(stillDesired)
                         logger.i("Retrying chat catch-up reconciliation for ${catchUpRequests.size} DM relay(s)")
                         nostrRepository.queueNegentropySynchronizeRequest(catchUpRequests)
                         true
                     } catch (e: CancellationException) {
+                        cancelled = true
                         throw e
                     } catch (t: Throwable) {
                         logger.w(throwable = t) { "Retry failed for chat catch-up reconciliation over ${stillDesired.size} DM relay(s)" }
@@ -705,15 +747,48 @@ class LiveSubscriptionManager(
                     if (succeeded) {
                         syncState.mutex.withLock {
                             val desired = syncState.desiredGiftWrapRelays
-                            stillDesired.filterTo(syncState.caughtUpGiftWrapRelays) { desired == null || it in desired }
+                            stillDesired.filterTo(syncState.caughtUpGiftWrapRelays) { relay ->
+                                relay !in syncState.pendingGiftWrapRequeueRelays && (desired == null || relay in desired)
+                            }
                         }
                         break
                     }
                 }
+            } catch (e: CancellationException) {
+                cancelled = true
+                throw e
             } finally {
-                withContext(NonCancellable) {
+                val requeueTargets = withContext(NonCancellable) {
                     syncState.mutex.withLock {
-                        syncState.inFlightGiftWrapRelays.removeAll(unreconciledSet)
+                        if (ownedRelays.isEmpty()) {
+                            emptyList()
+                        } else {
+                            val ownedSnapshot = ownedRelays.toSet()
+                            val desired = syncState.desiredGiftWrapRelays
+                            val toRequeue = if (cancelled) {
+                                emptyList()
+                            } else {
+                                ownedRelays.filter { relay ->
+                                    relay in syncState.pendingGiftWrapRequeueRelays &&
+                                        relay !in syncState.caughtUpGiftWrapRelays &&
+                                        (desired == null || relay in desired)
+                                }
+                            }
+                            syncState.inFlightGiftWrapRelays.removeAll(ownedSnapshot)
+                            syncState.pendingGiftWrapRequeueRelays.removeAll(ownedSnapshot)
+                            ownedRelays.clear()
+                            toRequeue
+                        }
+                    }
+                }
+                if (!cancelled && requeueTargets.isNotEmpty()) {
+                    scope.launch {
+                        queueGiftWrapCatchUp(
+                            relayUrls = requeueTargets,
+                            publicKey = publicKey,
+                            scope = scope,
+                            syncState = syncState,
+                        )
                     }
                 }
             }
@@ -900,8 +975,17 @@ class LiveSubscriptionManager(
             }
 
         syncState.mutex.withLock {
+            val previousDesired = syncState.desiredGiftWrapRelays
             syncState.desiredGiftWrapRelays = desired
             syncState.caughtUpGiftWrapRelays.retainAll(desired)
+            syncState.pendingGiftWrapRequeueRelays.retainAll(desired)
+            if (previousDesired != null) {
+                desired.forEach { relay ->
+                    if (relay !in previousDesired && relay in syncState.inFlightGiftWrapRelays) {
+                        syncState.pendingGiftWrapRequeueRelays.add(relay)
+                    }
+                }
+            }
         }
 
         queueGiftWrapCatchUp(
