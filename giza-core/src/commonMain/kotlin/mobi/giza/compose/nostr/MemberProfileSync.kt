@@ -2,6 +2,7 @@ package mobi.giza.compose.nostr
 
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.metadata.MetadataEvent
+import com.vitorpamplona.quartz.nip01Core.relay.normalizer.NormalizedRelayUrl
 import mobi.giza.compose.database.model.NegentropySynchronizeRequest
 import mobi.giza.compose.database.model.SynchronizeNostrEventRequest
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
@@ -71,13 +72,23 @@ object MemberProfileSync {
      * key packages off the back of it.
      */
     fun requests(publicKeys: List<HexKey>): List<NegentropySynchronizeRequest> =
+        requests(publicKeys = publicKeys, relays = Relays.DefaultDMRelayList)
+
+    /**
+     * One kind:0 request per relay in [relays] per chunk of [publicKeys], and nothing at all for
+     * nobody.
+     */
+    fun requests(
+        publicKeys: List<HexKey>,
+        relays: List<NormalizedRelayUrl>,
+    ): List<NegentropySynchronizeRequest> =
         publicKeys.chunked(MAX_AUTHORS_PER_REQUEST).flatMap { chunk ->
             val synchronizationFilter = SynchronizationFilter(
                 kinds = arrayOf(MetadataEvent.KIND),
                 authors = chunk.toTypedArray(),
             )
 
-            Relays.DefaultDMRelayList.map { relay ->
+            relays.distinctBy { it.url }.map { relay ->
                 NegentropySynchronizeRequest(
                     id = NegentropySynchronizeRequest.computeId(
                         relayURL = relay.url,

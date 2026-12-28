@@ -144,6 +144,11 @@ class SynchronizationEngine(
     internal var afterBroadcastWorkerExitForTest: ((Long) -> Unit)? = null
     internal var beforeSubscriptionSlotForTest: (suspend (mobi.giza.compose.database.model.NegentropySynchronizeRequest) -> Unit)? = null
     internal var afterSameSecondExchangeForTest: ((String) -> Unit)? = null
+    internal var syncRequestRetryDelayForTest: ((Int) -> kotlin.time.Duration)? = null
+    internal var maxSyncRequestRetriesForTest: Int? = null
+
+    private val syncRequestFailureMutex = Mutex()
+    private val syncRequestFailureCounts = mutableMapOf<String, Int>()
 
     /**
      * The crowded seconds whose exchange this process has claimed and not finished -- waiting for a
@@ -206,6 +211,34 @@ class SynchronizationEngine(
          * common limit), and a first sync can reconcile far more than that.
          */
         private const val MAX_IDS_PER_REQ = 500
+
+        /** Max attempts for a transiently failing [SynchronizeNostrEventRequest] before marking it `failed`. */
+        internal const val DEFAULT_MAX_SYNC_REQUEST_RETRIES = 4
+
+        internal fun defaultSyncRequestRetryDelay(attempt: Int): kotlin.time.Duration =
+            minOf(2L shl minOf((attempt - 1).coerceAtLeast(0), 4), 30L).seconds
+
+        /**
+         * Classifies per-event failures that can never succeed on retry (e.g., an undecryptable
+         * or spoofed NIP-59 gift wrap addressed to our pubkey), inspecting the cause chain safely.
+         */
+        internal fun isPermanentPerEventSyncFailure(throwable: Throwable): Boolean {
+            val visited = mutableSetOf<Throwable>()
+            var current: Throwable? = throwable
+            var depth = 0
+            while (current != null && depth < 5 && visited.add(current)) {
+                when (current) {
+                    is mobi.giza.compose.exceptions.GiftWrapUnsealException,
+                    is mobi.giza.compose.exceptions.GiftWrapSealDecryptionException,
+                    is mobi.giza.compose.exceptions.GiftWrapImpersonationException,
+                    is mobi.giza.compose.exceptions.GiftWrapPayloadUnsupportedException,
+                    -> return true
+                }
+                current = current.cause
+                depth++
+            }
+            return false
+        }
 
         private const val NOSTR_EVENT_ID_HEX_LENGTH = 64
 
@@ -513,6 +546,13 @@ class SynchronizationEngine(
                                 val backoff = deviceGroupRetryDelay(retryAttempt)
                                 if (backoff.isPositive()) delay(backoff)
                             }
+                            val transientRetryAttempt = syncRequestFailureMutex.withLock {
+                                syncRequestFailureCounts[synchronizeNostrEventRequest.id] ?: 0
+                            }
+                            if (transientRetryAttempt > 0) {
+                                val backoff = (syncRequestRetryDelayForTest ?: ::defaultSyncRequestRetryDelay)(transientRetryAttempt)
+                                if (backoff.isPositive()) delay(backoff)
+                            }
                             subscriptionSlots.withPermit {
                                 // Bounded for the same reason the negentropy exchange is: a relay
                                 // that answers a REQ with neither EOSE nor CLOSED would otherwise
@@ -528,36 +568,9 @@ class SynchronizationEngine(
                                         nostrIncomingMessage.nostrEvent?.let { received += it.createdAt.epochSeconds }
                                         inFlightEventJobs.removeAll { it.isCompleted }
                                         inFlightEventJobs += launch(Dispatchers.IO) {
-                                            try {
-                                                logger.d("Import message: id=${nostrIncomingMessage.nostrEvent?.id?.take(8)}… kind=${nostrIncomingMessage.nostrEvent?.kind}")
-                                                nostrIncomingMessage.nostrEvent?.let {
-                                                    nostrRepository.saveNostrEvent(
-                                                        nostrEvent = it,
-                                                        synchronizeNostrEventRequest,
-                                                        synchronizationRelayURLs = listOf(synchronizeNostrEventRequest.relayURL),
-                                                        activeKeyPair = keyPair
-                                                        // TODO: + Relays.eventPublishRelaySet.map { normalizedRelayUrl -> normalizedRelayUrl.url }
-                                                    )
-                                                    followSignInHop(it, synchronizeNostrEventRequest)
-                                                }
-                                            } catch (e: CancellationException) {
-                                                throw e
-                                            } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
-                                                throw e
-                                            } catch (t: Throwable) {
-                                                handlerFailureSignal.complete(Unit)
-                                                logger.e("Failed to handle sync EventMessage", t)
-                                            }
-                                        }
-                                    }
-                                    is NostrIncomingMessage.EventsMessage -> {
-                                        nostrIncomingMessage.nostrEvents.mapTo(received) { it.createdAt.epochSeconds }
-                                        inFlightEventJobs.removeAll { it.isCompleted }
-                                        inFlightEventJobs += launch(Dispatchers.IO) {
-                                            try {
-                                                logger.d("Import messages: count=${nostrIncomingMessage.nostrEvents.size}")
-
-                                                nostrIncomingMessage.nostrEvents.forEach { nostrEvent ->
+                                            nostrIncomingMessage.nostrEvent?.let { nostrEvent ->
+                                                try {
+                                                    logger.d("Import message: id=${nostrEvent.id.take(8)}… kind=${nostrEvent.kind}")
                                                     nostrRepository.saveNostrEvent(
                                                         nostrEvent = nostrEvent,
                                                         synchronizeNostrEventRequest,
@@ -566,14 +579,48 @@ class SynchronizationEngine(
                                                         // TODO: + Relays.eventPublishRelaySet.map { normalizedRelayUrl -> normalizedRelayUrl.url }
                                                     )
                                                     followSignInHop(nostrEvent, synchronizeNostrEventRequest)
+                                                } catch (e: CancellationException) {
+                                                    throw e
+                                                } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
+                                                    throw e
+                                                } catch (t: Throwable) {
+                                                    if (isPermanentPerEventSyncFailure(t)) {
+                                                        logger.w("Skipping permanently unprocessable sync event id=${nostrEvent.id.take(8)}… kind=${nostrEvent.kind} for request ${synchronizeNostrEventRequest.id.take(16)}…: ${t.message}")
+                                                    } else {
+                                                        handlerFailureSignal.complete(Unit)
+                                                        logger.e("Failed to handle sync EventMessage", t)
+                                                    }
                                                 }
-                                            } catch (e: CancellationException) {
-                                                throw e
-                                            } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
-                                                throw e
-                                            } catch (t: Throwable) {
-                                                handlerFailureSignal.complete(Unit)
-                                                logger.e("Failed to handle sync EventsMessage", t)
+                                            }
+                                        }
+                                    }
+                                    is NostrIncomingMessage.EventsMessage -> {
+                                        nostrIncomingMessage.nostrEvents.mapTo(received) { it.createdAt.epochSeconds }
+                                        inFlightEventJobs.removeAll { it.isCompleted }
+                                        inFlightEventJobs += launch(Dispatchers.IO) {
+                                            logger.d("Import messages: count=${nostrIncomingMessage.nostrEvents.size}")
+                                            nostrIncomingMessage.nostrEvents.forEach { nostrEvent ->
+                                                try {
+                                                    nostrRepository.saveNostrEvent(
+                                                        nostrEvent = nostrEvent,
+                                                        synchronizeNostrEventRequest,
+                                                        synchronizationRelayURLs = listOf(synchronizeNostrEventRequest.relayURL),
+                                                        activeKeyPair = keyPair
+                                                        // TODO: + Relays.eventPublishRelaySet.map { normalizedRelayUrl -> normalizedRelayUrl.url }
+                                                    )
+                                                    followSignInHop(nostrEvent, synchronizeNostrEventRequest)
+                                                } catch (e: CancellationException) {
+                                                    throw e
+                                                } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
+                                                    throw e
+                                                } catch (t: Throwable) {
+                                                    if (isPermanentPerEventSyncFailure(t)) {
+                                                        logger.w("Skipping permanently unprocessable sync event id=${nostrEvent.id.take(8)}… kind=${nostrEvent.kind} for request ${synchronizeNostrEventRequest.id.take(16)}…: ${t.message}")
+                                                    } else {
+                                                        handlerFailureSignal.complete(Unit)
+                                                        logger.e("Failed to handle sync EventsMessage", t)
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -629,11 +676,35 @@ class SynchronizationEngine(
                                 // Conditional on `sent` in the DAO: an event handler that has
                                 // already moved the row to `processed` wins.
                                 if (subscriptionOpened && !interruptedByCancellation && allHandlersSettled) {
+                                    syncRequestFailureMutex.withLock {
+                                        syncRequestFailureCounts.remove(synchronizeNostrEventRequest.id)
+                                    }
                                     ReqPageSettlement.settle(nostrRepository, synchronizeNostrEventRequest, received)
-                                } else {
+                                } else if (interruptedByCancellation) {
                                     runCatching {
                                         nostrRepository.resetSentSynchronizeNostrEventRequestToPending(synchronizeNostrEventRequest)
                                     }.onFailure { logger.e("Failed to reset interrupted sync request", it) }
+                                } else {
+                                    val maxRetries = maxSyncRequestRetriesForTest ?: DEFAULT_MAX_SYNC_REQUEST_RETRIES
+                                    val attempts = syncRequestFailureMutex.withLock {
+                                        val next = (syncRequestFailureCounts[synchronizeNostrEventRequest.id] ?: 0) + 1
+                                        if (next >= maxRetries) {
+                                            syncRequestFailureCounts.remove(synchronizeNostrEventRequest.id)
+                                        } else {
+                                            syncRequestFailureCounts[synchronizeNostrEventRequest.id] = next
+                                        }
+                                        next
+                                    }
+                                    if (attempts >= maxRetries) {
+                                        logger.w("Sync request ${synchronizeNostrEventRequest.id.take(16)}… exhausted $attempts attempt(s); marking failed")
+                                        runCatching {
+                                            nostrRepository.synchronizeNostrEventRequestFailed(synchronizeNostrEventRequest)
+                                        }.onFailure { logger.e("Failed to mark sync request failed", it) }
+                                    } else {
+                                        runCatching {
+                                            nostrRepository.resetSentSynchronizeNostrEventRequestToPending(synchronizeNostrEventRequest)
+                                        }.onFailure { logger.e("Failed to reset failed sync request", it) }
+                                    }
                                 }
                             }
                         }

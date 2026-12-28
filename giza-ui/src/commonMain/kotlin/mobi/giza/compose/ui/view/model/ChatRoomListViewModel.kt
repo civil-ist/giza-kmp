@@ -44,9 +44,15 @@ import co.touchlab.kermit.Logger
 import com.vitorpamplona.quartz.marmot.mip03GroupMessages.GroupEvent
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.IO
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import mobi.giza.compose.nostr.ChatMentions
+import mobi.giza.compose.nostr.MemberProfileSync
 import mobi.giza.compose.ui.composable.notifications.UnreadBadge
 import mobi.giza.compose.ui.theme.spacing
 import mobi.giza.compose.resources.Res
@@ -68,6 +74,7 @@ class ChatRoomListViewModel(
 
     private var initiated: Boolean = false
     private var feedObserver: kotlinx.coroutines.Job? = null
+    private val requestedMentionProfileKeys = mutableSetOf<String>()
 
     fun initiate() {
         if (initiated) return
@@ -92,6 +99,7 @@ class ChatRoomListViewModel(
         }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     fun observeChatRoomFeed() {
         if (feedObserver != null) return
         logger.d("observeChatRoomFeed")
@@ -99,10 +107,59 @@ class ChatRoomListViewModel(
             chatRepository.observeChatRoomListByPublicKey(
                 publicKey
             ).combine(chatRepository.observeUnreadCounts(publicKey)) { chatRooms, unread ->
-                ChatRoomListUIState.Loaded(chatRoomList = NotesToSelf.pinnedFirst(chatRooms), unread = unread)
+                NotesToSelf.pinnedFirst(chatRooms) to unread
+            }.flatMapLatest { (pinnedRooms, unread) ->
+                val resolvedParticipantKeys = pinnedRooms
+                    .flatMap { it.accountParticipants }
+                    .filter { it.profile?.isResolved() == true }
+                    .mapTo(mutableSetOf()) { it.participant.participantPublicKey.lowercase() }
+                val mentionedKeys = pinnedRooms
+                    .mapNotNull { it.lastChatMessage?.content }
+                    .flatMap { ChatMentions.extractMentionedPubKeys(it) }
+                    .map { it.lowercase() }
+                    .filter { it != publicKey.lowercase() && it !in resolvedParticipantKeys }
+                    .distinct()
+                    .sorted()
+
+                if (mentionedKeys.isEmpty()) {
+                    flowOf(ChatRoomListUIState.Loaded(chatRoomList = pinnedRooms, unread = unread))
+                } else {
+                    nostrRepository.observeProfilesByPublicKeys(mentionedKeys).map { profiles ->
+                        val profileMap = profiles.associateBy { it.publicKey.lowercase() }
+                        val unresolvedMentions = mentionedKeys.filter { key ->
+                            profileMap[key]?.isResolved() != true && requestedMentionProfileKeys.add(key)
+                        }
+                        if (unresolvedMentions.isNotEmpty()) {
+                            requestMentionProfiles(unresolvedMentions)
+                        }
+                        ChatRoomListUIState.Loaded(
+                            chatRoomList = pinnedRooms,
+                            unread = unread,
+                            mentionedProfiles = profileMap,
+                        )
+                    }
+                }
             }.collect { loaded ->
                 logger.d("ChatRoomList: ${loaded.chatRoomList.size} room(s), ${loaded.unread.size} unread")
                 chatRoomListUIState = loaded
+            }
+        }
+    }
+
+    private fun requestMentionProfiles(pubkeys: List<String>) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val relays = (chatRepository.getDmRelaysForPublicKey(publicKey) + Relays.DefaultDMRelayList)
+                    .distinctBy { it.url }
+                nostrRepository.queueNegentropySynchronizeRequest(
+                    MemberProfileSync.requests(pubkeys, relays)
+                )
+                nostrRepository.queueSynchronizeNostrEvent(
+                    MemberProfileSync.profileRequests(pubkeys)
+                )
+            }.onFailure {
+                if (it is CancellationException) throw it
+                logger.w("Could not queue profile sync for mentioned pubkeys", it)
             }
         }
     }
@@ -238,7 +295,9 @@ class ChatRoomListViewModel(
                                                 verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.relatedGap)
                                             ) {
                                                 localChatRoom.RenderChatRoomTitleText()
-                                                localChatRoom.RenderChatRoomLastMessageText()
+                                                localChatRoom.RenderChatRoomLastMessageText(
+                                                    extraProfiles = chatRoomListUIState.mentionedProfiles
+                                                )
                                             }
 
                                             // Absent rather than blank for a room with

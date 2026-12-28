@@ -37,10 +37,10 @@ fun HexKey.inComparableGroups(): String = chunked(8).joinToString(" ")
 fun HexKey.memberName(
     members: List<LocalParticipant>,
     activeUserPublicKey: HexKey
-): String = if (this == activeUserPublicKey) {
+): String = if (this.equals(activeUserPublicKey, ignoreCase = true)) {
     "You"
 } else {
-    members.firstOrNull { it.participant.participantPublicKey == this }
+    members.firstOrNull { it.participant.participantPublicKey.equals(this, ignoreCase = true) }
         ?.profile
         ?.humanReadableNameOrPubkey()
         ?: shortened()

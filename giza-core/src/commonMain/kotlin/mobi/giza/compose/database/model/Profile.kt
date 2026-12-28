@@ -63,6 +63,7 @@ data class Profile(
     fun isResolved(): Boolean = createdAt > GENESIS_AT
 
     fun humanReadableNameOrPubkey(): String {
+        if (!isResolved()) return publicKey.take(8)
         return if (!displayName.isNullOrBlank()) {
             displayName
         } else if (!userName.isNullOrBlank()) {

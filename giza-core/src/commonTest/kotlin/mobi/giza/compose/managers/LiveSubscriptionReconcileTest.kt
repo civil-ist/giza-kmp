@@ -20,10 +20,16 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import mobi.giza.compose.database.GENESIS_AT
 import mobi.giza.compose.database.model.ChatRoom
 import mobi.giza.compose.database.model.NegentropySynchronizeRequest
 import mobi.giza.compose.database.model.NostrEvent
+import mobi.giza.compose.database.model.Participant
+import mobi.giza.compose.database.model.Profile
+import mobi.giza.compose.database.model.SynchronizeNostrEventRequest
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.database.model.intermdiate.LocalParticipant
+import mobi.giza.compose.nostr.MemberProfileSync
 import mobi.giza.compose.managers.LiveSubscriptionManager.Companion.GIFT_WRAP_SUB_ID
 import mobi.giza.compose.managers.LiveSubscriptionManager.Companion.groupSubId
 import mobi.giza.compose.network.relays.LiveSubscriptionTransport
@@ -480,8 +486,10 @@ class LiveSubscriptionReconcileTest {
         )
 
         val relayOneOpensBefore = transport.opened.count { it.relayUrl == relayOne.url }
+        val relayOneChatQueuedBefore = nostr.queued.count { it.purpose == "chat" && it.relayURL == relayOne.url }
 
         // Adding a new kind:10050 relay opens it without reopening existing relayOne subscriptions,
+        // queues a chat catch-up reconciliation for the newly added relay without duplicating relayOne,
         // and removing relayTwo closes relayTwo's gift-wrap and group subscriptions.
         dmRelays.value = listOf(relayOne, relayThree)
         settle()
@@ -490,6 +498,16 @@ class LiveSubscriptionReconcileTest {
             relayOneOpensBefore,
             transport.opened.count { it.relayUrl == relayOne.url },
             "existing DM relay subscriptions must remain open without re-opening",
+        )
+        assertEquals(
+            relayOneChatQueuedBefore,
+            nostr.queued.count { it.purpose == "chat" && it.relayURL == relayOne.url },
+            "already caught-up DM relay must not be duplicated",
+        )
+        assertEquals(
+            1,
+            nostr.queued.count { it.purpose == "chat" && it.relayURL == relayThree.url },
+            "newly added DM relay must queue a chat catch-up reconciliation",
         )
         // Every DM relay carries the peer-signal subscription too (docs/p2p-media-webtorrent.md, D4),
         // and it follows the 10050 the same way.
@@ -653,6 +671,56 @@ class LiveSubscriptionReconcileTest {
         running.cancelAndJoin()
     }
 
+    @Test
+    fun `newly materialized room with unresolved members queues MemberProfileSync promptly without re-spamming`() = runTest {
+        val transport = FakeTransport()
+        val nostr = RecordingNostrRepository()
+        val customDmRelay = RelayUrlNormalizer.normalize("wss://user-dm.example/")
+        val rooms = MutableStateFlow<List<LocalChatRoom>>(emptyList())
+        val running = start(
+            transport = transport,
+            rooms = rooms,
+            nostr = nostr,
+            dmRelays = MutableStateFlow(listOf(customDmRelay)),
+        )
+        settle()
+
+        assertTrue(nostr.queued.none { it.purpose == MemberProfileSync.PURPOSE })
+        assertTrue(nostr.queuedEvents.none { it.purpose == MemberProfileSync.PURPOSE })
+
+        val alice = "1".repeat(64)
+        val placeholderRoom = room("linked-room").copy(
+            localParticipants = listOf(
+                LocalParticipant(
+                    participant = Participant(participantPublicKey = alice, chatRoomId = "linked-room", relayHint = null),
+                    profile = Profile(publicKey = alice, displayName = "LOADING...", nostrEventId = "ev", createdAt = GENESIS_AT),
+                )
+            )
+        )
+        rooms.value = listOf(placeholderRoom)
+        settle()
+
+        val profileNegentropy = nostr.queued.filter { it.purpose == MemberProfileSync.PURPOSE }
+        assertTrue(profileNegentropy.any { it.relayURL == customDmRelay.url })
+        assertTrue(profileNegentropy.all { it.synchronizationFilter.authors?.toList() == listOf(alice) })
+        assertTrue(nostr.queuedEvents.any { it.purpose == MemberProfileSync.PURPOSE })
+
+        val negCountAfterFirst = profileNegentropy.size
+        val reqCountAfterFirst = nostr.queuedEvents.count { it.purpose == MemberProfileSync.PURPOSE }
+
+        // Emitting another room containing the same unresolved member must not re-queue alice.
+        rooms.value = listOf(
+            placeholderRoom,
+            room("second-room").copy(localParticipants = placeholderRoom.localParticipants),
+        )
+        settle()
+
+        assertEquals(negCountAfterFirst, nostr.queued.count { it.purpose == MemberProfileSync.PURPOSE })
+        assertEquals(reqCountAfterFirst, nostr.queuedEvents.count { it.purpose == MemberProfileSync.PURPOSE })
+
+        running.cancelAndJoin()
+    }
+
     // --- harness -------------------------------------------------------------------------
 
     /**
@@ -755,6 +823,7 @@ private class RecordingNostrRepository : NostrRepository by NostrRepository.NO_O
     /** (event id, relay it arrived from) */
     val saved = mutableListOf<Pair<String, String>>()
     val queued = mutableListOf<NegentropySynchronizeRequest>()
+    val queuedEvents = mutableListOf<SynchronizeNostrEventRequest>()
 
     override suspend fun saveNostrEvent(
         nostrEvent: NostrEvent,
@@ -770,5 +839,11 @@ private class RecordingNostrRepository : NostrRepository by NostrRepository.NO_O
         negentropySynchronizeRequests: List<NegentropySynchronizeRequest>,
     ) {
         queued += negentropySynchronizeRequests
+    }
+
+    override suspend fun queueSynchronizeNostrEvent(
+        synchronizeNostrEventRequests: List<SynchronizeNostrEventRequest>,
+    ) {
+        queuedEvents += synchronizeNostrEventRequests
     }
 }

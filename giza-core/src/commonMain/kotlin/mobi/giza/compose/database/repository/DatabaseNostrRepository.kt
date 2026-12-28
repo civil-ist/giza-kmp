@@ -211,6 +211,11 @@ class DatabaseNostrRepository(
         return database.profileDao().observeProfileByPublicKey(publicKey)
     }
 
+    override fun observeProfilesByPublicKeys(publicKeys: List<HexKey>): Flow<List<Profile>> {
+        if (publicKeys.isEmpty()) return kotlinx.coroutines.flow.flowOf(emptyList())
+        return database.profileDao().observeProfilesByPublicKeys(publicKeys)
+    }
+
     override suspend fun observeRelation(
         publicKey: HexKey,
         activePublicKey: HexKey
@@ -1529,6 +1534,33 @@ class DatabaseNostrRepository(
         }
     }
 
+    override suspend fun synchronizeNostrEventRequestFailed(
+        synchronizeNostrEventRequest: mobi.giza.compose.database.model.SynchronizeNostrEventRequest,
+    ) {
+        deviceGroupRetryMutex.withLock {
+            activeSynchronizeRequestIds.remove(synchronizeNostrEventRequest.id)
+            receivedDurableEventByRequestId.remove(synchronizeNostrEventRequest.id)
+            unpersistedResetRequests.remove(synchronizeNostrEventRequest.id)
+        }
+        try {
+            beforeSyncCompletionWriteHookForTest?.invoke(synchronizeNostrEventRequest.id)
+            database.synchronizeNostrEventRequestDao().markCompleteIfSent(
+                id = synchronizeNostrEventRequest.id,
+                status = "failed",
+                updatedAt = Clock.System.now(),
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
+            throw e
+        } catch (t: Throwable) {
+            logger.w(
+                "Failed to mark sync request ${synchronizeNostrEventRequest.id.take(16)}… as failed: ${t.message}",
+                t,
+            )
+        }
+    }
+
     override suspend fun synchronizeNostrEventRequestCompleted(synchronizeNostrEventRequest: mobi.giza.compose.database.model.SynchronizeNostrEventRequest) {
         var wasUnpersisted = false
         var hadDurableEvent = false
@@ -2453,8 +2485,10 @@ class DatabaseNostrRepository(
         }
         }
         storeFailure?.let { failure ->
-            deviceGroupRetryMutex.withLock {
-                receivedDurableEventByRequestId.remove(synchronizeNostrEventRequest.id)
+            if (!mobi.giza.compose.managers.SynchronizationEngine.isPermanentPerEventSyncFailure(failure)) {
+                deviceGroupRetryMutex.withLock {
+                    receivedDurableEventByRequestId.remove(synchronizeNostrEventRequest.id)
+                }
             }
             throw failure
         }

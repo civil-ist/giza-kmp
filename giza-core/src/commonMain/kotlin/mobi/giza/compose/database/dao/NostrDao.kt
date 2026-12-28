@@ -1365,7 +1365,8 @@ abstract class NostrDao(
                                     decryptedGiftWrapPayload = decryptedGiftWrapPayload,
                                     activeKeyPair = activeKeyPair,
                                     nostrEventId = nostrEvent.id,
-                                    relayURL = relayURL
+                                    relayURL = relayURL,
+                                    profilePublicKeysToSync = profilePublicKeysToSync,
                                 )
 
                                 if (localChatRoom == null) {
@@ -1411,7 +1412,8 @@ abstract class NostrDao(
                                     decryptedGiftWrapPayload = decryptedGiftWrapPayload,
                                     activeKeyPair = activeKeyPair,
                                     nostrEventId = nostrEvent.id,
-                                    relayURL = relayURL
+                                    relayURL = relayURL,
+                                    profilePublicKeysToSync = profilePublicKeysToSync,
                                 )
 
                                 if (localChatRoom == null) {
@@ -3440,7 +3442,8 @@ abstract class NostrDao(
         decryptedGiftWrapPayload: GiftWrapPayload,
         activeKeyPair: KeyPair,
         nostrEventId: String,
-        relayURL: String
+        relayURL: String,
+        profilePublicKeysToSync: MutableMap<String, MutableSet<String>>,
     ): LocalChatRoom? {
         database.chatRoomDao().findChatRoomById(decryptedGiftWrapPayload.chatRoomId)?.let { existing ->
             // Only the ritual's proposal carries the group's name, and a member catching up reads the
@@ -3481,6 +3484,8 @@ abstract class NostrDao(
                         nostrEventId = nostrEventId, // Will get overwritten by sync
                     )
                 )
+                profilePublicKeysToSync.getOrPut(relayURL) { mutableSetOf() }
+                    .add(participant.participantPublicKey)
             }
         }
 
