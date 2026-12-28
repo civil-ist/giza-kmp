@@ -54,7 +54,7 @@ internal actual fun resolvePublicRemoteMediaIps(host: String): List<String> {
         return emptyList()
     }
     if (addresses.isEmpty()) return emptyList()
-    val validated = ArrayList<String>(addresses.size)
+    val rawIps = ArrayList<String>(addresses.size)
     for (addr in addresses) {
         val rawIp = addr.hostAddress?.substringBefore('%') ?: return emptyList()
         if (
@@ -62,14 +62,13 @@ internal actual fun resolvePublicRemoteMediaIps(host: String): List<String> {
             addr.isLoopbackAddress ||
             addr.isLinkLocalAddress ||
             addr.isSiteLocalAddress ||
-            addr.isMulticastAddress ||
-            RemoteMediaPolicy.isDisallowedOrUnverifiedRemoteMediaHost(rawIp)
+            addr.isMulticastAddress
         ) {
             return emptyList()
         }
-        validated += rawIp
+        rawIps += rawIp
     }
-    return validated
+    return RemoteMediaPolicy.filterValidatedRemoteMediaIps(rawIps)
 }
 
 internal actual fun createPlatformSafeRemoteMediaClient(

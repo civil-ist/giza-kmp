@@ -73,11 +73,18 @@ class RemoteMediaSecurityJvmTest {
     }
 
     @Test
-    fun `remote media preferences default to tap-to-load with avatars disabled`() {
+    fun `remote media preferences keep post media tap-to-load and enable profile avatars by default`() {
         RemoteMediaPolicy.resetPreferences()
-        val prefs = RemoteMediaPolicy.preferences.value
-        assertFalse(prefs.autoLoadPostMedia)
-        assertFalse(prefs.autoLoadProfileAvatars)
+        try {
+            val prefs = RemoteMediaPolicy.preferences.value
+            assertFalse(prefs.autoLoadPostMedia)
+            assertTrue(prefs.autoLoadProfileAvatars)
+
+            RemoteMediaPolicy.setAutoLoadProfileAvatars(false)
+            assertFalse(RemoteMediaPolicy.preferences.value.autoLoadProfileAvatars)
+        } finally {
+            RemoteMediaPolicy.resetPreferences()
+        }
     }
 
     @Test
@@ -1052,6 +1059,71 @@ class RemoteMediaSecurityJvmTest {
             assertEquals("Nostr secret", seen.last().second, "a redirect within one origin keeps the authorization")
         } finally {
             client.close()
+        }
+    }
+
+    @Test
+    fun `filterValidatedRemoteMediaIps allows dual-stack IPv4 fallback while failing closed on private and IPv6-only hosts`() {
+        try {
+            RemoteMediaPolicy.clearNat64Prefixes()
+            assertTrue(!RemoteMediaPolicy.isNat64ProtectionVerified())
+
+            // Dual-stack CDN host on unverified (normal IPv4) network drops unverified IPv6, keeps public IPv4.
+            assertEquals(
+                listOf("104.21.10.20"),
+                RemoteMediaPolicy.filterValidatedRemoteMediaIps(
+                    listOf("104.21.10.20", "2606:4700:3030::6815:a14"),
+                ),
+            )
+            // IPv6-only host still fails closed when NAT64 prefix verification is unavailable.
+            assertEquals(
+                emptyList(),
+                RemoteMediaPolicy.filterValidatedRemoteMediaIps(
+                    listOf("2606:4700:3030::6815:a14"),
+                ),
+            )
+            // Dual-record SSRF rejects the entire host.
+            assertEquals(
+                emptyList(),
+                RemoteMediaPolicy.filterValidatedRemoteMediaIps(
+                    listOf("104.21.10.20", "127.0.0.1"),
+                ),
+            )
+            assertEquals(
+                emptyList(),
+                RemoteMediaPolicy.filterValidatedRemoteMediaIps(
+                    listOf("104.21.10.20", "::1"),
+                ),
+            )
+            assertEquals(
+                emptyList(),
+                RemoteMediaPolicy.filterValidatedRemoteMediaIps(
+                    listOf("104.21.10.20", "64:ff9b::127.0.0.1"),
+                ),
+            )
+
+            // Stale/known NAT64 prefix while unverified still rejects the entire host for embedded private IPv4.
+            val nat64Prefix = assertNotNull(RemoteMediaPolicy.parseNat64PrefixOrNull("2001:67c:2b0:db32::/96"))
+            RemoteMediaPolicy.setDetectedNat64Prefixes(listOf(nat64Prefix), verifiedForCurrentNetwork = false)
+            assertTrue(!RemoteMediaPolicy.isNat64ProtectionVerified())
+            assertEquals(
+                emptyList(),
+                RemoteMediaPolicy.filterValidatedRemoteMediaIps(
+                    listOf("104.21.10.20", "2001:67c:2b0:db32::127.0.0.1"),
+                ),
+            )
+
+            // Verified NAT64 network allows both public IPv4 and public IPv6.
+            RemoteMediaPolicy.setDetectedNat64Prefixes(listOf(nat64Prefix), verifiedForCurrentNetwork = true)
+            assertTrue(RemoteMediaPolicy.isNat64ProtectionVerified())
+            assertEquals(
+                listOf("104.21.10.20", "2606:4700:3030::6815:a14"),
+                RemoteMediaPolicy.filterValidatedRemoteMediaIps(
+                    listOf("104.21.10.20", "2606:4700:3030::6815:a14"),
+                ),
+            )
+        } finally {
+            RemoteMediaPolicy.clearNat64Prefixes()
         }
     }
 }

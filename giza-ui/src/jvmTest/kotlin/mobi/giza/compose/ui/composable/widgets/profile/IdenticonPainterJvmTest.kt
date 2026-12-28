@@ -13,11 +13,13 @@ import androidx.compose.ui.test.runDesktopComposeUiTest
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import mobi.giza.compose.network.RemoteMediaPolicy
+import mobi.giza.compose.network.RemoteMediaPreferences
 import mobi.giza.compose.ui.theme.GizaTheme
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalTestApi::class)
@@ -91,12 +93,29 @@ class IdenticonPainterJvmTest {
     }
 
     @Test
-    fun `ProfileAvatar renders identicon across light and dark themes and when remote avatars are disabled`() =
+    fun `resolveProfilePictureUrl loads safe HTTPS avatars by default and respects opt-out`() {
+        val defaultPrefs = RemoteMediaPreferences()
+        assertTrue(defaultPrefs.autoLoadProfileAvatars)
+        assertEquals(
+            "https://cdn.example.com/avatar.png",
+            resolveProfilePictureUrl(" https://cdn.example.com/avatar.png ", defaultPrefs),
+        )
+        assertNull(resolveProfilePictureUrl(null, defaultPrefs))
+        assertNull(resolveProfilePictureUrl("", defaultPrefs))
+        assertNull(resolveProfilePictureUrl("http://insecure.example.com/a.png", defaultPrefs))
+        assertNull(resolveProfilePictureUrl("https://127.0.0.1/a.png", defaultPrefs))
+
+        val optedOut = defaultPrefs.copy(autoLoadProfileAvatars = false)
+        assertNull(resolveProfilePictureUrl("https://cdn.example.com/avatar.png", optedOut))
+    }
+
+    @Test
+    fun `ProfileAvatar renders identicon fallback across light and dark themes with avatars enabled by default`() =
         runDesktopComposeUiTest(300, 300) {
             val pubkey = "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d"
             RemoteMediaPolicy.resetPreferences()
             try {
-                assertFalse(RemoteMediaPolicy.preferences.value.autoLoadProfileAvatars)
+                assertTrue(RemoteMediaPolicy.preferences.value.autoLoadProfileAvatars)
 
                 setContent {
                     GizaTheme(darkTheme = false) {

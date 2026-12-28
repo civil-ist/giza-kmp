@@ -19,6 +19,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import mobi.giza.compose.network.RemoteMediaPolicy
+import mobi.giza.compose.network.RemoteMediaPreferences
 import mobi.giza.compose.ui.theme.ConformancePreviews
 import mobi.giza.compose.ui.theme.spacing
 
@@ -52,16 +53,25 @@ fun ProfileAvatar(
     )
 }
 
+internal fun resolveProfilePictureUrl(
+    picture: String?,
+    prefs: RemoteMediaPreferences,
+): String? = if (prefs.autoLoadProfileAvatars) {
+    RemoteMediaPolicy.validateRemoteMediaUrlOrNull(picture)
+} else {
+    null
+}
+
 /**
  * The same avatar for a subject that has no `Profile` row.
  *
  * The picture and the name are all this ever wanted from a profile, so they are
  * what it takes.
  *
- * [name] only reaches the content description. When no remote picture is available or
- * auto-loading is disabled, this renders a deterministic Jdenticon identicon derived from
- * [publicKey], and uses the same identicon as [AsyncImage]'s placeholder, fallback, and
- * error painter.
+ * [name] only reaches the content description. Valid HTTPS profile photos load by default;
+ * the deterministic Jdenticon identicon derived from [publicKey] renders as the fallback
+ * when no picture is set, while loading, on load failure, or when `autoLoadProfileAvatars`
+ * is turned off.
  */
 @Composable
 fun ProfileAvatar(
@@ -80,11 +90,7 @@ fun ProfileAvatar(
     }
 
     val mediaPrefs by RemoteMediaPolicy.preferences.collectAsState()
-    val safePicture = if (mediaPrefs.autoLoadProfileAvatars) {
-        RemoteMediaPolicy.validateRemoteMediaUrlOrNull(picture)
-    } else {
-        null
-    }
+    val safePicture = resolveProfilePictureUrl(picture, mediaPrefs)
 
     if (safePicture == null) {
         Image(
