@@ -164,8 +164,10 @@ when (ledger.onLaunch()) {                          // opens and verifies the li
 - The old file may go only in a launch after the import's, once that check has passed. `retire`
   deletes the main file first and touches nothing else while it survives, since a `-wal` can hold
   rows the main file lacks; then the `-wal`, `-shm` and `-journal`. Each is gone only when its
-  directory reads and does not name it: an error deleting or looking is never taken for absence. It
-  is recorded retired only then, and the library's own database is refused.
+  directory reads and does not name it, or that directory is itself proven gone: an error deleting
+  or looking is never taken for absence. It is recorded retired only then. A path that would reach
+  any of the library database's own files -- main, `-wal`, `-shm`, `-journal`, however spelled -- is
+  refused before anything is deleted.
 - An import goes only into an empty library database: a row in any table but the library's own
   bookkeeping refuses it (`LegacyImportRefusedException`), and the old file stays. So the host imports
   first, before anything else writes to the library database.

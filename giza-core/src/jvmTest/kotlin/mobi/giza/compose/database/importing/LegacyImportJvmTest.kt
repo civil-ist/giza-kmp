@@ -272,6 +272,15 @@ class LegacyImportJvmTest {
     }
 
     @Test
+    fun `a table the library would never name, in the library database, refuses the import`(): Unit = runBlocking {
+        seedLegacy()
+        target.useWriterConnection { t -> t.usePrepared("CREATE TABLE \"host's table\" (`x` INTEGER)") { it.step() } }
+
+        assertFalse(target.isEmptyForLegacyImport())
+        assertFailsWith<LegacyImportRefusedException> { target.importLegacy(source) }
+    }
+
+    @Test
     fun `a table with no column in common drops every row, and says so in rows`(): Unit = runBlocking {
         source.execSQL("CREATE TABLE `Relay` (`address` TEXT, `flags` INTEGER)")
         source.execSQL("INSERT INTO `Relay` VALUES ('wss://one.example', 1), ('wss://two.example', NULL)")

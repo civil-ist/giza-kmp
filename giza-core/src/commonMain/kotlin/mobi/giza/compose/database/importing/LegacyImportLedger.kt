@@ -6,6 +6,7 @@ import co.touchlab.kermit.Logger
 import com.vitorpamplona.crypto.random.RandomInstance
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.model.LegacyImportRecord
+import okio.FileNotFoundException
 import okio.FileSystem
 import okio.Path
 import okio.Path.Companion.toPath
@@ -71,16 +72,19 @@ public class LegacyImportLedger internal constructor(
      *
      * The main file goes first, and nothing else is touched while it survives: a `-wal` can hold
      * committed rows its main file does not, so a main file left without it would have lost them.
-     * A file is gone only when its directory can be read and does not name it. An error deleting or
-     * looking is never taken for absence. The library's own database is refused.
+     * A file is gone only when its directory can be read and does not name it, or that directory is
+     * itself proven gone the same way. An error deleting or looking is never taken for absence.
+     *
+     * Refused, before anything is deleted, when any file it would delete is one of the library
+     * database's own: its main file, `-wal`, `-shm` or `-journal`, however the path is spelled.
      */
     public suspend fun retire(oldDatabasePath: String): Boolean {
         val state = onLaunch()
         check(state == State.READY_TO_RETIRE) { "The old database is not ready to retire: $state" }
-        val main = oldDatabasePath.toPath()
-        require(!isLibraryDatabase(main)) { "Refusing to retire the library's own database" }
-        for (suffix in SIDECARS) {
-            if (!deleteAndConfirm("$oldDatabasePath$suffix".toPath())) return false
+        val targets = SIDECARS.map { "$oldDatabasePath$it".toPath() }
+        require(!touchesLibraryDatabase(targets)) { "Refusing to delete the library's own database files" }
+        for (file in targets) {
+            if (!deleteAndConfirm(file)) return false
         }
         database.useWriterConnection { t ->
             t.usePrepared("UPDATE `LegacyImportRecord` SET `retiredAt` = ? WHERE `id` = ?") { update ->
@@ -102,18 +106,29 @@ public class LegacyImportLedger internal constructor(
         return isProvenGone(file)
     }
 
-    /** Gone only when its directory lists and does not name it. A directory that cannot be read proves nothing. */
+    /**
+     * Gone only when its directory lists and does not name it. A directory that does not exist is
+     * proven so by its own parent, the same way; one that cannot be read proves nothing.
+     */
     private fun isProvenGone(file: Path): Boolean {
-        val directory = file.parent ?: ".".toPath()
-        return try {
-            fileSystem.list(directory).none { it.name == file.name }
-        } catch (e: Exception) {
-            logger.w(e) { "Could not confirm $file is gone" }
-            false
+        var missing = file
+        var directory = file.parent ?: ".".toPath()
+        while (true) {
+            try {
+                return fileSystem.list(directory).none { it.name == missing.name }
+            } catch (e: FileNotFoundException) {
+                // The directory may be gone too. Its parent says whether it is.
+                missing = directory
+                directory = directory.parent ?: return false
+            } catch (e: Exception) {
+                logger.w(e) { "Could not confirm $file is gone" }
+                return false
+            }
         }
     }
 
-    private suspend fun isLibraryDatabase(path: Path): Boolean {
+    /** Whether any of [targets] is one of the library database's own files, compared canonically. */
+    private suspend fun touchesLibraryDatabase(targets: List<Path>): Boolean {
         val own = database.useReaderConnection { t ->
             t.usePrepared("PRAGMA database_list") { stmt ->
                 var file: String? = null
@@ -122,8 +137,12 @@ public class LegacyImportLedger internal constructor(
             }
         }
         if (own.isNullOrEmpty()) return false
-        fun canonical(p: Path) = runCatching { fileSystem.canonicalize(p) }.getOrDefault(p.normalized())
-        return canonical(path) == canonical(own.toPath())
+        // A sidecar may not exist yet, and only an existing path canonicalizes: then its folder does.
+        fun canonical(p: Path): Path = runCatching { fileSystem.canonicalize(p) }.getOrNull()
+            ?: p.parent?.let { parent -> runCatching { fileSystem.canonicalize(parent) / p.name }.getOrNull() }
+            ?: p.normalized()
+        val protected = SIDECARS.map { canonical("$own$it".toPath()) }.toSet()
+        return targets.any { canonical(it) in protected }
     }
 
     private suspend fun readRecord(): LegacyImportRecord? = database.useReaderConnection { t ->

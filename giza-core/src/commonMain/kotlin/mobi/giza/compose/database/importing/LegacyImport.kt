@@ -78,7 +78,9 @@ public suspend fun GizaDatabase.importLegacy(
 
 /**
  * Whether this library database holds nothing an import could collide with: not one row in any
- * table but the library's own bookkeeping. An import is refused otherwise, so it never merges into
+ * table but the two the library fills on open, `DatabaseStateEpoch` and
+ * `FrostSigningSessionLedger`. A `LegacyImportRecord` counts: it is an import already. A table with
+ * a name the library would never give one counts too. An import is refused otherwise, so it never merges into
  * rows already here -- a key package of the same id would keep this database's keys, not the old
  * one's. Being in use is not proof of an import; [LegacyImportLedger] reads the record an import
  * leaves.
@@ -666,7 +668,8 @@ internal suspend fun androidx.room3.Transactor.firstOccupiedTable(): String? =
     listOf("LegacyImportRecord").plus(tableNames().sorted())
         .distinct()
         .filter { it !in LegacyImport.BOOKKEEPING }
-        .firstOrNull { hasRows(it) }
+        // A name no library table has is not the library's: refused, not read.
+        .firstOrNull { !SAFE_NAME.matches(it) || hasRows(it) }
 
 internal suspend fun androidx.room3.Transactor.hasRows(table: String): Boolean =
     usePrepared("SELECT EXISTS(SELECT 1 FROM `${requireSafeName(table)}`)") { it.step(); it.getLong(0) != 0L }

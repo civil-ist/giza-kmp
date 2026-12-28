@@ -9,6 +9,7 @@ import fr.acinq.phoenix.security.keyStoreEncryption
 import kotlinx.coroutines.runBlocking
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
+import mobi.giza.compose.database.model.types.FrostSigningStage
 import mobi.giza.compose.security.DatabaseSecretKeySource
 import okio.FileMetadata
 import okio.FileSystem
@@ -161,6 +162,23 @@ class LegacyImportLedgerJvmTest {
     }
 
     @Test
+    fun `an old database whose whole folder is gone is retired`(): Unit = runBlocking {
+        seedSource()
+        val folder = File(dir, "old-data").apply { mkdirs() }
+        val old = File(folder, "curare.db").apply { writeText("old") }
+        val database = inMemory()
+        try {
+            LegacyImport(database, LegacyImportPlan.Default, launch = "one").run(source)
+            folder.deleteRecursively()
+
+            assertTrue(LegacyImportLedger(database, launch = "two", FileSystem.SYSTEM).retire(old.path))
+            assertEquals(LegacyImportLedger.State.RETIRED, LegacyImportLedger(database, "two", FileSystem.SYSTEM).onLaunch())
+        } finally {
+            database.close()
+        }
+    }
+
+    @Test
     fun `an import that fails leaves nothing recorded`(): Unit = runBlocking {
         seedSource()
         val database = inMemory()
@@ -177,7 +195,7 @@ class LegacyImportLedgerJvmTest {
     }
 
     @Test
-    fun `the library's own database is never retired`(): Unit = runBlocking {
+    fun `the library's own files are never retired, however the path is spelled`(): Unit = runBlocking {
         LegacyFixture.seedLegacy(source)
         withFileBackedDatabase { open, auxDb ->
             val first = open()
@@ -188,12 +206,30 @@ class LegacyImportLedgerJvmTest {
             }
             val reopened = open()
             try {
-                assertFailsWith<IllegalArgumentException> {
-                    LegacyImportLedger(reopened, launch = "two", FileSystem.SYSTEM).retire(auxDb.path)
+                val ledger = LegacyImportLedger(reopened, launch = "two", FileSystem.SYSTEM)
+                // The same files through a link to their folder: only a canonical path sees through it.
+                val link = File(dir, "link").toPath()
+                Files.createSymbolicLink(link, auxDb.parentFile.toPath())
+                val spellings = listOf("", "-wal", "-shm", "-journal").flatMap { suffix ->
+                    listOf(auxDb.path + suffix, link.resolve(auxDb.name + suffix).toString())
+                }
+                for (path in spellings) {
+                    assertFailsWith<IllegalArgumentException>(path) { ledger.retire(path) }
                 }
                 assertTrue(auxDb.exists())
             } finally {
                 reopened.close()
+            }
+            // And it still opens with everything in it, after a restart.
+            val restarted = open()
+            try {
+                assertEquals(
+                    FrostSigningStage.COMPLETE,
+                    restarted.frostSigningSessionDao().getSessionById("signed")!!.stage,
+                )
+                assertEquals(LegacyImportLedger.State.READY_TO_RETIRE, LegacyImportLedger(restarted, "three", FileSystem.SYSTEM).onLaunch())
+            } finally {
+                restarted.close()
             }
         }
     }
