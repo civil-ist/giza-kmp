@@ -597,4 +597,57 @@ class NostrDaoJvmTest {
             )
         )
     }
+
+    @Test
+    fun `creating a NIP-17 DKG room queues profile sync for newly minted participant placeholders`() = runBlocking {
+        val peerA = KeyPair()
+        val peerB = KeyPair()
+        val receiverHex = author
+        val peerAHex = peerA.pubKey.toHexKey()
+        val peerBHex = peerB.pubKey.toHexKey()
+        val sessionId = "1".repeat(64)
+
+        val proposalTags = mobi.giza.compose.nostr.dkg.DkgRitualEvents.assembleTags(
+            sessionId = sessionId,
+            threshold = 2,
+            subject = "dkg-profile-sync-test",
+        ) + arrayOf(
+            arrayOf("p", receiverHex),
+            arrayOf("p", peerBHex),
+        )
+        val rumor = RumorAssembler.assembleRumor<Event>(
+            pubKey = peerAHex,
+            ev = com.vitorpamplona.quartz.nip01Core.signers.eventTemplate(
+                kind = mobi.giza.compose.nostr.dkg.DkgRitualEvents.PROPOSAL,
+                description = "",
+                createdAt = 1_700_000_100L,
+            ) {
+                proposalTags.forEach { add(it) }
+            },
+        )
+        val peerASigner = NostrSignerSync(peerA)
+        val seal = peerASigner.signNormal<SealEvent>(
+            createdAt = rumor.createdAt,
+            kind = SealEvent.KIND,
+            tags = emptyArray(),
+            content = peerASigner.nip44Encrypt(rumor.toJson(), receiverHex),
+        )
+        val wrap = GiftWrapEvent.create(event = seal, recipientPubKey = receiverHex, createdAt = rumor.createdAt)
+        val nostrEvent = NostrEvent(
+            id = wrap.id,
+            pubKey = wrap.pubKey,
+            kind = wrap.kind,
+            tags = wrap.tags,
+            content = wrap.content,
+            sig = wrap.sig,
+            createdAt = Instant.fromEpochSeconds(wrap.createdAt),
+        )
+
+        store(nostrEvent)
+
+        val syncRequests = db.negentropySynchronizeRequestDao().getAll()
+        val queuedAuthors = syncRequests.flatMap { it.synchronizationFilter.authors?.toList().orEmpty() }.toSet()
+        assertTrue(peerAHex in queuedAuthors, "coordinator placeholder should be queued for profile sync")
+        assertTrue(peerBHex in queuedAuthors, "participant placeholder should be queued for profile sync")
+    }
 }

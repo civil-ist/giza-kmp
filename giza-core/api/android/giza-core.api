@@ -2665,6 +2665,7 @@ public abstract interface class mobi/giza/compose/database/dao/ProfileDao {
 	public abstract fun observeProfileByPublicKey (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public abstract fun observeProfileWithFollowersByPublicKey (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public abstract fun observeProfileWithFollowingByPublicKey (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
+	public abstract fun observeProfilesByPublicKeys (Ljava/util/List;)Lkotlinx/coroutines/flow/Flow;
 	public abstract fun reanchorPlaceholderProfile (Ljava/lang/String;Lkotlin/time/Instant;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun upsert (Lmobi/giza/compose/database/model/Profile;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 }
@@ -6530,6 +6531,7 @@ public final class mobi/giza/compose/database/model/intermdiate/LocalChatRoom {
 	public fun hashCode ()I
 	public final fun isNotesToSelf ()Z
 	public final fun lastChatMessagePreviewText ()Ljava/lang/String;
+	public final fun lastChatMessagePreviewText (Ljava/util/Map;)Ljava/lang/String;
 	public fun toString ()Ljava/lang/String;
 }
 
@@ -7267,6 +7269,7 @@ public final class mobi/giza/compose/database/repository/DatabaseNostrRepository
 	public fun observeProfileWithFollowers (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun observeProfileWithFollowing (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun observeProfileWithPublicKey (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun observeProfilesByPublicKeys (Ljava/util/List;)Lkotlinx/coroutines/flow/Flow;
 	public fun observePublicKeyRelays (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun observeRelation (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun observeSynchronizeNostrEventRequestByPurposeAndStatusCount (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -7300,6 +7303,7 @@ public final class mobi/giza/compose/database/repository/DatabaseNostrRepository
 	public fun setUpProfileForExistingKey (Ljava/lang/String;JLjava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun signInToProfile (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun synchronizeNostrEventRequestCompleted (Lmobi/giza/compose/database/model/SynchronizeNostrEventRequest;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun synchronizeNostrEventRequestFailed (Lmobi/giza/compose/database/model/SynchronizeNostrEventRequest;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun synchronizeNostrEventRequestProcessed (Lmobi/giza/compose/database/model/SynchronizeNostrEventRequest;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun unregisterDeliveryReceiptPublish (Ljava/lang/String;Lkotlinx/coroutines/Job;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun unregisterLinkPreviewPublish (Ljava/lang/String;Lkotlinx/coroutines/Job;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -13484,6 +13488,7 @@ public final class mobi/giza/compose/nostr/MemberProfileSync {
 	public static final field PURPOSE Ljava/lang/String;
 	public final fun profileRequests (Ljava/util/List;)Ljava/util/List;
 	public final fun requests (Ljava/util/List;)Ljava/util/List;
+	public final fun requests (Ljava/util/List;Ljava/util/List;)Ljava/util/List;
 	public final fun unresolvedMemberPublicKeys (Ljava/util/List;Ljava/lang/String;)Ljava/util/List;
 }
 
@@ -16918,6 +16923,7 @@ public abstract interface class mobi/giza/compose/repository/NostrRepository {
 	public abstract fun observeProfileWithFollowers (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun observeProfileWithFollowing (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun observeProfileWithPublicKey (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun observeProfilesByPublicKeys (Ljava/util/List;)Lkotlinx/coroutines/flow/Flow;
 	public abstract fun observeRelation (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun observeSynchronizeNostrEventRequestByPurposeAndStatusCount (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun observeUnsentSyncCount (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
@@ -16955,6 +16961,7 @@ public abstract interface class mobi/giza/compose/repository/NostrRepository {
 	public abstract fun setUpProfileForExistingKey (Ljava/lang/String;JLjava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun signInToProfile (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun synchronizeNostrEventRequestCompleted (Lmobi/giza/compose/database/model/SynchronizeNostrEventRequest;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun synchronizeNostrEventRequestFailed (Lmobi/giza/compose/database/model/SynchronizeNostrEventRequest;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun synchronizeNostrEventRequestProcessed (Lmobi/giza/compose/database/model/SynchronizeNostrEventRequest;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun unregisterDeliveryReceiptPublish (Ljava/lang/String;Lkotlinx/coroutines/Job;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun unregisterLinkPreviewPublish (Ljava/lang/String;Lkotlinx/coroutines/Job;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -16981,6 +16988,7 @@ public final class mobi/giza/compose/repository/NostrRepository$DefaultImpls {
 	public static fun newestGroupEventCreatedAt (Lmobi/giza/compose/repository/NostrRepository;Ljava/lang/String;Lkotlin/time/Instant;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static fun observeGroupEventCount (Lmobi/giza/compose/repository/NostrRepository;Ljava/util/List;)Lkotlinx/coroutines/flow/Flow;
 	public static fun observePendingBroadcastHeadPerRelay (Lmobi/giza/compose/repository/NostrRepository;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static fun observeProfilesByPublicKeys (Lmobi/giza/compose/repository/NostrRepository;Ljava/util/List;)Lkotlinx/coroutines/flow/Flow;
 	public static fun observeUnsentSyncCount (Lmobi/giza/compose/repository/NostrRepository;Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public static fun prepareForgetLocalAccount (Lmobi/giza/compose/repository/NostrRepository;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun publishNostrEvent$default (Lmobi/giza/compose/repository/NostrRepository;Lmobi/giza/compose/database/model/UnsignedNostrEvent;Lmobi/giza/compose/database/model/NostrEvent;Ljava/util/List;Lcom/vitorpamplona/quartz/nip01Core/crypto/KeyPair;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
@@ -16996,6 +17004,7 @@ public final class mobi/giza/compose/repository/NostrRepository$DefaultImpls {
 	public static fun resetSentSynchronizeNostrEventRequestToPending (Lmobi/giza/compose/repository/NostrRepository;Lmobi/giza/compose/database/model/SynchronizeNostrEventRequest;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun saveSearchQuery$default (Lmobi/giza/compose/repository/NostrRepository;Ljava/lang/String;[Lmobi/giza/compose/database/model/types/SynchronizationFilter;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public static synthetic fun searchableProfiles$default (Lmobi/giza/compose/repository/NostrRepository;[Ljava/lang/String;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+	public static fun synchronizeNostrEventRequestFailed (Lmobi/giza/compose/repository/NostrRepository;Lmobi/giza/compose/database/model/SynchronizeNostrEventRequest;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static fun unregisterDeliveryReceiptPublish (Lmobi/giza/compose/repository/NostrRepository;Ljava/lang/String;Lkotlinx/coroutines/Job;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static fun unregisterLinkPreviewPublish (Lmobi/giza/compose/repository/NostrRepository;Ljava/lang/String;Lkotlinx/coroutines/Job;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 }

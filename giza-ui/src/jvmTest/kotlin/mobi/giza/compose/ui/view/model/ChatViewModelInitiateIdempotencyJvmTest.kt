@@ -6,10 +6,14 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotEquals
+import kotlin.test.assertTrue
+import kotlin.time.Instant
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -18,9 +22,15 @@ import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
 import mobi.giza.compose.database.dao.RoomUnread
 import mobi.giza.compose.database.model.ChatRoom
+import mobi.giza.compose.database.model.NegentropySynchronizeRequest
+import mobi.giza.compose.database.model.Profile
+import mobi.giza.compose.database.model.SynchronizeNostrEventRequest
+import mobi.giza.compose.database.model.intermdiate.ChatRoomLastMessage
 import mobi.giza.compose.database.model.intermdiate.LocalChatMessage
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.database.model.intermdiate.LocalProfileWithFollowing
+import mobi.giza.compose.nostr.ChatMentions
+import mobi.giza.compose.nostr.MemberProfileSync
 import mobi.giza.compose.repository.ChatRepository
 import mobi.giza.compose.repository.DkgRepository
 import mobi.giza.compose.repository.FrostSigningRepository
@@ -161,5 +171,123 @@ class ChatViewModelInitiateIdempotencyJvmTest {
         assertEquals(1, roomListSubscriptions.get())
         assertEquals(1, unreadSubscriptions.get())
         assertEquals(1, profileSubscriptions.get())
+    }
+
+    @Test
+    fun `ChatRoomListViewModel survives mention profile flow failure and retries failed mention enqueue`() = runBlocking {
+        val mentionedKey = "9".repeat(64)
+        val room = LocalChatRoom(
+            chatRoom = ChatRoom(
+                id = roomId,
+                userPublicKey = userKey,
+                subject = "Mention room",
+                description = null,
+                mlsGroupState = "state",
+            ),
+            localParticipants = emptyList(),
+            lastChatMessage = ChatRoomLastMessage(
+                senderPublicKey = userKey,
+                isUserMessage = true,
+                content = "hi ${ChatMentions.formatMentionToken(mentionedKey)}",
+                messageType = "message",
+                directMessageRecipientPublicKey = null,
+                createdAt = Instant.fromEpochSeconds(1_700_000_000),
+            ),
+        )
+        val roomsFlow = MutableStateFlow(listOf(room))
+        val unreadFlow = MutableStateFlow<Map<String, RoomUnread>>(emptyMap())
+        val observeCalls = AtomicInteger(0)
+        val queueNegAttempts = AtomicInteger(0)
+        val queuedReqCount = AtomicInteger(0)
+        val chatRepo = object : ChatRepository by ChatRepository.NO_OP_CHAT_REPOSITORY {
+            override suspend fun observeChatRoomListByPublicKey(publicKey: String): Flow<List<LocalChatRoom>> = roomsFlow
+            override fun observeUnreadCounts(publicKey: String): Flow<Map<String, RoomUnread>> = unreadFlow
+        }
+        val nostrRepo = object : NostrRepository by NostrRepository.NO_OP_NOSTR_REPOSITORY {
+            override fun observeProfilesByPublicKeys(publicKeys: List<String>): Flow<List<Profile>> = flow {
+                if (observeCalls.incrementAndGet() == 1) {
+                    throw IllegalStateException("simulated SQLite bind limit error")
+                }
+                emit(emptyList())
+                delay(60_000)
+            }
+
+            override suspend fun queueNegentropySynchronizeRequest(
+                negentropySynchronizeRequests: List<NegentropySynchronizeRequest>,
+            ) {
+                if (negentropySynchronizeRequests.any { it.purpose == MemberProfileSync.PURPOSE }) {
+                    if (queueNegAttempts.incrementAndGet() == 1) {
+                        throw IllegalStateException("simulated transient queue failure")
+                    }
+                }
+            }
+
+            override suspend fun queueSynchronizeNostrEvent(
+                synchronizeNostrEventRequests: List<SynchronizeNostrEventRequest>,
+            ) {
+                if (synchronizeNostrEventRequests.any { it.purpose == MemberProfileSync.PURPOSE }) {
+                    queuedReqCount.incrementAndGet()
+                }
+            }
+        }
+
+        val vm = ChatRoomListViewModel(
+            initialChatRoomListUIState = ChatRoomListUIState.Loading,
+            publicKey = userKey,
+            nostrRepository = nostrRepo,
+            chatRepository = chatRepo,
+        )
+        vm.observeChatRoomFeed()
+
+        withTimeout(5_000) {
+            while (vm.chatRoomListUIState !is ChatRoomListUIState.Loaded || queueNegAttempts.get() < 1) {
+                delay(10)
+            }
+        }
+        assertEquals(listOf(room), (vm.chatRoomListUIState as ChatRoomListUIState.Loaded).chatRoomList)
+
+        // Next room emission re-runs flatMapLatest and retries the failed mention profile sync.
+        unreadFlow.value = mapOf(roomId to RoomUnread(chatRoomId = roomId, unread = 1, notifications = "all"))
+        withTimeout(5_000) {
+            while (queuedReqCount.get() < 1) {
+                delay(10)
+            }
+        }
+        assertTrue(queueNegAttempts.get() >= 2, "failed mention sync must not permanently poison requestedMentionProfileKeys")
+    }
+
+    @Test
+    fun `ChatRoomListUIState Loaded preserves legacy constructors copy and includes mentionedProfiles in equality`() {
+        val room = LocalChatRoom(
+            chatRoom = ChatRoom(
+                id = roomId,
+                userPublicKey = userKey,
+                subject = "Compat",
+                description = null,
+                mlsGroupState = "state",
+            ),
+            localParticipants = emptyList(),
+        )
+        val unread = mapOf(roomId to RoomUnread(chatRoomId = roomId, unread = 2, notifications = "all"))
+        val profile = Profile(
+            publicKey = "9".repeat(64),
+            displayName = "Mammut",
+            nostrEventId = "ev-1",
+            createdAt = Instant.fromEpochSeconds(1_700_000_000),
+        )
+
+        val oneArg = ChatRoomListUIState.Loaded(listOf(room))
+        val twoArg = ChatRoomListUIState.Loaded(listOf(room), unread)
+        val copied = oneArg.copy(unread = unread)
+        val threeArg = ChatRoomListUIState.Loaded(listOf(room), unread, mapOf(profile.publicKey to profile))
+        val threeArgSame = ChatRoomListUIState.Loaded(listOf(room), unread, mapOf(profile.publicKey to profile))
+
+        assertEquals(emptyMap(), oneArg.unread)
+        assertEquals(emptyMap(), oneArg.mentionedProfiles)
+        assertEquals(twoArg, copied)
+        assertEquals(threeArg, threeArgSame)
+        assertEquals(threeArg.hashCode(), threeArgSame.hashCode())
+        assertNotEquals(twoArg, threeArg)
+        assertEquals(mapOf(profile.publicKey to profile), threeArg.mentionedProfiles)
     }
 }

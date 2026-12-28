@@ -2,12 +2,14 @@ package mobi.giza.compose.nostr
 
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.metadata.MetadataEvent
+import com.vitorpamplona.quartz.nip01Core.relay.normalizer.RelayUrlNormalizer
 import mobi.giza.compose.database.GENESIS_AT
 import mobi.giza.compose.database.model.ChatRoom
 import mobi.giza.compose.database.model.Participant
 import mobi.giza.compose.database.model.Profile
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.database.model.intermdiate.LocalParticipant
+import mobi.giza.compose.extensions.memberName
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -125,6 +127,27 @@ class MemberProfileSyncTest {
             assertEquals(listOf(MetadataEvent.KIND), request.synchronizationFilters.first().kinds?.toList())
             assertEquals(listOf(alice, bob), request.synchronizationFilters.first().authors?.toList())
         }
+    }
+
+    @Test
+    fun `requests overload targets provided relays without duplicates`() {
+        val customA = RelayUrlNormalizer.normalize("wss://custom-a.example/")
+        val customB = RelayUrlNormalizer.normalize("wss://custom-b.example/")
+        val requests = MemberProfileSync.requests(listOf(alice), listOf(customA, customB, customA))
+
+        assertEquals(listOf(customA.url, customB.url), requests.map { it.relayURL })
+    }
+
+    @Test
+    fun `placeholder profile never leaks LOADING literal through humanReadableNameOrPubkey or memberName`() {
+        val ph = placeholder(alice)
+        assertEquals(alice.take(8), ph.humanReadableNameOrPubkey())
+        assertEquals(alice.take(8), alice.uppercase().memberName(listOf(member(alice, ph)), me))
+        assertEquals("You", me.uppercase().memberName(listOf(member(me, ph)), me))
+
+        val res = resolved(alice)
+        assertEquals("Somebody", res.humanReadableNameOrPubkey())
+        assertEquals("Somebody", alice.uppercase().memberName(listOf(member(alice, res)), me))
     }
 
     // --- fixtures -----------------------------------------------------------------------

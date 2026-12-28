@@ -1646,4 +1646,5 @@
     <string name="call_settings_problem_stun">A STUN server looks like stun:host:port</string>
     <string name="call_settings_problem_turn">A TURN server looks like turn:host:port or turns:host:port</string>
     <string name="call_settings_problem_credentials">A TURN server needs a username and a password</string>
+    <string name="chat_room_left_label">Left</string>
 </resources>

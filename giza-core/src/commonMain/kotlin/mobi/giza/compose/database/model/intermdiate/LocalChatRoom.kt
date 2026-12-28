@@ -6,7 +6,8 @@ import mobi.giza.compose.database.model.ChatMessage
 import mobi.giza.compose.database.model.ChatRoom
 import mobi.giza.compose.database.model.MarmotRouting
 import mobi.giza.compose.database.model.Participant
-import mobi.giza.compose.extensions.memberName
+import mobi.giza.compose.database.model.Profile
+import mobi.giza.compose.extensions.shortened
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import mobi.giza.compose.database.model.title
 import mobi.giza.compose.nostr.NotesToSelf
@@ -89,7 +90,9 @@ data class LocalChatRoom(
      * - anything else is somebody's words, prefixed with who said them -- except in a
      *   two-person room, where the only other name is already the row's title.
      */
-    fun lastChatMessagePreviewText(): String? {
+    fun lastChatMessagePreviewText(): String? = lastChatMessagePreviewText(emptyMap())
+
+    fun lastChatMessagePreviewText(extraProfiles: Map<HexKey, Profile>): String? {
         val lastChatMessage = lastChatMessage ?: return null
 
         if (lastChatMessage.messageType in ChatMessage.DKG_TYPES ||
@@ -107,7 +110,7 @@ data class LocalChatRoom(
                 lastChatMessage.messageType in ChatMessage.FROST_AUTHORED_TYPES
 
             return if (isAuthored) {
-                "${nameFor(lastChatMessage.senderPublicKey)} ${lastChatMessage.content}"
+                "${nameFor(lastChatMessage.senderPublicKey, extraProfiles)} ${lastChatMessage.content}"
             } else {
                 lastChatMessage.content
             }
@@ -119,7 +122,7 @@ data class LocalChatRoom(
 
         if (lastChatMessage.messageType == ChatMessage.TYPE_AGENT_APPROVAL) {
             val summary = mobi.giza.compose.nostr.AgentApprovals.previewText(lastChatMessage.content)
-            return "${nameFor(lastChatMessage.senderPublicKey)}: $summary"
+            return "${nameFor(lastChatMessage.senderPublicKey, extraProfiles)}: $summary"
         }
 
         if (lastChatMessage.messageType == ChatMessage.TYPE_AGENT_APPROVAL_REPLY) {
@@ -127,19 +130,19 @@ data class LocalChatRoom(
             return if (lastChatMessage.isUserMessage) {
                 "You: $summary"
             } else {
-                "${nameFor(lastChatMessage.senderPublicKey)}: $summary"
+                "${nameFor(lastChatMessage.senderPublicKey, extraProfiles)}: $summary"
             }
         }
 
         if (lastChatMessage.messageType == ChatMessage.TYPE_DIRECT_MESSAGE &&
             lastChatMessage.content.isBlank()
         ) {
-            return "${nameFor(lastChatMessage.senderPublicKey)} sent a private message to " +
-                nameFor(lastChatMessage.directMessageRecipientPublicKey)
+            return "${nameFor(lastChatMessage.senderPublicKey, extraProfiles)} sent a private message to " +
+                nameFor(lastChatMessage.directMessageRecipientPublicKey, extraProfiles)
         }
 
         val isGroup = chatRoom.title != null || accountParticipants.count {
-            it.participant.participantPublicKey != chatRoom.userPublicKey
+            !it.participant.participantPublicKey.equals(chatRoom.userPublicKey, ignoreCase = true)
         } > 1
 
         val preview = mobi.giza.compose.nostr.ChatMentions.replaceMentionsPlainText(
@@ -147,21 +150,36 @@ data class LocalChatRoom(
                 lastChatMessage.content,
                 lastChatMessage.linkPreviewTitle,
             ),
-            resolveName = ::nameFor,
+            resolveName = { pubkey -> nameFor(pubkey, extraProfiles) },
         )
 
         return when {
             // Every note is the user's own, so "You:" would only be noise.
             isNotesToSelf -> preview
             lastChatMessage.isUserMessage -> "You: $preview"
-            isGroup -> "${nameFor(lastChatMessage.senderPublicKey)}: $preview"
+            isGroup -> "${nameFor(lastChatMessage.senderPublicKey, extraProfiles)}: $preview"
             else -> preview
         }
     }
 
     /** "someone" for a message with no recipient -- which no direct message has. */
-    private fun nameFor(publicKey: HexKey?): String =
-        publicKey?.memberName(accountParticipants, chatRoom.userPublicKey) ?: "someone"
+    private fun nameFor(publicKey: HexKey?, extraProfiles: Map<HexKey, Profile>): String {
+        if (publicKey == null) return "someone"
+        if (publicKey.equals(chatRoom.userPublicKey, ignoreCase = true)) return "You"
+        val participantProfile = accountParticipants
+            .firstOrNull { it.participant.participantPublicKey.equals(publicKey, ignoreCase = true) }
+            ?.profile
+        if (participantProfile?.isResolved() == true) {
+            return participantProfile.humanReadableNameOrPubkey()
+        }
+        val extraProfile = extraProfiles[publicKey]
+            ?: extraProfiles[publicKey.lowercase()]
+            ?: extraProfiles.entries.firstOrNull { it.key.equals(publicKey, ignoreCase = true) }?.value
+        if (extraProfile?.isResolved() == true) {
+            return extraProfile.humanReadableNameOrPubkey()
+        }
+        return publicKey.shortened()
+    }
 
     override fun toString(): String =
         "LocalChatRoom(chatRoom=$chatRoom, participants=${accountParticipants.size}, routings=${routings.size})"

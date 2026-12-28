@@ -35,6 +35,9 @@ interface ProfileDao {
     @Query("SELECT * FROM Profile WHERE publicKey IN (:publicKeys)")
     suspend fun getProfileByPublicKeys(publicKeys: List<String>): List<Profile>
 
+    @Query("SELECT * FROM Profile WHERE publicKey IN (:publicKeys)")
+    fun observeProfilesByPublicKeys(publicKeys: List<String>): Flow<List<Profile>>
+
     @Query("SELECT * FROM NostrEvent WHERE kind = 0 AND pubKey = :publicKey")
     fun observeProfileWithFollowersByPublicKey(publicKey: String): Flow<mobi.giza.compose.database.model.intermdiate.LocalProfileWithFollowers?>
 

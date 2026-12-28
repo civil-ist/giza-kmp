@@ -33,6 +33,9 @@ interface NostrRepository {
 
     suspend fun observeProfileWithPublicKey(publicKey: HexKey): Flow<Profile?>
 
+    /** Observes [Profile] rows for all [publicKeys], emitting updates as profiles resolve. */
+    fun observeProfilesByPublicKeys(publicKeys: List<HexKey>): Flow<List<Profile>> = kotlinx.coroutines.flow.flowOf(emptyList())
+
     suspend fun observeRelation(publicKey: HexKey, activePublicKey: HexKey): Flow<List<Connection>>
 
     suspend fun deleteConnection(connection: Connection)
@@ -216,6 +219,9 @@ interface NostrRepository {
 
     /** Resets a single `sent` sync request back to `pending` (e.g., on backoff/permit cancellation or handler interruption). */
     suspend fun resetSentSynchronizeNostrEventRequestToPending(synchronizeNostrEventRequest: SynchronizeNostrEventRequest) = Unit
+
+    /** Marks a `sent` sync request as terminally `failed` after exhausting transient retries. */
+    suspend fun synchronizeNostrEventRequestFailed(synchronizeNostrEventRequest: SynchronizeNostrEventRequest) = Unit
 
     suspend fun negentropySynchronizeRequestProcessed(negentropySynchronizeRequest: NegentropySynchronizeRequest)
 

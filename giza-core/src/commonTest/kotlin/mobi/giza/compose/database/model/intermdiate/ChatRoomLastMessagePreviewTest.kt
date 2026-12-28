@@ -1,9 +1,11 @@
 package mobi.giza.compose.database.model.intermdiate
 
+import mobi.giza.compose.database.GENESIS_AT
 import mobi.giza.compose.database.model.ChatMessage
 import mobi.giza.compose.database.model.ChatRoom
 import mobi.giza.compose.database.model.Participant
 import mobi.giza.compose.database.model.Profile
+import mobi.giza.compose.nostr.ChatMentions
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -245,5 +247,78 @@ class ChatRoomLastMessagePreviewTest {
             "${stranger.take(8)}: hello",
             room(listOf(alice, bob), message(sender = stranger)).lastChatMessagePreviewText()
         )
+    }
+
+    @Test
+    fun `NIP-27 mentions of non-participants resolve via extraProfiles and ignore unresolved placeholders`() {
+        val carol = "1".repeat(64)
+        val dave = "2".repeat(64)
+        val eve = "3".repeat(64)
+        val content =
+            "${ChatMentions.formatMentionToken(carol)}, " +
+                "${ChatMentions.formatMentionToken(dave)}, " +
+                "${ChatMentions.formatMentionToken(eve)} and 2 more members"
+
+        val extra = mapOf(
+            carol.uppercase() to Profile(
+                publicKey = carol,
+                displayName = "Carol",
+                nostrEventId = "d".repeat(64),
+                createdAt = Instant.fromEpochSeconds(1_700_000_000),
+            ),
+            dave to Profile(
+                publicKey = dave,
+                displayName = "LOADING...",
+                nostrEventId = "d".repeat(64),
+                createdAt = GENESIS_AT,
+            ),
+        )
+
+        assertEquals(
+            "@Carol, @${dave.take(8)}, @${eve.take(8)} and 2 more members",
+            room(listOf(alice), message(content = content)).lastChatMessagePreviewText(extra),
+        )
+    }
+
+    @Test
+    fun `unresolved participant placeholder never shadows resolved extraProfile or leaks LOADING`() {
+        val unresolvedRoom = LocalChatRoom(
+            chatRoom = ChatRoom(
+                id = "11".repeat(32),
+                userPublicKey = user,
+                subject = null,
+                description = null,
+                mlsGroupState = null,
+            ),
+            localParticipants = listOf(alice, user).map { publicKey ->
+                LocalParticipant(
+                    participant = Participant(
+                        participantPublicKey = publicKey,
+                        chatRoomId = "11".repeat(32),
+                        relayHint = null,
+                    ),
+                    profile = Profile(
+                        publicKey = publicKey,
+                        displayName = "LOADING...",
+                        nostrEventId = "d".repeat(64),
+                        createdAt = GENESIS_AT,
+                    ),
+                )
+            },
+            lastChatMessage = message(
+                content = "ping ${ChatMentions.formatMentionToken(alice.uppercase())}",
+                sender = alice.uppercase(),
+            ),
+        )
+
+        assertEquals("ping @${alice.take(8)}", unresolvedRoom.lastChatMessagePreviewText())
+
+        val resolvedAlice = Profile(
+            publicKey = alice,
+            displayName = "Alice",
+            nostrEventId = "d".repeat(64),
+            createdAt = Instant.fromEpochSeconds(1_700_000_000),
+        )
+        assertEquals("ping @Alice", unresolvedRoom.lastChatMessagePreviewText(mapOf(alice to resolvedAlice)))
     }
 }
