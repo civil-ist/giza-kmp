@@ -14,6 +14,7 @@ import mobi.giza.compose.database.model.GroupSignedEvent
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.nostr.GroupNostrProfile
 import mobi.giza.compose.nostr.GroupPost
+import mobi.giza.compose.nostr.GroupRelayList
 
 sealed interface ChatRoomDetailUIState {
     data class Loaded(
@@ -79,6 +80,13 @@ sealed interface ChatRoomDetailUIState {
          * device holds. docs/group-nostr-profile-and-posts.md.
          */
         val groupPosts: List<GroupPost> = emptyList(),
+        /**
+         * Where the group has said it lives on nostr, one entry per relay set, for the
+         * row that counts how many it has agreed; the lists are read on
+         * `GroupRelaysScreen`. Empty only in a room with none of this to say.
+         * docs/group-nostr-profile-and-posts.md, D1.
+         */
+        val groupRelayLists: List<GroupRelayList> = emptyList(),
         /** How many confederation proposals naming this group this device holds. docs/confederation.md. */
         val confederationProposalCount: Int = 0,
         /** The group's inbox, for its row; null where this device has nothing of it to show. */

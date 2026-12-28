@@ -7,6 +7,8 @@ import mobi.giza.compose.nostr.NotesToSelf
 import mobi.giza.compose.managers.NotesToSelfDeletion
 import mobi.giza.compose.nostr.DisappearingMessages
 import mobi.giza.compose.nostr.GroupPost
+import mobi.giza.compose.nostr.GroupRelayList
+import mobi.giza.compose.nostr.GroupRelaySet
 import mobi.giza.compose.nostr.GroupNostrProfile
 import com.vitorpamplona.quartz.nip09Deletions.DeletionRequestEvent
 import androidx.room3.immediateTransaction
@@ -391,6 +393,19 @@ class DatabaseChatRepository(
         logger.e("Error reading the posts of $chatRoomId", e)
         emptyList()
     }
+
+    override suspend fun groupRelayLists(chatRoomId: String): List<GroupRelayList> =
+        // One query per set rather than one for the room: the four kinds are
+        // indexed, and a room's whole signed history is every statement it has
+        // ever agreed. Not caught, unlike the readings above: four unsigned sets
+        // would lose the Blocked list, and broadcast routes by it.
+        GroupRelaySet.entries.map { set ->
+            GroupRelayList.newestAmong(
+                signedEvents = database.groupSignedEventDao().getByChatRoomIdAndKind(chatRoomId, set.kind),
+                chatRoomId = chatRoomId,
+                set = set,
+            )
+        }
 
     override suspend fun groupSignedEvent(chatRoomId: String, id: HexKey): GroupSignedEvent? = try {
         database.groupSignedEventDao().getById(id)?.takeIf { it.chatRoomId == chatRoomId }

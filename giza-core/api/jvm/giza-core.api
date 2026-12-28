@@ -3227,6 +3227,7 @@ public final class mobi/giza/compose/database/model/ChatMessage : mobi/giza/comp
 	public static final field TYPE_GROUP_DM_FORGOTTEN Ljava/lang/String;
 	public static final field TYPE_GROUP_POST_SIGNED Ljava/lang/String;
 	public static final field TYPE_GROUP_PROFILE_SIGNED Ljava/lang/String;
+	public static final field TYPE_GROUP_RELAYS_SIGNED Ljava/lang/String;
 	public static final field TYPE_INBOX_ANNOUNCED Ljava/lang/String;
 	public static final field TYPE_INBOX_FORGOTTEN Ljava/lang/String;
 	public static final field TYPE_INBOX_KEY_COMPLETE Ljava/lang/String;
@@ -7011,6 +7012,7 @@ public final class mobi/giza/compose/database/repository/DatabaseChatRepository 
 	public fun groupKeyState (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun groupNostrProfile (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun groupPosts (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun groupRelayLists (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun groupSignedEvent (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun groupsMadeIn (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun holdsShare (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -10396,10 +10398,13 @@ public final class mobi/giza/compose/managers/GroupKeyStateManager {
 public final class mobi/giza/compose/managers/GroupStatementRefusal {
 	public static final field INSTANCE Lmobi/giza/compose/managers/GroupStatementRefusal;
 	public static final field REASON Ljava/lang/String;
+	public static final field RELAYS_REASON Ljava/lang/String;
 	public final fun isBlankPost (Ljava/lang/String;)Z
 	public final fun isUnreadableProfile ([[Ljava/lang/String;Ljava/lang/String;)Z
 	public final fun of (Lcom/vitorpamplona/quartz/nip01Core/core/Event;)Ljava/lang/String;
 	public final fun of (Ljava/util/List;)Ljava/lang/String;
+	public final fun reasonFor (Ljava/util/List;)Ljava/lang/String;
+	public final fun relayListProblem (I[[Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;
 }
 
 public final class mobi/giza/compose/managers/HistoryGroupMeta {
@@ -13031,6 +13036,7 @@ public final class mobi/giza/compose/nostr/DmRelayRouting {
 	public final fun extractVerifiedEvent (Ljava/util/List;Ljava/lang/String;)Lmobi/giza/compose/database/model/NostrEvent;
 	public final fun parseAnnouncedRelays ([[Ljava/lang/String;)Ljava/util/List;
 	public final fun parseRoomRelays (Ljava/util/List;)Ljava/util/List;
+	public final fun publicRelayOrNull (Ljava/lang/String;)Lcom/vitorpamplona/quartz/nip01Core/relay/normalizer/NormalizedRelayUrl;
 	public final fun unionRoomRelays (Ljava/util/List;Ljava/util/List;Ljava/util/List;)Ljava/util/List;
 	public static synthetic fun unionRoomRelays$default (Lmobi/giza/compose/nostr/DmRelayRouting;Ljava/util/List;Ljava/util/List;Ljava/util/List;ILjava/lang/Object;)Ljava/util/List;
 	public final fun unionWithDefaults (Ljava/util/List;Ljava/util/List;)Ljava/util/List;
@@ -13210,6 +13216,73 @@ public final class mobi/giza/compose/nostr/GroupPost$Companion {
 	public final fun newestFirstAmong (Ljava/util/List;Ljava/lang/String;)Ljava/util/List;
 	public final fun of (Lmobi/giza/compose/database/model/GroupSignedEvent;Ljava/lang/String;)Lmobi/giza/compose/nostr/GroupPost;
 	public final fun template (Ljava/lang/String;)Lcom/vitorpamplona/quartz/nip01Core/signers/EventTemplate;
+}
+
+public final class mobi/giza/compose/nostr/GroupRelay {
+	public fun <init> (Lcom/vitorpamplona/quartz/nip01Core/relay/normalizer/NormalizedRelayUrl;ZZ)V
+	public synthetic fun <init> (Lcom/vitorpamplona/quartz/nip01Core/relay/normalizer/NormalizedRelayUrl;ZZILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Lcom/vitorpamplona/quartz/nip01Core/relay/normalizer/NormalizedRelayUrl;
+	public final fun component2 ()Z
+	public final fun component3 ()Z
+	public final fun copy (Lcom/vitorpamplona/quartz/nip01Core/relay/normalizer/NormalizedRelayUrl;ZZ)Lmobi/giza/compose/nostr/GroupRelay;
+	public static synthetic fun copy$default (Lmobi/giza/compose/nostr/GroupRelay;Lcom/vitorpamplona/quartz/nip01Core/relay/normalizer/NormalizedRelayUrl;ZZILjava/lang/Object;)Lmobi/giza/compose/nostr/GroupRelay;
+	public final fun displayUrl ()Ljava/lang/String;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getRead ()Z
+	public final fun getUrl ()Lcom/vitorpamplona/quartz/nip01Core/relay/normalizer/NormalizedRelayUrl;
+	public final fun getWrite ()Z
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/nostr/GroupRelayList {
+	public static final field Companion Lmobi/giza/compose/nostr/GroupRelayList$Companion;
+	public fun <init> (Lmobi/giza/compose/nostr/GroupRelaySet;Lmobi/giza/compose/database/model/GroupSignedEvent;Ljava/util/List;)V
+	public final fun component1 ()Lmobi/giza/compose/nostr/GroupRelaySet;
+	public final fun component2 ()Lmobi/giza/compose/database/model/GroupSignedEvent;
+	public final fun component3 ()Ljava/util/List;
+	public final fun copy (Lmobi/giza/compose/nostr/GroupRelaySet;Lmobi/giza/compose/database/model/GroupSignedEvent;Ljava/util/List;)Lmobi/giza/compose/nostr/GroupRelayList;
+	public static synthetic fun copy$default (Lmobi/giza/compose/nostr/GroupRelayList;Lmobi/giza/compose/nostr/GroupRelaySet;Lmobi/giza/compose/database/model/GroupSignedEvent;Ljava/util/List;ILjava/lang/Object;)Lmobi/giza/compose/nostr/GroupRelayList;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getRelays ()Ljava/util/List;
+	public final fun getSet ()Lmobi/giza/compose/nostr/GroupRelaySet;
+	public final fun getSignedAt ()Lkotlin/time/Instant;
+	public final fun getSignedEvent ()Lmobi/giza/compose/database/model/GroupSignedEvent;
+	public fun hashCode ()I
+	public final fun isAgreed ()Z
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/nostr/GroupRelayList$Companion {
+	public final fun allAmong (Ljava/util/List;Ljava/lang/String;)Ljava/util/List;
+	public final fun newestAmong (Ljava/util/List;Ljava/lang/String;Lmobi/giza/compose/nostr/GroupRelaySet;)Lmobi/giza/compose/nostr/GroupRelayList;
+	public final fun of (Lmobi/giza/compose/database/model/GroupSignedEvent;Ljava/lang/String;Lmobi/giza/compose/nostr/GroupRelaySet;)Lmobi/giza/compose/nostr/GroupRelayList;
+}
+
+public final class mobi/giza/compose/nostr/GroupRelaySet : java/lang/Enum {
+	public static final field Blocked Lmobi/giza/compose/nostr/GroupRelaySet;
+	public static final field Companion Lmobi/giza/compose/nostr/GroupRelaySet$Companion;
+	public static final field General Lmobi/giza/compose/nostr/GroupRelaySet;
+	public static final field Messages Lmobi/giza/compose/nostr/GroupRelaySet;
+	public static final field Search Lmobi/giza/compose/nostr/GroupRelaySet;
+	public final fun defaults ()Ljava/util/List;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public final fun getHasReadWriteMarkers ()Z
+	public final fun getKind ()I
+	public final fun getRelayTagName ()Ljava/lang/String;
+	public final fun invalidRelayIn ([[Ljava/lang/String;)Ljava/lang/String;
+	public final fun isInbox ()Z
+	public final fun parse ([[Ljava/lang/String;)Ljava/util/List;
+	public final fun template (Ljava/util/List;J)Lcom/vitorpamplona/quartz/nip01Core/signers/EventTemplate;
+	public static synthetic fun template$default (Lmobi/giza/compose/nostr/GroupRelaySet;Ljava/util/List;JILjava/lang/Object;)Lcom/vitorpamplona/quartz/nip01Core/signers/EventTemplate;
+	public static fun valueOf (Ljava/lang/String;)Lmobi/giza/compose/nostr/GroupRelaySet;
+	public static fun values ()[Lmobi/giza/compose/nostr/GroupRelaySet;
+}
+
+public final class mobi/giza/compose/nostr/GroupRelaySet$Companion {
+	public final fun getKINDS ()Ljava/util/Set;
+	public final fun ofKind (I)Lmobi/giza/compose/nostr/GroupRelaySet;
+	public final fun relayUrlOrNull (Ljava/lang/String;)Lcom/vitorpamplona/quartz/nip01Core/relay/normalizer/NormalizedRelayUrl;
 }
 
 public final class mobi/giza/compose/nostr/ImageHeaders {
@@ -16318,6 +16391,7 @@ public abstract interface class mobi/giza/compose/repository/ChatRepository {
 	public abstract fun groupKeyState (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun groupNostrProfile (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun groupPosts (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun groupRelayLists (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun groupSignedEvent (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun groupsMadeIn (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun holdsShare (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -16409,6 +16483,7 @@ public final class mobi/giza/compose/repository/ChatRepository$DefaultImpls {
 	public static fun getPublicKeysWithMarmotKeyPackage (Lmobi/giza/compose/repository/ChatRepository;Lmobi/giza/compose/nostr/MarmotProfile;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun getPublicKeysWithMarmotKeyPackage$default (Lmobi/giza/compose/repository/ChatRepository;Lmobi/giza/compose/nostr/MarmotProfile;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public static fun groupDmRow (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static fun groupRelayLists (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static fun inboxSummary (Lmobi/giza/compose/repository/ChatRepository;Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static fun markChatRoomRead (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static fun memberConfederations (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;

@@ -52,6 +52,10 @@ import mobi.giza.compose.ui.composable.navigation.routes.EditGroupNostrProfileRo
 import mobi.giza.compose.ui.composable.navigation.routes.GroupNostrProfileRoute
 import mobi.giza.compose.ui.composable.EditGroupNostrProfileScreen
 import mobi.giza.compose.ui.composable.GroupNostrProfileScreen
+import mobi.giza.compose.ui.composable.navigation.routes.EditGroupRelaysRoute
+import mobi.giza.compose.ui.composable.navigation.routes.GroupRelaysRoute
+import mobi.giza.compose.ui.composable.EditGroupRelaysScreen
+import mobi.giza.compose.ui.composable.GroupRelaysScreen
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
 import androidx.compose.material3.MaterialTheme
@@ -1571,6 +1575,46 @@ fun GizaNavHost(
                         // than to an edit whose proposal has already gone out.
                         navController.navigate(route = signingRoute) {
                             popUpTo<EditGroupNostrProfileRoute> {
+                                inclusive = true
+                            }
+                        }
+                    },
+                    onNavigateBack = {
+                        navController.popBackStack()
+                    }
+                )
+            }
+            // The group's relay lists: docs/group-nostr-profile-and-posts.md, D1.
+            composable<GroupRelaysRoute> { backStackEntry ->
+                val route = backStackEntry.toRoute<GroupRelaysRoute>()
+
+                GroupRelaysScreen(
+                    activeUserPublicKey = route.activeUserPublicKey,
+                    chatRoomId = route.chatRoomId,
+                    relayHint = route.relayHint,
+                    chatRepository = databaseChatRepository,
+                    onNavigateToRoute = { actionRoute ->
+                        navController.navigate(route = actionRoute)
+                    },
+                    onNavigateBack = {
+                        navController.popBackStack()
+                    }
+                )
+            }
+            composable<EditGroupRelaysRoute> { backStackEntry ->
+                val route = backStackEntry.toRoute<EditGroupRelaysRoute>()
+
+                EditGroupRelaysScreen(
+                    activeUserPublicKey = route.activeUserPublicKey,
+                    chatRoomId = route.chatRoomId,
+                    relayHint = route.relayHint,
+                    chatRepository = databaseChatRepository,
+                    frostSigningRepository = databaseFrostSigningRepository,
+                    onNavigateToRouteAndPopUpInclusive = { signingRoute ->
+                        // Replace the form so back returns to the lists rather than
+                        // to an edit whose proposal has already gone out.
+                        navController.navigate(route = signingRoute) {
+                            popUpTo<EditGroupRelaysRoute> {
                                 inclusive = true
                             }
                         }

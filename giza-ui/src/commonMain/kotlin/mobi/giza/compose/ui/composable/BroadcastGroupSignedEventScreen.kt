@@ -74,6 +74,8 @@ import mobi.giza.compose.resources.that_is_not_a_relay_address
 import mobi.giza.compose.resources.that_relay_is_already_in_this_list
 import mobi.giza.compose.resources.the_signed_event
 import mobi.giza.compose.resources.the_app_s_publishing_relays_are_filled_in
+import mobi.giza.compose.resources.where_the_group_has_said_it_lives_is_filled_in
+import mobi.giza.compose.nostr.GroupRelaySet
 import org.jetbrains.compose.resources.stringResource
 import mobi.giza.compose.database.model.ChatRoom
 import mobi.giza.compose.database.model.GroupSignedEvent
@@ -173,7 +175,10 @@ fun BroadcastGroupSignedEventScreen(
                 // test -- fills in the same as the app does. Once only, so a list
                 // the member emptied stays empty.
                 LaunchedEffect(broadcastGroupSignedEventUIState) {
-                    broadcastGroupSignedEventViewModel.seedRelays(kind = signedEvent.kind)
+                    broadcastGroupSignedEventViewModel.seedRelays(
+                        relayLists = broadcastGroupSignedEventUIState.relayLists,
+                        kind = signedEvent.kind,
+                    )
                 }
 
                 // A refusal is about what is in the field, so it goes the moment
@@ -279,8 +284,16 @@ fun BroadcastGroupSignedEventScreen(
                             )
 
                             Text(
+                                // Says where the seeded list came from, by the same test
+                                // `defaultRelaysFor` uses: the group's General list when it
+                                // names a relay the group writes to, the app's publishing
+                                // relays otherwise.
                                 text = stringResource(
-                                    Res.string.the_app_s_publishing_relays_are_filled_in
+                                    if (broadcastGroupSignedEventUIState.relayLists.any { list -> list.set == GroupRelaySet.General && list.relays.any { it.write } }) {
+                                        Res.string.where_the_group_has_said_it_lives_is_filled_in
+                                    } else {
+                                        Res.string.the_app_s_publishing_relays_are_filled_in
+                                    }
                                 ),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant

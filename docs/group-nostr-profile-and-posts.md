@@ -121,6 +121,34 @@ Four things already exist and need no change:
 
 ### D1. Profile and posts only. Relay lists stay out
 
+> **Since ported (2026-12-27, Phase 8b of [giza-library.md](./giza-library.md)).** The relay
+> lists are in the library, on Curare's names: `GroupRelayList`/`GroupRelay`/`GroupRelaySet`
+> in giza-core, read off `GroupSignedEvent` and gated on `verifies()`;
+> `ChatRepository.groupRelayLists`; `GroupRelaysScreen` and `EditGroupRelaysScreen` (with
+> their view models, states and routes) in giza-ui, behind a "Relays" row between the profile
+> and the posts; and broadcast's `defaultRelaysFor(relayLists, kind)` in the shape Phase 7
+> left for it. How the port differs from Curare:
+>
+> | Curare | Giza |
+> |---|---|
+> | a relay is `wss://` and not loopback | `RelayUrlInput`, which is `wss://` and then `DmRelayRouting.publicRelayOrNull` (`RelayUrlSecurity`, not local, dialable from others). Broadcast and the inbox share it, so LAN addresses and URL credentials are refused there too |
+> | a signed list reads back whatever its tags name | entries a stranger could not dial are dropped on read, so neither the screen nor broadcast offers one |
+> | Messages (10050) is seeded with the app's relay and may be emptied | it is the group inbox's 10050 ([group-inbox.md](./group-inbox.md), D6): it starts empty, cannot be started before the inbox says it, and cannot be emptied (`InboxRefusal` would decline it) |
+> | the signer accepts any relay list | `GroupStatementRefusal` declines a General, Search or Blocked list naming an unreachable relay, with a relay tag of a shape `template()` never writes, or carrying content (D5's rule, `RELAYS_REASON`); this device also refuses to propose one |
+> | a same-second tie goes to the higher id | the lower id, as NIP-01 relays keep it and `InboxAnnouncement.newest` picks |
+> | a failed read is four lists never agreed | an error on every screen that reads them; broadcast offers no send, since the Blocked list is unknown |
+> | the signing screen shows the summary | the raw event too, whenever a tag is of another shape or name, a relay repeats, or a character is a control or bidi one |
+> | the editor is gated on a share | also `roomIsOpen` (not left, not disbanded) and `LocalCanSign` (D4) |
+> | the transcript line under `groupRelaysSigned` | the same stored string, now `TYPE_GROUP_RELAYS_SIGNED`; the 10050 keeps the inbox's line |
+> | defaults also feed curated schemas' relays to broadcast | not ported: schemas are Curare's |
+>
+> `KindRegistry` and `DisappearingMessages.classOf` need nothing: these are NIP kinds outside
+> the library's bands, and within a NIP-17 wrap they travel only inside FROST signing rounds,
+> which are classified. Signed, they reach relays as public events through broadcast, never in
+> a wrap.
+> The paste screen (D9) still refuses relay lists: the editor is their way in. Nothing here has
+> run on a device. What follows is the decision as it was made for profile and posts.
+
 Curare has a third reader beside these two: the group's relay lists (kinds 10002, 10050,
 10007 and 10006), with a screen and an editor. This plan leaves them out, for three
 reasons:
@@ -546,10 +574,11 @@ and the like, not `GroupPost*`.
 
 ## Out of scope
 
-- **The group's relay lists** (D1), and with them a better default for broadcast.
-- **Relay-list proposals from a Curare peer.** Today they are signable as "Event of kind
-  10002" and leave nothing behind once signed. Whether Giza should decline them, like
-  wallet kinds, is a separate question from this plan.
+- **The group's relay lists** (D1), and with them a better default for broadcast. Since
+  ported; see D1.
+- **Relay-list proposals from a Curare peer.** Since the port they are summarised as the
+  list they are, declined when they name a relay no stranger could reach, and leave a line
+  and a readable list once signed.
 - **Chronicling the profile and posts to late members** (D8).
 - **Publishing on completion.** Signing still puts nothing on the wire. A member
   broadcasts.
