@@ -687,23 +687,46 @@ class SynchronizationEngine(
                                 } else {
                                     val maxRetries = maxSyncRequestRetriesForTest ?: DEFAULT_MAX_SYNC_REQUEST_RETRIES
                                     val attempts = syncRequestFailureMutex.withLock {
-                                        val next = (syncRequestFailureCounts[synchronizeNostrEventRequest.id] ?: 0) + 1
-                                        if (next >= maxRetries) {
-                                            syncRequestFailureCounts.remove(synchronizeNostrEventRequest.id)
-                                        } else {
-                                            syncRequestFailureCounts[synchronizeNostrEventRequest.id] = next
-                                        }
-                                        next
+                                        (syncRequestFailureCounts[synchronizeNostrEventRequest.id] ?: 0) + 1
                                     }
                                     if (attempts >= maxRetries) {
                                         logger.w("Sync request ${synchronizeNostrEventRequest.id.take(16)}… exhausted $attempts attempt(s); marking failed")
-                                        runCatching {
+                                        val markedFailed = try {
                                             nostrRepository.synchronizeNostrEventRequestFailed(synchronizeNostrEventRequest)
-                                        }.onFailure { logger.e("Failed to mark sync request failed", it) }
+                                            true
+                                        } catch (e: CancellationException) {
+                                            throw e
+                                        } catch (t: Throwable) {
+                                            logger.e("Failed to mark sync request failed", t)
+                                            false
+                                        }
+                                        if (markedFailed) {
+                                            syncRequestFailureMutex.withLock {
+                                                syncRequestFailureCounts.remove(synchronizeNostrEventRequest.id)
+                                            }
+                                        } else {
+                                            syncRequestFailureMutex.withLock {
+                                                syncRequestFailureCounts[synchronizeNostrEventRequest.id] = attempts
+                                            }
+                                            try {
+                                                nostrRepository.resetSentSynchronizeNostrEventRequestToPending(synchronizeNostrEventRequest)
+                                            } catch (e: CancellationException) {
+                                                throw e
+                                            } catch (t: Throwable) {
+                                                logger.e("Failed to reset sync request after failed mark", t)
+                                            }
+                                        }
                                     } else {
-                                        runCatching {
+                                        syncRequestFailureMutex.withLock {
+                                            syncRequestFailureCounts[synchronizeNostrEventRequest.id] = attempts
+                                        }
+                                        try {
                                             nostrRepository.resetSentSynchronizeNostrEventRequestToPending(synchronizeNostrEventRequest)
-                                        }.onFailure { logger.e("Failed to reset failed sync request", it) }
+                                        } catch (e: CancellationException) {
+                                            throw e
+                                        } catch (t: Throwable) {
+                                            logger.e("Failed to reset failed sync request", t)
+                                        }
                                     }
                                 }
                             }

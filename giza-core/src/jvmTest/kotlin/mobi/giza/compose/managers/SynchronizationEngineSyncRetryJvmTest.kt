@@ -275,6 +275,112 @@ class SynchronizationEngineSyncRetryJvmTest {
         assertTrue(SynchronizationEngine.isPermanentPerEventSyncFailure(thrown))
     }
 
+    @Test
+    fun `terminal failed write error schedules flusher retry and does not wedge sync queue`() = runBlocking {
+        val transientEvent = sampleEvent("transient-retry-event", 1_700_000_020L)
+        val followUpEvent = sampleEvent("followup-after-write-fail", 1_700_000_021L)
+
+        val req1 = syncRequest(id = "req-1-mark-fail", createdAtSec = 100L)
+        val req2 = syncRequest(id = "req-2-must-drain", createdAtSec = 200L)
+        db.synchronizeNostrEventRequestDao().insert(listOf(req1, req2))
+
+        val markFailedAttempts = java.util.concurrent.atomic.AtomicInteger(0)
+        val req2Saved = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        val baseRepo = DatabaseNostrRepository(db, CoroutineScope(Dispatchers.Default))
+        baseRepo.deferredInMemoryRetryDelayForTest = { 10.milliseconds }
+        baseRepo.beforeSyncCompletionWriteHookForTest = { requestId ->
+            if (requestId == req1.id && markFailedAttempts.incrementAndGet() == 1) {
+                throw IllegalStateException("simulated transient markCompleteIfSent failure")
+            }
+        }
+        val repository = object : NostrRepository by baseRepo {
+            override suspend fun saveNostrEvent(
+                nostrEvent: NostrEvent,
+                synchronizeNostrEventRequest: SynchronizeNostrEventRequest,
+                synchronizationRelayURLs: List<String>,
+                activeKeyPair: KeyPair,
+            ) {
+                if (synchronizeNostrEventRequest.id == req1.id) {
+                    throw IllegalStateException("simulated transient sync failure")
+                }
+                if (nostrEvent.id == followUpEvent.id) {
+                    req2Saved.set(true)
+                }
+                baseRepo.saveNostrEvent(nostrEvent, synchronizeNostrEventRequest, synchronizationRelayURLs, activeKeyPair)
+            }
+        }
+
+        val socketFactory = FakeSocketFactory { subId, emit ->
+            when (subId) {
+                req1.id -> {
+                    emit(NostrIncomingMessage.EventMessage(subId, transientEvent))
+                    emit(NostrIncomingMessage.EoseMessage(subId))
+                }
+                req2.id -> {
+                    emit(NostrIncomingMessage.EventMessage(subId, followUpEvent))
+                    emit(NostrIncomingMessage.EoseMessage(subId))
+                }
+            }
+        }
+
+        withEngine(
+            repository = repository,
+            socketFactory = socketFactory,
+            configure = { engine ->
+                engine.maxSyncRequestRetriesForTest = 2
+                engine.syncRequestRetryDelayForTest = { 10.milliseconds }
+            },
+        ) {
+            withTimeout(15.seconds) {
+                while (true) {
+                    val statuses = db.synchronizeNostrEventRequestDao().getAll().associate { it.id to it.status }
+                    if (statuses[req1.id] == "failed" &&
+                        statuses[req2.id] in setOf("processed", SignInSync.STATUS_COMPLETE)
+                    ) {
+                        break
+                    }
+                    kotlinx.coroutines.delay(50.milliseconds)
+                }
+            }
+        }
+
+        assertTrue(markFailedAttempts.get() >= 2, "flusher must retry failed markCompleteIfSent write")
+        assertTrue(req2Saved.get(), "next queued request must drain after mark-failed recovery commits")
+    }
+
+    @Test
+    fun `observeProfilesByPublicKeys chunks queries beyond SQLite bind limit`() = runBlocking {
+        val totalKeys = 1_200
+        val keys = (0 until totalKeys).map { idx -> idx.toString(16).padStart(64, '0') }
+        val earlyKey = keys[5]
+        val lateKey = keys[1_150]
+        val anchorEvent = sampleEvent("profile-anchor", 1_700_000_100L)
+        db.nostrEventDao().upsert(anchorEvent)
+        db.profileDao().upsert(
+            mobi.giza.compose.database.model.Profile(
+                publicKey = earlyKey,
+                displayName = "Early Member",
+                nostrEventId = anchorEvent.id,
+                createdAt = Instant.fromEpochSeconds(1_700_000_101L),
+            )
+        )
+        db.profileDao().upsert(
+            mobi.giza.compose.database.model.Profile(
+                publicKey = lateKey,
+                displayName = "Late Member",
+                nostrEventId = anchorEvent.id,
+                createdAt = Instant.fromEpochSeconds(1_700_000_102L),
+            )
+        )
+
+        val repo = DatabaseNostrRepository(db, CoroutineScope(Dispatchers.Default))
+        val observed = withTimeout(5.seconds) {
+            repo.observeProfilesByPublicKeys(keys).first()
+        }
+        assertEquals(setOf(earlyKey, lateKey), observed.map { it.publicKey }.toSet())
+    }
+
     private fun sampleEvent(label: String, createdAtSec: Long): NostrEvent {
         val kp = KeyPair()
         val signed = NostrSignerSync(kp).sign<Event>(createdAtSec, 1, emptyArray(), label)

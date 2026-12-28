@@ -46,11 +46,18 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.IO
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import mobi.giza.compose.nostr.ChatMentions
 import mobi.giza.compose.nostr.MemberProfileSync
 import mobi.giza.compose.ui.composable.notifications.UnreadBadge
@@ -74,7 +81,9 @@ class ChatRoomListViewModel(
 
     private var initiated: Boolean = false
     private var feedObserver: kotlinx.coroutines.Job? = null
+    private val mentionSyncMutex = Mutex()
     private val requestedMentionProfileKeys = mutableSetOf<String>()
+    private val inFlightMentionProfileKeys = mutableSetOf<String>()
 
     fun initiate() {
         if (initiated) return
@@ -101,65 +110,96 @@ class ChatRoomListViewModel(
 
     @OptIn(ExperimentalCoroutinesApi::class)
     fun observeChatRoomFeed() {
-        if (feedObserver != null) return
+        if (feedObserver?.isActive == true) return
         logger.d("observeChatRoomFeed")
         feedObserver = viewModelScope.launch(Dispatchers.IO) {
-            chatRepository.observeChatRoomListByPublicKey(
-                publicKey
-            ).combine(chatRepository.observeUnreadCounts(publicKey)) { chatRooms, unread ->
-                NotesToSelf.pinnedFirst(chatRooms) to unread
-            }.flatMapLatest { (pinnedRooms, unread) ->
-                val resolvedParticipantKeys = pinnedRooms
-                    .flatMap { it.accountParticipants }
-                    .filter { it.profile?.isResolved() == true }
-                    .mapTo(mutableSetOf()) { it.participant.participantPublicKey.lowercase() }
-                val mentionedKeys = pinnedRooms
-                    .mapNotNull { it.lastChatMessage?.content }
-                    .flatMap { ChatMentions.extractMentionedPubKeys(it) }
-                    .map { it.lowercase() }
-                    .filter { it != publicKey.lowercase() && it !in resolvedParticipantKeys }
-                    .distinct()
-                    .sorted()
+            val selfJob = currentCoroutineContext()[Job]
+            try {
+                chatRepository.observeChatRoomListByPublicKey(
+                    publicKey
+                ).combine(chatRepository.observeUnreadCounts(publicKey)) { chatRooms, unread ->
+                    NotesToSelf.pinnedFirst(chatRooms) to unread
+                }.flatMapLatest { (pinnedRooms, unread) ->
+                    val resolvedParticipantKeys = pinnedRooms
+                        .flatMap { it.accountParticipants }
+                        .filter { it.profile?.isResolved() == true }
+                        .mapTo(mutableSetOf()) { it.participant.participantPublicKey.lowercase() }
+                    val mentionedKeys = pinnedRooms
+                        .mapNotNull { it.lastChatMessage?.content }
+                        .flatMap { ChatMentions.extractMentionedPubKeys(it) }
+                        .map { it.lowercase() }
+                        .filter { it != publicKey.lowercase() && it !in resolvedParticipantKeys }
+                        .distinct()
+                        .sorted()
 
-                if (mentionedKeys.isEmpty()) {
-                    flowOf(ChatRoomListUIState.Loaded(chatRoomList = pinnedRooms, unread = unread))
-                } else {
-                    nostrRepository.observeProfilesByPublicKeys(mentionedKeys).map { profiles ->
-                        val profileMap = profiles.associateBy { it.publicKey.lowercase() }
-                        val unresolvedMentions = mentionedKeys.filter { key ->
-                            profileMap[key]?.isResolved() != true && requestedMentionProfileKeys.add(key)
-                        }
-                        if (unresolvedMentions.isNotEmpty()) {
-                            requestMentionProfiles(unresolvedMentions)
-                        }
-                        ChatRoomListUIState.Loaded(
-                            chatRoomList = pinnedRooms,
-                            unread = unread,
-                            mentionedProfiles = profileMap,
-                        )
+                    if (mentionedKeys.isEmpty()) {
+                        flowOf(ChatRoomListUIState.Loaded(chatRoomList = pinnedRooms, unread = unread))
+                    } else {
+                        nostrRepository.observeProfilesByPublicKeys(mentionedKeys)
+                            .catch { e ->
+                                if (e is CancellationException) throw e
+                                logger.w("Could not observe mentioned profiles", e)
+                                emit(emptyList())
+                            }
+                            .map { profiles ->
+                                val profileMap = profiles.associateBy { it.publicKey.lowercase() }
+                                val unresolvedMentions = mentionedKeys.filter { key ->
+                                    profileMap[key]?.isResolved() != true
+                                }
+                                if (unresolvedMentions.isNotEmpty()) {
+                                    requestMentionProfiles(unresolvedMentions)
+                                }
+                                ChatRoomListUIState.Loaded(
+                                    chatRoomList = pinnedRooms,
+                                    unread = unread,
+                                    mentionedProfiles = profileMap,
+                                )
+                            }
                     }
+                }.collect { loaded ->
+                    logger.d("ChatRoomList: ${loaded.chatRoomList.size} room(s), ${loaded.unread.size} unread")
+                    chatRoomListUIState = loaded
                 }
-            }.collect { loaded ->
-                logger.d("ChatRoomList: ${loaded.chatRoomList.size} room(s), ${loaded.unread.size} unread")
-                chatRoomListUIState = loaded
+            } finally {
+                if (feedObserver === selfJob) {
+                    feedObserver = null
+                }
             }
         }
     }
 
     private fun requestMentionProfiles(pubkeys: List<String>) {
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
+            val toQueue = mentionSyncMutex.withLock {
+                pubkeys
+                    .map { it.lowercase() }
+                    .distinct()
+                    .filter { it !in requestedMentionProfileKeys && inFlightMentionProfileKeys.add(it) }
+            }
+            if (toQueue.isEmpty()) return@launch
+            val toQueueSet = toQueue.toSet()
+            try {
                 val relays = (chatRepository.getDmRelaysForPublicKey(publicKey) + Relays.DefaultDMRelayList)
                     .distinctBy { it.url }
                 nostrRepository.queueNegentropySynchronizeRequest(
-                    MemberProfileSync.requests(pubkeys, relays)
+                    MemberProfileSync.requests(toQueue, relays)
                 )
                 nostrRepository.queueSynchronizeNostrEvent(
-                    MemberProfileSync.profileRequests(pubkeys)
+                    MemberProfileSync.profileRequests(toQueue)
                 )
-            }.onFailure {
-                if (it is CancellationException) throw it
-                logger.w("Could not queue profile sync for mentioned pubkeys", it)
+                mentionSyncMutex.withLock {
+                    requestedMentionProfileKeys.addAll(toQueueSet)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                logger.w("Could not queue profile sync for mentioned pubkeys", t)
+            } finally {
+                withContext(NonCancellable) {
+                    mentionSyncMutex.withLock {
+                        inFlightMentionProfileKeys.removeAll(toQueueSet)
+                    }
+                }
             }
         }
     }

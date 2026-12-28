@@ -199,6 +199,8 @@ class LiveSubscriptionManager(
 
         private val MAX_REOPEN_DELAY = 5.minutes
 
+        private val QUEUE_RETRY_DELAYS = listOf(2.seconds, 5.seconds, 10.seconds)
+
         internal fun isRelayAuthRequired(reason: String?): Boolean =
             reason?.contains("auth-required", ignoreCase = true) == true
 
@@ -361,6 +363,15 @@ class LiveSubscriptionManager(
      * `SynchronizationEngine` already launches [observe] on IO, so nothing has moved — but
      * a coroutine that picks its own dispatcher cannot be driven by a test scheduler.
      */
+    private class ForegroundSyncState {
+        val mutex = Mutex()
+        val askedProfileKeys = mutableSetOf<HexKey>()
+        val inFlightProfileKeys = mutableSetOf<HexKey>()
+        val caughtUpGiftWrapRelays = mutableSetOf<String>()
+        val inFlightGiftWrapRelays = mutableSetOf<String>()
+        var desiredGiftWrapRelays: Set<String>? = null
+    }
+
     private suspend fun runWhileForeground(publicKey: HexKey, keyPair: KeyPair): Unit = coroutineScope {
         logger.i("Foregrounded; opening live subscriptions for $publicKey")
 
@@ -370,18 +381,16 @@ class LiveSubscriptionManager(
         runCatching { relaysSocketManager.reconnectAll() }
             .onFailure { logger.w(throwable = it) { "Reconnect on foreground failed" } }
 
-        val syncMutex = Mutex()
-        val askedProfileKeys = mutableSetOf<HexKey>()
-        val caughtUpGiftWrapRelays = mutableSetOf<String>()
+        val syncState = ForegroundSyncState()
+        val foregroundScope = this
 
         // Live subscriptions cover the window we are online for; this covers the gap we were
         // not. Neither subsumes the other.
         launch {
             queueCatchUpSynchronization(
                 publicKey = publicKey,
-                syncMutex = syncMutex,
-                askedProfileKeys = askedProfileKeys,
-                caughtUpGiftWrapRelays = caughtUpGiftWrapRelays,
+                scope = foregroundScope,
+                syncState = syncState,
             )
         }
 
@@ -389,16 +398,14 @@ class LiveSubscriptionManager(
             followGiftWrapRelays(
                 publicKey = publicKey,
                 keyPair = keyPair,
-                syncMutex = syncMutex,
-                caughtUpGiftWrapRelays = caughtUpGiftWrapRelays,
+                syncState = syncState,
             )
         }
 
         launch {
             followUnresolvedMemberProfiles(
                 publicKey = publicKey,
-                syncMutex = syncMutex,
-                askedProfileKeys = askedProfileKeys,
+                syncState = syncState,
             )
         }
 
@@ -527,78 +534,253 @@ class LiveSubscriptionManager(
      * second one can answer, and `limit` on the re-opened subscriptions is a window, not a
      * guarantee.
      */
-    private suspend fun queueCatchUpSynchronization(
-        publicKey: HexKey,
-        syncMutex: Mutex,
-        askedProfileKeys: MutableSet<HexKey>,
-        caughtUpGiftWrapRelays: MutableSet<String>,
+    private suspend fun queueMemberProfileSync(
+        pubkeys: List<HexKey>,
+        profileRelays: List<NormalizedRelayUrl>,
+        scope: CoroutineScope,
+        syncState: ForegroundSyncState,
     ) {
-        val rooms = chatRepository.getChatRoomListByPublicKey(publicKey)
-        val hiddenGroups = database?.marmotDeviceGroupStateDao()?.listGroups(publicKey).orEmpty()
-        val groupIds = (groupIdsFrom(rooms) + hiddenGroups).distinct().sorted()
-        val dmRelays = chatRepository.getDmRelaysForPublicKey(publicKey)
-
-        val giftWrapFilter = Nip17Filters.inbox(publicKey)
-
-        val requests = mutableListOf<NegentropySynchronizeRequest>()
-
-        val newDmRelays = syncMutex.withLock {
-            dmRelays.filter { caughtUpGiftWrapRelays.add(it.url) }
+        val toQueue = syncState.mutex.withLock {
+            pubkeys
+                .map { it.lowercase() }
+                .distinct()
+                .filter { it !in syncState.askedProfileKeys && syncState.inFlightProfileKeys.add(it) }
         }
-        newDmRelays.forEach { relay ->
-            requests += NegentropySynchronizeRequest(
-                id = NegentropySynchronizeRequest.computeId(
-                    relayURL = relay.url,
-                    synchronizationFilter = giftWrapFilter,
-                ),
-                purpose = "chat",
-                synchronizationFilter = giftWrapFilter,
-                relayURL = relay.url,
-                level = 0,
-            )
+        if (toQueue.isEmpty()) return
+        val toQueueSet = toQueue.toSet()
+
+        suspend fun attemptEnqueue(needNeg: Boolean, needReq: Boolean): Pair<Boolean, Boolean> {
+            var negDone = !needNeg
+            var reqDone = !needReq
+            if (!negDone) {
+                try {
+                    nostrRepository.queueNegentropySynchronizeRequest(
+                        MemberProfileSync.requests(toQueue, profileRelays)
+                    )
+                    negDone = true
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    logger.w(throwable = t) { "Could not queue member profile negentropy sync for ${toQueue.size} member(s)" }
+                }
+            }
+            if (!reqDone) {
+                try {
+                    nostrRepository.queueSynchronizeNostrEvent(
+                        MemberProfileSync.profileRequests(toQueue)
+                    )
+                    reqDone = true
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    logger.w(throwable = t) { "Could not queue member profile REQ sync for ${toQueue.size} member(s)" }
+                }
+            }
+            return negDone to reqDone
         }
 
-        if (groupIds.isNotEmpty()) {
-            val groupSynchronizationFilter = SynchronizationFilter(
-                kinds = arrayOf(GroupEvent.KIND),
-                tags = mapOf("h" to groupIds),
-            )
-            groupRelaysFrom(rooms, dmRelays).forEach { relayUrl ->
-                requests += NegentropySynchronizeRequest(
+        val (initialNegDone, initialReqDone) = try {
+            attemptEnqueue(needNeg = true, needReq = true)
+        } catch (e: CancellationException) {
+            withContext(NonCancellable) {
+                syncState.mutex.withLock {
+                    syncState.inFlightProfileKeys.removeAll(toQueueSet)
+                }
+            }
+            throw e
+        }
+
+        if (initialNegDone && initialReqDone) {
+            syncState.mutex.withLock {
+                syncState.inFlightProfileKeys.removeAll(toQueueSet)
+                syncState.askedProfileKeys.addAll(toQueueSet)
+            }
+            return
+        }
+
+        scope.launch {
+            try {
+                var negDone = initialNegDone
+                var reqDone = initialReqDone
+                for (retryDelay in QUEUE_RETRY_DELAYS) {
+                    delay(retryDelay)
+                    val (nextNeg, nextReq) = attemptEnqueue(needNeg = !negDone, needReq = !reqDone)
+                    negDone = nextNeg
+                    reqDone = nextReq
+                    if (negDone && reqDone) {
+                        syncState.mutex.withLock {
+                            syncState.askedProfileKeys.addAll(toQueueSet)
+                        }
+                        break
+                    }
+                }
+            } finally {
+                withContext(NonCancellable) {
+                    syncState.mutex.withLock {
+                        syncState.inFlightProfileKeys.removeAll(toQueueSet)
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun queueGiftWrapCatchUp(
+        relayUrls: List<String>,
+        publicKey: HexKey,
+        scope: CoroutineScope,
+        syncState: ForegroundSyncState,
+    ) {
+        val unreconciled = syncState.mutex.withLock {
+            relayUrls
+                .distinct()
+                .filter { it !in syncState.caughtUpGiftWrapRelays && syncState.inFlightGiftWrapRelays.add(it) }
+        }
+        if (unreconciled.isEmpty()) return
+        val unreconciledSet = unreconciled.toSet()
+
+        fun buildRequests(targets: List<String>): List<NegentropySynchronizeRequest> {
+            val giftWrapFilter = Nip17Filters.inbox(publicKey)
+            return targets.map { relayUrl ->
+                NegentropySynchronizeRequest(
                     id = NegentropySynchronizeRequest.computeId(
                         relayURL = relayUrl,
-                        synchronizationFilter = groupSynchronizationFilter,
+                        synchronizationFilter = giftWrapFilter,
                     ),
-                    purpose = mobi.giza.compose.nostr.GroupBackfill.RECONCILE_PURPOSE,
-                    synchronizationFilter = groupSynchronizationFilter,
+                    purpose = "chat",
+                    synchronizationFilter = giftWrapFilter,
                     relayURL = relayUrl,
                     level = 0,
                 )
             }
         }
 
-        // The members none of our rooms can name yet. Asked for here, where every room
-        // this account has is already in hand, because the ask made where a placeholder
-        // is first minted happens once and a Marmot group gives it no second chance --
-        // see [MemberProfileSync].
-        val unnamedMembers = MemberProfileSync.unresolvedMemberPublicKeys(rooms, publicKey)
-        val newlyUnnamed = syncMutex.withLock {
-            unnamedMembers.filter { askedProfileKeys.add(it.lowercase()) }
-        }
-        val profileRelays = (dmRelays + Relays.DefaultDMRelayList).distinctBy { it.url }
-        requests += MemberProfileSync.requests(newlyUnnamed, profileRelays)
-        if (newlyUnnamed.isNotEmpty()) {
-            nostrRepository.queueSynchronizeNostrEvent(
-                MemberProfileSync.profileRequests(newlyUnnamed)
-            )
+        val initialSuccess = try {
+            val catchUpRequests = buildRequests(unreconciled)
+            logger.i("Queueing chat catch-up reconciliation for ${catchUpRequests.size} newly added DM relay(s)")
+            nostrRepository.queueNegentropySynchronizeRequest(catchUpRequests)
+            true
+        } catch (e: CancellationException) {
+            withContext(NonCancellable) {
+                syncState.mutex.withLock {
+                    syncState.inFlightGiftWrapRelays.removeAll(unreconciledSet)
+                }
+            }
+            throw e
+        } catch (t: Throwable) {
+            logger.w(throwable = t) { "Failed to queue chat catch-up reconciliation for ${unreconciled.size} DM relay(s)" }
+            false
         }
 
-        logger.i(
-            "Queueing ${requests.size} catch-up reconciliation(s) over ${groupIds.size} group(s)" +
-                " and ${newlyUnnamed.size} unnamed member(s)"
-        )
-        if (requests.isNotEmpty()) {
-            nostrRepository.queueNegentropySynchronizeRequest(requests)
+        if (initialSuccess) {
+            syncState.mutex.withLock {
+                syncState.inFlightGiftWrapRelays.removeAll(unreconciledSet)
+                val desired = syncState.desiredGiftWrapRelays
+                unreconciled.filterTo(syncState.caughtUpGiftWrapRelays) { desired == null || it in desired }
+            }
+            return
+        }
+
+        scope.launch {
+            try {
+                for (retryDelay in QUEUE_RETRY_DELAYS) {
+                    delay(retryDelay)
+                    val stillDesired = syncState.mutex.withLock {
+                        val desired = syncState.desiredGiftWrapRelays
+                        unreconciled.filter {
+                            it !in syncState.caughtUpGiftWrapRelays && (desired == null || it in desired)
+                        }
+                    }
+                    if (stillDesired.isEmpty()) break
+                    val succeeded = try {
+                        val catchUpRequests = buildRequests(stillDesired)
+                        logger.i("Retrying chat catch-up reconciliation for ${catchUpRequests.size} DM relay(s)")
+                        nostrRepository.queueNegentropySynchronizeRequest(catchUpRequests)
+                        true
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (t: Throwable) {
+                        logger.w(throwable = t) { "Retry failed for chat catch-up reconciliation over ${stillDesired.size} DM relay(s)" }
+                        false
+                    }
+                    if (succeeded) {
+                        syncState.mutex.withLock {
+                            val desired = syncState.desiredGiftWrapRelays
+                            stillDesired.filterTo(syncState.caughtUpGiftWrapRelays) { desired == null || it in desired }
+                        }
+                        break
+                    }
+                }
+            } finally {
+                withContext(NonCancellable) {
+                    syncState.mutex.withLock {
+                        syncState.inFlightGiftWrapRelays.removeAll(unreconciledSet)
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun queueCatchUpSynchronization(
+        publicKey: HexKey,
+        scope: CoroutineScope,
+        syncState: ForegroundSyncState,
+    ) {
+        try {
+            val rooms = chatRepository.getChatRoomListByPublicKey(publicKey)
+            val hiddenGroups = database?.marmotDeviceGroupStateDao()?.listGroups(publicKey).orEmpty()
+            val groupIds = (groupIdsFrom(rooms) + hiddenGroups).distinct().sorted()
+            val dmRelays = chatRepository.getDmRelaysForPublicKey(publicKey)
+
+            queueGiftWrapCatchUp(
+                relayUrls = dmRelays.map { it.url },
+                publicKey = publicKey,
+                scope = scope,
+                syncState = syncState,
+            )
+
+            val requests = mutableListOf<NegentropySynchronizeRequest>()
+            if (groupIds.isNotEmpty()) {
+                val groupSynchronizationFilter = SynchronizationFilter(
+                    kinds = arrayOf(GroupEvent.KIND),
+                    tags = mapOf("h" to groupIds),
+                )
+                groupRelaysFrom(rooms, dmRelays).forEach { relayUrl ->
+                    requests += NegentropySynchronizeRequest(
+                        id = NegentropySynchronizeRequest.computeId(
+                            relayURL = relayUrl,
+                            synchronizationFilter = groupSynchronizationFilter,
+                        ),
+                        purpose = mobi.giza.compose.nostr.GroupBackfill.RECONCILE_PURPOSE,
+                        synchronizationFilter = groupSynchronizationFilter,
+                        relayURL = relayUrl,
+                        level = 0,
+                    )
+                }
+            }
+
+            logger.i("Queueing ${requests.size} group catch-up reconciliation(s) over ${groupIds.size} group(s)")
+            if (requests.isNotEmpty()) {
+                nostrRepository.queueNegentropySynchronizeRequest(requests)
+            }
+
+            // The members none of our rooms can name yet. Asked for here, where every room
+            // this account has is already in hand, because the ask made where a placeholder
+            // is first minted happens once and a Marmot group gives it no second chance --
+            // see [MemberProfileSync].
+            val unnamedMembers = MemberProfileSync.unresolvedMemberPublicKeys(rooms, publicKey)
+            if (unnamedMembers.isNotEmpty()) {
+                val profileRelays = (dmRelays + Relays.DefaultDMRelayList).distinctBy { it.url }
+                queueMemberProfileSync(
+                    pubkeys = unnamedMembers,
+                    profileRelays = profileRelays,
+                    scope = scope,
+                    syncState = syncState,
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            logger.w(throwable = t) { "Failed to queue catch-up synchronization" }
         }
     }
 
@@ -611,9 +793,8 @@ class LiveSubscriptionManager(
     @OptIn(FlowPreview::class)
     private suspend fun followUnresolvedMemberProfiles(
         publicKey: HexKey,
-        syncMutex: Mutex,
-        askedProfileKeys: MutableSet<HexKey>,
-    ) {
+        syncState: ForegroundSyncState,
+    ): Unit = coroutineScope {
         combine(
             chatRepository.observeChatRoomListByPublicKey(publicKey),
             chatRepository.observeDmRelaysForPublicKey(publicKey),
@@ -623,17 +804,14 @@ class LiveSubscriptionManager(
             .distinctUntilChanged()
             .debounce(GROUP_CHANGE_DEBOUNCE)
             .collect { (unresolved, dmRelays) ->
-                val newlyUnnamed = syncMutex.withLock {
-                    unresolved.filter { askedProfileKeys.add(it.lowercase()) }
-                }
-                if (newlyUnnamed.isEmpty()) return@collect
+                if (unresolved.isEmpty()) return@collect
                 val profileRelays = (dmRelays + Relays.DefaultDMRelayList).distinctBy { it.url }
-                logger.i("Queueing prompt member profile sync for ${newlyUnnamed.size} newly observed member(s)")
-                nostrRepository.queueNegentropySynchronizeRequest(
-                    MemberProfileSync.requests(newlyUnnamed, profileRelays)
-                )
-                nostrRepository.queueSynchronizeNostrEvent(
-                    MemberProfileSync.profileRequests(newlyUnnamed)
+                logger.i("Queueing prompt member profile sync check for ${unresolved.size} unresolved member(s)")
+                queueMemberProfileSync(
+                    pubkeys = unresolved,
+                    profileRelays = profileRelays,
+                    scope = this@coroutineScope,
+                    syncState = syncState,
                 )
             }
     }
@@ -645,8 +823,7 @@ class LiveSubscriptionManager(
     private suspend fun followGiftWrapRelays(
         publicKey: HexKey,
         keyPair: KeyPair,
-        syncMutex: Mutex,
-        caughtUpGiftWrapRelays: MutableSet<String>,
+        syncState: ForegroundSyncState,
     ): Unit = coroutineScope {
         val subscriptions = mutableMapOf<String, Job>()
 
@@ -660,8 +837,7 @@ class LiveSubscriptionManager(
                     publicKey = publicKey,
                     keyPair = keyPair,
                     scope = this,
-                    syncMutex = syncMutex,
-                    caughtUpGiftWrapRelays = caughtUpGiftWrapRelays,
+                    syncState = syncState,
                 )
             }
     }
@@ -712,8 +888,7 @@ class LiveSubscriptionManager(
         publicKey: HexKey,
         keyPair: KeyPair,
         scope: CoroutineScope,
-        syncMutex: Mutex,
-        caughtUpGiftWrapRelays: MutableSet<String>,
+        syncState: ForegroundSyncState,
     ) {
         val desired = relayUrls.toSet()
 
@@ -724,26 +899,17 @@ class LiveSubscriptionManager(
                 subscriptions.remove(removedRelay)?.cancelAndJoin()
             }
 
-        val unreconciled = syncMutex.withLock {
-            relayUrls.filter { caughtUpGiftWrapRelays.add(it) }
+        syncState.mutex.withLock {
+            syncState.desiredGiftWrapRelays = desired
+            syncState.caughtUpGiftWrapRelays.retainAll(desired)
         }
-        if (unreconciled.isNotEmpty()) {
-            val giftWrapFilter = Nip17Filters.inbox(publicKey)
-            val catchUpRequests = unreconciled.map { relayUrl ->
-                NegentropySynchronizeRequest(
-                    id = NegentropySynchronizeRequest.computeId(
-                        relayURL = relayUrl,
-                        synchronizationFilter = giftWrapFilter,
-                    ),
-                    purpose = "chat",
-                    synchronizationFilter = giftWrapFilter,
-                    relayURL = relayUrl,
-                    level = 0,
-                )
-            }
-            logger.i("Queueing chat catch-up reconciliation for ${catchUpRequests.size} newly added DM relay(s)")
-            nostrRepository.queueNegentropySynchronizeRequest(catchUpRequests)
-        }
+
+        queueGiftWrapCatchUp(
+            relayUrls = relayUrls,
+            publicKey = publicKey,
+            scope = scope,
+            syncState = syncState,
+        )
 
         relayUrls.forEach { relayUrl ->
             if (subscriptions[relayUrl]?.isActive != true) {

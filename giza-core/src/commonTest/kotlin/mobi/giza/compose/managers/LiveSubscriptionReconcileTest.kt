@@ -721,6 +721,115 @@ class LiveSubscriptionReconcileTest {
         running.cancelAndJoin()
     }
 
+    @Test
+    fun `removing and re-adding a DM relay in the same foreground session re-queues chat catch-up`() = runTest {
+        val transport = FakeTransport()
+        val nostr = RecordingNostrRepository()
+        val relayOne = RelayUrlNormalizer.normalize("wss://dm-stay.example")
+        val relayTwo = RelayUrlNormalizer.normalize("wss://dm-cycle.example")
+        val dmRelays = MutableStateFlow(listOf(relayOne, relayTwo))
+        val running = start(
+            transport = transport,
+            rooms = MutableStateFlow(listOf(room("group-a"))),
+            nostr = nostr,
+            dmRelays = dmRelays,
+        )
+        settle()
+
+        assertEquals(1, nostr.queued.count { it.purpose == "chat" && it.relayURL == relayTwo.url })
+
+        dmRelays.value = listOf(relayOne)
+        settle()
+        assertTrue(
+            transport.closed.any { it.subId == GIFT_WRAP_SUB_ID && it.relayUrl == relayTwo.url },
+            "removed relay must close its gift-wrap subscription",
+        )
+
+        dmRelays.value = listOf(relayOne, relayTwo)
+        settle()
+        assertEquals(
+            2,
+            nostr.queued.count { it.purpose == "chat" && it.relayURL == relayTwo.url },
+            "re-added relay must queue a fresh chat catch-up reconciliation",
+        )
+        assertEquals(
+            1,
+            nostr.queued.count { it.purpose == "chat" && it.relayURL == relayOne.url },
+            "relay that stayed connected must not be re-queued",
+        )
+
+        running.cancelAndJoin()
+    }
+
+    @Test
+    fun `transient queue failures do not kill live subscriptions and retry until markers commit`() = runTest {
+        val transport = FakeTransport()
+        val alice = "2".repeat(64)
+        val dmRelay = RelayUrlNormalizer.normalize("wss://dm-retry.example")
+        var failChatNeg = true
+        var failProfileNeg = true
+        var failProfileReq = true
+        val nostr = object : RecordingNostrRepository() {
+            override suspend fun queueNegentropySynchronizeRequest(
+                negentropySynchronizeRequests: List<NegentropySynchronizeRequest>,
+            ) {
+                if (failChatNeg && negentropySynchronizeRequests.any { it.purpose == "chat" }) {
+                    failChatNeg = false
+                    throw IllegalStateException("simulated chat catch-up queue failure")
+                }
+                if (failProfileNeg && negentropySynchronizeRequests.any { it.purpose == MemberProfileSync.PURPOSE }) {
+                    failProfileNeg = false
+                    throw IllegalStateException("simulated profile negentropy queue failure")
+                }
+                super.queueNegentropySynchronizeRequest(negentropySynchronizeRequests)
+            }
+
+            override suspend fun queueSynchronizeNostrEvent(
+                synchronizeNostrEventRequests: List<SynchronizeNostrEventRequest>,
+            ) {
+                if (failProfileReq && synchronizeNostrEventRequests.any { it.purpose == MemberProfileSync.PURPOSE }) {
+                    failProfileReq = false
+                    throw IllegalStateException("simulated profile REQ queue failure")
+                }
+                super.queueSynchronizeNostrEvent(synchronizeNostrEventRequests)
+            }
+        }
+        val rooms = MutableStateFlow(
+            listOf(
+                room("linked-retry-room").copy(
+                    localParticipants = listOf(
+                        LocalParticipant(
+                            participant = Participant(participantPublicKey = alice, chatRoomId = "linked-retry-room", relayHint = null),
+                            profile = Profile(publicKey = alice, displayName = "LOADING...", nostrEventId = "ev", createdAt = GENESIS_AT),
+                        )
+                    )
+                )
+            )
+        )
+        val running = start(
+            transport = transport,
+            rooms = rooms,
+            nostr = nostr,
+            dmRelays = MutableStateFlow(listOf(dmRelay)),
+        )
+        settle()
+
+        // Live subscriptions must remain active despite queue failures on attempt 0.
+        assertTrue(transport.opened.any { it.reqCommand.subId == GIFT_WRAP_SUB_ID && it.relayUrl == dmRelay.url })
+        assertTrue(transport.opened.any { it.reqCommand.subId == groupSubId(0) && it.relayUrl == dmRelay.url })
+        assertEquals(0, nostr.queued.count { it.purpose == "chat" && it.relayURL == dmRelay.url })
+        assertEquals(0, nostr.queued.count { it.purpose == MemberProfileSync.PURPOSE })
+        assertEquals(0, nostr.queuedEvents.count { it.purpose == MemberProfileSync.PURPOSE })
+
+        // First retry delay (2s) must succeed and commit both chat catch-up and profile sync requests.
+        settle(3.seconds)
+        assertEquals(1, nostr.queued.count { it.purpose == "chat" && it.relayURL == dmRelay.url })
+        assertTrue(nostr.queued.any { it.purpose == MemberProfileSync.PURPOSE && it.synchronizationFilter.authors?.toList() == listOf(alice) })
+        assertTrue(nostr.queuedEvents.any { it.purpose == MemberProfileSync.PURPOSE })
+
+        running.cancelAndJoin()
+    }
+
     // --- harness -------------------------------------------------------------------------
 
     /**
@@ -819,7 +928,7 @@ private class FakeChatRepository(
     override suspend fun getDmRelaysForPublicKey(publicKey: String): List<NormalizedRelayUrl> = dmRelays.value
 }
 
-private class RecordingNostrRepository : NostrRepository by NostrRepository.NO_OP_NOSTR_REPOSITORY {
+private open class RecordingNostrRepository : NostrRepository by NostrRepository.NO_OP_NOSTR_REPOSITORY {
     /** (event id, relay it arrived from) */
     val saved = mutableListOf<Pair<String, String>>()
     val queued = mutableListOf<NegentropySynchronizeRequest>()
