@@ -18,7 +18,8 @@ import org.jetbrains.compose.resources.painterResource
 
 /**
  * What a host adds to the screens (docs/giza-library.md, Phase 5): its colours, its own destinations,
- * items of its own in the navigation bar beside the library's three, and rows on the profile screen.
+ * items of its own in the navigation bar beside the library's three, rows on the profile screen, and
+ * where its notifications open.
  *
  * The engine's half is `mobi.giza.compose.extension.GizaExtensions`: the kinds a host owns.
  */
@@ -33,6 +34,11 @@ class GizaUiExtensions(
     val destinations: NavGraphBuilder.(NavHostController) -> Unit = {},
     /** The mark in the middle of the app's QR codes. Null draws them with none. */
     val qrLogo: HostQrLogo? = HostQrLogo.Default,
+    /**
+     * The route a tapped host notification opens -- a reminder's (`HostReminder.routeKey`) -- for
+     * the signed-in key. Null for a key the host no longer knows: the tap opens the app where it was.
+     */
+    val notificationRoute: (routeKey: String, activeUserPublicKey: String) -> Any? = { _, _ -> null },
 ) {
     companion object {
         val NONE = GizaUiExtensions()
@@ -72,6 +78,11 @@ class HostProfileAction(
     val requiresSigning: Boolean = true,
     /** The route this action opens for the signed-in key. */
     val route: (activeUserPublicKey: String) -> Any,
+    /**
+     * A line under [label], such as what the row's screen is about now -- civil.ist's focus goal
+     * under Goals. Read in composition, so it can follow a flow; null or blank shows the label alone.
+     */
+    val supportingText: @Composable () -> String? = { null },
 )
 
 /**

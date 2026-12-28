@@ -104,6 +104,9 @@ GizaApp(navController, runtime, ui = GizaUiExtensions(colorSchemes = CivilistCol
   activity, and **must keep backups off**: `android:allowBackup="false"` and data-extraction rules that
   exclude everything, because `aux.db` holds FROST shares and a copied share cannot be rotated away from
   (docs/frost-share-refresh.md, Phase 5).
+- **Notification taps:** the activity hands its intent to `NotificationTaps.openedFrom(intent::getStringExtra)`
+  in `onCreate` and `onNewIntent`, rather than reading the extras itself, so a room's tap and a
+  reminder's both arrive (iOS's `notificationTapped` already does this).
 - **iOS:** the host's framework exports `giza-core` and `giza-ui`, as `composeApp`'s does, because the
   Swift side calls `PlatformNotifier_iosKt`, `BackgroundSync_iosKt` and `NostrConnectDeepLinks_iosKt`.
   The background-task identifiers are the host's own, in its Info.plist and its Swift.
@@ -117,6 +120,16 @@ GizaApp(navController, runtime, ui = GizaUiExtensions(colorSchemes = CivilistCol
   the device runs before signing, and an expiry class for wrapped events.
 - **Screens and items:** `GizaUiExtensions.destinations` adds the host's routes to the graph, and
   `topLevelDestinations` adds items after Messages, Search and Profile.
+- **Profile rows:** `GizaUiExtensions.profileActions` adds rows to the active profile screen; a
+  `HostProfileAction`'s `supportingText` is a line under its label, read in composition.
+- **Reminders:** `GizaExtensions(reminders = HostReminders)` declares daily notifications as a flow of
+  `HostReminder`s -- a key, the identity, a local time, a title and text from the host's strings, and a
+  route key. The runtime keeps each platform's schedule equal to the newest list: Android's inexact
+  alarms on a channel of their own (`host_reminders`), restored after a reboot or a change of zone;
+  iOS's repeating calendar triggers; the desktop's timers while it runs. A tap opens
+  `GizaUiExtensions.notificationRoute(routeKey, key)` for that identity. **The words are fixed text**,
+  never what a person wrote: a reminder shows on a locked screen. `GizaApp` starts `runtime.reminders`;
+  a host without the library's screens reads it itself.
 - **Colours:** `GizaColorSchemes`, the six schemes and the brand pair. Spacing, type, shape and motion
   stay the library's (D14).
 - **QR mark:** `GizaUiExtensions.qrLogo` is the mark in the middle of every QR code, a `HostQrLogo`

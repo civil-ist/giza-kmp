@@ -91,6 +91,7 @@ import mobi.giza.compose.GizaRuntime
 import mobi.giza.compose.bunker.GroupBunkerNostrConnectUri
 import mobi.giza.compose.bunker.NostrConnectDeepLinks
 import mobi.giza.compose.bunker.PendingNostrConnectLink
+import mobi.giza.compose.notifications.NotificationTap
 import mobi.giza.compose.notifications.NotificationTaps
 import mobi.giza.compose.resources.Res
 import mobi.giza.compose.resources.group_bunker_paste_invalid
@@ -287,6 +288,7 @@ fun GizaNavHost(
     val synchronizationViewModel: SynchronizationEngine = runtime.synchronization
     remember(runtime) { runtime.notifications }
     remember(runtime) { runtime.disappearing }
+    remember(runtime) { runtime.reminders }
     remember(runtime) { runtime.files }
     remember(runtime) { runtime.calling }
 
@@ -493,16 +495,21 @@ fun GizaNavHost(
             ?: flowOf(0)
     }.collectAsState(0)
 
-    // A tapped notification's room, opened once the identity it is for is the one running.
-    // One for another profile waits for that profile. docs/notifications-and-background-sync.md, Phase 6.
+    // A tapped notification's room, or a host's route, opened once the identity it is for is the
+    // one running. One for another profile waits for that profile.
+    // docs/notifications-and-background-sync.md, Phase 6.
     LaunchedEffect(activeUserPublicKey) {
         val publicKey = activeUserPublicKey ?: return@LaunchedEffect
         NotificationTaps.pending.collect { tap ->
             if (tap == null || tap.userPublicKey != publicKey) return@collect
             NotificationTaps.consumed(tap)
-            navController.navigate(
-                ChatRoomMessagingRoute(activeUserPublicKey = publicKey, chatRoomId = tap.chatRoomId, relayHint = null)
-            )
+            when (tap) {
+                is NotificationTap.Room -> navController.navigate(
+                    ChatRoomMessagingRoute(activeUserPublicKey = publicKey, chatRoomId = tap.chatRoomId, relayHint = null)
+                )
+                is NotificationTap.HostRoute ->
+                    ui.notificationRoute(tap.routeKey, publicKey)?.let { route -> navController.navigate(route) }
+            }
         }
     }
 

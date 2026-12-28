@@ -109,10 +109,9 @@ fun notificationAction(actionIdentifier: String, userInfo: Map<Any?, *>, text: S
 
 /**
  * Called by the app delegate's `userNotificationCenter(_:didReceive:)` with the tapped
- * notification's user info. docs/notifications-and-background-sync.md, Phase 11.
+ * notification's user info: a room's, or a host's reminder. docs/notifications-and-background-sync.md,
+ * Phase 11.
  */
 fun notificationTapped(userInfo: Map<Any?, *>) {
-    val userPublicKey = userInfo[NotificationTaps.EXTRA_USER_PUBLIC_KEY] as? String ?: return
-    val chatRoomId = userInfo[NotificationTaps.EXTRA_CHAT_ROOM_ID] as? String ?: return
-    NotificationTaps.opened(userPublicKey, chatRoomId)
+    NotificationTaps.openedFrom { userInfo[it] as? String }
 }

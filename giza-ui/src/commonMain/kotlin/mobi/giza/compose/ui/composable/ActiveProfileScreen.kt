@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -401,7 +402,22 @@ fun ActiveProfileScreen(
                                                 modifier = Modifier.width(MaterialTheme.spacing.space125)
                                             )
 
-                                            Text(action.label())
+                                            val supportingText = action.supportingText()
+                                            if (supportingText.isNullOrBlank()) {
+                                                Text(action.label())
+                                            } else {
+                                                Column {
+                                                    Text(action.label())
+                                                    Text(
+                                                        text = supportingText,
+                                                        modifier = Modifier.testTag("host_profile_action_${action.key}_supporting"),
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }

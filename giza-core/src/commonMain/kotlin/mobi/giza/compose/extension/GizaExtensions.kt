@@ -61,6 +61,8 @@ interface HostLifecycleHooks {
 class GizaExtensions(
     kinds: List<HostKind> = emptyList(),
     val lifecycle: HostLifecycleHooks = HostLifecycleHooks.NONE,
+    /** The daily reminders the host shows, scheduled by the runtime on each platform. Null for none. */
+    val reminders: HostReminders? = null,
 ) {
     val kinds: Map<Kind, HostKind> = kinds.associateBy { it.kind }
 

@@ -209,4 +209,46 @@ class GizaUiExtensionsJvmTest {
             onNodeWithTag("host_profile_action_about").assertIsDisplayed().performClick()
             assertEquals(AboutRoute(publicKey), navigated)
         }
+
+    @Test
+    fun `a host profile action shows its supporting text under the label, and none when it has none`() =
+        runDesktopComposeUiTest(400, 1400) {
+            val goals = HostProfileAction(
+                key = "goals",
+                icon = Icons.Default.List,
+                label = { "Goals" },
+                route = { AboutRoute(it) },
+                supportingText = { "Run a marathon" },
+            )
+            val blank = HostProfileAction(
+                key = "blank",
+                icon = Icons.Default.List,
+                label = { "Blank" },
+                route = { AboutRoute(it) },
+                supportingText = { " " },
+            )
+            setContent {
+                GizaTheme {
+                    ProvideSnackbarHost {
+                        CompositionLocalProvider(LocalCanSign provides true) {
+                            ActiveProfileScreen(
+                                initialActiveProfileUIState = profileState,
+                                activeUserPublicKey = publicKey,
+                                nostrEventId = profileEventId,
+                                onNavigateBack = {},
+                                onNavigateToRoute = {},
+                                onNavigateToHostRoute = {},
+                                nostrRepository = NostrRepository.NO_OP_NOSTR_REPOSITORY,
+                                hostProfileActions = hostActions + goals + blank,
+                            )
+                        }
+                    }
+                }
+            }
+            onNodeWithText("Goals").assertIsDisplayed()
+            onNodeWithTag("host_profile_action_goals_supporting", useUnmergedTree = true).assertIsDisplayed()
+            onNodeWithText("Run a marathon").assertIsDisplayed()
+            onNodeWithTag("host_profile_action_blank_supporting", useUnmergedTree = true).assertDoesNotExist()
+            onNodeWithTag("host_profile_action_assets_supporting", useUnmergedTree = true).assertDoesNotExist()
+        }
 }
