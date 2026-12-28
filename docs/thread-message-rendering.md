@@ -5,7 +5,8 @@ the right with space to their left, everyone else's on the left, and the thread 
 newest reply at the bottom without scrolling there.
 
 Written against `42b835952` on 2026-12-28, after [thread-screen.md](thread-screen.md) gave the
-thread its own screen. One commit per phase.
+thread its own screen. Built the same day on `claude/thread-detail-rendering-11ef0d`, one commit
+per phase, with each phase's record below it. Left: the checks by hand, on devices and the desktop.
 
 ## Where Giza is today
 
