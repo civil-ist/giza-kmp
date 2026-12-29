@@ -385,8 +385,8 @@ class GizaRuntime(
     val reminders: Job by lazy {
         ioScope.launch {
             val declared = extensions.reminders ?: return@launch
-            runCatching { HostReminderSync(declared, reminderScheduler).run() }
-                .onFailure { logger.e("Could not schedule the host's reminders", it) }
+            // Retries its own failures, so it ends only with the process.
+            HostReminderSync(declared, reminderScheduler).run()
         }
     }
 

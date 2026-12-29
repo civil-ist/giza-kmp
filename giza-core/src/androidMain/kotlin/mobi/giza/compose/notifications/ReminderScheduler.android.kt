@@ -8,6 +8,7 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import kotlin.time.Clock
@@ -44,7 +45,10 @@ class AndroidReminderScheduler(
         val store = ReminderStore(context)
         val wanted = reminders.map { it.key }.toSet()
         store.load().filter { it.key !in wanted }.forEach { gone -> ReminderAlarms.cancel(context, gone.key) }
-        store.save(reminders, iconName = runCatching { context.resources.getResourceEntryName(notificationIcon) }.getOrNull())
+        val icon = runCatching {
+            context.resources.getResourceTypeName(notificationIcon) + "/" + context.resources.getResourceEntryName(notificationIcon)
+        }.getOrNull()
+        store.save(reminders, iconName = icon)
         reminders.forEach { ReminderAlarms.setNext(context, it) }
     }
 }
@@ -80,15 +84,7 @@ internal object ReminderAlarms {
         setNext(context, reminder)
         if (!AndroidNotifier.canPost(context)) return
 
-        val open = PendingIntent.getActivity(
-            context,
-            tagOf(key).hashCode(),
-            launchIntent(context)
-                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                .putExtra(NotificationTaps.EXTRA_USER_PUBLIC_KEY, reminder.userPublicKey)
-                .putExtra(NotificationTaps.EXTRA_HOST_ROUTE, reminder.routeKey),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        )
+        val open = openPendingIntent(context, reminder)
         val notification = NotificationCompat.Builder(context, HostReminders.CHANNEL_ID)
             .setSmallIcon(store.icon())
             .setContentTitle(reminder.title)
@@ -106,12 +102,35 @@ internal object ReminderAlarms {
 
     private fun tagOf(key: String) = "reminder:$key"
 
+    /**
+     * What a tap on [reminder] starts. A pending intent is matched on everything but its extras and
+     * its request code is only a hash -- "Aa" and "BB" share one -- so the key goes in the data as
+     * well, or one reminder's tap could be handed another's route and identity.
+     */
+    fun openPendingIntent(context: Context, reminder: HostReminder): PendingIntent = PendingIntent.getActivity(
+        context,
+        tagOf(reminder.key).hashCode(),
+        openIntent(context, reminder),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
+
+    private fun openIntent(context: Context, reminder: HostReminder): Intent =
+        launchIntent(context)
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            .setData(dataOf(reminder.key))
+            .putExtra(NotificationTaps.EXTRA_USER_PUBLIC_KEY, reminder.userPublicKey)
+            .putExtra(NotificationTaps.EXTRA_HOST_ROUTE, reminder.routeKey)
+
+    private fun dataOf(key: String): Uri = Uri.fromParts(DATA_SCHEME, key, null)
+
+    private const val DATA_SCHEME = "giza-reminder"
+
     private fun fireIntent(context: Context, key: String): PendingIntent = PendingIntent.getBroadcast(
         context,
         tagOf(key).hashCode(),
         Intent(context, ReminderAlarmReceiver::class.java).setAction(ACTION_FIRE).putExtra(EXTRA_KEY, key)
             // The key is in the data too, so two reminders' intents never compare equal.
-            .setData(android.net.Uri.fromParts("giza-reminder", key, null)),
+            .setData(dataOf(key)),
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
 
@@ -163,8 +182,9 @@ private class ReminderStore(private val context: Context) {
      */
     @SuppressLint("DiscouragedApi")
     fun icon(): Int {
+        // Kept as "type/name" -- a drawable or a mipmap -- which getIdentifier reads as it is.
         val name = preferences.getString(KEY_ICON, null)
-        val id = name?.let { context.resources.getIdentifier(it, "drawable", context.packageName) } ?: 0
+        val id = name?.let { context.resources.getIdentifier(it, null, context.packageName) } ?: 0
         return if (id != 0) id else context.applicationInfo.icon
     }
 

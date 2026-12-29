@@ -1,7 +1,15 @@
 package mobi.giza.compose.notifications
 
 import co.touchlab.kermit.Logger
+import kotlin.coroutines.cancellation.CancellationException
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.retryWhen
 import mobi.giza.compose.PlatformContext
 import mobi.giza.compose.extension.HostReminder
 import mobi.giza.compose.extension.HostReminders
@@ -26,19 +34,51 @@ expect fun platformReminderScheduler(platformContext: PlatformContext): Reminder
  * Keeps [scheduler] equal to what [reminders] declares, for as long as it is collected. A key
  * declared twice keeps its first; the rest are dropped and logged rather than taking the
  * schedule down with them.
+ *
+ * Nothing here gives up: a channel that cannot be read, a flow that fails, or a schedule the
+ * platform refuses is tried again after a backoff that doubles to [maxBackoff], and a newer list
+ * replaces one still being retried. Otherwise one failure would leave the schedule as it was
+ * until the process restarts -- reminders a person turned off still showing.
  */
 class HostReminderSync(
     private val reminders: HostReminders,
     private val scheduler: ReminderScheduler,
+    private val firstBackoff: Duration = 1.seconds,
+    private val maxBackoff: Duration = 5.minutes,
 ) {
     private val logger = Logger.withTag("HostReminderSync")
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     suspend fun run() {
-        val channel = reminders.channel()
+        val channel = retrying("read the reminder channel") { reminders.channel() }
         reminders.declared()
+            .retryWhen { cause, attempt ->
+                logger.e(cause) { "The host's reminders failed; reading them again" }
+                delay(backoff(attempt))
+                true
+            }
             .distinctUntilChanged()
-            .collect { declared -> scheduler.replaceAll(channel, unique(declared)) }
+            .collectLatest { declared ->
+                retrying("schedule the host's reminders") { scheduler.replaceAll(channel, unique(declared)) }
+            }
     }
+
+    private suspend fun <T> retrying(what: String, block: suspend () -> T): T {
+        var attempt = 0L
+        while (true) {
+            try {
+                return block()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                logger.e(failure) { "Could not $what; trying again" }
+                delay(backoff(attempt++))
+            }
+        }
+    }
+
+    private fun backoff(attempt: Long): Duration =
+        if (attempt >= 20) maxBackoff else (firstBackoff * (1L shl attempt.toInt()).toDouble()).coerceAtMost(maxBackoff)
 
     private fun unique(declared: List<HostReminder>): List<HostReminder> {
         val kept = declared.distinctBy { it.key }

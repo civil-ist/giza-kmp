@@ -1,6 +1,7 @@
 package mobi.giza.compose.notifications
 
 import kotlin.time.Clock
+import kotlin.time.Duration.Companion.minutes
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -54,11 +55,27 @@ class DesktopReminderScheduler(
     /** The keys scheduled now. */
     val scheduled: Set<String> get() = synchronized(running) { running.keys.toSet() }
 
+    /**
+     * Wakes at least every [RECHECK] to look at the clock and the zone again, so a reminder follows
+     * a clock set by hand or a laptop carried across zones rather than firing at the instant first
+     * worked out. Each occurrence is looked for after the last one shown, so a clock set back does
+     * not show it twice, and one set past several shows it once.
+     */
     private fun start(reminder: HostReminder): Job = scope.launch {
+        var after = clock.now()
         while (isActive) {
             val now = clock.now()
-            delay(nextOccurrence(reminder.time, now, zone()) - now)
-            post(reminder.title, reminder.text)
+            val due = nextOccurrence(reminder.time, after, zone())
+            if (now >= due) {
+                post(reminder.title, reminder.text)
+                after = now
+            } else {
+                delay(minOf(due - now, RECHECK))
+            }
         }
+    }
+
+    private companion object {
+        val RECHECK = 1.minutes
     }
 }

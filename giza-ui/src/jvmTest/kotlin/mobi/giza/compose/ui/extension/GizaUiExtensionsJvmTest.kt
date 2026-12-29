@@ -6,6 +6,9 @@ import androidx.compose.material.icons.filled.List
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
@@ -213,12 +216,13 @@ class GizaUiExtensionsJvmTest {
     @Test
     fun `a host profile action shows its supporting text under the label, and none when it has none`() =
         runDesktopComposeUiTest(400, 1400) {
+            var focus by mutableStateOf("Run a marathon")
             val goals = HostProfileAction(
                 key = "goals",
                 icon = Icons.Default.List,
                 label = { "Goals" },
                 route = { AboutRoute(it) },
-                supportingText = { "Run a marathon" },
+                supportingText = { focus },
             )
             val blank = HostProfileAction(
                 key = "blank",
@@ -250,5 +254,10 @@ class GizaUiExtensionsJvmTest {
             onNodeWithText("Run a marathon").assertIsDisplayed()
             onNodeWithTag("host_profile_action_blank_supporting", useUnmergedTree = true).assertDoesNotExist()
             onNodeWithTag("host_profile_action_assets_supporting", useUnmergedTree = true).assertDoesNotExist()
+
+            // Read in composition: a new focus goal shows without the row being built again.
+            runOnIdle { focus = "Learn to sail" }
+            onNodeWithText("Learn to sail").assertIsDisplayed()
+            onNodeWithText("Run a marathon").assertDoesNotExist()
         }
 }

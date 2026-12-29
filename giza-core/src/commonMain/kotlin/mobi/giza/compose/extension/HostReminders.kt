@@ -24,21 +24,28 @@ data class HostReminder(
     val key: String,
     /** The identity a tap opens [routeKey] for. One for another profile waits for that profile. */
     val userPublicKey: HexKey,
-    /** When, in the device's time zone; it follows the zone when the zone changes. */
+    /**
+     * When, to the minute, in the device's time zone; it follows the zone when the zone changes.
+     * Seconds are refused rather than kept on one platform and dropped on another.
+     */
     val time: LocalTime,
     val title: String,
     val text: String,
-    /** What a tap opens, as the host's screens resolve it (`GizaUiExtensions.routes`). */
+    /** What a tap opens, as the host's screens resolve it (`GizaUiExtensions.notificationRoute`). */
     val routeKey: String,
 ) {
     init {
         require(KEY.matches(key)) { "a reminder's key is 1-64 of [A-Za-z0-9._-]: '$key'" }
+        // As the navigation host compares it: anything else would wait for an identity that never comes.
+        require(PUBLIC_KEY.matches(userPublicKey)) { "reminder '$key' is for no identity: a public key is 64 lowercase hex" }
         require(routeKey.isNotBlank()) { "reminder '$key' opens no route" }
+        require(time.second == 0 && time.nanosecond == 0) { "reminder '$key' is set to the minute: $time" }
         require(title.isNotBlank() && text.isNotBlank()) { "reminder '$key' needs a title and a text" }
     }
 
     companion object {
         private val KEY = Regex("[A-Za-z0-9._-]{1,64}")
+        private val PUBLIC_KEY = Regex("[0-9a-f]{64}")
     }
 }
 

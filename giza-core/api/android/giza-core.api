@@ -16061,7 +16061,8 @@ public final class mobi/giza/compose/notifications/AndroidReminderScheduler : mo
 }
 
 public final class mobi/giza/compose/notifications/HostReminderSync {
-	public fun <init> (Lmobi/giza/compose/extension/HostReminders;Lmobi/giza/compose/notifications/ReminderScheduler;)V
+	public synthetic fun <init> (Lmobi/giza/compose/extension/HostReminders;Lmobi/giza/compose/notifications/ReminderScheduler;JJILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public synthetic fun <init> (Lmobi/giza/compose/extension/HostReminders;Lmobi/giza/compose/notifications/ReminderScheduler;JJLkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun run (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 }
 

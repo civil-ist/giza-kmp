@@ -10,6 +10,7 @@ import kotlin.time.Clock
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -52,6 +53,9 @@ class HostRemindersJvmTest {
         assertFailsWith<IllegalArgumentException> { reminder(text = " ") }
         assertFailsWith<IllegalArgumentException> { reminder().copy(routeKey = "") }
         assertFailsWith<IllegalArgumentException> { reminder().copy(title = "") }
+        assertFailsWith<IllegalArgumentException> { reminder(time = LocalTime(7, 30, 15)) }
+        assertFailsWith<IllegalArgumentException> { reminder().copy(userPublicKey = owner.uppercase()) }
+        assertFailsWith<IllegalArgumentException> { reminder().copy(userPublicKey = "npub1owner") }
     }
 
     @Test
@@ -123,6 +127,82 @@ class HostRemindersJvmTest {
         sync.cancel()
     }
 
+    private class Flaky(var failures: Int) : ReminderScheduler {
+        val applied = mutableListOf<List<HostReminder>>()
+        var attempts = 0
+
+        override suspend fun replaceAll(channel: ReminderChannelNames, reminders: List<HostReminder>) {
+            attempts++
+            if (failures > 0) {
+                failures--
+                error("the platform refused")
+            }
+            applied += reminders
+        }
+    }
+
+    @Test
+    fun `a schedule the platform refuses is tried again, and a later list still applies`() = runTest {
+        val list = MutableStateFlow(listOf(reminder()))
+        val scheduler = Flaky(failures = 2)
+        val sync = backgroundScope.launch { HostReminderSync(Declared(list), scheduler).run() }
+        runCurrent()
+        assertEquals(emptyList(), scheduler.applied)
+
+        // One second, then two: the third attempt goes through.
+        advanceTimeBy(1.seconds + 1.milliseconds)
+        assertEquals(2, scheduler.attempts)
+        assertEquals(emptyList(), scheduler.applied)
+        advanceTimeBy(2.seconds)
+        assertEquals(listOf(listOf(reminder())), scheduler.applied)
+
+        // Turned off afterwards: still heard.
+        list.value = emptyList()
+        runCurrent()
+        assertEquals(emptyList(), scheduler.applied.last())
+        sync.cancel()
+    }
+
+    @Test
+    fun `a newer list replaces one still being retried`() = runTest {
+        val list = MutableStateFlow(listOf(reminder()))
+        val scheduler = Flaky(failures = 1)
+        val sync = backgroundScope.launch { HostReminderSync(Declared(list), scheduler).run() }
+        runCurrent()
+        list.value = emptyList()
+        runCurrent()
+        assertEquals(listOf(emptyList()), scheduler.applied)
+        advanceTimeBy(10.minutes)
+        assertEquals(listOf(emptyList()), scheduler.applied)
+        sync.cancel()
+    }
+
+    @Test
+    fun `a host whose reminders fail is read again, and a channel that fails is asked again`() = runTest {
+        var reads = 0
+        var channelFailures = 1
+        val host = object : HostReminders {
+            override suspend fun channel(): ReminderChannelNames {
+                if (channelFailures-- > 0) error("no strings yet")
+                return ReminderChannelNames("Reminders", "")
+            }
+
+            override fun declared(): Flow<List<HostReminder>> = kotlinx.coroutines.flow.flow {
+                if (reads++ == 0) error("the database is not open")
+                emit(listOf(reminder()))
+            }
+        }
+        val scheduler = Recording()
+        val sync = backgroundScope.launch { HostReminderSync(host, scheduler).run() }
+        runCurrent()
+        assertEquals(emptyList(), scheduler.calls)
+        advanceTimeBy(1.seconds + 1.milliseconds)   // the channel again
+        advanceTimeBy(1.seconds + 1.milliseconds)   // the flow again
+        assertEquals(listOf(listOf(reminder())), scheduler.calls.map { it.second })
+        assertEquals(2, reads)
+        sync.cancel()
+    }
+
     private fun TestScope.desktop(start: Instant, zone: TimeZone, posted: MutableList<String>) =
         DesktopReminderScheduler(
             scope = backgroundScope,
@@ -159,6 +239,26 @@ class HostRemindersJvmTest {
         assertEquals(emptySet(), desktop.scheduled)
         advanceTimeBy(48.hours)
         assertEquals(3, posted.size)
+    }
+
+    @Test
+    fun `a desktop reminder follows the zone when the laptop moves`() = runTest {
+        var zone: TimeZone = TimeZone.UTC
+        val start = LocalDateTime.parse("2027-01-04T05:00").toInstant(TimeZone.UTC)
+        val posted = mutableListOf<Instant>()
+        val clock = object : Clock {
+            override fun now() = start + testScheduler.currentTime.milliseconds
+        }
+        val desktop = DesktopReminderScheduler(backgroundScope, { _, _ -> posted += clock.now() }, clock, { zone })
+        desktop.replaceAll(ReminderChannelNames("Reminders", ""), listOf(reminder()))
+        runCurrent()
+
+        // Carried to Johannesburg (UTC+2) at 05:00 UTC: 07:30 there is 05:30 UTC, not 07:30 UTC.
+        zone = TimeZone.of("Africa/Johannesburg")
+        advanceTimeBy(31.minutes)
+        assertEquals(listOf(LocalDateTime.parse("2027-01-04T05:30").toInstant(TimeZone.UTC)), posted)
+        advanceTimeBy(3.hours)
+        assertEquals(1, posted.size)
     }
 
     @Test
