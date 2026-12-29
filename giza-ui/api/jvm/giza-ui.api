@@ -4913,12 +4913,13 @@ public final class mobi/giza/compose/ui/extension/GizaUiExtensions {
 	public static final field $stable I
 	public static final field Companion Lmobi/giza/compose/ui/extension/GizaUiExtensions$Companion;
 	public fun <init> ()V
-	public fun <init> (Lmobi/giza/compose/ui/theme/GizaColorSchemes;Ljava/util/List;Ljava/util/List;Lkotlin/jvm/functions/Function2;Lmobi/giza/compose/ui/extension/HostQrLogo;)V
-	public synthetic fun <init> (Lmobi/giza/compose/ui/theme/GizaColorSchemes;Ljava/util/List;Ljava/util/List;Lkotlin/jvm/functions/Function2;Lmobi/giza/compose/ui/extension/HostQrLogo;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (Lmobi/giza/compose/ui/theme/GizaColorSchemes;Ljava/util/List;Ljava/util/List;Ljava/util/List;Lkotlin/jvm/functions/Function2;Lmobi/giza/compose/ui/extension/HostQrLogo;)V
+	public synthetic fun <init> (Lmobi/giza/compose/ui/theme/GizaColorSchemes;Ljava/util/List;Ljava/util/List;Ljava/util/List;Lkotlin/jvm/functions/Function2;Lmobi/giza/compose/ui/extension/HostQrLogo;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun getColorSchemes ()Lmobi/giza/compose/ui/theme/GizaColorSchemes;
 	public final fun getDestinations ()Lkotlin/jvm/functions/Function2;
 	public final fun getProfileActions ()Ljava/util/List;
 	public final fun getQrLogo ()Lmobi/giza/compose/ui/extension/HostQrLogo;
+	public final fun getRoomDetailRows ()Ljava/util/List;
 	public final fun getTopLevelDestinations ()Ljava/util/List;
 }
 
@@ -4927,6 +4928,7 @@ public final class mobi/giza/compose/ui/extension/GizaUiExtensions$Companion {
 }
 
 public final class mobi/giza/compose/ui/extension/GizaUiExtensionsKt {
+	public static final fun getLocalHostRoomDetailRows ()Landroidx/compose/runtime/ProvidableCompositionLocal;
 	public static final fun getLocalQrLogo ()Landroidx/compose/runtime/ProvidableCompositionLocal;
 }
 
@@ -4952,6 +4954,17 @@ public final class mobi/giza/compose/ui/extension/HostQrLogo {
 
 public final class mobi/giza/compose/ui/extension/HostQrLogo$Companion {
 	public final fun getDefault ()Lmobi/giza/compose/ui/extension/HostQrLogo;
+}
+
+public final class mobi/giza/compose/ui/extension/HostRoomDetailRow {
+	public static final field $stable I
+	public fun <init> (Ljava/lang/String;Landroidx/compose/ui/graphics/vector/ImageVector;Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function3;Lkotlin/jvm/functions/Function3;)V
+	public synthetic fun <init> (Ljava/lang/String;Landroidx/compose/ui/graphics/vector/ImageVector;Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function3;Lkotlin/jvm/functions/Function3;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun getHeadline ()Lkotlin/jvm/functions/Function2;
+	public final fun getIcon ()Landroidx/compose/ui/graphics/vector/ImageVector;
+	public final fun getKey ()Ljava/lang/String;
+	public final fun getRoute ()Lkotlin/jvm/functions/Function3;
+	public final fun getSupporting ()Lkotlin/jvm/functions/Function3;
 }
 
 public final class mobi/giza/compose/ui/extension/HostTopLevelDestination {
