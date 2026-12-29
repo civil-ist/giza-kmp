@@ -1,5 +1,7 @@
 package mobi.giza.compose.nostr.chronicle
 
+import mobi.giza.compose.extension.HostExtensions
+import mobi.giza.compose.extension.GizaExtensions
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.Kind
@@ -129,7 +131,9 @@ class ChronicleEvent(
         const val MAX_PAGE_EVENTS = 96
 
         /**
-         * The kinds a chronicle may carry in this app: **none, at the moment.**
+         * The kinds a chronicle may carry in this app: **none of the library's own**,
+         * and whatever a host names (`GizaExtensions.chronicle`, giza-library.md Phase 9:
+         * Mantra's documents are the first).
          *
          * It was built to hand a late member the group's signed documents --
          * dialects, artifacts, chapters and their translations -- and those kinds
@@ -141,15 +145,21 @@ class ChronicleEvent(
          *    replay -- see [ChronicleKinds];
          *  - wallet statements have their own way to a member who joins late.
          *
-         * So the machinery stays and carries nothing: with an empty list a device
-         * asks for no chronicle, sends none, and applies nothing from one that an
-         * older build sends -- see `ChronicleManager`. Adding a kind back is a
+         * So the machinery carries none of the library's kinds. With no host kinds a
+         * device asks for no chronicle, sends none, and applies nothing from one that
+         * an older build sends -- see `ChronicleManager`. Adding a library kind is a
          * decision that belongs here, with the reason it is safe to replay.
          */
-        val KINDS: ChronicleKinds = ChronicleKinds.NONE
+        val KINDS: ChronicleKinds get() = kindsOf()
+
+        /**
+         * What a chronicle may carry with [extensions] installed: none of the library's kinds, and the
+         * host's, as it named them (`GizaExtensions.chronicle`).
+         */
+        fun kindsOf(extensions: GizaExtensions = HostExtensions.current): ChronicleKinds = extensions.chronicle
 
         /** Every kind a chronicle may carry in this app. */
-        val CHRONICLABLE_KINDS: Set<Kind> = KINDS.all
+        val CHRONICLABLE_KINDS: Set<Kind> get() = KINDS.all
 
         fun isChroniclable(kind: Kind): Boolean = KINDS.isChroniclable(kind)
 

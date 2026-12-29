@@ -1,5 +1,6 @@
 package mobi.giza.compose.extension
 
+import mobi.giza.compose.nostr.chronicle.ChronicleKinds
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.Kind
@@ -118,12 +119,31 @@ interface HostLifecycleHooks {
 class GizaExtensions(
     kinds: List<HostKind> = emptyList(),
     val lifecycle: HostLifecycleHooks = HostLifecycleHooks.NONE,
+    /**
+     * The host's kinds a chronicle carries to a member who joins late, in the order they apply: where
+     * one kind's rows hang off another's, the one they hang off comes first (`ChronicleKinds`).
+     * Mantra's documents are the first: a dialect before an artifact, an artifact before its
+     * chapters.
+     *
+     * Only kinds the host claims, and none of the library's: the library carries none of its own on
+     * purpose (`ChronicleEvent.KINDS`), since a group-signed statement about the group itself, such
+     * as an old key state, replays as validly as the day it was signed. A host names only work it
+     * can apply twice. Empty, a chronicle is neither asked for nor sent.
+     */
+    chronicle: List<Kind> = emptyList(),
 ) {
     val kinds: Map<Kind, HostKind> = kinds.associateBy { it.kind }
+
+    /** [chronicle] as the chronicle machinery reads it. */
+    val chronicle: ChronicleKinds = ChronicleKinds(chronicle)
 
     init {
         val repeated = kinds.groupBy { it.kind }.filterValues { it.size > 1 }.keys
         require(repeated.isEmpty()) { "kinds claimed twice: $repeated" }
+        val repeatedInChronicle = chronicle.groupBy { it }.filterValues { it.size > 1 }.keys
+        require(repeatedInChronicle.isEmpty()) { "kinds chronicled twice: $repeatedInChronicle" }
+        val unclaimed = chronicle.filterNot { it in this.kinds }
+        require(unclaimed.isEmpty()) { "a host chronicles only kinds it claims, not $unclaimed" }
         kinds.forEach { claimed ->
             require(!KindRegistry.isLibraryKind(claimed.kind) || RetiredKinds.isRetired(claimed.kind)) {
                 "kind ${claimed.kind} is the library's (docs/kind-registry.md): a host claims a kind outside " +
