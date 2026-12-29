@@ -39,11 +39,11 @@ import kotlin.time.Instant
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
+import mobi.giza.compose.database.cancelAndJoin
 import mobi.giza.compose.database.model.MarmotDeviceGroupBlob
 import mobi.giza.compose.database.model.MarmotDeviceGroupState
 import mobi.giza.compose.database.model.MarmotKeyPackage
@@ -179,7 +179,7 @@ class DeviceGroupRoutingGuardJvmTest {
                 assertNull(db.nostrEventDao().getNostrEventById(hiddenWrap.id))
             }
         } finally {
-            scope.cancel()
+            scope.cancelAndJoin()
         }
     }
 
@@ -437,7 +437,7 @@ class DeviceGroupRoutingGuardJvmTest {
             assertTrue(DeviceGroupStores(db, owner).loadPendingInboundLinkWelcomes().isEmpty())
             assertTrue(db.chatRoomDao().getChatRoomListByUserPublicKey(owner).isEmpty())
         } finally {
-            scope.cancel()
+            scope.cancelAndJoin()
             dbA.close()
         }
     }

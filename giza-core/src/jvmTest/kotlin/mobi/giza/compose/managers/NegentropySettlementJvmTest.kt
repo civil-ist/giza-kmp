@@ -10,7 +10,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
@@ -21,6 +20,7 @@ import fr.acinq.bitcoin.PrivateKey
 import fr.acinq.phoenix.managers.nostrPublicKeyHex
 import fr.acinq.phoenix.utils.preferences.InternalPrefs
 import fr.acinq.phoenix.utils.preferences.UserPrefs
+import mobi.giza.compose.database.cancelAndJoin
 import mobi.giza.compose.identity.Identity
 import mobi.giza.compose.identity.toWalletId
 import mobi.giza.compose.repository.ChatRepository
@@ -324,7 +324,7 @@ class NegentropySettlementJvmTest {
         try {
             block(engine)
         } finally {
-            engineScope.cancel()
+            engineScope.cancelAndJoin()
             dir.deleteRecursively()
         }
     }
