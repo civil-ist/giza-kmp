@@ -1238,7 +1238,11 @@ data class ChatMessage(
                         )
 
                     // Device-group coordination is never an ordinary-room inner row or bubble.
-                    if (MarmotDeviceGroupKinds.isDeviceGroupKind(event.kind)) return null
+                    if (MarmotDeviceGroupKinds.isDeviceGroupKind(event.kind) ||
+                        mobi.giza.compose.managers.DeviceGroupSignedStateBridge.isSignedStateKind(event.kind)
+                    ) {
+                        return null
+                    }
 
                     // A key ceremony's or a signing session's own message. Decided
                     // first: 30310-30312 were nip30303 document kinds too, and round

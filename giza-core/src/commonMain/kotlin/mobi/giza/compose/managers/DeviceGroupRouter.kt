@@ -171,6 +171,7 @@ class DeviceGroupRouter(
     private var pendingOutboundAppEventsLoaded = false
     private var outboundAppEventsDirty = false
     private val lastKeyPackageRequestAt = hashMapOf<Pair<HexKey, Int>, Long>()
+    private val lastSignedStateRequestAt = hashMapOf<Pair<HexKey, HexKey>, Long>()
     private val lastInventoryRevision = hashMapOf<HexKey, Long>()
     private var inventoryRevisionsLoaded = false
     private val lastInventoryFingerprint = hashMapOf<HexKey, String>()
@@ -1070,6 +1071,15 @@ class DeviceGroupRouter(
                 owedAt = now,
             ),
         )
+        runCatching {
+            enqueueSignedStateSnapshotForRoutingLocked(deviceGroupId, pending.routingId, pending.slot, now)
+        }.onFailure { err ->
+            if (err is CancellationException || err is mobi.giza.compose.security.DatabaseStateRollbackException) throw err
+            logger.w("Failed queueing group-signed state snapshot for ${pending.routingId.take(8)}…: ${err.message}", err)
+        }
+        if (outboundAppEventsDirty) {
+            persistPendingOutboundAppEventsLocked()
+        }
         engine.withStateTransition { groups.refresh() }
         // Only remove durable pending record AFTER Repair, kind:461 enqueue, and OwedHistory succeed.
         stores.removePendingSiblingAdd(pending.obligationId)
@@ -1269,6 +1279,124 @@ class DeviceGroupRouter(
         if (!enqueueOutboundAppEventLocked(logicalKey, event.signedEvent)) return false
         lastKeyPackageRequestAt[key] = now
         return true
+    }
+
+    private suspend fun enqueueSignedStateSnapshotForRoutingLocked(
+        deviceGroupId: HexKey,
+        routingId: HexKey,
+        targetSlot: HexKey,
+        now: Long,
+    ): Boolean = enqueueSignedStateSnapshotForChatRoomLocked(
+        deviceGroupId = deviceGroupId,
+        chatRoomId = database.marmotRoutingDao().chatRoomIdFor(routingId),
+        targetSlot = targetSlot,
+        now = now,
+    )
+
+    private suspend fun enqueueSignedStateSnapshotForChatRoomLocked(
+        deviceGroupId: HexKey,
+        chatRoomId: HexKey,
+        targetSlot: HexKey,
+        now: Long,
+    ): Boolean {
+        ensurePendingOutboundAppEventsLoadedLocked()
+        val logicalKey = DeviceGroupSignedStateBridge.snapshotLogicalKey(chatRoomId, targetSlot)
+        if (!canEnqueueOutboundAppEventLocked(logicalKey)) return false
+        val rumor = DeviceGroupSignedStateBridge.buildSnapshotRumorForRoom(
+            database = database,
+            ownerPublicKey = manager.signer.pubKey,
+            fromSlot = groups.trust().ownSlot,
+            toSlot = targetSlot,
+            chatRoomId = chatRoomId,
+            nowSeconds = now,
+        ) ?: return false
+        val signedEvent = engine.withStateTransition { manager.buildGroupMessage(deviceGroupId, rumor).signedEvent }
+        return enqueueOutboundAppEventLocked(logicalKey, signedEvent)
+    }
+
+    private suspend fun afterSiblingRoomJoinedLocked(
+        deviceGroupId: HexKey,
+        routingId: HexKey,
+        senderSlot: HexKey,
+    ) {
+        retryPendingAppEventsLocked(onlyGroupId = deviceGroupId)
+        val now = clock()
+        runCatching {
+            val chatRoomId = database.marmotRoutingDao().chatRoomIdFor(routingId)
+            ensurePendingOutboundAppEventsLoadedLocked()
+            val logicalKey = DeviceGroupSignedStateBridge.requestLogicalKey(chatRoomId, senderSlot)
+            if (logicalKey in pendingOutboundAppEvents || !canEnqueueOutboundAppEventLocked(logicalKey)) return@runCatching
+            val throttleKey = chatRoomId.lowercase() to senderSlot.lowercase()
+            if (lastSignedStateRequestAt[throttleKey]?.let { now - it < DeviceGroupSignedStateBridge.REQUEST_MIN_INTERVAL_SECS } == true) {
+                return@runCatching
+            }
+            val rumor = DeviceGroupSignedStateBridge.buildRequestRumorIfMissingKeyState(
+                database = database,
+                ownerPublicKey = manager.signer.pubKey,
+                fromSlot = groups.trust().ownSlot,
+                toSlot = senderSlot,
+                chatRoomId = chatRoomId,
+                nowSeconds = now,
+            ) ?: return@runCatching
+            val signedEvent = engine.withStateTransition { manager.buildGroupMessage(deviceGroupId, rumor).signedEvent }
+            if (enqueueOutboundAppEventLocked(logicalKey, signedEvent)) {
+                lastSignedStateRequestAt[throttleKey] = now
+                persistPendingOutboundAppEventsLocked()
+            }
+        }.onFailure { err ->
+            if (err is CancellationException || err is mobi.giza.compose.security.DatabaseStateRollbackException) throw err
+            logger.w("Failed requesting group-signed state for ${routingId.take(8)}…: ${err.message}", err)
+        }
+    }
+
+    private suspend fun dispatchSignedStateAppEventLocked(
+        deviceGroupId: HexKey,
+        senderSlot: HexKey,
+        inner: Event,
+        entryCreatedAt: Long,
+        now: Long,
+    ): AppEventDispatchOutcome = when (inner.kind) {
+        DeviceGroupSignedStateBridge.SNAPSHOT_KIND -> {
+            val snapshot = DeviceGroupSignedStateBridge.decodeSnapshot(inner.content) ?: return AppEventDispatchOutcome.DROP
+            when (
+                val outcome = DeviceGroupSignedStateBridge.applySnapshot(
+                    database = database,
+                    ownerPublicKey = manager.signer.pubKey,
+                    expectedFromSlot = senderSlot,
+                    ownSlot = groups.trust().ownSlot,
+                    snapshot = snapshot,
+                    nowSeconds = now,
+                )
+            ) {
+                is DeviceGroupSignedStateBridge.ApplyOutcome.Applied -> AppEventDispatchOutcome.DROP
+                DeviceGroupSignedStateBridge.ApplyOutcome.DeferRoomNotReady ->
+                    if (now - entryCreatedAt > DeviceGroupSignedStateBridge.MAX_DEFERRED_SNAPSHOT_AGE_SECONDS) {
+                        AppEventDispatchOutcome.DROP
+                    } else {
+                        AppEventDispatchOutcome.KEEP
+                    }
+                is DeviceGroupSignedStateBridge.ApplyOutcome.Rejected -> {
+                    logger.w("Dropped group-signed state snapshot from ${senderSlot.take(8)}…: ${outcome.reason}")
+                    AppEventDispatchOutcome.DROP
+                }
+            }
+        }
+        DeviceGroupSignedStateBridge.REQUEST_KIND -> {
+            val request = DeviceGroupSignedStateBridge.decodeRequest(inner.content) ?: return AppEventDispatchOutcome.DROP
+            if (request.fromSlot.equals(senderSlot, ignoreCase = true) &&
+                request.toSlot.equals(groups.trust().ownSlot, ignoreCase = true)
+            ) {
+                runCatching {
+                    enqueueSignedStateSnapshotForChatRoomLocked(deviceGroupId, request.roomId, senderSlot, now)
+                    if (outboundAppEventsDirty) persistPendingOutboundAppEventsLocked()
+                }.onFailure { err ->
+                    if (err is CancellationException || err is mobi.giza.compose.security.DatabaseStateRollbackException) throw err
+                    logger.w("Failed answering group-signed state request for ${request.roomId.take(8)}…: ${err.message}", err)
+                }
+            }
+            AppEventDispatchOutcome.DROP
+        }
+        else -> AppEventDispatchOutcome.DROP
     }
 
     private suspend fun runOutboundRoomSync(now: Long): MarmotEngine.DeviceGroupRoomSyncPassResult =
@@ -3199,6 +3327,15 @@ class DeviceGroupRouter(
                     return@withStateTransition AppEventDispatchOutcome.KEEP
                 }
                 beforeAppEventDispatchForTest?.invoke(entry)
+                if (DeviceGroupSignedStateBridge.isSignedStateKind(inner.kind)) {
+                    return@withStateTransition dispatchSignedStateAppEventLocked(
+                        deviceGroupId = entry.groupId,
+                        senderSlot = senderSlot,
+                        inner = inner,
+                        entryCreatedAt = entry.createdAt,
+                        now = clock(),
+                    )
+                }
                 try {
                     groups.onAppEvent(
                         entry.groupId,
@@ -3391,6 +3528,11 @@ class DeviceGroupRouter(
                     }
                     consumeIssuedKeyPackageLocked(kpStore, issued.ref)
                     dropPending()
+                    afterSiblingRoomJoinedLocked(
+                        deviceGroupId = entry.groupId,
+                        routingId = joinResult.nostrGroupId,
+                        senderSlot = entry.senderSlot,
+                    )
                 } catch (e: CancellationException) {
                     engine.schedulePendingDeviceGroupContinuationDrain()
                     throw e
@@ -3415,6 +3557,11 @@ class DeviceGroupRouter(
                     }
                     consumeIssuedKeyPackageLocked(kpStore, issued.ref)
                     dropPending()
+                    afterSiblingRoomJoinedLocked(
+                        deviceGroupId = entry.groupId,
+                        routingId = joinResult.nostrGroupId,
+                        senderSlot = entry.senderSlot,
+                    )
                 } catch (e: CancellationException) {
                     engine.schedulePendingDeviceGroupContinuationDrain()
                     throw e
@@ -4427,7 +4574,11 @@ class DeviceGroupRouter(
                 .mapNotNull { json ->
                     val event = Event.fromJsonOrNull(json) ?: return@mapNotNull null
                     val epoch = epochs[event.id] ?: return@mapNotNull null
-                    if (MarmotDeviceGroupKinds.isDeviceGroupKind(event.kind)) return@mapNotNull null
+                    if (MarmotDeviceGroupKinds.isDeviceGroupKind(event.kind) ||
+                        DeviceGroupSignedStateBridge.isSignedStateKind(event.kind)
+                    ) {
+                        return@mapNotNull null
+                    }
                     val expiry = expiries[event.id]
                     if (expiry != null && expiry <= now) return@mapNotNull null
                     val attKeys = attachmentKeysOfLocked(owed.chat, event)

@@ -42,6 +42,7 @@ class DisappearingMessagesTest {
             InboxKeyRitualEvents.ALL + ShareRefreshEvents.ALL + ShareRepairEvents.ALL + GroupEcdhEvents.ALL +
             ConfederationKinds.ALL + ConfederationKinds.CHANGE_KINDS + setOf(WelcomeEvent.KIND, MarmotPqWelcomeV1.KIND, GroupEvent.KIND, DeliveryReceipt.KIND) +
             MarmotDevicePairingKinds.ALL + MarmotDeviceGroupKinds.ALL +
+            mobi.giza.compose.managers.DeviceGroupSignedStateBridge.ALL_KINDS +
             mobi.giza.compose.nostr.storedsecret.StoredSecretEvents.MESSAGES +
             setOf(mobi.giza.compose.nostr.media.PeerSignals.KIND) +
             mobi.giza.compose.nostr.call.CallSignals.KINDS
