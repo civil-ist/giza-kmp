@@ -5,6 +5,7 @@ import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
 import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerInternal
+import com.vitorpamplona.quartz.nip01Core.signers.SignerExceptions
 import fr.acinq.bitcoin.ByteVector32
 import fr.acinq.bitcoin.PrivateKey
 import fr.acinq.phoenix.utils.preferences.InternalPrefs
@@ -101,6 +102,7 @@ class DevicesViewModelJvmTest {
         val bringHistoryCalls = mutableListOf<Pair<HexKey, Boolean>>()
         var nextBringHistoryResult = true
         var nextBringHistoryError: Throwable? = null
+        var nextStartError: Throwable? = null
         var bringHistoryGate: CompletableDeferred<Unit>? = null
         var lastApproveLabel: String? = null
         var startGate: CompletableDeferred<Unit>? = null
@@ -120,6 +122,7 @@ class DevicesViewModelJvmTest {
         override suspend fun startPairing(): HexKey {
             startCalls++
             startGate?.await()
+            nextStartError?.let { throw it }
             return "s1"
         }
         override suspend fun confirmNewDevice() = true
@@ -247,6 +250,20 @@ class DevicesViewModelJvmTest {
         )
     }
 
+    private fun readOnlyIdentity(key: KeyPair = KeyPair()): Identity {
+        val pubHex = key.pubKey.toHexKey()
+        val priv = PrivateKey(ByteVector32(checkNotNull(key.privKey)))
+        fun prefs(name: String) = PreferenceDataStoreFactory.createWithPath {
+            tempFolder.newFolder().resolve("$name.preferences_pb").path.toPath()
+        }
+        return Identity.readOnly(
+            id = priv.publicKey().xOnly().toWalletId(),
+            nostrPublicKey = pubHex,
+            userPrefs = UserPrefs(prefs("uro")),
+            internalPrefs = InternalPrefs(prefs("iro")),
+        )
+    }
+
     @Test
     fun freshLocalAuthorizationGatesStartApproveAndRemoveAndRejectsAccountSwitch() = runBlocking {
         val idA = signingIdentity()
@@ -318,11 +335,17 @@ class DevicesViewModelJvmTest {
 
     @Test
     fun doubleTapSingleFlightIneligibleRejectUnknownIsNotEmptyAndLocalUnlinkPreservesOtherProfiles() = runBlocking<Unit> {
+        val readOnly = readOnlyIdentity()
+        val readOnlyGateway = FakeGateway(readOnly)
+        val readOnlyVm = DevicesViewModel(readOnly.nostrPublicKey, readOnlyGateway, tickIntervalMs = 0L)
+        assertFalse(readOnlyVm.uiState.value.isEligibleForDeviceGroups)
+        assertFalse(readOnlyVm.setOptIn(true))
+
         val remote = remoteIdentity()
         val remoteGateway = FakeGateway(remote)
         val remoteVm = DevicesViewModel(remote.nostrPublicKey, remoteGateway, tickIntervalMs = 0L)
-        assertFalse(remoteVm.uiState.value.isEligibleForDeviceGroups)
-        assertFalse(remoteVm.setOptIn(true))
+        assertTrue(remoteVm.uiState.value.isEligibleForDeviceGroups)
+        assertTrue(remoteVm.setOptIn(true))
 
         val idA = signingIdentity()
         val idB = signingIdentity()
@@ -786,5 +809,45 @@ class DevicesViewModelJvmTest {
         vm.rejectPendingRemoteRequest("req-2", failureMessage = "Retry") { rejectDone.complete(it) }
         assertFalse(rejectDone.await())
         assertFalse(vm.isActionPending.value)
+    }
+
+    @Test
+    fun remoteSignerFailuresMapToDedicatedDeviceActionFeedback() = runBlocking<Unit> {
+        val remote = remoteIdentity()
+        val ops = FakeOperations(
+            ownerPublicKey = remote.nostrPublicKey,
+            initialSnapshot = DeviceGroupSnapshot(
+                ownerPublicKey = remote.nostrPublicKey,
+                hasLoadedSuccessfully = true,
+            ),
+        )
+        val gateway = FakeGateway(remote)
+        gateway.setDeviceGroupOptIn(remote.nostrPublicKey, true)
+        gateway.activeOperations.value = ops
+        val vm = DevicesViewModel(remote.nostrPublicKey, gateway, tickIntervalMs = 0L)
+        val okAuth = object : LocalDeviceAuthorizer {
+            override suspend fun authorize(request: LocalAuthorizationRequest) = LocalAuthorizationResult.Authorized
+        }
+
+        ops.nextStartError = SignerExceptions.TimedOutException("bunker timed out")
+        assertFalse(vm.startLinking(okAuth, "Title", "Sub"))
+        assertEquals(DeviceActionFeedback.SIGNER_TIMED_OUT, vm.uiState.value.feedback)
+
+        ops.nextStartError = SignerExceptions.ManuallyUnauthorizedException("user rejected")
+        assertFalse(vm.startLinking(okAuth, "Title", "Sub"))
+        assertEquals(DeviceActionFeedback.SIGNER_REJECTED, vm.uiState.value.feedback)
+
+        ops.nextStartError = SignerExceptions.CouldNotPerformException("bunker offline")
+        assertFalse(vm.startLinking(okAuth, "Title", "Sub"))
+        assertEquals(DeviceActionFeedback.SIGNER_UNAVAILABLE, vm.uiState.value.feedback)
+
+        ops.nextStartError = SignerExceptions.NothingToDecrypt()
+        assertFalse(vm.startLinking(okAuth, "Title", "Sub"))
+        assertEquals(DeviceActionFeedback.ACTION_FAILED, vm.uiState.value.feedback)
+
+        ops.nextStartError = null
+        vm.clearFeedback()
+        assertTrue(vm.startLinking(okAuth, "Title", "Sub"))
+        assertNull(vm.uiState.value.feedback)
     }
 }

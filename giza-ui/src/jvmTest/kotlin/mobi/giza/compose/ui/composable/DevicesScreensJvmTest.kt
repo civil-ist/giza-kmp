@@ -38,6 +38,7 @@ import mobi.giza.compose.managers.UnsyncedChatReason
 import mobi.giza.compose.managers.UnsyncedChatSyncItem
 import mobi.giza.compose.ui.composable.widgets.UiTestTags
 import mobi.giza.compose.ui.theme.GizaTheme
+import mobi.giza.compose.ui.view.state.DeviceActionFeedback
 import mobi.giza.compose.ui.view.state.DevicesUIState
 
 @OptIn(ExperimentalTestApi::class)
@@ -1366,5 +1367,70 @@ class DevicesScreensJvmTest {
             }
             onNodeWithTag(UiTestTags.DEVICE_REMOVE_BUTTON).assertIsNotEnabled()
             assertEquals(false, legacyRemoveCalled)
+        }
+
+    @Test
+    fun devicesAndLinkScreensRenderRemoteSignerFeedbackBanners() =
+        runDesktopComposeUiTest(width = 600, height = 1000) {
+            val cases = listOf(
+                DeviceActionFeedback.SIGNER_TIMED_OUT to "Remote signer did not respond in time. Check your signer and try again.",
+                DeviceActionFeedback.SIGNER_REJECTED to "Request was rejected by your remote signer.",
+                DeviceActionFeedback.SIGNER_UNAVAILABLE to "Remote signer is unavailable or offline. Reconnect your signer and try again.",
+            )
+            for ((feedback, expectedMessage) in cases) {
+                val state = DevicesUIState(
+                    profilePublicKey = owner,
+                    isEligibleForDeviceGroups = true,
+                    isOptedIn = true,
+                    snapshot = DeviceGroupSnapshot(
+                        ownerPublicKey = owner,
+                        newDevicePairing = NewDevicePairingPhase.Idle,
+                        hasLoadedSuccessfully = true,
+                    ),
+                    feedback = feedback,
+                )
+                setHostedContent {
+                    GizaTheme {
+                        DevicesScreenContent(
+                            uiState = state,
+                            onToggleOptIn = {},
+                            onRetryRefresh = {},
+                            onOpenLinkDevice = {},
+                            onOpenIncomingRequest = {},
+                            onDeclineIncomingRequest = {},
+                            onDismissIncomingRequest = {},
+                            onSelectDevice = {},
+                            onRenameDevice = { _, _ -> },
+                            onSetKeepWhileInactive = { _, _ -> },
+                            onRemoveDevice = { _, _, _ -> },
+                            onCompleteLocalUnlink = {},
+                            onClearFeedback = {},
+                            onNavigateBack = {},
+                        )
+                    }
+                }
+                onNodeWithText(expectedMessage).assertIsDisplayed()
+
+                setHostedContent {
+                    GizaTheme {
+                        LinkDeviceScreenContent(
+                            uiState = state,
+                            incomingSessionId = null,
+                            onStartLinking = { _, _ -> },
+                            onConfirmNewDevice = {},
+                            onRejectNewDevice = {},
+                            onCancelNewDevice = {},
+                            onFinishNewDevice = {},
+                            onApproveIncoming = { _, _, _, _ -> },
+                            onRejectIncoming = {},
+                            onDeclineIncoming = {},
+                            onFinishIncoming = {},
+                            onClearFeedback = {},
+                            onNavigateBack = {},
+                        )
+                    }
+                }
+                onNodeWithText(expectedMessage).assertIsDisplayed()
+            }
         }
 }

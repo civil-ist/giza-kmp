@@ -15,6 +15,7 @@ import com.vitorpamplona.marmot.features.deviceGroup.MarmotDeviceGroupConfig
 import com.vitorpamplona.marmot.features.deviceGroup.MarmotDeviceGroupManager
 import com.vitorpamplona.marmot.features.deviceGroup.PrivateKeyPackageStore
 import com.vitorpamplona.marmot.features.deviceGroup.PrivateKeyPackages
+import com.vitorpamplona.marmot.features.devicePairing.PairingMessage
 import com.vitorpamplona.marmot.groups.MlsGroupStateStore
 import com.vitorpamplona.marmot.mip00KeyPackages.KeyPackageBundleStore
 import com.vitorpamplona.mls.codec.TlsReader
@@ -39,6 +40,7 @@ import kotlinx.coroutines.withContext
 import mobi.giza.compose.PlatformLock
 import mobi.giza.compose.database.GENESIS_AT
 import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.crypto.EncryptedMarmotDeviceGroupBlobDao
 import mobi.giza.compose.database.model.MarmotDeviceGroupBlob
 import mobi.giza.compose.database.model.MarmotDeviceGroupRetainedEpoch
 import mobi.giza.compose.database.model.MarmotDeviceGroupState
@@ -93,6 +95,62 @@ data class PendingSiblingWelcome(
     val senderLeafIndex: Int,
     val epoch: Long,
     val createdAt: Long,
+)
+
+internal data class PersistedPendingPairingApproval(
+    val sessionId: HexKey,
+    val keyPackageEventId: HexKey,
+    val keyPackageRef: HexKey,
+    val deviceGroupId: HexKey,
+    val welcomeSenderKey: HexKey,
+    val existingDeviceSlot: HexKey,
+    val keyPackageBytes: ByteArray,
+    val newDeviceSlot: HexKey,
+    val approvedLabel: String,
+    val expiresAt: Long,
+    val pendingWelcomeEventId: String? = null,
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is PersistedPendingPairingApproval) return false
+        return sessionId == other.sessionId &&
+            keyPackageEventId == other.keyPackageEventId &&
+            keyPackageRef == other.keyPackageRef &&
+            deviceGroupId == other.deviceGroupId &&
+            welcomeSenderKey == other.welcomeSenderKey &&
+            existingDeviceSlot == other.existingDeviceSlot &&
+            keyPackageBytes.contentEquals(other.keyPackageBytes) &&
+            newDeviceSlot == other.newDeviceSlot &&
+            approvedLabel == other.approvedLabel &&
+            expiresAt == other.expiresAt &&
+            pendingWelcomeEventId == other.pendingWelcomeEventId
+    }
+
+    override fun hashCode(): Int {
+        var result = sessionId.hashCode()
+        result = 31 * result + keyPackageEventId.hashCode()
+        result = 31 * result + keyPackageRef.hashCode()
+        result = 31 * result + deviceGroupId.hashCode()
+        result = 31 * result + welcomeSenderKey.hashCode()
+        result = 31 * result + existingDeviceSlot.hashCode()
+        result = 31 * result + keyPackageBytes.contentHashCode()
+        result = 31 * result + newDeviceSlot.hashCode()
+        result = 31 * result + approvedLabel.hashCode()
+        result = 31 * result + expiresAt.hashCode()
+        result = 31 * result + (pendingWelcomeEventId?.hashCode() ?: 0)
+        return result
+    }
+}
+
+internal class PendingPairingCapacityExceededException(message: String) : IllegalStateException(message)
+
+internal data class PersistedPendingPairingOutbound(
+    val sessionId: HexKey,
+    val phaseName: String,
+    val messageKind: Int,
+    val messageContent: String,
+    val wrapEventJson: String?,
+    val expiresAt: Long,
 )
 
 internal data class PendingDeviceGroupAppEvent(
@@ -206,6 +264,7 @@ class DeviceGroupStores(
     val ownerPublicKey: String get() = owner
     private val pendingWelcomeMutex = Mutex()
     private val pendingInboundWelcomeMutex = Mutex()
+    private val pendingPairingContinuationsMutex = Mutex()
     private val outboxSaveMutex = Mutex()
     private val pendingSiblingWelcomeMutex = Mutex()
     private val pendingAppEventMutex = Mutex()
@@ -220,6 +279,8 @@ class DeviceGroupStores(
     private val workStateLock = PlatformLock()
     @kotlin.concurrent.Volatile
     private var pendingFailedWorkSave: DeviceGroupWork? = null
+    @kotlin.concurrent.Volatile
+    private var pendingFailedWorkPreservesDeferredKpRequests: Boolean = false
     @kotlin.concurrent.Volatile
     private var lastFailedCapKept: List<DeviceGroupWork.KeptDelivery>? = null
     @kotlin.concurrent.Volatile
@@ -253,7 +314,10 @@ class DeviceGroupStores(
     internal var beforeTrustSaveHookForTest: (() -> Unit)? = null
     internal var beforeHistoryMetaWriteHookForTest: (suspend () -> Unit)? = null
     internal var beforeWorkSaveHookForTest: (() -> Unit)? = null
+    internal var beforeCommitKeyPackageIssuanceHookForTest: (() -> Unit)? = null
     internal var beforeInboundWelcomeSaveHookForTest: (() -> Unit)? = null
+    internal var beforePendingLinkWelcomeSaveHookForTest: (() -> Unit)? = null
+    internal var beforePendingPairingContinuationSaveForTest: (() -> Unit)? = null
     internal var beforeAtomicDeliveryCommitHookForTest: (() -> Unit)? = null
     internal var beforeCompleteRelinkHookForTest: (() -> Unit)? = null
     internal var beforeOutboxSaveHookForTest: (() -> Unit)? = null
@@ -494,6 +558,92 @@ class DeviceGroupStores(
         }
     }
 
+    private fun mergeDeferredKeyPackageRequests(
+        existing: List<DeviceGroupWork.PendingKeyPackageRequest>,
+        incoming: List<DeviceGroupWork.PendingKeyPackageRequest>,
+    ): List<DeviceGroupWork.PendingKeyPackageRequest> {
+        if (existing.isEmpty()) return incoming
+        if (incoming.isEmpty()) return existing
+        val merged = LinkedHashMap<Pair<String, String>, DeviceGroupWork.PendingKeyPackageRequest>(
+            existing.size + incoming.size,
+        )
+        for (req in existing) {
+            merged[req.requestEventId to req.senderSlot.lowercase()] = req
+        }
+        for (req in incoming) {
+            val key = req.requestEventId to req.senderSlot.lowercase()
+            if (key !in merged) {
+                merged[key] = req
+            }
+        }
+        return merged.values.toList()
+    }
+
+    private suspend fun saveWorkInternal(
+        work: DeviceGroupWork,
+        preserveDurableDeferredKpRequests: Boolean,
+    ) {
+        workWriteMutex.withLock {
+            var snapshotToRecord = work
+            try {
+                checkActive()
+                beforeWorkSaveHookForTest?.invoke()
+                val effectiveWork = if (preserveDurableDeferredKpRequests) {
+                    val existingPending = loadBlob(WORK)
+                        ?.let { DeviceGroupWork.decode(it) }
+                        ?.pendingKeyPackageRequests
+                        .orEmpty()
+                    val mergedPending = mergeDeferredKeyPackageRequests(existingPending, work.pendingKeyPackageRequests)
+                    if (mergedPending != work.pendingKeyPackageRequests) {
+                        work.withDeferredOutbox(
+                            pendingKeyPackageRequests = mergedPending,
+                            rewindBroadcastPending = work.rewindBroadcastPending,
+                            broadcastRequestPending = work.broadcastRequestPending,
+                        )
+                    } else {
+                        work
+                    }
+                } else {
+                    work
+                }
+                snapshotToRecord = effectiveWork
+                database.withMonotonicStateAdvance {
+                    persistWorkWithOverflowLocked(effectiveWork)
+                }
+                workStateLock.withLock {
+                    pendingEvictedKeptDeliveries.clear()
+                }
+                pendingFailedWorkSave = null
+                pendingFailedWorkPreservesDeferredKpRequests = false
+                lastFailedCapKept = null
+                lastWorkSaveFailure = null
+            } catch (t: Throwable) {
+                val previousPending = pendingFailedWorkSave
+                if (snapshotToRecord.kept.size >= MarmotDeviceGroupManager.MAX_KEPT_DELIVERIES) {
+                    val incomingHashes = snapshotToRecord.kept.mapTo(HashSet()) { it.hash.toHexKey() }
+                    workStateLock.withLock {
+                        listOfNotNull(
+                            previousPending?.kept?.takeIf { it.size >= MarmotDeviceGroupManager.MAX_KEPT_DELIVERIES },
+                            lastFailedCapKept,
+                        ).forEach { priorKept ->
+                            priorKept.forEach { entry ->
+                                val hashHex = entry.hash.toHexKey()
+                                if (hashHex !in incomingHashes && hashHex !in scrubbedPreUnlinkKeptHashes) {
+                                    pendingEvictedKeptDeliveries[hashHex] = entry
+                                }
+                            }
+                        }
+                    }
+                    lastFailedCapKept = snapshotToRecord.kept
+                }
+                pendingFailedWorkSave = snapshotToRecord
+                pendingFailedWorkPreservesDeferredKpRequests = preserveDurableDeferredKpRequests
+                lastWorkSaveFailure = t
+                throw t
+            }
+        }
+    }
+
     val work = object : DeviceGroupWorkStore {
         override suspend fun load(): DeviceGroupWork? {
             if (isWorkScrubbed()) return null
@@ -501,41 +651,107 @@ class DeviceGroupStores(
         }
 
         override suspend fun save(work: DeviceGroupWork) {
-            workWriteMutex.withLock {
-                try {
-                    checkActive()
-                    beforeWorkSaveHookForTest?.invoke()
-                    database.withMonotonicStateAdvance {
-                        persistWorkWithOverflowLocked(work)
-                    }
-                    workStateLock.withLock {
-                        pendingEvictedKeptDeliveries.clear()
-                    }
-                    pendingFailedWorkSave = null
-                    lastFailedCapKept = null
-                    lastWorkSaveFailure = null
-                } catch (t: Throwable) {
-                    val previousPending = pendingFailedWorkSave
-                    if (work.kept.size >= MarmotDeviceGroupManager.MAX_KEPT_DELIVERIES) {
-                        val incomingHashes = work.kept.mapTo(HashSet()) { it.hash.toHexKey() }
-                        workStateLock.withLock {
-                            listOfNotNull(
-                                previousPending?.kept?.takeIf { it.size >= MarmotDeviceGroupManager.MAX_KEPT_DELIVERIES },
-                                lastFailedCapKept,
-                            ).forEach { priorKept ->
-                                priorKept.forEach { entry ->
-                                    val hashHex = entry.hash.toHexKey()
-                                    if (hashHex !in incomingHashes && hashHex !in scrubbedPreUnlinkKeptHashes) {
-                                        pendingEvictedKeptDeliveries[hashHex] = entry
-                                    }
+            saveWorkInternal(work, preserveDurableDeferredKpRequests = false)
+        }
+    }
+
+    /**
+     * Adapter passed to `MarmotDeviceGroupConfig` so `MarmotDeviceGroupManager` never caches
+     * durable `pendingKeyPackageRequests` in RAM during `start()`/`refresh()`/`applyStaged()`
+     * (which would trigger unbounded NIP-46 `kind:450` signing under locks), while preserving
+     * any persisted `pendingKeyPackageRequests` across `marmotWork.save()` and retry flushes.
+     */
+    internal val marmotWork = object : DeviceGroupWorkStore {
+        override suspend fun load(): DeviceGroupWork? {
+            if (isWorkScrubbed()) return null
+            val loaded = loadBlob(WORK)?.let { DeviceGroupWork.decode(it) } ?: return null
+            if (loaded.pendingKeyPackageRequests.isEmpty()) return loaded
+            return loaded.withDeferredOutbox(
+                pendingKeyPackageRequests = emptyList(),
+                rewindBroadcastPending = loaded.rewindBroadcastPending,
+                broadcastRequestPending = loaded.broadcastRequestPending,
+            )
+        }
+
+        override suspend fun save(work: DeviceGroupWork) {
+            saveWorkInternal(work, preserveDurableDeferredKpRequests = true)
+        }
+    }
+
+    /**
+     * Atomically commits private KeyPackage issuance state (`PrivateKeyPackages`, queued
+     * `kind:460` outbound app events, optional removal of a `PendingDeviceGroupAppEvent`, and
+     * optional update of durable `DeviceGroupWork.pendingKeyPackageRequests`) inside a single
+     * monotonic database transaction so `answeredRequests` is never durable without its
+     * corresponding `kind:460` hand-offs.
+     */
+    internal suspend fun commitKeyPackageIssuance(
+        updatedPrivateKeyPackages: PrivateKeyPackages?,
+        updatedOutboundAppEvents: List<PersistedOutboundAppEvent>?,
+        removePendingAppEventKey: String? = null,
+        deferredKpRequestsTransform: ((List<DeviceGroupWork.PendingKeyPackageRequest>) -> List<DeviceGroupWork.PendingKeyPackageRequest>)? = null,
+    ) {
+        workWriteMutex.withLock {
+            checkActive()
+            beforeCommitKeyPackageIssuanceHookForTest?.invoke()
+            database.withMonotonicStateAdvance {
+                pendingOutboundAppEventsMutex.withLock {
+                    pendingAppEventMutex.withLock {
+                        checkActive()
+                        val blobDao = database.marmotDeviceGroupBlobDao()
+                        if (updatedPrivateKeyPackages != null) {
+                            blobDao.upsert(
+                                MarmotDeviceGroupBlob(
+                                    owner,
+                                    PRIVATE_KEY_PACKAGES,
+                                    updatedPrivateKeyPackages.encode(),
+                                ),
+                            )
+                        }
+                        if (updatedOutboundAppEvents != null) {
+                            if (updatedOutboundAppEvents.isEmpty()) {
+                                blobDao.deleteIgnoringOwnerCase(owner, PENDING_OUTBOUND_APP_EVENTS)
+                            } else {
+                                blobDao.upsert(
+                                    MarmotDeviceGroupBlob(
+                                        owner,
+                                        PENDING_OUTBOUND_APP_EVENTS,
+                                        encodePendingOutboundAppEvents(updatedOutboundAppEvents),
+                                    ),
+                                )
+                            }
+                        }
+                        if (removePendingAppEventKey != null) {
+                            val current = loadPendingAppEvents()
+                            val remaining = current.filterNot { it.key == removePendingAppEventKey }
+                            if (remaining.size != current.size) {
+                                if (remaining.isEmpty()) {
+                                    blobDao.deleteIgnoringOwnerCase(owner, PENDING_APP_EVENTS)
+                                } else {
+                                    blobDao.upsert(
+                                        MarmotDeviceGroupBlob(
+                                            owner,
+                                            PENDING_APP_EVENTS,
+                                            encodePendingAppEvents(remaining),
+                                        ),
+                                    )
                                 }
                             }
                         }
-                        lastFailedCapKept = work.kept
+                        if (deferredKpRequestsTransform != null && !isWorkScrubbed()) {
+                            val currentWork = loadBlob(WORK)?.let { DeviceGroupWork.decode(it) } ?: DeviceGroupWork()
+                            val nextPending = deferredKpRequestsTransform(currentWork.pendingKeyPackageRequests)
+                            if (nextPending != currentWork.pendingKeyPackageRequests) {
+                                persistWorkWithOverflowLocked(
+                                    currentWork.withDeferredOutbox(
+                                        pendingKeyPackageRequests = nextPending,
+                                        rewindBroadcastPending = currentWork.rewindBroadcastPending,
+                                        broadcastRequestPending = currentWork.broadcastRequestPending,
+                                    ),
+                                )
+                            }
+                        }
                     }
-                    pendingFailedWorkSave = work
-                    lastWorkSaveFailure = t
-                    throw t
                 }
             }
         }
@@ -693,13 +909,32 @@ class DeviceGroupStores(
             checkActive()
             val failedWork = pendingFailedWorkSave ?: return@withLock
             beforeWorkSaveHookForTest?.invoke()
+            val workToPersist = if (pendingFailedWorkPreservesDeferredKpRequests) {
+                val existingPending = loadBlob(WORK)
+                    ?.let { DeviceGroupWork.decode(it) }
+                    ?.pendingKeyPackageRequests
+                    .orEmpty()
+                val mergedPending = mergeDeferredKeyPackageRequests(existingPending, failedWork.pendingKeyPackageRequests)
+                if (mergedPending != failedWork.pendingKeyPackageRequests) {
+                    failedWork.withDeferredOutbox(
+                        pendingKeyPackageRequests = mergedPending,
+                        rewindBroadcastPending = failedWork.rewindBroadcastPending,
+                        broadcastRequestPending = failedWork.broadcastRequestPending,
+                    )
+                } else {
+                    failedWork
+                }
+            } else {
+                failedWork
+            }
             database.withMonotonicStateAdvance {
-                persistWorkWithOverflowLocked(failedWork)
+                persistWorkWithOverflowLocked(workToPersist)
             }
             workStateLock.withLock {
                 pendingEvictedKeptDeliveries.clear()
             }
             pendingFailedWorkSave = null
+            pendingFailedWorkPreservesDeferredKpRequests = false
             lastFailedCapKept = null
             lastWorkSaveFailure = null
         }
@@ -1381,6 +1616,14 @@ class DeviceGroupStores(
             OVERFLOW_ATTACHMENT_KEY_PREFIX,
             OVERFLOW_ATTACHMENT_KEY_PREFIX_END,
         )
+        val pendingPairingApprovalBlobs = listRawBlobsByNameRange(
+            PENDING_PAIRING_APPROVAL_PREFIX,
+            PENDING_PAIRING_APPROVAL_PREFIX_END,
+        )
+        val pendingPairingOutboundBlobs = listRawBlobsByNameRange(
+            PENDING_PAIRING_OUTBOUND_PREFIX,
+            PENDING_PAIRING_OUTBOUND_PREFIX_END,
+        )
         blobDao.deleteIgnoringOwnerCase(owner, WORK)
         blobDao.deleteIgnoringOwnerCase(owner, PENDING_HISTORY_DELIVERIES)
         blobDao.deleteIgnoringOwnerCase(owner, PENDING_SIBLING_ADDS)
@@ -1389,6 +1632,8 @@ class DeviceGroupStores(
         blobDao.deleteIgnoringOwnerCase(owner, INVENTORY_REVISIONS)
         blobDao.deleteIgnoringOwnerCase(owner, FROST_CUSTODY)
         blobDao.deleteIgnoringOwnerCase(owner, FROST_REMOTE_SIGNING)
+        pendingPairingApprovalBlobs.forEach { blob -> blobDao.deleteIgnoringOwnerCase(owner, blob.name) }
+        pendingPairingOutboundBlobs.forEach { blob -> blobDao.deleteIgnoringOwnerCase(owner, blob.name) }
         pendingShards.forEach { blob -> blobDao.deleteIgnoringOwnerCase(owner, blob.name) }
         overflowBlobs.forEach { blob -> blobDao.deleteIgnoringOwnerCase(owner, blob.name) }
         overflowAttKeyBlobs.forEach { blob -> blobDao.deleteIgnoringOwnerCase(owner, blob.name) }
@@ -1523,6 +1768,7 @@ class DeviceGroupStores(
         val normalized = welcome.copy(nostrGroupId = welcome.nostrGroupId.lowercase())
         pendingWelcomeMutex.withLock {
             checkActive()
+            beforePendingLinkWelcomeSaveHookForTest?.invoke()
             val updated = loadPendingLinkWelcomes().filterNot { it.eventId == normalized.eventId } + normalized
             saveBlob(PENDING_LINK_WELCOMES, encodePendingLinkWelcomes(updated))
         }
@@ -1597,6 +1843,286 @@ class DeviceGroupStores(
             if (loadBlob(PENDING_INBOUND_LINK_WELCOMES) == null) return
             database.withMonotonicStateAdvance(requireVerifiedScrubBeforeFinalize = true) {
                 database.marmotDeviceGroupBlobDao().deleteIgnoringOwnerCase(owner, PENDING_INBOUND_LINK_WELCOMES)
+            }
+        }
+    }
+
+    private suspend fun listRawBlobsByNameRange(
+        prefix: String,
+        prefixEnd: String,
+    ): List<MarmotDeviceGroupBlob> =
+        database.rawMarmotDeviceGroupBlobDao().getByNameRange(owner, prefix, prefixEnd)
+
+    private suspend fun getBlobsByNameRangeIndividually(
+        prefix: String,
+        prefixEnd: String,
+    ): List<Pair<MarmotDeviceGroupBlob, Result<MarmotDeviceGroupBlob>>> {
+        val dao = database.marmotDeviceGroupBlobDao()
+        return if (dao is EncryptedMarmotDeviceGroupBlobDao) {
+            dao.getByNameRangeIndividually(owner, prefix, prefixEnd)
+        } else {
+            dao.getByNameRange(owner, prefix, prefixEnd).map { it to Result.success(it) }
+        }
+    }
+
+    internal suspend fun loadPendingPairingApprovals(): List<PersistedPendingPairingApproval> {
+        val shards = getBlobsByNameRangeIndividually(
+            PENDING_PAIRING_APPROVAL_PREFIX,
+            PENDING_PAIRING_APPROVAL_PREFIX_END,
+        )
+        val bySession = linkedMapOf<String, PersistedPendingPairingApproval>()
+        for ((raw, decryptedResult) in shards) {
+            val suffix = raw.name.removePrefix(PENDING_PAIRING_APPROVAL_PREFIX)
+            val normalizedSession = suffix.lowercase()
+            val decoded = try {
+                val blob = decryptedResult.getOrThrow()
+                require(normalizedSession.isNotEmpty()) { "Missing sessionId in pending pairing approval shard" }
+                decodeSinglePendingPairingApproval(blob.bytes).also { entry ->
+                    require(entry.sessionId == normalizedSession) {
+                        "Pending pairing approval shard sessionId mismatch: blob=$normalizedSession decoded=${entry.sessionId}"
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
+                throw e
+            } catch (t: Throwable) {
+                logger.w("Skipping malformed pending pairing approval shard ${raw.name}: ${t.message}")
+                continue
+            }
+            if (normalizedSession !in bySession) {
+                bySession[normalizedSession] = decoded
+            }
+        }
+        return bySession.values.toList()
+    }
+
+    internal suspend fun savePendingPairingApproval(approval: PersistedPendingPairingApproval) {
+        checkActive()
+        val normalized = approval.copy(
+            sessionId = approval.sessionId.lowercase(),
+            keyPackageEventId = approval.keyPackageEventId.lowercase(),
+            keyPackageRef = approval.keyPackageRef.lowercase(),
+            deviceGroupId = approval.deviceGroupId.lowercase(),
+            welcomeSenderKey = approval.welcomeSenderKey.lowercase(),
+            existingDeviceSlot = approval.existingDeviceSlot.lowercase(),
+            newDeviceSlot = approval.newDeviceSlot.lowercase(),
+            pendingWelcomeEventId = approval.pendingWelcomeEventId?.takeIf { it.isNotBlank() }?.lowercase(),
+        )
+        val encoded = encodeSinglePendingPairingApproval(normalized)
+        pendingPairingContinuationsMutex.withLock {
+            checkActive()
+            beforePendingPairingContinuationSaveForTest?.invoke()
+            val blobDao = database.marmotDeviceGroupBlobDao()
+            val existingShards = getBlobsByNameRangeIndividually(
+                PENDING_PAIRING_APPROVAL_PREFIX,
+                PENDING_PAIRING_APPROVAL_PREFIX_END,
+            )
+            val otherValidSessions = hashSetOf<String>()
+            for ((raw, decryptedResult) in existingShards) {
+                val suffix = raw.name.removePrefix(PENDING_PAIRING_APPROVAL_PREFIX).lowercase()
+                if (suffix.isEmpty() || suffix == normalized.sessionId) continue
+                val valid = try {
+                    val blob = decryptedResult.getOrThrow()
+                    decodeSinglePendingPairingApproval(blob.bytes).sessionId == suffix
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
+                    throw e
+                } catch (_: Throwable) {
+                    false
+                }
+                if (valid) otherValidSessions += suffix
+            }
+            if (otherValidSessions.size >= MAX_PENDING_PAIRING_APPROVALS) {
+                throw PendingPairingCapacityExceededException(
+                    "Pending pairing approvals queue at capacity ($MAX_PENDING_PAIRING_APPROVALS)",
+                )
+            }
+            val canonicalName = pendingPairingApprovalBlobName(normalized.sessionId)
+            database.withMonotonicStateAdvance {
+                checkActive()
+                existingShards
+                    .map { it.first }
+                    .filter {
+                        it.name.removePrefix(PENDING_PAIRING_APPROVAL_PREFIX).lowercase() == normalized.sessionId &&
+                            it.name != canonicalName
+                    }
+                    .forEach { blobDao.deleteIgnoringOwnerCase(owner, it.name) }
+                blobDao.upsert(MarmotDeviceGroupBlob(owner, canonicalName, encoded))
+            }
+        }
+    }
+
+    internal suspend fun removePendingPairingApproval(sessionId: HexKey) {
+        checkActive()
+        val target = sessionId.lowercase()
+        pendingPairingContinuationsMutex.withLock {
+            checkActive()
+            val blobDao = database.marmotDeviceGroupBlobDao()
+            val matching = listRawBlobsByNameRange(
+                PENDING_PAIRING_APPROVAL_PREFIX,
+                PENDING_PAIRING_APPROVAL_PREFIX_END,
+            ).filter { it.name.removePrefix(PENDING_PAIRING_APPROVAL_PREFIX).lowercase() == target }
+            if (matching.isEmpty()) return
+            database.withMonotonicStateAdvance(requireVerifiedScrubBeforeFinalize = true) {
+                checkActive()
+                matching.forEach { blob -> blobDao.deleteIgnoringOwnerCase(owner, blob.name) }
+            }
+        }
+    }
+
+    internal suspend fun clearPendingPairingApprovals() {
+        checkActive()
+        pendingPairingContinuationsMutex.withLock {
+            checkActive()
+            val blobDao = database.marmotDeviceGroupBlobDao()
+            val shards = listRawBlobsByNameRange(
+                PENDING_PAIRING_APPROVAL_PREFIX,
+                PENDING_PAIRING_APPROVAL_PREFIX_END,
+            )
+            if (shards.isEmpty()) return
+            database.withMonotonicStateAdvance(requireVerifiedScrubBeforeFinalize = true) {
+                checkActive()
+                shards.forEach { blob -> blobDao.deleteIgnoringOwnerCase(owner, blob.name) }
+            }
+        }
+    }
+
+    internal suspend fun loadPendingPairingOutbound(): List<PersistedPendingPairingOutbound> {
+        val shards = getBlobsByNameRangeIndividually(
+            PENDING_PAIRING_OUTBOUND_PREFIX,
+            PENDING_PAIRING_OUTBOUND_PREFIX_END,
+        )
+        val byKey = linkedMapOf<Pair<String, String>, PersistedPendingPairingOutbound>()
+        for ((raw, decryptedResult) in shards) {
+            val decoded = try {
+                val blob = decryptedResult.getOrThrow()
+                val (normalizedSession, phaseName) = parsePendingPairingOutboundSuffix(raw.name)
+                decodeSinglePendingPairingOutbound(blob.bytes).also { entry ->
+                    require(entry.sessionId == normalizedSession && entry.phaseName == phaseName) {
+                        "Pending pairing outbound shard mismatch: blob=$normalizedSession:$phaseName decoded=${entry.sessionId}:${entry.phaseName}"
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
+                throw e
+            } catch (t: Throwable) {
+                logger.w("Skipping malformed pending pairing outbound shard ${raw.name}: ${t.message}")
+                continue
+            }
+            val key = decoded.sessionId to decoded.phaseName
+            if (key !in byKey) {
+                byKey[key] = decoded
+            }
+        }
+        return byKey.values.toList()
+    }
+
+    internal suspend fun savePendingPairingOutbound(entry: PersistedPendingPairingOutbound) {
+        checkActive()
+        val normalized = entry.copy(sessionId = entry.sessionId.lowercase())
+        val encoded = encodeSinglePendingPairingOutbound(normalized)
+        pendingPairingContinuationsMutex.withLock {
+            checkActive()
+            beforePendingPairingContinuationSaveForTest?.invoke()
+            val blobDao = database.marmotDeviceGroupBlobDao()
+            val existingShards = getBlobsByNameRangeIndividually(
+                PENDING_PAIRING_OUTBOUND_PREFIX,
+                PENDING_PAIRING_OUTBOUND_PREFIX_END,
+            )
+            val targetKey = normalized.sessionId to normalized.phaseName
+            val otherValidKeys = hashSetOf<Pair<String, String>>()
+            for ((raw, decryptedResult) in existingShards) {
+                val parsed = try {
+                    val key = parsePendingPairingOutboundSuffix(raw.name)
+                    if (key == targetKey) continue
+                    val blob = decryptedResult.getOrThrow()
+                    val decoded = decodeSinglePendingPairingOutbound(blob.bytes)
+                    if (decoded.sessionId == key.first && decoded.phaseName == key.second) key else null
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
+                    throw e
+                } catch (_: Throwable) {
+                    null
+                }
+                if (parsed != null) otherValidKeys += parsed
+            }
+            if (otherValidKeys.size >= MAX_PENDING_PAIRING_OUTBOUND) {
+                throw PendingPairingCapacityExceededException(
+                    "Pending pairing outbound queue at capacity ($MAX_PENDING_PAIRING_OUTBOUND)",
+                )
+            }
+            val canonicalName = pendingPairingOutboundBlobName(normalized.sessionId, normalized.phaseName)
+            database.withMonotonicStateAdvance {
+                checkActive()
+                existingShards
+                    .map { it.first }
+                    .filter { blob ->
+                        runCatching { parsePendingPairingOutboundSuffix(blob.name) }.getOrNull() == targetKey &&
+                            blob.name != canonicalName
+                    }
+                    .forEach { blobDao.deleteIgnoringOwnerCase(owner, it.name) }
+                blobDao.upsert(MarmotDeviceGroupBlob(owner, canonicalName, encoded))
+            }
+        }
+    }
+
+    internal suspend fun removePendingPairingOutbound(sessionId: HexKey, phaseName: String) {
+        checkActive()
+        val targetKey = sessionId.lowercase() to phaseName
+        pendingPairingContinuationsMutex.withLock {
+            checkActive()
+            val blobDao = database.marmotDeviceGroupBlobDao()
+            val matching = listRawBlobsByNameRange(
+                PENDING_PAIRING_OUTBOUND_PREFIX,
+                PENDING_PAIRING_OUTBOUND_PREFIX_END,
+            ).filter { blob ->
+                runCatching { parsePendingPairingOutboundSuffix(blob.name) }.getOrNull() == targetKey
+            }
+            if (matching.isEmpty()) return
+            database.withMonotonicStateAdvance(requireVerifiedScrubBeforeFinalize = true) {
+                checkActive()
+                matching.forEach { blob -> blobDao.deleteIgnoringOwnerCase(owner, blob.name) }
+            }
+        }
+    }
+
+    internal suspend fun removePendingPairingOutboundForSession(sessionId: HexKey) {
+        checkActive()
+        val target = sessionId.lowercase()
+        pendingPairingContinuationsMutex.withLock {
+            checkActive()
+            val blobDao = database.marmotDeviceGroupBlobDao()
+            val matching = listRawBlobsByNameRange(
+                PENDING_PAIRING_OUTBOUND_PREFIX,
+                PENDING_PAIRING_OUTBOUND_PREFIX_END,
+            ).filter { blob ->
+                runCatching { parsePendingPairingOutboundSuffix(blob.name) }.getOrNull()?.first == target
+            }
+            if (matching.isEmpty()) return
+            database.withMonotonicStateAdvance(requireVerifiedScrubBeforeFinalize = true) {
+                checkActive()
+                matching.forEach { blob -> blobDao.deleteIgnoringOwnerCase(owner, blob.name) }
+            }
+        }
+    }
+
+    internal suspend fun clearPendingPairingOutbound() {
+        checkActive()
+        pendingPairingContinuationsMutex.withLock {
+            checkActive()
+            val blobDao = database.marmotDeviceGroupBlobDao()
+            val shards = listRawBlobsByNameRange(
+                PENDING_PAIRING_OUTBOUND_PREFIX,
+                PENDING_PAIRING_OUTBOUND_PREFIX_END,
+            )
+            if (shards.isEmpty()) return
+            database.withMonotonicStateAdvance(requireVerifiedScrubBeforeFinalize = true) {
+                checkActive()
+                shards.forEach { blob -> blobDao.deleteIgnoringOwnerCase(owner, blob.name) }
             }
         }
     }
@@ -2367,6 +2893,8 @@ class DeviceGroupStores(
                         blobDao.get(owner, PENDING_HISTORY_DELIVERIES) != null ||
                         blobDao.get(owner, FROST_CUSTODY) != null ||
                         blobDao.get(owner, FROST_REMOTE_SIGNING) != null ||
+                        listRawBlobsByNameRange(PENDING_PAIRING_APPROVAL_PREFIX, PENDING_PAIRING_APPROVAL_PREFIX_END).isNotEmpty() ||
+                        listRawBlobsByNameRange(PENDING_PAIRING_OUTBOUND_PREFIX, PENDING_PAIRING_OUTBOUND_PREFIX_END).isNotEmpty() ||
                         blobDao.getByNameRange(owner, HISTORY_META_PREFIX, HISTORY_META_PREFIX_END).isNotEmpty() ||
                         blobDao.getByNameRange(owner, HISTORY_RETRACTION_PREFIX, HISTORY_RETRACTION_PREFIX_END).isNotEmpty() ||
                         blobDao.getByNameRange(owner, PENDING_HISTORY_DELIVERY_PREFIX, PENDING_HISTORY_DELIVERY_PREFIX_END).isNotEmpty() ||
@@ -2408,6 +2936,84 @@ class DeviceGroupStores(
             validator(blob.bytes)
             if (blob.ownerPublicKey != owner) {
                 legacyKnownBlobs += blob
+            }
+        }
+
+        val pendingPairingApprovalBlobs = getBlobsByNameRangeIndividually(
+            PENDING_PAIRING_APPROVAL_PREFIX,
+            PENDING_PAIRING_APPROVAL_PREFIX_END,
+        )
+        val seenPendingPairingApprovalSessions = hashSetOf<String>()
+        val nonCanonicalPendingPairingApprovalShards = mutableListOf<MarmotDeviceGroupBlob>()
+        val corruptPendingPairingShards = mutableListOf<MarmotDeviceGroupBlob>()
+        for ((raw, decryptedResult) in pendingPairingApprovalBlobs) {
+            val suffix = raw.name.removePrefix(PENDING_PAIRING_APPROVAL_PREFIX)
+            val normalizedSession = suffix.lowercase()
+            var decryptedBlob: MarmotDeviceGroupBlob? = null
+            val valid = try {
+                val blob = decryptedResult.getOrThrow()
+                require(normalizedSession.isNotEmpty()) {
+                    "Missing sessionId in pending pairing approval blob name"
+                }
+                val decoded = decodeSinglePendingPairingApproval(blob.bytes)
+                require(decoded.sessionId == normalizedSession) {
+                    "Pending pairing approval sessionId mismatch: blob=$normalizedSession decoded=${decoded.sessionId}"
+                }
+                check(seenPendingPairingApprovalSessions.add(normalizedSession)) {
+                    "Duplicate case-variant pending pairing approval blob for $normalizedSession"
+                }
+                decryptedBlob = blob
+                true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
+                throw e
+            } catch (t: Throwable) {
+                logger.w("Quarantining malformed pending pairing approval shard ${raw.name}: ${t.message}")
+                corruptPendingPairingShards += raw
+                false
+            }
+            if (valid && decryptedBlob != null && (decryptedBlob.ownerPublicKey != owner || suffix != normalizedSession)) {
+                nonCanonicalPendingPairingApprovalShards += decryptedBlob
+            }
+        }
+
+        val pendingPairingOutboundBlobs = getBlobsByNameRangeIndividually(
+            PENDING_PAIRING_OUTBOUND_PREFIX,
+            PENDING_PAIRING_OUTBOUND_PREFIX_END,
+        )
+        val seenPendingPairingOutboundKeys = hashSetOf<Pair<String, String>>()
+        val nonCanonicalPendingPairingOutboundShards = mutableListOf<MarmotDeviceGroupBlob>()
+        for ((raw, decryptedResult) in pendingPairingOutboundBlobs) {
+            var canonicalKey: Pair<String, String>? = null
+            var decryptedBlob: MarmotDeviceGroupBlob? = null
+            val valid = try {
+                val blob = decryptedResult.getOrThrow()
+                val parsed = parsePendingPairingOutboundSuffix(raw.name)
+                val decoded = decodeSinglePendingPairingOutbound(blob.bytes)
+                require(decoded.sessionId == parsed.first && decoded.phaseName == parsed.second) {
+                    "Pending pairing outbound mismatch: blob=${parsed.first}:${parsed.second} decoded=${decoded.sessionId}:${decoded.phaseName}"
+                }
+                check(seenPendingPairingOutboundKeys.add(parsed)) {
+                    "Duplicate case-variant pending pairing outbound blob for ${parsed.first}:${parsed.second}"
+                }
+                canonicalKey = parsed
+                decryptedBlob = blob
+                true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
+                throw e
+            } catch (t: Throwable) {
+                logger.w("Quarantining malformed pending pairing outbound shard ${raw.name}: ${t.message}")
+                corruptPendingPairingShards += raw
+                false
+            }
+            if (valid && canonicalKey != null && decryptedBlob != null) {
+                val canonicalName = pendingPairingOutboundBlobName(canonicalKey.first, canonicalKey.second)
+                if (decryptedBlob.ownerPublicKey != owner || decryptedBlob.name != canonicalName) {
+                    nonCanonicalPendingPairingOutboundShards += decryptedBlob
+                }
             }
         }
 
@@ -2639,6 +3245,9 @@ class DeviceGroupStores(
         if (
             allowCanonicalizationWrite && (
                 legacyKnownBlobs.isNotEmpty() ||
+                corruptPendingPairingShards.isNotEmpty() ||
+                nonCanonicalPendingPairingApprovalShards.isNotEmpty() ||
+                nonCanonicalPendingPairingOutboundShards.isNotEmpty() ||
                 nonCanonicalHistoryMetaBlobs.isNotEmpty() ||
                 nonCanonicalPendingHistoryShards.isNotEmpty() ||
                 nonCanonicalKeptOverflowBlobs.isNotEmpty() ||
@@ -2744,6 +3353,26 @@ class DeviceGroupStores(
                 }
                 legacyKnownBlobs.forEach { blob ->
                     blobDao.upsert(blob.copy(ownerPublicKey = owner))
+                }
+                corruptPendingPairingShards.forEach { blob ->
+                    blobDao.deleteIgnoringOwnerCase(owner, blob.name)
+                }
+                nonCanonicalPendingPairingApprovalShards.forEach { blob ->
+                    val canonicalName = pendingPairingApprovalBlobName(
+                        blob.name.removePrefix(PENDING_PAIRING_APPROVAL_PREFIX),
+                    )
+                    if (blob.name != canonicalName) {
+                        blobDao.deleteIgnoringOwnerCase(owner, blob.name)
+                    }
+                    blobDao.upsert(MarmotDeviceGroupBlob(owner, canonicalName, blob.bytes))
+                }
+                nonCanonicalPendingPairingOutboundShards.forEach { blob ->
+                    val (sessionId, phaseName) = parsePendingPairingOutboundSuffix(blob.name)
+                    val canonicalName = pendingPairingOutboundBlobName(sessionId, phaseName)
+                    if (blob.name != canonicalName) {
+                        blobDao.deleteIgnoringOwnerCase(owner, blob.name)
+                    }
+                    blobDao.upsert(MarmotDeviceGroupBlob(owner, canonicalName, blob.bytes))
                 }
                 nonCanonicalHistoryMetaBlobs.forEach { blob ->
                     val canonicalName = historyMetaBlobName(blob.name.removePrefix(HISTORY_META_PREFIX))
@@ -2863,7 +3492,7 @@ class DeviceGroupStores(
         privateKeyPackageStore = privateKeyPackages,
         relays = relays,
         relayProvider = relayProvider,
-        workStore = work,
+        workStore = marmotWork,
         outboxStore = outbox,
     )
 
@@ -2883,6 +3512,10 @@ class DeviceGroupStores(
         private const val KEY_PACKAGE_ROTATION = "key_package_rotation"
         private const val PENDING_LINK_WELCOMES = "pending_link_welcomes"
         private const val PENDING_INBOUND_LINK_WELCOMES = "pending_inbound_link_welcomes"
+        internal const val PENDING_PAIRING_APPROVAL_PREFIX = "pending_pairing_approval:"
+        private const val PENDING_PAIRING_APPROVAL_PREFIX_END = "pending_pairing_approval;"
+        internal const val PENDING_PAIRING_OUTBOUND_PREFIX = "pending_pairing_outbound:"
+        private const val PENDING_PAIRING_OUTBOUND_PREFIX_END = "pending_pairing_outbound;"
         private const val OUTBOX = "outbox"
         private const val OUTBOX_RELAYS = "outbox_relays"
         private const val PENDING_SIBLING_WELCOMES = "pending_sibling_welcomes"
@@ -2917,6 +3550,8 @@ class DeviceGroupStores(
         private const val ROTATION_SNAPSHOT_VERSION = 5
         private const val PENDING_WELCOMES_VERSION = 1
         private const val PENDING_INBOUND_LINK_WELCOMES_VERSION = 1
+        private const val PENDING_PAIRING_APPROVALS_VERSION = 1
+        private const val PENDING_PAIRING_OUTBOUND_VERSION = 1
         private const val OUTBOX_RELAYS_VERSION = 1
         private const val PENDING_SIBLING_WELCOMES_VERSION = 2
         private const val PENDING_APP_EVENTS_VERSION = 2
@@ -2938,6 +3573,8 @@ class DeviceGroupStores(
         private const val INCOMPLETE_FLAG_META_EVICTED = 0x02
         private const val INCOMPLETE_FLAGS_MASK = INCOMPLETE_FLAG_EXPORT_TRUNCATED or INCOMPLETE_FLAG_META_EVICTED
         private const val MAX_PENDING_INBOUND_LINK_WELCOMES = 8
+        internal const val MAX_PENDING_PAIRING_APPROVALS = 8
+        internal const val MAX_PENDING_PAIRING_OUTBOUND = 16
         private const val MAX_OUTBOX_RELAY_ENTRIES = 512
         private const val MAX_RELAYS_PER_OUTBOX_ENTRY = 64
         internal const val MAX_PENDING_HISTORY_DELIVERIES = 256
@@ -3720,6 +4357,182 @@ class DeviceGroupStores(
             }
             require(!reader.hasRemaining) { "Trailing data in pending inbound Welcome snapshot" }
             return entries
+        }
+
+        internal fun pendingPairingApprovalBlobName(sessionId: String): String =
+            "$PENDING_PAIRING_APPROVAL_PREFIX${sessionId.lowercase()}"
+
+        internal fun pendingPairingOutboundBlobName(sessionId: String, phaseName: String): String =
+            "$PENDING_PAIRING_OUTBOUND_PREFIX${sessionId.lowercase()}:$phaseName"
+
+        private fun parsePendingPairingOutboundSuffix(blobName: String): Pair<String, String> {
+            val suffix = blobName.removePrefix(PENDING_PAIRING_OUTBOUND_PREFIX)
+            val colonIdx = suffix.lastIndexOf(':')
+            require(colonIdx > 0 && colonIdx < suffix.lastIndex) {
+                "Invalid pending pairing outbound blob name: $blobName"
+            }
+            val sessionId = suffix.substring(0, colonIdx).lowercase()
+            val phaseName = suffix.substring(colonIdx + 1)
+            require(sessionId.isNotEmpty() && phaseName == "CONFIRM_NEW") {
+                "Invalid pending pairing outbound suffix in blob name: $blobName"
+            }
+            return sessionId to phaseName
+        }
+
+        private fun encodeSinglePendingPairingApproval(entry: PersistedPendingPairingApproval): ByteArray {
+            require(entry.sessionId.isNotEmpty() && entry.keyPackageBytes.isNotEmpty() && entry.newDeviceSlot.isNotEmpty()) {
+                "Invalid pending pairing approval entry"
+            }
+            val writer = TlsWriter()
+            writer.putUint16(PENDING_PAIRING_APPROVALS_VERSION)
+            writer.putOpaque2(entry.sessionId.lowercase().encodeToByteArray())
+            writer.putOpaque2(entry.keyPackageEventId.lowercase().encodeToByteArray())
+            writer.putOpaque2(entry.keyPackageRef.lowercase().encodeToByteArray())
+            writer.putOpaque2(entry.deviceGroupId.lowercase().encodeToByteArray())
+            writer.putOpaque2(entry.welcomeSenderKey.lowercase().encodeToByteArray())
+            writer.putOpaque2(entry.existingDeviceSlot.lowercase().encodeToByteArray())
+            writer.putOpaque4(entry.keyPackageBytes)
+            writer.putOpaque2(entry.newDeviceSlot.lowercase().encodeToByteArray())
+            writer.putOpaque2(entry.approvedLabel.encodeToByteArray())
+            writer.putUint64(entry.expiresAt)
+            val welcomeId = entry.pendingWelcomeEventId?.takeIf { it.isNotBlank() }?.lowercase()
+            if (welcomeId != null) {
+                writer.putUint8(1)
+                writer.putOpaque2(welcomeId.encodeToByteArray())
+            } else {
+                writer.putUint8(0)
+            }
+            return writer.toByteArray().also {
+                require(it.size <= MAX_SNAPSHOT_BYTES) {
+                    "Pending pairing approval shard exceeds maximum size: ${it.size}"
+                }
+            }
+        }
+
+        private fun decodeSinglePendingPairingApproval(bytes: ByteArray): PersistedPendingPairingApproval {
+            require(bytes.size <= MAX_SNAPSHOT_BYTES) {
+                "Pending pairing approval shard exceeds maximum size: ${bytes.size}"
+            }
+            val reader = TlsReader(bytes)
+            require(reader.readUint16() == PENDING_PAIRING_APPROVALS_VERSION) {
+                "Unsupported pending pairing approval shard"
+            }
+            val sessionId = reader.readOpaque2().decodeToString().lowercase()
+            val keyPackageEventId = reader.readOpaque2().decodeToString().lowercase()
+            val keyPackageRef = reader.readOpaque2().decodeToString().lowercase()
+            val deviceGroupId = reader.readOpaque2().decodeToString().lowercase()
+            val welcomeSenderKey = reader.readOpaque2().decodeToString().lowercase()
+            val existingDeviceSlot = reader.readOpaque2().decodeToString().lowercase()
+            val keyPackageBytes = reader.readOpaque4()
+            val newDeviceSlot = reader.readOpaque2().decodeToString().lowercase()
+            val approvedLabel = reader.readOpaque2().decodeToString()
+            val expiresAt = reader.readUint64()
+            val pendingWelcomeEventId = if (reader.hasRemaining) {
+                val hasWelcomeId = reader.readUint8()
+                require(hasWelcomeId == 0 || hasWelcomeId == 1) {
+                    "Invalid pending pairing approval welcome flag: $hasWelcomeId"
+                }
+                if (hasWelcomeId == 1) {
+                    reader.readOpaque2().decodeToString().lowercase().also {
+                        require(it.isNotEmpty()) { "Empty pendingWelcomeEventId in approval shard" }
+                    }
+                } else {
+                    null
+                }
+            } else {
+                null
+            }
+            require(sessionId.isNotEmpty() && keyPackageBytes.isNotEmpty() && newDeviceSlot.isNotEmpty()) {
+                "Invalid pending pairing approval entry"
+            }
+            require(!reader.hasRemaining) { "Trailing data in pending pairing approval shard" }
+            return PersistedPendingPairingApproval(
+                sessionId = sessionId,
+                keyPackageEventId = keyPackageEventId,
+                keyPackageRef = keyPackageRef,
+                deviceGroupId = deviceGroupId,
+                welcomeSenderKey = welcomeSenderKey,
+                existingDeviceSlot = existingDeviceSlot,
+                keyPackageBytes = keyPackageBytes,
+                newDeviceSlot = newDeviceSlot,
+                approvedLabel = approvedLabel,
+                expiresAt = expiresAt,
+                pendingWelcomeEventId = pendingWelcomeEventId,
+            )
+        }
+
+        private fun encodeSinglePendingPairingOutbound(entry: PersistedPendingPairingOutbound): ByteArray {
+            val sessionId = entry.sessionId.lowercase()
+            require(sessionId.isNotEmpty() && entry.phaseName == "CONFIRM_NEW") {
+                "Only post-Linked CONFIRM_NEW outbound pairing continuations may be persisted"
+            }
+            val decodedMsg = PairingMessage.fromContent(entry.messageKind, entry.messageContent)
+            require(decodedMsg.sessionId.equals(sessionId, ignoreCase = true)) {
+                "Pending pairing outbound message does not match sessionId"
+            }
+            val writer = TlsWriter()
+            writer.putUint16(PENDING_PAIRING_OUTBOUND_VERSION)
+            writer.putOpaque2(sessionId.encodeToByteArray())
+            writer.putOpaque2(entry.phaseName.encodeToByteArray())
+            writer.putUint32(entry.messageKind.toLong())
+            writer.putOpaque4(entry.messageContent.encodeToByteArray())
+            val wrapJson = entry.wrapEventJson
+            if (wrapJson != null) {
+                require(Event.fromJson(wrapJson) is GiftWrapEvent) {
+                    "Pending pairing outbound wrap is not a GiftWrapEvent"
+                }
+                writer.putUint8(1)
+                writer.putOpaque4(wrapJson.encodeToByteArray())
+            } else {
+                writer.putUint8(0)
+            }
+            writer.putUint64(entry.expiresAt)
+            return writer.toByteArray().also {
+                require(it.size <= MAX_SNAPSHOT_BYTES) {
+                    "Pending pairing outbound shard exceeds maximum size: ${it.size}"
+                }
+            }
+        }
+
+        private fun decodeSinglePendingPairingOutbound(bytes: ByteArray): PersistedPendingPairingOutbound {
+            require(bytes.size <= MAX_SNAPSHOT_BYTES) {
+                "Pending pairing outbound shard exceeds maximum size: ${bytes.size}"
+            }
+            val reader = TlsReader(bytes)
+            require(reader.readUint16() == PENDING_PAIRING_OUTBOUND_VERSION) {
+                "Unsupported pending pairing outbound shard"
+            }
+            val sessionId = reader.readOpaque2().decodeToString().lowercase()
+            val phaseName = reader.readOpaque2().decodeToString()
+            require(sessionId.isNotEmpty() && phaseName == "CONFIRM_NEW") {
+                "Unsupported pending pairing outbound phase: $phaseName"
+            }
+            val messageKind = reader.readUint32().toInt()
+            val messageContent = reader.readOpaque4().decodeToString()
+            require(PairingMessage.fromContent(messageKind, messageContent).sessionId.equals(sessionId, ignoreCase = true)) {
+                "Pending pairing outbound message does not match sessionId"
+            }
+            val hasWrap = reader.readUint8()
+            require(hasWrap == 0 || hasWrap == 1) { "Invalid pending pairing outbound wrap flag: $hasWrap" }
+            val wrapEventJson = if (hasWrap == 1) {
+                reader.readOpaque4().decodeToString().also { json ->
+                    require(Event.fromJson(json) is GiftWrapEvent) {
+                        "Pending pairing outbound wrap is not a GiftWrapEvent"
+                    }
+                }
+            } else {
+                null
+            }
+            val expiresAt = reader.readUint64()
+            require(!reader.hasRemaining) { "Trailing data in pending pairing outbound shard" }
+            return PersistedPendingPairingOutbound(
+                sessionId = sessionId,
+                phaseName = phaseName,
+                messageKind = messageKind,
+                messageContent = messageContent,
+                wrapEventJson = wrapEventJson,
+                expiresAt = expiresAt,
+            )
         }
 
         private fun encodeOutboxRelays(relaysByEventId: Map<String, List<String>>): ByteArray {

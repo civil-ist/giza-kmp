@@ -120,7 +120,7 @@ fun ActiveProfileScreen(
     onNavigateBack: () -> Unit,
     onNavigateToRoute: (Route) -> Unit,
     nostrRepository: NostrRepository,
-    hasLocalSecret: Boolean = true,
+    supportsDeviceGroups: Boolean = true,
     pendingDeviceLinks: Int = 0,
     hostProfileActions: List<HostProfileAction> = emptyList(),
     onNavigateToHostRoute: (Any) -> Unit = {},
@@ -523,7 +523,7 @@ fun ActiveProfileScreen(
                                 }
                             }
 
-                            if (canSign && hasLocalSecret) item {
+                            if (canSign && supportsDeviceGroups) item {
                                 TextButton(
                                     onClick = {
                                         onNavigateToRoute.invoke(
