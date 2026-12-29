@@ -180,6 +180,7 @@ public final class mobi/giza/compose/GizaRuntime {
 	public final fun getPresentation ()Lmobi/giza/compose/PresentationServices;
 	public final fun getRemoteSignerPool ()Lmobi/giza/compose/identity/remote/RemoteSignerPool;
 	public final fun getSearchRepository ()Lmobi/giza/compose/database/repository/DatabaseSearchRepository;
+	public final fun getSeedAccess ()Lmobi/giza/compose/identity/SeedAccess;
 	public final fun getStoredSecretRepository ()Lmobi/giza/compose/database/repository/DatabaseStoredSecretRepository;
 	public final fun getSynchronization ()Lmobi/giza/compose/managers/SynchronizationEngine;
 	public final fun isDeviceGroupOptedIn (Ljava/lang/String;)Z
@@ -8613,6 +8614,40 @@ public final class mobi/giza/compose/identity/PhraseKeys {
 
 public final class mobi/giza/compose/identity/ProfileChainKt {
 	public static final fun getPROFILE_CHAIN ()Lfr/acinq/bitcoin/Chain;
+}
+
+public final class mobi/giza/compose/identity/SeedAccess {
+	public fun <init> (Lfr/acinq/phoenix/PhoenixGlobal;)V
+	public final fun phraseOf (Lmobi/giza/compose/identity/Identity;)Lmobi/giza/compose/identity/SeedAccess$Phrase;
+}
+
+public abstract interface class mobi/giza/compose/identity/SeedAccess$Phrase {
+}
+
+public final class mobi/giza/compose/identity/SeedAccess$Phrase$None : mobi/giza/compose/identity/SeedAccess$Phrase {
+	public static final field INSTANCE Lmobi/giza/compose/identity/SeedAccess$Phrase$None;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/identity/SeedAccess$Phrase$Unreadable : mobi/giza/compose/identity/SeedAccess$Phrase {
+	public fun <init> (Ljava/lang/String;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;)Lmobi/giza/compose/identity/SeedAccess$Phrase$Unreadable;
+	public static synthetic fun copy$default (Lmobi/giza/compose/identity/SeedAccess$Phrase$Unreadable;Ljava/lang/String;ILjava/lang/Object;)Lmobi/giza/compose/identity/SeedAccess$Phrase$Unreadable;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getReason ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/identity/SeedAccess$Phrase$Words : mobi/giza/compose/identity/SeedAccess$Phrase {
+	public fun <init> (Ljava/util/List;)V
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getWords ()Ljava/util/List;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
 }
 
 public final class mobi/giza/compose/identity/SeedCredentials {
