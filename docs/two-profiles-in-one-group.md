@@ -113,6 +113,15 @@ each.
 - A database per identity ([multiple-profiles.md](./multiple-profiles.md), appendix). Still
   rejected.
 
+## Built once already, on Giza's engine
+
+Mantra's integration branch (`claude/giza-kmp-integration-plan-9ddbe1`, its `docs/giza-to-mantra.md`
+Phase 2) moved Giza's marmot-kmp engine onto the membership row: `MembershipMlsGroupStateStore(database,
+userPublicKey)` in place of `RoomMlsGroupStateStore`, with the `MarmotRouting` lookup unchanged; the
+sender ratchet keyed `(chatRoomId, userPublicKey)`, where `SenderRatchetPersistenceJvmTest` gains a
+two-profile case; and `policy = MarmotGroupPolicy` at `ChatRoomMembership.toMlsGroup`, which restores
+every legacy room. Slices 2–3 start from that code, not from Mantra's `mantra` branch.
+
 ## Estimate
 
 Mantra's version touched three migrations, and 26 files for the ceremony half alone. Giza has more

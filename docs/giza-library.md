@@ -500,10 +500,23 @@ read through `ChatRepository.groupSignedEvents`. Mantra's documents also have:
 
 | need | why Curare did without it | proposed seam |
 |---|---|---|
-| member submissions: a member's unsigned `SubmissionEvent` with its payload, in the room for the group to take up | Curare's members only propose, through FROST | `HostKind.received(event, room, sender)`, asked for an inner event of a claimed kind that is not the group's signature |
-| a chronicle of the documents for a member who joins late | Curare has none | `GizaExtensions.chronicle`: host kinds, in apply order, carried by `ChronicleKinds` (the machinery is there and carries `NONE`) |
+| member submissions: a member's unsigned `SubmissionEvent` with its payload, in the room for the group to take up | Curare's members only propose, through FROST | **built**, `lib/host-received`: `HostKind.received(event, room, sender)`, asked for a member's own event of a claimed kind, never the group's signature |
+| a chronicle of the documents for a member who joins late | Curare has none | **built**, `lib/host-chronicle-kinds`: `GizaExtensions.chronicle`, host kinds in apply order, carried by `ChronicleKinds` |
 | rows written as a signed document arrives, in `MantraDatabase` (D4) | Curare reads its rows straight off `GroupSignedEvent` | none, if Mantra projects its 16 tables from `groupSignedEvents` and the submissions; a change notice per room (`ChatRepository.observeGroupSignedEvents`) if reading on demand proves too slow |
 | `subgroupFor` | — | the generic origin above |
+
+**Mantra's integration branch.** `claude/giza-kmp-integration-plan-9ddbe1` in Mantra (its
+`docs/giza-to-mantra.md`) replayed 479 of Giza's commits into Mantra, Phases 0–16, at its schema 52,
+keeping the documents and the membership rows. It is neither merged nor released. What it settles here:
+
+- 9c starts from its document code, which already speaks the engine's API, rather than from `mantra`'s;
+- two profiles in one group: its `MembershipMlsGroupStateStore`, and the sender ratchet keyed
+  `(chatRoomId, userPublicKey)` with a two-profile test, are slices 2–3 done once on Giza's engine;
+- 9e: its fixture of a version-2 blob, which passes here too (below).
+
+Its D1 (2026-12-22) put Mantra's project kinds at 30404–30406. That is inside the library's band
+30370–30439, which no host can claim, so 9b's mapping stands: 30530–30532. 30404–30406 never left
+development devices.
 
 **9b. Kinds (D8).** NIP-30303 moves out of the library's bands, because 30330 is FROST's `DECLINE`
 and 30310–30312 are DKG's, to a band of its own: 30500–30599 is clear of all four apps (docs/kind-registry.md). Mantra reads both the old and the new numbers for one release, and tells
@@ -539,7 +552,9 @@ readable after it, and a translation proposed after it, which signs under the ne
 | 9d: Kotlin 2.5.0, Compose MP 1.12.2, AGP 9.5.1 in Mantra, one commit each | passed on Mantra `claude/phase9-adopt-giza`: `jvmTest` 1,298 run, 0 failed after each (the baseline at 314eed6d is 1,298); Android compiles; m3-audit within budget; `lightning-kmp-app` at the library's 3ca351af, its library's 173 tests passing |
 | 9d: quartz onto the Magpie cohort | measured, not ported, as in Curare: quartz 2.38.0 breaks 111 `quartz.marmot` import lines in 35 files, which adoption deletes; about 25 lines of event classes that moved artifacts (NIP-17 relay lists, NIP-59 seals, zaps, long-form, NIP-51, NIP-28); and three utilities now in crypto-kmp |
 | 9b: the mapping | agreed 2026-12-29 (every kind up by 200, to 30500–30512 and 30530–30532) and committed on Mantra `claude/phase9b-kind-band` (96f598a2, Mantra's `docs/nip30303-kind-band.md`): 1,308 tests, 0 failed |
-| 9c, 9e, 9f | not started: 9c needs the seams listed above first |
+| 9c's library seams | built on a stack over #200–#203: `lib/host-chronicle-kinds`, `lib/host-received`. At its tip `giza-core` 3,137 run (4 skipped), `giza-ui` 841, `composeApp` 15, 0 failed; `checkKotlinAbi`, Android compiles, m3Audit, layer, brand and wallet audits. The generic subgroup origin is not built |
+| 9e: a Mantra MLS state (quartz 1.14.0, version 2) under the library's mls-kmp 1.7.0 | passed in `MlsGroupStateCompatibilityTest` (`lib/mantra-v2-blob`), from Mantra's own fixture: it decodes, restores under `MarmotGroupPolicy` and re-saves, so the import keeps every group and marks none for rejoin. A real install's history **needs a device** |
+| 9c on Mantra's side, the import, the wallet | not started. Mantra's `docs/giza-library-adoption.md` (on `claude/phase9-adopt-giza`) has the order |
 | a Mantra project signed before the update is still readable after it | passed in `ProjectApplyJvmTest` on `claude/phase9b-kind-band` (a project signed under 30330 is still a project); **needs devices** across the update |
 | a translation proposed after the update signs under the new kind | **needs devices**; the builders write only the new numbers (`DocumentKindsTest`) |
 | everything Phase 8's checks needed a device or a Mac for | **needs a device**, as there |
