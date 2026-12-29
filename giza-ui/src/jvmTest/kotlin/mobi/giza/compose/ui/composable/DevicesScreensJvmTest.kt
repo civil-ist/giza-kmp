@@ -21,10 +21,18 @@ import mobi.giza.compose.managers.DeviceGroupHistoryStatus
 import mobi.giza.compose.managers.DeviceGroupReadError
 import mobi.giza.compose.managers.DeviceGroupSnapshot
 import mobi.giza.compose.managers.DeviceRosterStatus
+import mobi.giza.compose.managers.DeviceUnlinkReason
+import mobi.giza.compose.managers.FrostCustodyRoomSummary
+import mobi.giza.compose.managers.FrostRotationUrgency
+import mobi.giza.compose.managers.FrostShareRotationObligation
 import mobi.giza.compose.managers.IncomingLinkRequestItem
 import mobi.giza.compose.managers.IncomingLinkRequestState
 import mobi.giza.compose.managers.LinkedDeviceItem
 import mobi.giza.compose.managers.NewDevicePairingPhase
+import mobi.giza.compose.managers.PendingAnchorRemoteSigningItem
+import mobi.giza.compose.managers.RemoteFrostSigningDecision
+import mobi.giza.compose.managers.RemoteFrostSigningStatus
+import mobi.giza.compose.managers.RemoteSigningRequestItem
 import mobi.giza.compose.managers.SasEmojiSymbol
 import mobi.giza.compose.managers.UnsyncedChatReason
 import mobi.giza.compose.managers.UnsyncedChatSyncItem
@@ -1084,5 +1092,279 @@ class DevicesScreensJvmTest {
                 }
             }
             onNodeWithTag(UiTestTags.DEVICE_HISTORY_SYNC_CARD).assertDoesNotExist()
+        }
+
+    @Test
+    fun shareHoldingDeviceUnlinkShowsTwoPathsAndSurfacesRotationQueueAndOfflineAnchorStatus() =
+        runDesktopComposeUiTest(width = 600, height = 1200) {
+            val anchorSlot = "a".repeat(64)
+            val thinSlot = "b".repeat(64)
+            val custodyRoom = FrostCustodyRoomSummary(
+                dkgSessionId = "dkg-1",
+                chatRoomId = "room-council",
+                roomName = "Council",
+                custodians = setOf(anchorSlot),
+                generation = 0,
+            )
+            val thisDevice = LinkedDeviceItem(
+                slot = thinSlot,
+                label = "Thin Laptop",
+                client = "Giza",
+                platform = "Linux",
+                linkedAt = 1_700_000_000L,
+                lastActiveAt = 1_700_000_500L,
+                status = DeviceRosterStatus.ACTIVE,
+                keepWhileInactive = false,
+                isThisDevice = true,
+                canRemove = false,
+            )
+            val anchorDevice = LinkedDeviceItem(
+                slot = anchorSlot,
+                label = "Anchor Phone",
+                client = "Giza",
+                platform = "Android",
+                linkedAt = 1_700_000_000L,
+                lastActiveAt = 1_700_000_100L,
+                status = DeviceRosterStatus.ACTIVE,
+                keepWhileInactive = true,
+                isThisDevice = false,
+                canRemove = true,
+                frostCustodyRooms = listOf(custodyRoom),
+            )
+            val offlineRequest = RemoteSigningRequestItem(
+                requestId = "1".repeat(64),
+                sessionId = "sess-1",
+                chatRoomId = "room-council",
+                dkgSessionId = "dkg-1",
+                targetCustodianSlot = anchorSlot,
+                targetDeviceLabel = "Anchor Phone",
+                decision = RemoteFrostSigningDecision.APPROVE,
+                itemEventIdsDigest = "2".repeat(64),
+                itemCount = 1,
+                createdAt = 1_700_000_900L,
+                expiresAt = 1_700_001_500L,
+                status = RemoteFrostSigningStatus.ANCHOR_OFFLINE,
+                statusDetail = "Anchor offline — waiting for Anchor Phone",
+                updatedAt = 1_700_000_900L,
+            )
+            val urgentObligation = FrostShareRotationObligation(
+                dkgSessionId = "dkg-urgent",
+                chatRoomId = "room-treasury",
+                roomName = "Treasury",
+                removedSlot = "c".repeat(64),
+                removedDeviceLabel = "Lost Tablet",
+                urgency = FrostRotationUrgency.URGENT_COMPROMISED,
+                flaggedAt = 1_700_000_950L,
+                baseGeneration = 0,
+            )
+
+            var chosenReason: DeviceUnlinkReason? = null
+            var rotatedRoomId: String? = null
+            val baseState = DevicesUIState(
+                profilePublicKey = owner,
+                isEligibleForDeviceGroups = true,
+                isOptedIn = true,
+                selectedDeviceSlot = null,
+                snapshot = DeviceGroupSnapshot(
+                    ownerPublicKey = owner,
+                    ownSlot = thinSlot,
+                    isLinked = true,
+                    thisDevice = thisDevice,
+                    otherDevices = listOf(anchorDevice),
+                    hasLoadedSuccessfully = true,
+                    frostCustodyRooms = listOf(custodyRoom),
+                    pendingShareRotations = listOf(urgentObligation),
+                    outboundRemoteSigningRequests = listOf(offlineRequest),
+                ),
+            )
+
+            setHostedContent {
+                GizaTheme {
+                    DevicesScreenContent(
+                        uiState = baseState,
+                        onToggleOptIn = {},
+                        onRetryRefresh = {},
+                        onOpenLinkDevice = {},
+                        onOpenIncomingRequest = {},
+                        onDeclineIncomingRequest = {},
+                        onDismissIncomingRequest = {},
+                        onSelectDevice = {},
+                        onRenameDevice = { _, _ -> },
+                        onSetKeepWhileInactive = { _, _ -> },
+                        onRemoveDevice = { _, _, _ -> },
+                        onRemoveDeviceWithReason = { _, reason, _, _ -> chosenReason = reason },
+                        onOpenRotateRoomShares = { roomId -> rotatedRoomId = roomId },
+                        onCompleteLocalUnlink = {},
+                        onClearFeedback = {},
+                        onNavigateBack = {},
+                        nowSeconds = { 1_700_001_000L },
+                    )
+                }
+            }
+
+            // Guided rotation queue + offline anchor status are visible and interactive.
+            onNodeWithTag(UiTestTags.DEVICE_SHARE_ROTATION_QUEUE_CARD).assertIsDisplayed()
+            onNodeWithText("Rotate group shares now").assertIsDisplayed()
+            onNodeWithTag(UiTestTags.DEVICE_OUTBOUND_REMOTE_SIGNING_CARD).assertIsDisplayed()
+            onNodeWithText("Anchor offline — waiting for Anchor Phone").assertIsDisplayed()
+
+            onNodeWithTag(UiTestTags.deviceRotateRoomSharesButton("room-treasury")).performClick()
+            assertEquals("room-treasury", rotatedRoomId)
+
+            // Opening the share-holding device sheet and clicking Remove opens the two-path unlink dialog.
+            setContent {
+                GizaTheme {
+                    DevicesScreenContent(
+                        uiState = baseState.copy(selectedDeviceSlot = anchorSlot),
+                        onToggleOptIn = {},
+                        onRetryRefresh = {},
+                        onOpenLinkDevice = {},
+                        onOpenIncomingRequest = {},
+                        onDeclineIncomingRequest = {},
+                        onDismissIncomingRequest = {},
+                        onSelectDevice = {},
+                        onRenameDevice = { _, _ -> },
+                        onSetKeepWhileInactive = { _, _ -> },
+                        onRemoveDevice = { _, _, _ -> },
+                        onRemoveDeviceWithReason = { _, reason, _, _ -> chosenReason = reason },
+                        onOpenRotateRoomShares = { roomId -> rotatedRoomId = roomId },
+                        onCompleteLocalUnlink = {},
+                        onClearFeedback = {},
+                        onNavigateBack = {},
+                        nowSeconds = { 1_700_001_000L },
+                    )
+                }
+            }
+            onNodeWithTag(UiTestTags.DEVICE_REMOVE_BUTTON).performClick()
+            onNodeWithTag(UiTestTags.DEVICE_REMOVE_RETIRED_BUTTON).assertIsDisplayed()
+            onNodeWithTag(UiTestTags.DEVICE_REMOVE_COMPROMISED_BUTTON).assertIsDisplayed()
+            onNodeWithTag(UiTestTags.DEVICE_REMOVE_COMPROMISED_BUTTON).performClick()
+            assertEquals(DeviceUnlinkReason.LOST_OR_COMPROMISED, chosenReason)
+        }
+
+    @Test
+    fun pendingAnchorRemoteSigningRequiresProposalReviewAndUnreasonedShareUnlinkFailsClosed() =
+        runDesktopComposeUiTest(width = 600, height = 1000) {
+            val owner = "b".repeat(64)
+            val anchorSlot = "1".repeat(64)
+            val thinSlot = "2".repeat(64)
+            val requestId = "3".repeat(64)
+            val custodyRoom = FrostCustodyRoomSummary(
+                dkgSessionId = "dkg-1",
+                chatRoomId = "room-1",
+                roomName = "Treasury",
+                custodians = setOf(anchorSlot),
+                generation = 0,
+            )
+            val anchorDevice = LinkedDeviceItem(
+                slot = anchorSlot,
+                label = "Anchor Phone",
+                client = "giza",
+                platform = "android",
+                linkedAt = 1_700_000_000L,
+                lastActiveAt = 1_700_000_990L,
+                status = DeviceRosterStatus.ACTIVE,
+                keepWhileInactive = false,
+                isThisDevice = false,
+                canRemove = true,
+                frostCustodyRooms = listOf(custodyRoom),
+            )
+            val pendingItem = PendingAnchorRemoteSigningItem(
+                requestId = requestId,
+                senderSlot = thinSlot,
+                senderLabel = "Work Laptop",
+                sessionId = "sign-sess-1",
+                chatRoomId = "room-1",
+                dkgSessionId = "dkg-1",
+                roomName = "Treasury",
+                decision = RemoteFrostSigningDecision.APPROVE,
+                itemEventIdsDigest = "4".repeat(64),
+                itemCount = 2,
+                receivedAt = 1_700_000_900L,
+                expiresAt = 1_700_001_500L,
+            )
+            var reviewedTarget: Pair<String, String>? = null
+            var rejectedId: String? = null
+            var legacyRemoveCalled = false
+
+            val state = DevicesUIState(
+                profilePublicKey = owner,
+                isEligibleForDeviceGroups = true,
+                isOptedIn = true,
+                selectedDeviceSlot = null,
+                snapshot = DeviceGroupSnapshot(
+                    ownerPublicKey = owner,
+                    ownSlot = thinSlot,
+                    isLinked = true,
+                    thisDevice = anchorDevice.copy(
+                        slot = thinSlot,
+                        label = "This Device",
+                        isThisDevice = true,
+                        canRemove = false,
+                        frostCustodyRooms = emptyList(),
+                    ),
+                    otherDevices = listOf(anchorDevice),
+                    hasLoadedSuccessfully = true,
+                    pendingAnchorRemoteApprovals = listOf(pendingItem),
+                ),
+            )
+
+            setHostedContent {
+                GizaTheme {
+                    DevicesScreenContent(
+                        uiState = state,
+                        onToggleOptIn = {},
+                        onRetryRefresh = {},
+                        onOpenLinkDevice = {},
+                        onOpenIncomingRequest = {},
+                        onDeclineIncomingRequest = {},
+                        onDismissIncomingRequest = {},
+                        onSelectDevice = {},
+                        onRenameDevice = { _, _ -> },
+                        onSetKeepWhileInactive = { _, _ -> },
+                        onRemoveDevice = { _, _, _ -> legacyRemoveCalled = true },
+                        onReviewPendingRemoteSigning = { chatRoomId, sessionId ->
+                            reviewedTarget = chatRoomId to sessionId
+                        },
+                        onRejectPendingRemoteSigning = { rejectedId = it },
+                        onCompleteLocalUnlink = {},
+                        onClearFeedback = {},
+                        onNavigateBack = {},
+                        nowSeconds = { 1_700_001_000L },
+                    )
+                }
+            }
+
+            // No direct blind Confirm button on DevicesScreen; must route to full proposal review.
+            onNodeWithTag(UiTestTags.deviceConfirmRemoteSigningButton(requestId)).assertDoesNotExist()
+            onNodeWithTag(UiTestTags.deviceReviewRemoteSigningButton(requestId)).assertIsDisplayed().performClick()
+            assertEquals("room-1" to "sign-sess-1", reviewedTarget)
+            onNodeWithTag(UiTestTags.deviceRejectRemoteSigningButton(requestId)).performClick()
+            assertEquals(requestId, rejectedId)
+
+            // When onRemoveDeviceWithReason is null, share-holding device removal fails closed (disabled).
+            setHostedContent {
+                GizaTheme {
+                    DevicesScreenContent(
+                        uiState = state.copy(selectedDeviceSlot = anchorSlot),
+                        onToggleOptIn = {},
+                        onRetryRefresh = {},
+                        onOpenLinkDevice = {},
+                        onOpenIncomingRequest = {},
+                        onDeclineIncomingRequest = {},
+                        onDismissIncomingRequest = {},
+                        onSelectDevice = {},
+                        onRenameDevice = { _, _ -> },
+                        onSetKeepWhileInactive = { _, _ -> },
+                        onRemoveDevice = { _, _, _ -> legacyRemoveCalled = true },
+                        onCompleteLocalUnlink = {},
+                        onClearFeedback = {},
+                        onNavigateBack = {},
+                        nowSeconds = { 1_700_001_000L },
+                    )
+                }
+            }
+            onNodeWithTag(UiTestTags.DEVICE_REMOVE_BUTTON).assertIsNotEnabled()
+            assertEquals(false, legacyRemoveCalled)
         }
 }

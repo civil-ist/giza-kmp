@@ -158,6 +158,8 @@ class DeviceGroupRouter(
     private val pendingRemovalSlots = hashSetOf<HexKey>()
     private val inMemoryPendingSiblingWelcomes = linkedMapOf<String, PendingSiblingWelcome>()
     private val inMemoryPendingAppEvents = linkedMapOf<String, PendingDeviceGroupAppEvent>()
+    private var inMemoryFrostCustodyState = FrostCustodyStoreState()
+    private var inMemoryFrostRemoteSigningState = FrostRemoteSigningStoreState()
     private data class PendingOutboundAppEvent(
         val logicalKey: String,
         val signedEvent: GroupEvent,
@@ -228,6 +230,15 @@ class DeviceGroupRouter(
         NO_SIGNED_STATE,
         OUTBOX_FULL,
     }
+
+    private data class DeferredFrostAppEvent(
+        val groupId: HexKey,
+        val inner: Event,
+        val senderSlot: HexKey,
+        val roster: DeviceRosterV1,
+        val ownSlot: HexKey,
+        val removalDecisionSlots: Set<HexKey>,
+    )
 
     private enum class PairingPhase {
         REQUEST,
@@ -1228,20 +1239,66 @@ class DeviceGroupRouter(
         pendingOutboundAppEventsLoaded = true
     }
 
+    private fun persistedOutboundAppEventsSnapshotLocked(): List<PersistedOutboundAppEvent> =
+        pendingOutboundAppEvents.values.map { entry ->
+            PersistedOutboundAppEvent(
+                logicalKey = entry.logicalKey,
+                eventJson = entry.signedEvent.toJson(),
+                ackKind = entry.ackKind,
+                ackSlot = entry.ackSlot,
+                ackTimestamp = entry.ackTimestamp,
+            )
+        }
+
     private suspend fun persistPendingOutboundAppEventsLocked() {
         val stores = deviceStores ?: return
-        stores.savePendingOutboundAppEvents(
-            pendingOutboundAppEvents.values.map { entry ->
-                PersistedOutboundAppEvent(
-                    logicalKey = entry.logicalKey,
-                    eventJson = entry.signedEvent.toJson(),
-                    ackKind = entry.ackKind,
-                    ackSlot = entry.ackSlot,
-                    ackTimestamp = entry.ackTimestamp,
-                )
-            },
-        )
+        stores.savePendingOutboundAppEvents(persistedOutboundAppEventsSnapshotLocked())
         outboundAppEventsDirty = false
+    }
+
+    private suspend fun persistPendingOutboundAppEventsWithFrostCustodyLocked(
+        custodyState: FrostCustodyStoreState,
+    ) {
+        val stores = deviceStores
+        if (stores != null) {
+            stores.savePendingOutboundAppEventsWithFrostCustody(
+                entries = persistedOutboundAppEventsSnapshotLocked(),
+                custodyState = custodyState,
+            )
+            outboundAppEventsDirty = false
+        } else {
+            inMemoryFrostCustodyState = custodyState
+            outboundAppEventsDirty = false
+        }
+    }
+
+    private suspend fun persistPendingOutboundAppEventsWithFrostRemoteSigningLocked(
+        remoteState: FrostRemoteSigningStoreState,
+    ) {
+        val stores = deviceStores
+        if (stores != null) {
+            stores.savePendingOutboundAppEventsWithFrostRemoteSigning(
+                entries = persistedOutboundAppEventsSnapshotLocked(),
+                remoteState = remoteState,
+            )
+            outboundAppEventsDirty = false
+        } else {
+            inMemoryFrostRemoteSigningState = remoteState
+            outboundAppEventsDirty = false
+        }
+    }
+
+    private suspend fun saveFrostCustodyAndRemoteSigningStateLocked(
+        custodyState: FrostCustodyStoreState,
+        remoteState: FrostRemoteSigningStoreState,
+    ) {
+        val stores = deviceStores
+        if (stores != null) {
+            stores.saveFrostCustodyAndRemoteSigningState(custodyState, remoteState)
+        } else {
+            inMemoryFrostCustodyState = custodyState
+            inMemoryFrostRemoteSigningState = remoteState
+        }
     }
 
     private fun canEnqueueOutboundAppEventLocked(logicalKey: String): Boolean =
@@ -1696,6 +1753,7 @@ class DeviceGroupRouter(
         if (retriedAppEvents) {
             engine.withStateTransition { groups.refresh() }
         }
+        val pendingFrostCustodyAd = prepareLocalFrostCustodyAdvertisementLocked(trust.ownSlot, now, force = false)
 
         return engine.withStateTransition {
             val deviceGroup = engine.groupManager.getGroup(deviceGroupId) ?: return@withStateTransition null
@@ -1744,6 +1802,33 @@ class DeviceGroupRouter(
                         ) {
                             outboxDeferred = true
                         }
+                    }
+                } else {
+                    outboxDeferred = true
+                }
+            }
+            var custodyStateToPersist: FrostCustodyStoreState? = null
+            var custodyOutboxKey: String? = null
+            var previousCustodyOutboxEntry: PendingOutboundAppEvent? = null
+            if (pendingFrostCustodyAd != null) {
+                val (nextCustodyState, ad) = pendingFrostCustodyAd
+                val custodyKey = "frost-custody:${trust.ownSlot.lowercase()}"
+                if (canEnqueueOutboundAppEventLocked(custodyKey)) {
+                    val prevEntry = pendingOutboundAppEvents[custodyKey]
+                    val rumor = RumorAssembler.assembleRumor<Event>(
+                        pubKey = manager.signer.pubKey,
+                        ev = eventTemplate<Event>(
+                            kind = DeviceGroupFrostCustody.FROST_CUSTODY_KIND,
+                            description = DeviceGroupFrostCustody.encodeAdvertisement(ad),
+                            createdAt = now,
+                        ) {},
+                    )
+                    if (enqueueOutboundAppEventLocked(custodyKey, manager.buildGroupMessage(deviceGroupId, rumor).signedEvent)) {
+                        custodyStateToPersist = nextCustodyState
+                        custodyOutboxKey = custodyKey
+                        previousCustodyOutboxEntry = prevEntry
+                    } else {
+                        outboxDeferred = true
                     }
                 } else {
                     outboxDeferred = true
@@ -2004,14 +2089,32 @@ class DeviceGroupRouter(
                 }
             }
 
-            PlannedOutboundRoomSync(
-                operations = operations,
-                hasAppEventsToFlush = groups.peekOutbox().isNotEmpty() || pendingOutboundAppEvents.isNotEmpty(),
-                madeProgress = reconciledProgress || signedStateProgress || retriedAppEvents,
-                needsMoreWork = needsMoreWork,
-            ) to inventoryUpdatesToPersist
-        }?.let { (plan, inventoryUpdates) ->
-            if (outboundAppEventsDirty) {
+            Triple(
+                PlannedOutboundRoomSync(
+                    operations = operations,
+                    hasAppEventsToFlush = groups.peekOutbox().isNotEmpty() || pendingOutboundAppEvents.isNotEmpty(),
+                    madeProgress = reconciledProgress || signedStateProgress || retriedAppEvents,
+                    needsMoreWork = needsMoreWork,
+                ),
+                inventoryUpdatesToPersist,
+                custodyStateToPersist?.let { Triple(it, custodyOutboxKey, previousCustodyOutboxEntry) },
+            )
+        }?.let { (plan, inventoryUpdates, custodyCommit) ->
+            if (custodyCommit != null) {
+                val (custodyStateToPersist, custodyOutboxKey, previousCustodyOutboxEntry) = custodyCommit
+                try {
+                    persistPendingOutboundAppEventsWithFrostCustodyLocked(custodyStateToPersist)
+                } catch (t: Throwable) {
+                    if (custodyOutboxKey != null) {
+                        if (previousCustodyOutboxEntry == null) {
+                            pendingOutboundAppEvents.remove(custodyOutboxKey)
+                        } else {
+                            pendingOutboundAppEvents[custodyOutboxKey] = previousCustodyOutboxEntry
+                        }
+                    }
+                    throw t
+                }
+            } else if (outboundAppEventsDirty) {
                 persistPendingOutboundAppEventsLocked()
             }
             inventoryUpdates.forEach { (slot, rev) ->
@@ -2572,8 +2675,18 @@ class DeviceGroupRouter(
         return result
     }
 
-    /** Removes a sibling device from the device group (Phase 2: roster/device-group removal only). */
-    suspend fun removeDevice(slot: HexKey): Boolean {
+    /** Removes a sibling device from the device group (thin-device / default path). */
+    suspend fun removeDevice(slot: HexKey): Boolean = removeDevice(slot, DeviceUnlinkReason.THIN_DEVICE)
+
+    /**
+     * Removes a sibling device from the device group with explicit D4-C unlink semantics.
+     *
+     * When [slot] holds FROST shares in 1+ keyed rooms, [reason] determines whether affected rooms
+     * are flagged as `URGENT_COMPROMISED` (`LOST_OR_COMPROMISED`) or `RECOMMENDED_RETIRED`
+     * (`RETIRED_AND_WIPED`). Any remote signing auto-approval permission or pending confirmation
+     * for [slot] is revoked immediately.
+     */
+    suspend fun removeDevice(slot: HexKey, reason: DeviceUnlinkReason): Boolean {
         engine.ensureRestored()
         val (result, shouldFlushOutbox) = mutex.withLock {
             check(engine.isActive) { "The profile's Marmot engine has been retired" }
@@ -2583,19 +2696,57 @@ class DeviceGroupRouter(
             check(engine.gate.canPrepareLocalCommit(nostrId)) {
                 "Another device-group change is waiting for relay confirmation"
             }
+            val now = clock()
+            val removedLabel = groups.roster()?.device(slot)?.label?.ifBlank { null } ?: slot.take(8)
+            val custodyBefore = loadFrostCustodyStateLocked()
+            val flaggedCustody = DeviceGroupFrostCustody.flagUnlinkedCustodian(
+                state = custodyBefore,
+                removedSlot = slot,
+                removedDeviceLabel = removedLabel,
+                reason = reason,
+                now = now,
+            )
+            val remoteBefore = loadFrostRemoteSigningStateLocked()
+            val revokedRemote = DeviceGroupRemoteSigning.revokeSlotPermissions(remoteBefore, slot)
+            // Persist rotation obligations and revoke remote-signing permissions BEFORE committing
+            // MLS removal so a crash right after applyStaged can never lose urgent follow-through.
+            val preCommitCustody = custodyBefore.copy(rotationObligations = flaggedCustody.rotationObligations)
+            val persistedPreCommit = preCommitCustody != custodyBefore || revokedRemote != remoteBefore
+            if (persistedPreCommit) {
+                saveFrostCustodyAndRemoteSigningStateLocked(preCommitCustody, revokedRemote)
+            }
             pendingRemovalSlots += slot
             try {
                 val applied = engine.withStateTransition(allowDuringDeferredConvergenceReset = false) {
-                    val staged = groups.stageRemoveDevice(slot, clock())
+                    val staged = groups.stageRemoveDevice(slot, now)
                     groups.applyStaged(staged)
                 }
                 if (applied.event != null) {
                     pendingRemovalSlots -= slot
+                    if (flaggedCustody != preCommitCustody) {
+                        saveFrostCustodyStateLocked(flaggedCustody)
+                    }
+                } else {
+                    pendingRemovalSlots -= slot
+                    val stillLinked = groups.roster()?.device(slot)?.let {
+                        it.status == DeviceStatusV1.ACTIVE || it.status == DeviceStatusV1.INACTIVE
+                    } == true && groups.trust().removalDecisions.none { it.slot.equals(slot, ignoreCase = true) }
+                    if (persistedPreCommit && stillLinked && preCommitCustody != custodyBefore) {
+                        saveFrostCustodyStateLocked(custodyBefore)
+                    }
                 }
                 refreshSnapshotLocked()
                 (applied.event != null) to (groups.peekOutbox().isNotEmpty() || pendingOutboundAppEvents.isNotEmpty())
             } catch (t: Throwable) {
                 pendingRemovalSlots -= slot
+                val stillLinked = runCatching {
+                    groups.roster()?.device(slot)?.let {
+                        it.status == DeviceStatusV1.ACTIVE || it.status == DeviceStatusV1.INACTIVE
+                    } == true && groups.trust().removalDecisions.none { it.slot.equals(slot, ignoreCase = true) }
+                }.getOrDefault(false)
+                if (persistedPreCommit && stillLinked && preCommitCustody != custodyBefore) {
+                    runCatching { saveFrostCustodyStateLocked(custodyBefore) }
+                }
                 refreshSnapshotLocked()
                 throw t
             }
@@ -2607,6 +2758,425 @@ class DeviceGroupRouter(
             engine.scheduleDeviceGroupRoomSyncPump(this)
         }
         return result
+    }
+
+    /** Advertises this device's active FROST share custody (`frost-custody-v1`) inside the Device Group. */
+    suspend fun advertiseFrostCustody(force: Boolean = false): Boolean {
+        engine.ensureRestored()
+        val (enqueued, shouldFlush) = mutex.withLock {
+            check(engine.isActive) { "The profile's Marmot engine has been retired" }
+            ensurePendingOutboundAppEventsLoadedLocked()
+            val now = clock()
+            val deviceGroupId = groups.deviceGroupNostrId() ?: return@withLock false to false
+            val ownSlot = groups.trust().ownSlot
+            val prepared = prepareLocalFrostCustodyAdvertisementLocked(ownSlot, now, force = force)
+                ?: return@withLock false to (groups.peekOutbox().isNotEmpty() || pendingOutboundAppEvents.isNotEmpty())
+            val (nextCustodyState, ad) = prepared
+            val custodyKey = "frost-custody:${ownSlot.lowercase()}"
+            val previousEntry = pendingOutboundAppEvents[custodyKey]
+            val previousDirty = outboundAppEventsDirty
+            val queued = engine.withStateTransition {
+                if (!canEnqueueOutboundAppEventLocked(custodyKey)) return@withStateTransition false
+                val rumor = RumorAssembler.assembleRumor<Event>(
+                    pubKey = manager.signer.pubKey,
+                    ev = eventTemplate<Event>(
+                        kind = DeviceGroupFrostCustody.FROST_CUSTODY_KIND,
+                        description = DeviceGroupFrostCustody.encodeAdvertisement(ad),
+                        createdAt = now,
+                    ) {},
+                )
+                enqueueOutboundAppEventLocked(custodyKey, manager.buildGroupMessage(deviceGroupId, rumor).signedEvent)
+            }
+            if (queued) {
+                try {
+                    persistPendingOutboundAppEventsWithFrostCustodyLocked(nextCustodyState)
+                } catch (t: Throwable) {
+                    if (previousEntry == null) {
+                        pendingOutboundAppEvents.remove(custodyKey)
+                    } else {
+                        pendingOutboundAppEvents[custodyKey] = previousEntry
+                    }
+                    outboundAppEventsDirty = previousDirty
+                    throw t
+                }
+            }
+            refreshSnapshotLocked()
+            queued to (groups.peekOutbox().isNotEmpty() || pendingOutboundAppEvents.isNotEmpty())
+        }
+        if (shouldFlush) {
+            flushDeviceGroupOutboxInternal()
+        }
+        return enqueued
+    }
+
+    /**
+     * Sends an authenticated `frost-remote-sign-v1` intent from this linked thin device to the
+     * custodian anchor slot holding the FROST share for [dkgSessionId].
+     */
+    suspend fun requestRemoteFrostSigning(
+        sessionId: String,
+        chatRoomId: String,
+        dkgSessionId: String,
+        orderedItemEventIds: List<HexKey>,
+        decision: RemoteFrostSigningDecision,
+        ttlSeconds: Long = DeviceGroupRemoteSigning.DEFAULT_TTL_SECONDS,
+    ): RemoteSigningRequestItem {
+        engine.ensureRestored()
+        val (record, shouldFlush) = mutex.withLock {
+            check(engine.isActive) { "The profile's Marmot engine has been retired" }
+            ensurePendingOutboundAppEventsLoadedLocked()
+            val now = clock()
+            val deviceGroupId = groups.deviceGroupNostrId() ?: error("No trusted device group")
+            val ownSlot = groups.trust().ownSlot.lowercase()
+            val roster = groups.roster() ?: error("Device roster unavailable")
+            val custody = loadFrostCustodyStateLocked()
+            val custodyRecord = custody.records[dkgSessionId]
+                ?: error("No FROST custody anchor is known for ceremony $dkgSessionId")
+            check(ownSlot !in custodyRecord.custodians) {
+                "This device already holds the FROST signing share locally; approve directly"
+            }
+            val candidateSlots = custodyRecord.custodians
+                .filter { it != ownSlot }
+                .mapNotNull { slot -> roster.device(slot)?.let { entry -> slot to entry } }
+                .filter { (_, entry) -> entry.status == DeviceStatusV1.ACTIVE || entry.status == DeviceStatusV1.INACTIVE }
+            val lastActivityBySlot = candidateSlots.associate { (slot, _) -> slot to groups.lastActivity(slot) }
+            val (anchorSlot, anchorEntry) = candidateSlots
+                .sortedWith(
+                    compareByDescending<Pair<HexKey, DeviceEntryV1>> { (_, entry) ->
+                        entry.status == DeviceStatusV1.ACTIVE
+                    }.thenByDescending { (slot, entry) ->
+                        DeviceGroupRemoteSigning.isAnchorOnline(entry, lastActivityBySlot[slot], now)
+                    }.thenByDescending { (slot, _) -> lastActivityBySlot[slot] ?: 0L },
+                )
+                .firstOrNull()
+                ?: error("No active or reachable FROST custody anchor found in the device roster")
+
+            val remoteState = loadFrostRemoteSigningStateLocked()
+            val created = DeviceGroupRemoteSigning.createOutboundIntent(
+                state = remoteState,
+                ownSlot = ownSlot,
+                targetCustodianSlot = anchorSlot,
+                targetDeviceLabel = anchorEntry.label,
+                targetEntry = anchorEntry,
+                targetLastActivityAt = lastActivityBySlot[anchorSlot],
+                sessionId = sessionId,
+                chatRoomId = chatRoomId,
+                dkgSessionId = dkgSessionId,
+                orderedItemEventIds = orderedItemEventIds,
+                decision = decision,
+                now = now,
+                ttlSeconds = ttlSeconds,
+            )
+            val logicalKey = "frost-remote-intent:${created.record.requestId}"
+            val previousEntry = pendingOutboundAppEvents[logicalKey]
+            val previousDirty = outboundAppEventsDirty
+            val queued = engine.withStateTransition {
+                if (!canEnqueueOutboundAppEventLocked(logicalKey)) return@withStateTransition false
+                val rumor = RumorAssembler.assembleRumor<Event>(
+                    pubKey = manager.signer.pubKey,
+                    ev = eventTemplate<Event>(
+                        kind = DeviceGroupRemoteSigning.FROST_REMOTE_SIGN_KIND,
+                        description = DeviceGroupRemoteSigning.encodeIntent(created.wireIntent),
+                        createdAt = now,
+                    ) {},
+                )
+                enqueueOutboundAppEventLocked(logicalKey, manager.buildGroupMessage(deviceGroupId, rumor).signedEvent)
+            }
+            check(queued) { "Outbound device-group app event queue is full; try again shortly" }
+            try {
+                persistPendingOutboundAppEventsWithFrostRemoteSigningLocked(created.nextState)
+            } catch (t: Throwable) {
+                if (previousEntry == null) {
+                    pendingOutboundAppEvents.remove(logicalKey)
+                } else {
+                    pendingOutboundAppEvents[logicalKey] = previousEntry
+                }
+                outboundAppEventsDirty = previousDirty
+                throw t
+            }
+            refreshSnapshotLocked()
+            created.record to (groups.peekOutbox().isNotEmpty() || pendingOutboundAppEvents.isNotEmpty())
+        }
+        if (shouldFlush) {
+            flushDeviceGroupOutboxInternal()
+        }
+        return record
+    }
+
+    /**
+     * Enables or disables automatic execution of authenticated `frost-remote-sign-v1` intents from
+     * [siblingSlot] on this Custody Anchor. Stored strictly locally (never writable remotely).
+     */
+    suspend fun setAllowRemoteFrostApproval(siblingSlot: HexKey, allowed: Boolean): Boolean {
+        engine.ensureRestored()
+        return mutex.withLock {
+            check(engine.isActive) { "The profile's Marmot engine has been retired" }
+            val ownSlot = groups.trust().ownSlot.lowercase()
+            val normalizedSibling = siblingSlot.lowercase()
+            if (normalizedSibling == ownSlot || !DeviceGroupHistoryPolicy.isHex64(normalizedSibling)) {
+                return@withLock false
+            }
+            if (allowed) {
+                val roster = groups.roster() ?: return@withLock false
+                val entry = roster.device(normalizedSibling) ?: return@withLock false
+                if (entry.status != DeviceStatusV1.ACTIVE && entry.status != DeviceStatusV1.INACTIVE) {
+                    return@withLock false
+                }
+            }
+            val current = loadFrostRemoteSigningStateLocked()
+            val updated = DeviceGroupRemoteSigning.setAllowRemoteApproval(current, normalizedSibling, allowed)
+            saveFrostRemoteSigningStateLocked(updated)
+            refreshSnapshotLocked()
+            true
+        }
+    }
+
+    /**
+     * Locally confirms a queued `frost-remote-sign-v1` intent on the Custody Anchor, re-validating
+     * all security invariants before signing and broadcasting the resulting outcome to the Device Group.
+     */
+    suspend fun confirmPendingRemoteFrostSigning(requestId: HexKey): RemoteFrostSigningStatus? {
+        engine.ensureRestored()
+        val (status, shouldFlush) = mutex.withLock {
+            check(engine.isActive) { "The profile's Marmot engine has been retired" }
+            ensurePendingOutboundAppEventsLoadedLocked()
+            val now = clock()
+            val deviceGroupId = groups.deviceGroupNostrId() ?: return@withLock null to false
+            val trust = groups.trust()
+            val roster = groups.roster() ?: return@withLock null to false
+            val current = loadFrostRemoteSigningStateLocked()
+            val liveTaggedLeafSlots = liveTaggedLeafSlotsLocked(deviceGroupId, roster)
+            val result = DeviceGroupRemoteSigning.confirmPendingIntent(
+                database = database,
+                ownerPublicKey = manager.signer.pubKey,
+                state = current,
+                requestId = requestId,
+                roster = roster,
+                liveTaggedLeafSlots = liveTaggedLeafSlots,
+                removalDecisionSlots = trust.removalDecisions.mapTo(HashSet()) { it.slot.lowercase() },
+                pendingRemovalSlots = pendingRemovalSlots.mapTo(HashSet()) { it.lowercase() },
+                ownSlot = trust.ownSlot,
+                now = now,
+                persistUpdatedState = { updated -> saveFrostRemoteSigningStateLocked(updated) },
+            )
+            val outcome = result.outcome ?: return@withLock null to false
+            if (!enqueueRemoteSigningOutcomeLocked(deviceGroupId, outcome, now)) {
+                logger.w("Outbound device-group queue full while broadcasting outcome for remote signing ${outcome.requestId.take(8)}…")
+            }
+            refreshSnapshotLocked()
+            outcome.status to (groups.peekOutbox().isNotEmpty() || pendingOutboundAppEvents.isNotEmpty())
+        }
+        if (shouldFlush) {
+            flushDeviceGroupOutboxInternal()
+        }
+        return status
+    }
+
+    /** Locally rejects a queued `frost-remote-sign-v1` intent on the Custody Anchor and broadcasts the refusal. */
+    suspend fun rejectPendingRemoteFrostSigning(requestId: HexKey): Boolean {
+        engine.ensureRestored()
+        val (rejected, shouldFlush) = mutex.withLock {
+            check(engine.isActive) { "The profile's Marmot engine has been retired" }
+            ensurePendingOutboundAppEventsLoadedLocked()
+            val now = clock()
+            val deviceGroupId = groups.deviceGroupNostrId() ?: return@withLock false to false
+            val ownSlot = groups.trust().ownSlot
+            val current = loadFrostRemoteSigningStateLocked()
+            val result = DeviceGroupRemoteSigning.rejectPendingIntent(
+                state = current,
+                requestId = requestId,
+                ownSlot = ownSlot,
+                now = now,
+            )
+            val outcome = result.outcome ?: return@withLock false to false
+            if (!enqueueRemoteSigningOutcomeLocked(deviceGroupId, outcome, now)) {
+                logger.w("Outbound device-group queue full; keeping pending remote signing rejection ${outcome.requestId.take(8)}… queued")
+                return@withLock false to (groups.peekOutbox().isNotEmpty() || pendingOutboundAppEvents.isNotEmpty())
+            }
+            saveFrostRemoteSigningStateLocked(result.nextState)
+            refreshSnapshotLocked()
+            true to (groups.peekOutbox().isNotEmpty() || pendingOutboundAppEvents.isNotEmpty())
+        }
+        if (shouldFlush) {
+            flushDeviceGroupOutboxInternal()
+        }
+        return rejected
+    }
+
+    /** Dismisses a queued FROST Share Refresh obligation (e.g. calm reminder after retiring a wiped device). */
+    suspend fun dismissShareRotationObligation(dkgSessionId: String): Boolean {
+        engine.ensureRestored()
+        return mutex.withLock {
+            check(engine.isActive) { "The profile's Marmot engine has been retired" }
+            val current = loadFrostCustodyStateLocked()
+            val (next, removed) = DeviceGroupFrostCustody.dismissRotationObligation(current, dkgSessionId)
+            if (removed) {
+                saveFrostCustodyStateLocked(next)
+                refreshSnapshotLocked()
+            }
+            removed
+        }
+    }
+
+    private suspend fun loadFrostCustodyStateLocked(): FrostCustodyStoreState =
+        deviceStores?.loadFrostCustodyState() ?: inMemoryFrostCustodyState
+
+    private suspend fun saveFrostCustodyStateLocked(state: FrostCustodyStoreState) {
+        val stores = deviceStores
+        if (stores != null) {
+            stores.saveFrostCustodyState(state)
+        } else {
+            inMemoryFrostCustodyState = state
+        }
+    }
+
+    private suspend fun loadFrostRemoteSigningStateLocked(): FrostRemoteSigningStoreState =
+        deviceStores?.loadFrostRemoteSigningState() ?: inMemoryFrostRemoteSigningState
+
+    private suspend fun saveFrostRemoteSigningStateLocked(state: FrostRemoteSigningStoreState) {
+        val stores = deviceStores
+        if (stores != null) {
+            stores.saveFrostRemoteSigningState(state)
+        } else {
+            inMemoryFrostRemoteSigningState = state
+        }
+    }
+
+    private suspend fun prepareLocalFrostCustodyAdvertisementLocked(
+        ownSlot: HexKey,
+        now: Long,
+        force: Boolean,
+    ): Pair<FrostCustodyStoreState, DeviceGroupFrostCustody.WireCustodyAdvertisement>? {
+        val localHoldings = DeviceGroupFrostCustody.scanLocalShareHoldings(database, manager.signer.pubKey)
+        val current = loadFrostCustodyStateLocked()
+        val (reconciled, changed) = DeviceGroupFrostCustody.reconcileLocalHoldings(
+            state = current,
+            ownSlot = ownSlot,
+            localHoldings = localHoldings,
+            now = now,
+        )
+        if (changed) {
+            saveFrostCustodyStateLocked(reconciled)
+        }
+        // Only advertise if this device holds local shares, previously advertised shares, or forced.
+        val hasOwnRecords = reconciled.records.values.any { ownSlot.lowercase() in it.custodians }
+        if (!force && !hasOwnRecords && reconciled.ownRevision == 0L) {
+            return null
+        }
+        val rosterSlots = groups.roster()?.devices
+            ?.filter { it.status == DeviceStatusV1.ACTIVE || it.status == DeviceStatusV1.INACTIVE }
+            ?.mapTo(HashSet()) { it.slot.lowercase() }
+            .orEmpty()
+        val (nextState, ad) = DeviceGroupFrostCustody.buildAdvertisementIfChanged(
+            state = reconciled,
+            ownSlot = ownSlot,
+            now = now,
+            rosterSlots = rosterSlots,
+            force = force,
+        )
+        return ad?.let { nextState to it }
+    }
+
+    private suspend fun liveTaggedLeafSlotsLocked(
+        deviceGroupId: HexKey,
+        roster: DeviceRosterV1,
+    ): Set<HexKey> = engine.withStateTransition {
+        val group = engine.groupManager.getGroup(deviceGroupId) ?: return@withStateTransition emptySet()
+        val view = group.view()
+        val suite = group.cipherSuite
+        val liveSlots = HashSet<HexKey>()
+        for (idx in 0 until view.leafCount) {
+            val leaf = view.leafNode(idx) ?: continue
+            val claim = DeviceTagV1.read(leaf, roster, suite) as? DeviceTagV1.Claim.Device ?: continue
+            liveSlots += claim.slot.lowercase()
+        }
+        liveSlots
+    }
+
+    private suspend fun enqueueRemoteSigningOutcomeLocked(
+        deviceGroupId: HexKey,
+        outcome: DeviceGroupRemoteSigning.ParsedWirePayload.Outcome,
+        now: Long,
+    ): Boolean {
+        val logicalKey = "frost-remote-outcome:${outcome.requestId}:${outcome.status.name}"
+        val queued = engine.withStateTransition {
+            if (!canEnqueueOutboundAppEventLocked(logicalKey)) return@withStateTransition false
+            val rumor = RumorAssembler.assembleRumor<Event>(
+                pubKey = manager.signer.pubKey,
+                ev = eventTemplate<Event>(
+                    kind = DeviceGroupRemoteSigning.FROST_REMOTE_SIGN_KIND,
+                    description = DeviceGroupRemoteSigning.encodeOutcome(outcome),
+                    createdAt = now,
+                ) {},
+            )
+            enqueueOutboundAppEventLocked(logicalKey, manager.buildGroupMessage(deviceGroupId, rumor).signedEvent)
+        }
+        if (queued) {
+            persistPendingOutboundAppEventsLocked()
+        }
+        return queued
+    }
+
+    private suspend fun handleFrostAppEventOutsideStateTransitionLocked(
+        deferred: DeferredFrostAppEvent,
+    ) {
+        val now = clock()
+        when (deferred.inner.kind) {
+            DeviceGroupFrostCustody.FROST_CUSTODY_KIND -> {
+                val ad = DeviceGroupFrostCustody.parseAdvertisement(deferred.inner.content) ?: return
+                val current = loadFrostCustodyStateLocked()
+                val updated = DeviceGroupFrostCustody.applyInboundAdvertisement(
+                    state = current,
+                    advertisement = ad,
+                    authenticatedSenderSlot = deferred.senderSlot,
+                    roster = deferred.roster,
+                    ownSlot = deferred.ownSlot,
+                    now = now,
+                ) ?: return
+                saveFrostCustodyStateLocked(updated)
+            }
+
+            DeviceGroupRemoteSigning.FROST_REMOTE_SIGN_KIND -> {
+                when (val payload = DeviceGroupRemoteSigning.parseWirePayload(deferred.inner.content)) {
+                    is DeviceGroupRemoteSigning.ParsedWirePayload.Intent -> {
+                        val current = loadFrostRemoteSigningStateLocked()
+                        val result = DeviceGroupRemoteSigning.handleInboundIntent(
+                            database = database,
+                            ownerPublicKey = manager.signer.pubKey,
+                            state = current,
+                            intent = payload,
+                            authenticatedSenderSlot = deferred.senderSlot,
+                            senderHasLiveLeaf = true,
+                            roster = deferred.roster,
+                            removalDecisionSlots = deferred.removalDecisionSlots,
+                            pendingRemovalSlots = pendingRemovalSlots.mapTo(HashSet()) { it.lowercase() },
+                            ownSlot = deferred.ownSlot,
+                            now = now,
+                            persistBeforeExecution = { nextState -> saveFrostRemoteSigningStateLocked(nextState) },
+                        )
+                        if (result.nextState != current) {
+                            saveFrostRemoteSigningStateLocked(result.nextState)
+                        }
+                        result.outcome?.let { outcome ->
+                            enqueueRemoteSigningOutcomeLocked(deferred.groupId, outcome, now)
+                        }
+                    }
+
+                    is DeviceGroupRemoteSigning.ParsedWirePayload.Outcome -> {
+                        val current = loadFrostRemoteSigningStateLocked()
+                        val updated = DeviceGroupRemoteSigning.applyInboundOutcome(
+                            state = current,
+                            outcome = payload,
+                            authenticatedSenderSlot = deferred.senderSlot,
+                            ownSlot = deferred.ownSlot,
+                        ) ?: return
+                        saveFrostRemoteSigningStateLocked(updated)
+                    }
+
+                    null -> Unit
+                }
+            }
+        }
     }
 
     /** Clears only this profile's local device-group link copy without disturbing other profiles. */
@@ -2647,8 +3217,12 @@ class DeviceGroupRouter(
             stores?.clearPendingOutboundAppEvents()
             stores?.clearPendingSignedStateWork()
             stores?.clearInventoryRevisions()
+            stores?.clearFrostCustodyState()
+            stores?.clearFrostRemoteSigningState()
             inMemoryPendingSiblingWelcomes.clear()
             inMemoryPendingAppEvents.clear()
+            inMemoryFrostCustodyState = FrostCustodyStoreState()
+            inMemoryFrostRemoteSigningState = FrostRemoteSigningStoreState()
             pendingOutboundAppEvents.clear()
             deprioritizedOutboundAppEventIds.clear()
             pendingOutboundAppEventsLoaded = false
@@ -3494,6 +4068,7 @@ class DeviceGroupRouter(
             inMemoryPendingAppEvents.remove(entry.key)
         }
 
+        var deferredFrostEvent: DeferredFrostAppEvent? = null
         val outcome = try {
             engine.withStateTransition(allowDuringDeferredConvergenceReset = false) {
                 if (!groups.isTrustedDeviceGroup(entry.groupId)) {
@@ -3516,7 +4091,8 @@ class DeviceGroupRouter(
                         .orEmpty()
                         .lowercase()
                 }
-                if (senderSlot.isEmpty() || senderSlot == groups.trust().ownSlot.lowercase() || roster.device(senderSlot) == null) {
+                val trust = groups.trust()
+                if (senderSlot.isEmpty() || senderSlot == trust.ownSlot.lowercase() || roster.device(senderSlot) == null) {
                     return@withStateTransition AppEventDispatchOutcome.DROP
                 }
                 val view = group.view()
@@ -3543,6 +4119,19 @@ class DeviceGroupRouter(
                         entryCreatedAt = entry.createdAt,
                         now = clock(),
                     )
+                }
+                if (inner.kind == DeviceGroupFrostCustody.FROST_CUSTODY_KIND ||
+                    inner.kind == DeviceGroupRemoteSigning.FROST_REMOTE_SIGN_KIND
+                ) {
+                    deferredFrostEvent = DeferredFrostAppEvent(
+                        groupId = entry.groupId,
+                        inner = inner,
+                        senderSlot = senderSlot,
+                        roster = roster,
+                        ownSlot = trust.ownSlot,
+                        removalDecisionSlots = trust.removalDecisions.mapTo(HashSet()) { it.slot.lowercase() },
+                    )
+                    return@withStateTransition AppEventDispatchOutcome.DROP
                 }
                 try {
                     groups.onAppEvent(
@@ -3575,6 +4164,20 @@ class DeviceGroupRouter(
         } catch (t: Throwable) {
             logger.w("Device-group app event dispatch failed; retaining continuation ${entry.key}: ${t.message}", t)
             return
+        }
+
+        if (deferredFrostEvent != null) {
+            try {
+                handleFrostAppEventOutsideStateTransitionLocked(checkNotNull(deferredFrostEvent))
+            } catch (e: CancellationException) {
+                engine.schedulePendingDeviceGroupContinuationDrain()
+                throw e
+            } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
+                throw e
+            } catch (t: Throwable) {
+                logger.w("FROST device-group app event dispatch failed; retaining continuation ${entry.key}: ${t.message}", t)
+                return
+            }
         }
 
         if (outcome == AppEventDispatchOutcome.DROP) {
@@ -4485,6 +5088,8 @@ class DeviceGroupRouter(
             transientIncompleteHistoryChats.clear()
             pendingEvictedGroupReloadId = null
         }
+        inMemoryFrostCustodyState = FrostCustodyStoreState()
+        inMemoryFrostRemoteSigningState = FrostRemoteSigningStoreState()
     }
 
     private suspend fun reconcileAuthoritativeRelinkLocked(): Boolean {
@@ -5845,6 +6450,30 @@ class DeviceGroupRouter(
                 emptySet()
             }
             val decisions = trust.removalDecisions.mapTo(HashSet()) { it.slot }
+            val initialFrostCustodyState = loadFrostCustodyStateLocked()
+            val localHoldings = DeviceGroupFrostCustody.scanLocalShareHoldings(database, manager.signer.pubKey)
+            val (reconciledCustody, _) = DeviceGroupFrostCustody.reconcileLocalHoldings(
+                state = initialFrostCustodyState,
+                ownSlot = trust.ownSlot,
+                localHoldings = localHoldings,
+                now = now,
+            )
+            val frostCustodyState = if (roster != null) {
+                DeviceGroupFrostCustody.pruneDepartedSlots(
+                    state = reconciledCustody,
+                    rosterSlots = roster.devices.mapTo(HashSet()) { it.slot.lowercase() },
+                    now = now,
+                )
+            } else {
+                reconciledCustody
+            }
+            if (frostCustodyState != initialFrostCustodyState) {
+                saveFrostCustodyStateLocked(frostCustodyState)
+            }
+            val remoteSigningState = DeviceGroupRemoteSigning.pruneExpiredRecords(
+                loadFrostRemoteSigningStateLocked(),
+                now,
+            )
             val items = mutableListOf<LinkedDeviceItem>()
             if (roster != null) {
                 pendingRemovalSlots.retainAll { s -> roster.device(s) != null }
@@ -5874,12 +6503,43 @@ class DeviceGroupRouter(
                         isThisDevice = isOwn,
                         canRemove = !isOwn && isMade && !isBeingRemoved,
                         bringHistory = entry.bringHistory,
+                        frostCustodyRooms = DeviceGroupFrostCustody.roomsForSlot(frostCustodyState, entry.slot),
+                        allowRemoteFrostApproval = !isOwn &&
+                            entry.slot.lowercase() in remoteSigningState.allowRemoteApprovalFromSlots,
                     )
                 }
             }
             val thisDevice = items.firstOrNull { it.isThisDevice && it.status != DeviceRosterStatus.BEING_REMOVED }
             val beingRemoved = items.filter { it.status == DeviceRosterStatus.BEING_REMOVED }
             val others = items.filter { !it.isThisDevice && it.status != DeviceRosterStatus.BEING_REMOVED }
+            val resolvedOutboundRemoteRequests = remoteSigningState.outboundIntents.map { record ->
+                val anchorEntry = roster?.device(record.targetCustodianSlot)
+                val anchorLastActivity = groups.lastActivity(record.targetCustodianSlot)
+                val resolvedStatus = DeviceGroupRemoteSigning.resolveThinDeviceStatus(
+                    record = record,
+                    anchorEntry = anchorEntry,
+                    anchorLastActivityAt = anchorLastActivity,
+                    now = now,
+                )
+                val resolvedLabel = anchorEntry?.label?.takeIf { it.isNotBlank() } ?: record.targetDeviceLabel
+                val resolvedDetail = when {
+                    resolvedStatus == RemoteFrostSigningStatus.ANCHOR_OFFLINE ->
+                        "Anchor offline — waiting for $resolvedLabel"
+                    resolvedStatus == RemoteFrostSigningStatus.EXPIRED && record.statusDetail == null ->
+                        "Request expired before $resolvedLabel responded"
+                    else -> record.statusDetail
+                }
+                record.copy(
+                    targetDeviceLabel = resolvedLabel,
+                    status = resolvedStatus,
+                    statusDetail = resolvedDetail,
+                )
+            }
+            val sortedRotations = frostCustodyState.rotationObligations.values.sortedWith(
+                compareByDescending<FrostShareRotationObligation> {
+                    it.urgency == FrostRotationUrgency.URGENT_COMPROMISED
+                }.thenByDescending { it.flaggedAt },
+            )
 
             val groupStable = deviceGroupId != null && lifecycle == GroupLifecycleState.STABLE
             val fullyLinked = trust.trustsDeviceGroup && !trust.unlinked && !firstCommitDue && groupStable
@@ -5909,6 +6569,10 @@ class DeviceGroupRouter(
                 readError = null,
                 historyStatus = historyStatus,
                 chatSyncSummary = chatSyncSummary,
+                frostCustodyRooms = DeviceGroupFrostCustody.allRoomSummaries(frostCustodyState),
+                pendingShareRotations = sortedRotations,
+                pendingAnchorRemoteApprovals = remoteSigningState.pendingAnchorConfirmations,
+                outboundRemoteSigningRequests = resolvedOutboundRemoteRequests,
             )
             if (manager.inboundProcessor.openConvergencePasses().isNotEmpty()) {
                 engine.settleLater()
