@@ -621,6 +621,12 @@ data class ChatMessage(
         const val TYPE_GROUP_HOST_SIGNED = "groupHostSigned"
 
         /**
+         * A member's own event of a kind a host claims (`HostKind.received`), in the host's words:
+         * Mantra's submissions. A notice from the member, not a bubble, since the words are the host's.
+         */
+        const val TYPE_HOST_RECEIVED = "hostReceived"
+
+        /**
          * The group signed one of its relay lists (`GroupRelaySet`): a system line
          * naming which, since the list itself is on the group's relays screen.
          *
@@ -897,6 +903,7 @@ data class ChatMessage(
             TYPE_CHANGE_NOT_APPLIED,
             TYPE_CHANGE_REJECTED,
             TYPE_FOUNDING_ADMINS_MISSING,
+            TYPE_HOST_RECEIVED,
         )
 
         const val TYPE_UNDECRYPTABLE_OUTER_LAYER = "undecryptableOuterLayer"
@@ -1551,14 +1558,37 @@ data class ChatMessage(
             // itself, which it can say better than the library's refusal. Verified as the group's
             // post is, so no member can put a line in the group's mouth; an event that fails is
             // not the group signing anything, and shows as unsupported.
-            extensions.kinds[event.kind]?.line?.let { hostLine ->
-                if (!GroupSignedEvent.fromEvent(event, chatRoomId = groupId).verifies()) return unsupported()
-                val room = object : HostChatRoom {
-                    override val chatRoomId: String = groupId
+            val hostKind = extensions.kinds[event.kind]
+            val hostRoom = object : HostChatRoom {
+                override val chatRoomId: String = groupId
 
-                    override suspend fun signedEvents(kind: Kind): List<GroupSignedEvent> =
-                        database.groupSignedEventDao().getByChatRoomIdAndKind(groupId, kind)
+                override suspend fun signedEvents(kind: Kind): List<GroupSignedEvent> =
+                    database.groupSignedEventDao().getByChatRoomIdAndKind(groupId, kind)
+            }
+
+            // A member's own event of a host's kind, not the group's signature on one (`HostKind.received`):
+            // Mantra's submissions. From the sender the room authenticated, and never an event the
+            // group's key verifies, which is the group speaking and `line`'s to say.
+            hostKind?.received?.let { hostReceived ->
+                if (!GroupSignedEvent.fromEvent(event, chatRoomId = groupId).verifies()) {
+                    val content = hostReceived.received(event, hostRoom, authenticatedSender) ?: return null
+                    return ChatMessage(
+                        giftWrapPayloadId = null,
+                        messageType = TYPE_HOST_RECEIVED,
+                        marmotGroupEventId = marmotGroupEventId,
+                        marmotInnerEventId = marmotInnerEventId,
+                        senderPublicKey = authenticatedSender,
+                        isUserMessage = isUserMessage,
+                        chatRoomId = groupId,
+                        createdAt = createdAt,
+                        content = content,
+                    )
                 }
+            }
+
+            hostKind?.line?.let { hostLine ->
+                if (!GroupSignedEvent.fromEvent(event, chatRoomId = groupId).verifies()) return unsupported()
+                val room = hostRoom
                 val content = hostLine.line(event, room) ?: return null
                 return ChatMessage(
                     giftWrapPayloadId = null,

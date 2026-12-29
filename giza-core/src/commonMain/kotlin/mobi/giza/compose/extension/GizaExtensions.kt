@@ -56,7 +56,21 @@ data class HostKind(
      * public (docs/group-nostr-profile-and-posts.md, D7).
      */
     val broadcast: HostBroadcast? = null,
+    /**
+     * A member's own event of [kind] in the room, not the group's signature on one: Mantra's
+     * submissions, a member putting work in front of the group to take up. The host files it where it
+     * keeps its own data and returns the room's line, or null for none. Asked only for an event whose
+     * sender the room authenticated, and never for one the group's key verifies, which is [line]'s.
+     * Without one, such an event shows as an unsupported one.
+     */
+    val received: HostReceived? = null,
 )
+
+/** A host's handling of a member's own event of a kind it claims. */
+fun interface HostReceived {
+    /** Files [event], sent by [senderPublicKey] into [room]; the room's line for it, or null for none. */
+    suspend fun received(event: Event, room: HostChatRoom, senderPublicKey: HexKey): String?
+}
 
 /** A host's words for a proposal of a kind it claims. */
 fun interface ProposalDescription {

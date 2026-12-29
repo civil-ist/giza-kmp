@@ -1780,6 +1780,8 @@ internal fun RitualNotice(
         ChatMessage.TYPE_WALLET_NOT_TAKEN_PART_IN -> Icons.Default.Block
         ChatMessage.TYPE_MEMBER_INVITED -> Icons.Default.PersonAdd
         ChatMessage.TYPE_MEMBER_INVITE_SENT -> Icons.Default.Upload
+        // A member putting something of a host's kind to the group (HostKind.received).
+        ChatMessage.TYPE_HOST_RECEIVED -> Icons.Default.Upload
         ChatMessage.TYPE_MEMBER_INVITE_FAILED -> Icons.Default.ErrorOutline
         ChatMessage.TYPE_CHANGE_REJECTED -> Icons.Default.ErrorOutline
         ChatMessage.TYPE_ADMIN_ADDED -> Icons.Default.AdminPanelSettings
