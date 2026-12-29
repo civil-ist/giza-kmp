@@ -1549,10 +1549,13 @@ data class ChatMessage(
             // A kind a host claims and has a line for (`HostKind.line`). Above the library's arms:
             // a host claims nothing in the library's bands but a retired wallet kind it signs
             // itself, which it can say better than the library's refusal. Verified as the group's
-            // post is, so no member can put a line in the group's mouth; an event that fails is
-            // not the group signing anything, and shows as unsupported.
-            extensions.kinds[event.kind]?.line?.let { hostLine ->
-                if (!GroupSignedEvent.fromEvent(event, chatRoomId = groupId).verifies()) return unsupported()
+            // post is, so no member can put a line in the group's mouth. An event that fails is
+            // not the group signing anything, and goes on to the library's arms as it did before
+            // the host claimed the kind -- a member's wallet event is still refused as one, and a
+            // kind the library has no arm for is still unsupported.
+            extensions.kinds[event.kind]?.line?.takeIf {
+                GroupSignedEvent.fromEvent(event, chatRoomId = groupId).verifies()
+            }?.let { hostLine ->
                 val room = object : HostChatRoom {
                     override val chatRoomId: String = groupId
 

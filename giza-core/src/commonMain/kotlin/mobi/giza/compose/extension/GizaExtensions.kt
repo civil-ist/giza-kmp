@@ -59,7 +59,11 @@ data class HostKind(
 
 /** A host's words for a proposal of a kind it claims. */
 fun interface ProposalDescription {
-    /** What [event] is, as [ProposedEvent.Summary]'s label, and which one, as its detail. */
+    /**
+     * What [event] is, as [ProposedEvent.Summary]'s label, and which one, as its detail. Both are
+     * cleaned of control and bidi characters and cut to length before they are shown, as the
+     * library's own summaries are, so the event's content can be passed through as it is.
+     */
     fun summary(event: Event): ProposedEvent.Summary
 }
 

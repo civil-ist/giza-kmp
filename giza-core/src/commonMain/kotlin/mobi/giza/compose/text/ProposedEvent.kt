@@ -129,7 +129,15 @@ object ProposedEvent {
         // bands but a retired wallet kind it signs itself, and that one it describes better than
         // the library's refusal does (docs/giza-library.md, Phase 8).
         extensions: GizaExtensions = HostExtensions.current,
-    ): Summary = extensions.kinds[event.kind]?.describe?.summary(event) ?: when (event.kind) {
+    ): Summary = extensions.kinds[event.kind]?.describe?.summary(event)?.let { hostSummary ->
+        // Cleaned and bounded as the library's own branches are: a host's words are often the
+        // event's content passed through, and a row or the signing screen's header must not carry
+        // a control or bidi character or a page of text because a host forgot to cut it.
+        Summary(
+            label = safeExternal(hostSummary.label, 96) ?: "Event of kind ${event.kind}",
+            detail = safeExternal(hostSummary.detail, 240).orEmpty(),
+        )
+    } ?: when (event.kind) {
         // The one thing a group signs that is about the group rather than about
         // its work, and the only one a member sees before the room has done
         // anything. Shown as the path and the ceremony rather than as the key:
