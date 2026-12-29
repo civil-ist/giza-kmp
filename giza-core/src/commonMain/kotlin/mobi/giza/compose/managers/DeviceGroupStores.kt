@@ -108,6 +108,7 @@ internal data class PersistedPendingPairingApproval(
     val newDeviceSlot: HexKey,
     val approvedLabel: String,
     val expiresAt: Long,
+    val pendingWelcomeEventId: String? = null,
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -121,7 +122,8 @@ internal data class PersistedPendingPairingApproval(
             keyPackageBytes.contentEquals(other.keyPackageBytes) &&
             newDeviceSlot == other.newDeviceSlot &&
             approvedLabel == other.approvedLabel &&
-            expiresAt == other.expiresAt
+            expiresAt == other.expiresAt &&
+            pendingWelcomeEventId == other.pendingWelcomeEventId
     }
 
     override fun hashCode(): Int {
@@ -135,6 +137,7 @@ internal data class PersistedPendingPairingApproval(
         result = 31 * result + newDeviceSlot.hashCode()
         result = 31 * result + approvedLabel.hashCode()
         result = 31 * result + expiresAt.hashCode()
+        result = 31 * result + (pendingWelcomeEventId?.hashCode() ?: 0)
         return result
     }
 }
@@ -1904,6 +1907,7 @@ class DeviceGroupStores(
             welcomeSenderKey = approval.welcomeSenderKey.lowercase(),
             existingDeviceSlot = approval.existingDeviceSlot.lowercase(),
             newDeviceSlot = approval.newDeviceSlot.lowercase(),
+            pendingWelcomeEventId = approval.pendingWelcomeEventId?.takeIf { it.isNotBlank() }?.lowercase(),
         )
         val encoded = encodeSinglePendingPairingApproval(normalized)
         pendingPairingContinuationsMutex.withLock {
@@ -4391,6 +4395,13 @@ class DeviceGroupStores(
             writer.putOpaque2(entry.newDeviceSlot.lowercase().encodeToByteArray())
             writer.putOpaque2(entry.approvedLabel.encodeToByteArray())
             writer.putUint64(entry.expiresAt)
+            val welcomeId = entry.pendingWelcomeEventId?.takeIf { it.isNotBlank() }?.lowercase()
+            if (welcomeId != null) {
+                writer.putUint8(1)
+                writer.putOpaque2(welcomeId.encodeToByteArray())
+            } else {
+                writer.putUint8(0)
+            }
             return writer.toByteArray().also {
                 require(it.size <= MAX_SNAPSHOT_BYTES) {
                     "Pending pairing approval shard exceeds maximum size: ${it.size}"
@@ -4416,6 +4427,21 @@ class DeviceGroupStores(
             val newDeviceSlot = reader.readOpaque2().decodeToString().lowercase()
             val approvedLabel = reader.readOpaque2().decodeToString()
             val expiresAt = reader.readUint64()
+            val pendingWelcomeEventId = if (reader.hasRemaining) {
+                val hasWelcomeId = reader.readUint8()
+                require(hasWelcomeId == 0 || hasWelcomeId == 1) {
+                    "Invalid pending pairing approval welcome flag: $hasWelcomeId"
+                }
+                if (hasWelcomeId == 1) {
+                    reader.readOpaque2().decodeToString().lowercase().also {
+                        require(it.isNotEmpty()) { "Empty pendingWelcomeEventId in approval shard" }
+                    }
+                } else {
+                    null
+                }
+            } else {
+                null
+            }
             require(sessionId.isNotEmpty() && keyPackageBytes.isNotEmpty() && newDeviceSlot.isNotEmpty()) {
                 "Invalid pending pairing approval entry"
             }
@@ -4431,6 +4457,7 @@ class DeviceGroupStores(
                 newDeviceSlot = newDeviceSlot,
                 approvedLabel = approvedLabel,
                 expiresAt = expiresAt,
+                pendingWelcomeEventId = pendingWelcomeEventId,
             )
         }
 

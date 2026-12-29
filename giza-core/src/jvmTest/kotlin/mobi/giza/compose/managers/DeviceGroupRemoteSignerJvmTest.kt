@@ -248,6 +248,7 @@ class DeviceGroupRemoteSignerJvmTest {
         }
 
         var allowAck = true
+        var allowAckFilter: ((Event) -> Boolean)? = null
         private val eventsLock = Any()
         val acked = mutableListOf<Event>()
         val attempts = mutableListOf<Event>()
@@ -276,7 +277,8 @@ class DeviceGroupRemoteSignerJvmTest {
                     keyPackageStore = stores.keyPackageRotation,
                     publisher = MarmotPublisher { event, _ ->
                         synchronized(eventsLock) { attempts += event }
-                        if (!allowAck) {
+                        val shouldAck = allowAckFilter?.invoke(event) ?: allowAck
+                        if (!shouldAck) {
                             false
                         } else {
                             synchronized(eventsLock) { acked += event }
@@ -2509,5 +2511,214 @@ class DeviceGroupRemoteSignerJvmTest {
         a.db.rawMarmotDeviceGroupBlobDao().upsert(MarmotDeviceGroupBlob(a.owner, aeadCorruptApprovalName, rawCorruptCiphertext))
         assertTrue(a.router.completeLocalUnlink())
         assertNull(a.db.rawMarmotDeviceGroupBlobDao().get(a.owner, aeadCorruptApprovalName))
+    }
+
+    @Test
+    fun approvalSingleFlightStaleWelcomeRestartAndUnresolvedExpiryAndUnackedWelcomeRetry() = runBlocking<Unit> {
+        val account = KeyPair()
+        val a = TestDevice(account, isRemoteSigner = true, defaultLabel = { "Amber A" })
+        val b = TestDevice(account, isRemoteSigner = true, defaultLabel = { "Regent B" })
+        a.engine.ensureRestored()
+        b.engine.ensureRestored()
+
+        // 1. Latch-controlled per-session single-flight: concurrent onGiftWrap + tick() +
+        //    runRemoteSignerRetryPass() while Welcome signing is in flight must invoke signer ONCE.
+        val sessionIdB = b.router.startPairing()
+        recordPublishedKeyPackage(a, b.acked.filterIsInstance<KeyPackageEvent>().last())
+        assertTrue(a.router.onGiftWrap(b.acked.last { it is GiftWrapEvent } as GiftWrapEvent))
+        assertTrue(b.router.onGiftWrap(a.acked.last { it is GiftWrapEvent } as GiftWrapEvent))
+        assertTrue(a.router.onGiftWrap(b.acked.last { it is GiftWrapEvent } as GiftWrapEvent))
+        assertTrue(a.router.confirmExistingDevice(sessionIdB, "Regent B"))
+        assertTrue(b.router.onGiftWrap(a.acked.last { it is GiftWrapEvent } as GiftWrapEvent))
+        assertTrue(b.router.confirmNewDevice())
+        val confirmWrapB = b.acked.last { it is GiftWrapEvent } as GiftWrapEvent
+
+        val signEntered = CompletableDeferred<Unit>()
+        val allowSignProceed = CompletableDeferred<Unit>()
+        val welcomeSealSignCalls = AtomicInteger(0)
+        a.remoteSigner!!.beforeCall = { op, kind ->
+            if (op == FakeRemoteNostrSigner.Op.SIGN && kind == SealEvent.KIND) {
+                welcomeSealSignCalls.incrementAndGet()
+                signEntered.complete(Unit)
+                allowSignProceed.await()
+            }
+        }
+
+        val aCursorB = a.acked.size
+        val ingressJob = async(Dispatchers.Default) {
+            a.router.onGiftWrapOutcome(confirmWrapB)
+        }
+        withTimeout(5_000L) { signEntered.await() }
+        // Concurrent tick() and retry pass while first approval is mid-signer-RPC must NOT double-sign.
+        val tickJob = async(Dispatchers.Default) { a.router.tick() }
+        val retryJob = async(Dispatchers.Default) { a.router.runRemoteSignerRetryPass() }
+        delay(50L)
+        assertEquals(
+            1,
+            welcomeSealSignCalls.get(),
+            "Per-session single-flight must prevent concurrent tick/retry from double-signing Welcome",
+        )
+        allowSignProceed.complete(Unit)
+        assertEquals(DeviceGroupRouteOutcome.CONSUMED, ingressJob.await())
+        tickJob.await()
+        retryJob.await()
+        a.remoteSigner!!.recover()
+        assertEquals(1, welcomeSealSignCalls.get(), "Welcome must be signed exactly once across concurrent callers")
+        val publishedWelcomesB = a.ackedSlice(aCursorB).filterIsInstance<GiftWrapEvent>()
+        assertEquals(1, publishedWelcomesB.size, "Exactly one link Welcome must be published")
+        assertTrue(b.router.onGiftWrap(publishedWelcomesB.single()))
+        val firstCommitB = b.acked.last { it is GroupEvent } as GroupEvent
+        assertTrue(a.router.onGroupEvent(firstCommitB))
+        assertTrue(a.router.state.value.isLinked)
+        assertTrue(b.router.state.value.isLinked)
+
+        // 2. Unresolved PublishOutcome.UNKNOWN defers TTL expiry (even past +400s), AND unacknowledged
+        //    Welcome after roster recovery stays armed in runRemoteSignerRetryPass() and restore!
+        val c = TestDevice(account, isRemoteSigner = true, now = a.now + 10L, defaultLabel = { "Amber C" })
+        c.engine.ensureRestored()
+        val sessionIdC = c.router.startPairing()
+        recordPublishedKeyPackage(a, c.acked.filterIsInstance<KeyPackageEvent>().last())
+        assertTrue(a.router.onGiftWrap(c.acked.last { it is GiftWrapEvent } as GiftWrapEvent))
+        assertTrue(c.router.onGiftWrap(a.acked.last { it is GiftWrapEvent } as GiftWrapEvent))
+        assertTrue(a.router.onGiftWrap(c.acked.last { it is GiftWrapEvent } as GiftWrapEvent))
+        assertTrue(a.router.confirmExistingDevice(sessionIdC, "Amber C"))
+        assertTrue(c.router.onGiftWrap(a.acked.last { it is GiftWrapEvent } as GiftWrapEvent))
+        assertTrue(c.router.confirmNewDevice())
+        val confirmWrapC = c.acked.last { it is GiftWrapEvent } as GiftWrapEvent
+
+        a.allowAck = false
+        assertEquals(DeviceGroupRouteOutcome.CONSUMED, a.router.onGiftWrapOutcome(confirmWrapC))
+        val persistedApprovalC = a.stores.loadPendingPairingApprovals().single()
+        val persistedWelcomeC = a.stores.loadPendingLinkWelcomes().single()
+        assertEquals(
+            persistedWelcomeC.eventId,
+            persistedApprovalC.pendingWelcomeEventId,
+            "Durable PendingApproval shard must persist its bound pendingWelcomeEventId",
+        )
+
+        // Advance past the 300s approval TTL while the Add publish obligation is still UNKNOWN:
+        // neither approval nor PendingLinkWelcome may be expired!
+        a.now += 400L
+        a.router.tick()
+        assertEquals(
+            1,
+            a.stores.loadPendingPairingApprovals().size,
+            "Unresolved PublishOutcome.UNKNOWN must defer PendingApproval TTL expiry",
+        )
+        assertEquals(
+            1,
+            a.stores.loadPendingLinkWelcomes().size,
+            "Unresolved PublishOutcome.UNKNOWN must defer PendingLinkWelcome expiry",
+        )
+
+        // Now allow ONLY GroupEvent (Add commit) to ack while dropping GiftWrapEvent (Welcome) acks:
+        // roster installs C, approval completes, PendingLinkWelcome remains un-acked, and retry pump stays armed!
+        a.allowAck = true
+        a.allowAckFilter = { event -> event !is GiftWrapEvent }
+        a.router.tick()
+        assertNotNull(a.groups.roster()?.device(c.groups.trust().ownSlot))
+        assertTrue(a.stores.loadPendingPairingApprovals().isEmpty())
+        assertEquals(
+            1,
+            a.stores.loadPendingLinkWelcomes().size,
+            "Unacknowledged Welcome must stay persisted after roster recovery",
+        )
+        val retryDelayWithUnackedWelcome = a.router.runRemoteSignerRetryPass()
+        assertNotNull(
+            retryDelayWithUnackedWelcome,
+            "runRemoteSignerRetryPass() must stay armed while PendingLinkWelcome is unacknowledged",
+        )
+
+        // Cold restart while PendingLinkWelcome is still un-acked: restorePendingPairingContinuationsForRestore()
+        // must return true so MarmotEngine arms the retry pump!
+        a.engine.awaitDrained()
+        val aRestarted = TestDevice(
+            accountKeys = account,
+            isRemoteSigner = true,
+            now = a.now + 5L,
+            defaultLabel = { "Amber A" },
+            existingDb = a.db,
+        )
+        aRestarted.allowAck = false
+        aRestarted.engine.ensureRestored()
+        assertTrue(
+            aRestarted.router.restorePendingPairingContinuationsForRestore(),
+            "Startup restore must detect unacknowledged PendingLinkWelcome",
+        )
+        val aRestartedCursor = aRestarted.acked.size
+        aRestarted.allowAck = true
+        val delayAfterWelcomeAck = aRestarted.router.runRemoteSignerRetryPass()
+        assertNull(delayAfterWelcomeAck, "Retry pump should go idle once Welcome is acknowledged")
+        assertTrue(aRestarted.stores.loadPendingLinkWelcomes().isEmpty())
+        val welcomeWrapC = aRestarted.ackedSlice(aRestartedCursor).filterIsInstance<GiftWrapEvent>().single()
+        assertTrue(c.router.onGiftWrap(welcomeWrapC))
+        val firstCommitC = c.acked.last { it is GroupEvent } as GroupEvent
+        assertTrue(aRestarted.router.onGroupEvent(firstCommitC))
+        assertTrue(c.router.state.value.isLinked)
+
+        // 3. Cold restart after savePendingLinkWelcome BEFORE applyStaged (no pending obligation,
+        //    not in roster): stale bound W1 MUST be scrubbed before restaging C2/W2 so only W2 flushes!
+        val d = TestDevice(account, isRemoteSigner = true, now = aRestarted.now + 10L, defaultLabel = { "Amber D" })
+        d.engine.ensureRestored()
+        val sessionIdD = d.router.startPairing()
+        recordPublishedKeyPackage(aRestarted, d.acked.filterIsInstance<KeyPackageEvent>().last())
+        assertTrue(aRestarted.router.onGiftWrap(d.acked.last { it is GiftWrapEvent } as GiftWrapEvent))
+        assertTrue(d.router.onGiftWrap(aRestarted.acked.last { it is GiftWrapEvent } as GiftWrapEvent))
+        assertTrue(aRestarted.router.onGiftWrap(d.acked.last { it is GiftWrapEvent } as GiftWrapEvent))
+        assertTrue(aRestarted.router.confirmExistingDevice(sessionIdD, "Amber D"))
+        assertTrue(d.router.onGiftWrap(aRestarted.acked.last { it is GiftWrapEvent } as GiftWrapEvent))
+        assertTrue(d.router.confirmNewDevice())
+        val confirmWrapD = d.acked.last { it is GiftWrapEvent } as GiftWrapEvent
+
+        // Simulate signer failing on first attempt so PendingApproval is persisted cleanly, then inject
+        // a stale bound PendingLinkWelcome W1 (modeling crash right after savePendingLinkWelcome before applyStaged).
+        aRestarted.remoteSigner!!.failOnly(
+            op = FakeRemoteNostrSigner.Op.SIGN,
+            kind = SealEvent.KIND,
+            error = SignerExceptions.TimedOutException("simulated crash window"),
+        )
+        assertEquals(DeviceGroupRouteOutcome.CONSUMED, aRestarted.router.onGiftWrapOutcome(confirmWrapD))
+        val approvalD = aRestarted.stores.loadPendingPairingApprovals().single()
+        val groupId = assertNotNull(aRestarted.groups.deviceGroupNostrId())
+        val epochBeforeD = assertNotNull(aRestarted.manager.groupManager.getGroup(groupId)?.epoch)
+        val staleWelcomeW1Id = "7".repeat(64)
+        aRestarted.stores.savePendingLinkWelcome(
+            PendingLinkWelcome(
+                eventId = staleWelcomeW1Id,
+                nostrGroupId = groupId,
+                minEpoch = epochBeforeD + 1L,
+                relays = listOf("wss://relay.invalid"),
+                expiresAt = aRestarted.now + 300L,
+                eventJson = confirmWrapD.toJson(),
+            ),
+        )
+        aRestarted.stores.savePendingPairingApproval(approvalD.copy(pendingWelcomeEventId = staleWelcomeW1Id))
+
+        aRestarted.engine.awaitDrained()
+        val aRestarted2 = TestDevice(
+            accountKeys = account,
+            isRemoteSigner = true,
+            now = aRestarted.now + 20L,
+            defaultLabel = { "Amber A" },
+            existingDb = a.db,
+        )
+        aRestarted2.engine.ensureRestored()
+        assertTrue(aRestarted2.router.restorePendingPairingContinuationsForRestore())
+        val aCursorD = aRestarted2.acked.size
+        aRestarted2.router.tick()
+        val publishedWelcomesD = aRestarted2.ackedSlice(aCursorD).filterIsInstance<GiftWrapEvent>()
+        assertEquals(
+            1,
+            publishedWelcomesD.size,
+            "Cold restart after pre-applyStaged crash must scrub stale W1 and publish ONLY fresh W2",
+        )
+        assertFalse(
+            publishedWelcomesD.any { it.id == staleWelcomeW1Id },
+            "Stale unbound Welcome W1 must never be published after restaging",
+        )
+        assertTrue(d.router.onGiftWrap(publishedWelcomesD.single()))
+        val firstCommitD = d.acked.last { it is GroupEvent } as GroupEvent
+        assertTrue(aRestarted2.router.onGroupEvent(firstCommitD))
+        assertTrue(d.router.state.value.isLinked)
     }
 }
