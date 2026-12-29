@@ -2339,4 +2339,175 @@ class DeviceGroupRemoteSignerJvmTest {
         assertTrue(a.stores.loadPendingPairingApprovals().isEmpty(), "completeLocalUnlink must scrub all approval shards")
         assertTrue(a.stores.loadPendingPairingOutbound().isEmpty(), "completeLocalUnlink must scrub all outbound shards")
     }
+
+    @Test
+    fun aeadCorruptShardQuarantineUnconfirmedAddCommitAndTransientStagingFailureRecoverCleanly() = runBlocking<Unit> {
+        val account = KeyPair()
+        val a = TestDevice(account, isRemoteSigner = true, defaultLabel = { "Amber A" })
+        val b = TestDevice(account, isRemoteSigner = true, defaultLabel = { "Regent B" })
+        a.engine.ensureRestored()
+        b.engine.ensureRestored()
+
+        // 1. Raw AEAD-corrupt ciphertext shard (bypassing encryption via rawMarmotDeviceGroupBlobDao):
+        //    per-shard decryption isolates the AEAD failure in loaders, preflightRecovery, and unlink scrubbing.
+        val validSession = "1".repeat(64)
+        val aeadCorruptApprovalName = DeviceGroupStores.pendingPairingApprovalBlobName("9".repeat(64))
+        val aeadCorruptOutboundName = DeviceGroupStores.pendingPairingOutboundBlobName("8".repeat(64), "CONFIRM_NEW")
+        val validConfirmMsg = PairingMessage.Confirm(
+            sessionId = validSession,
+            fromExistingDevice = false,
+            deviceGroup = null,
+            signatureKey = null,
+            mac = "55".repeat(32),
+        )
+        a.stores.savePendingPairingApproval(
+            PersistedPendingPairingApproval(
+                sessionId = validSession,
+                keyPackageEventId = validSession,
+                keyPackageRef = validSession,
+                deviceGroupId = "",
+                welcomeSenderKey = a.owner,
+                existingDeviceSlot = a.groups.trust().ownSlot,
+                keyPackageBytes = byteArrayOf(7, 8, 9),
+                newDeviceSlot = validSession,
+                approvedLabel = "Valid Sibling",
+                expiresAt = a.now + 300L,
+            ),
+        )
+        a.stores.savePendingPairingOutbound(
+            PersistedPendingPairingOutbound(
+                sessionId = validSession,
+                phaseName = "CONFIRM_NEW",
+                messageKind = validConfirmMsg.kind,
+                messageContent = validConfirmMsg.content(),
+                wrapEventJson = null,
+                expiresAt = a.now + 300L,
+            ),
+        )
+        // Write raw invalid AEAD ciphertext directly to SQLite (bypassing EncryptedMarmotDeviceGroupBlobDao).
+        val rawCorruptCiphertext = byteArrayOf(0xde.toByte(), 0xad.toByte(), 0xbe.toByte(), 0xef.toByte(), 0x01, 0x02, 0x03)
+        a.db.rawMarmotDeviceGroupBlobDao().upsert(MarmotDeviceGroupBlob(a.owner, aeadCorruptApprovalName, rawCorruptCiphertext))
+        a.db.rawMarmotDeviceGroupBlobDao().upsert(MarmotDeviceGroupBlob(a.owner, aeadCorruptOutboundName, rawCorruptCiphertext))
+
+        // Loaders skip only the AEAD-corrupt rows and return valid siblings intact.
+        assertEquals(listOf(validSession), a.stores.loadPendingPairingApprovals().map { it.sessionId })
+        assertEquals(listOf(validSession), a.stores.loadPendingPairingOutbound().map { it.sessionId })
+
+        // preflightRecovery quarantines ONLY the AEAD-corrupt rows without aborting restore of valid siblings.
+        a.stores.preflightRecovery(allowCanonicalizationWrite = true)
+        assertNull(a.db.rawMarmotDeviceGroupBlobDao().get(a.owner, aeadCorruptApprovalName))
+        assertNull(a.db.rawMarmotDeviceGroupBlobDao().get(a.owner, aeadCorruptOutboundName))
+        assertEquals(listOf(validSession), a.stores.loadPendingPairingApprovals().map { it.sessionId })
+        assertEquals(listOf(validSession), a.stores.loadPendingPairingOutbound().map { it.sessionId })
+
+        // Re-inject raw AEAD-corrupt shards and prove raw deletion/unlink scrubbing succeeds without AEAD errors.
+        a.db.rawMarmotDeviceGroupBlobDao().upsert(MarmotDeviceGroupBlob(a.owner, aeadCorruptApprovalName, rawCorruptCiphertext))
+        a.db.rawMarmotDeviceGroupBlobDao().upsert(MarmotDeviceGroupBlob(a.owner, aeadCorruptOutboundName, rawCorruptCiphertext))
+        a.stores.clearPendingPairingApprovals()
+        a.stores.clearPendingPairingOutbound()
+        assertNull(a.db.rawMarmotDeviceGroupBlobDao().get(a.owner, aeadCorruptApprovalName))
+        assertNull(a.db.rawMarmotDeviceGroupBlobDao().get(a.owner, aeadCorruptOutboundName))
+        assertTrue(a.stores.loadPendingPairingApprovals().isEmpty())
+        assertTrue(a.stores.loadPendingPairingOutbound().isEmpty())
+
+        // 2. Transient SQLite failure during groups.approve (saveTrust) retains PendingApproval for retry!
+        val sessionIdB = b.router.startPairing()
+        recordPublishedKeyPackage(a, b.acked.filterIsInstance<KeyPackageEvent>().last())
+        assertTrue(a.router.onGiftWrap(b.acked.last { it is GiftWrapEvent } as GiftWrapEvent))
+        assertTrue(b.router.onGiftWrap(a.acked.last { it is GiftWrapEvent } as GiftWrapEvent))
+        assertTrue(a.router.onGiftWrap(b.acked.last { it is GiftWrapEvent } as GiftWrapEvent))
+        assertTrue(a.router.confirmExistingDevice(sessionIdB, "Regent B"))
+        assertTrue(b.router.onGiftWrap(a.acked.last { it is GiftWrapEvent } as GiftWrapEvent))
+        assertTrue(b.router.confirmNewDevice())
+        val confirmWrapB = b.acked.last { it is GiftWrapEvent } as GiftWrapEvent
+
+        var failTrustSaveOnce = true
+        a.stores.beforeTrustSaveHookForTest = {
+            if (failTrustSaveOnce) {
+                failTrustSaveOnce = false
+                throw IllegalStateException("simulated transient SQLITE_BUSY in saveTrust")
+            }
+        }
+        assertEquals(DeviceGroupRouteOutcome.CONSUMED, a.router.onGiftWrapOutcome(confirmWrapB))
+        a.stores.beforeTrustSaveHookForTest = null
+        assertEquals(
+            listOf(sessionIdB),
+            a.stores.loadPendingPairingApprovals().map { it.sessionId },
+            "Transient staging DB failure in groups.approve must RETAIN durable PendingApproval for retry",
+        )
+        assertFalse(
+            a.router.state.value.incomingRequests.any {
+                it.sessionId == sessionIdB && it.state is IncomingLinkRequestState.Ended
+            },
+            "Transient staging DB failure must NOT mark prompt LINK_FAILED",
+        )
+
+        // Next tick retries staging cleanly, links B, and brings A+B to linked state.
+        val aCursorB = a.acked.size
+        a.router.tick()
+        assertTrue(a.stores.loadPendingPairingApprovals().isEmpty())
+        val welcomeWrapB = a.ackedSlice(aCursorB).filterIsInstance<GiftWrapEvent>().last()
+        assertTrue(b.router.onGiftWrap(welcomeWrapB))
+        val firstCommitB = b.acked.last { it is GroupEvent } as GroupEvent
+        assertTrue(a.router.onGroupEvent(firstCommitB))
+        assertTrue(a.router.state.value.isLinked)
+        assertTrue(b.router.state.value.isLinked)
+
+        // 3. Non-founding Add commit with un-acked relay (PublishOutcome.UNKNOWN -> applied.event == null):
+        //    must RETAIN PendingLinkWelcome and staged context, retry the existing obligation, and flush
+        //    the durable Welcome once the Add commit becomes visible — with zero duplicate signer calls!
+        val c = TestDevice(account, isRemoteSigner = true, now = a.now + 10L, defaultLabel = { "Amber C" })
+        c.engine.ensureRestored()
+        val sessionIdC = c.router.startPairing()
+        recordPublishedKeyPackage(a, c.acked.filterIsInstance<KeyPackageEvent>().last())
+        assertTrue(a.router.onGiftWrap(c.acked.last { it is GiftWrapEvent } as GiftWrapEvent))
+        assertTrue(c.router.onGiftWrap(a.acked.last { it is GiftWrapEvent } as GiftWrapEvent))
+        assertTrue(a.router.onGiftWrap(c.acked.last { it is GiftWrapEvent } as GiftWrapEvent))
+        assertTrue(a.router.confirmExistingDevice(sessionIdC, "Amber C"))
+        assertTrue(c.router.onGiftWrap(a.acked.last { it is GiftWrapEvent } as GiftWrapEvent))
+        assertTrue(c.router.confirmNewDevice())
+        val confirmWrapC = c.acked.last { it is GiftWrapEvent } as GiftWrapEvent
+
+        // Relay drops acks when A tries to publish the non-founding Add commit for C.
+        a.allowAck = false
+        assertEquals(DeviceGroupRouteOutcome.CONSUMED, a.router.onGiftWrapOutcome(confirmWrapC))
+        assertEquals(
+            1,
+            a.stores.loadPendingLinkWelcomes().size,
+            "Unconfirmed Add commit (PublishOutcome.UNKNOWN) must NOT delete durable PendingLinkWelcome",
+        )
+        assertEquals(
+            listOf(sessionIdC),
+            a.stores.loadPendingPairingApprovals().map { it.sessionId },
+            "Unconfirmed Add commit must retain PendingApproval until commit becomes visible",
+        )
+
+        // Relay recovers: tick() retries the existing publish obligation, installs C into roster,
+        // and flushes the retained PendingLinkWelcome WITHOUT re-prompting the remote signer!
+        val signerSignCallsBeforeRecovery = a.remoteSigner!!.signCount.get()
+        val aCursorC = a.acked.size
+        a.allowAck = true
+        a.router.tick()
+        assertEquals(
+            signerSignCallsBeforeRecovery,
+            a.remoteSigner!!.signCount.get(),
+            "Recovering from PublishOutcome.UNKNOWN must reuse the retained Welcome without re-signing",
+        )
+        assertNotNull(
+            a.groups.roster()?.device(c.groups.trust().ownSlot),
+            "Retried publish obligation must install new device C into roster",
+        )
+        assertTrue(a.stores.loadPendingPairingApprovals().isEmpty())
+        assertTrue(a.stores.loadPendingLinkWelcomes().isEmpty())
+        val welcomeWrapC = a.ackedSlice(aCursorC).filterIsInstance<GiftWrapEvent>().last()
+        assertTrue(c.router.onGiftWrap(welcomeWrapC))
+        val firstCommitC = c.acked.last { it is GroupEvent } as GroupEvent
+        assertTrue(a.router.onGroupEvent(firstCommitC))
+        assertTrue(c.router.state.value.isLinked)
+
+        // Unlink with a raw AEAD-corrupt shard present also scrubs cleanly without throwing.
+        a.db.rawMarmotDeviceGroupBlobDao().upsert(MarmotDeviceGroupBlob(a.owner, aeadCorruptApprovalName, rawCorruptCiphertext))
+        assertTrue(a.router.completeLocalUnlink())
+        assertNull(a.db.rawMarmotDeviceGroupBlobDao().get(a.owner, aeadCorruptApprovalName))
+    }
 }

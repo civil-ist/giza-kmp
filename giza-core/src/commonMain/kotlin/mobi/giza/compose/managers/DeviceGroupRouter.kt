@@ -19,6 +19,7 @@ import com.vitorpamplona.marmot.appComponents.accountIdentityProof.AccountIdenti
 import com.vitorpamplona.marmot.appComponents.accountIdentityProof.AccountPqSeedUnavailableException
 import com.vitorpamplona.marmot.appComponents.accountIdentityProof.PeerPqKeyUnconfirmedException
 import com.vitorpamplona.marmot.GroupEventResult
+import com.vitorpamplona.marmot.WelcomeDelivery
 import com.vitorpamplona.marmot.MarmotOutboundProcessor
 import com.vitorpamplona.marmot.WelcomeResult
 import com.vitorpamplona.marmot.client.MarmotIngestResult
@@ -2422,6 +2423,24 @@ class DeviceGroupRouter(
             val expiredApprovals = pendingApprovals.values.filter { now >= it.expiresAt }
             expiredApprovals.forEach { expired ->
                 val expiredSessionId = expired.event.link.sessionId
+                val staleWelcomeId = expired.cachedStaged?.persistedWelcomeEventId
+                val staleSlot = expired.cachedStaged?.newDeviceSlot ?: publications[expiredSessionId]?.newDeviceSlot
+                val alreadyInRoster = if (staleSlot != null) {
+                    try {
+                        groups.roster()?.device(staleSlot) != null
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        false
+                    }
+                } else {
+                    false
+                }
+                if (staleWelcomeId != null && !alreadyInRoster) {
+                    deviceStores?.removePendingLinkWelcome(staleWelcomeId)
+                }
                 pendingApprovals.remove(expiredSessionId)
                 clearSessionPairingStateLocked(expiredSessionId)
                 val cancel = pairing.cancel(expiredSessionId) ?: PairingMessage.Cancel(expiredSessionId, CancelReason.TIMEOUT)
@@ -6951,13 +6970,17 @@ class DeviceGroupRouter(
         val minEpoch: Long,
         val relaySet: Set<NormalizedRelayUrl>,
         val wrapNow: Long,
+        var wrappedWelcome: WelcomeDelivery? = null,
+        var persistedWelcomeEventId: String? = null,
+        var commitSubmitted: Boolean = false,
     )
 
     /**
      * Stages a confirmed link under [mutex]/[stateTransitionMutex], wraps the Welcome OUTSIDE
      * both locks with bounded timeout, and applies the staged commit only after Welcome wrapping
-     * succeeds. On remote-signer failure, MLS/trust state remains untouched and [approval] stays
-     * retained in [pendingApprovals] with backoff for retry on subsequent ticks.
+     * succeeds. On remote-signer, transient staging/persistence, or unconfirmed-commit failures,
+     * [approval] (plus any persisted [PendingLinkWelcome] and staged context) stays retained for
+     * retry on subsequent ticks.
      */
     private suspend fun approvePendingLink(
         approval: PendingApproval,
@@ -6974,6 +6997,24 @@ class DeviceGroupRouter(
                 if (sessionId !in pendingApprovals) return true
                 val now = clock()
                 if (now >= approval.expiresAt) {
+                    val staleWelcomeId = approval.cachedStaged?.persistedWelcomeEventId
+                    val staleSlot = approval.cachedStaged?.newDeviceSlot ?: publications[sessionId]?.newDeviceSlot
+                    val alreadyInRoster = if (staleSlot != null) {
+                        try {
+                            groups.roster()?.device(staleSlot) != null
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
+                            throw e
+                        } catch (_: Throwable) {
+                            false
+                        }
+                    } else {
+                        false
+                    }
+                    if (staleWelcomeId != null && !alreadyInRoster) {
+                        deviceStores?.removePendingLinkWelcome(staleWelcomeId)
+                    }
                     pendingApprovals.remove(sessionId)
                     clearSessionPairingStateLocked(sessionId)
                     val cancel = existing?.cancel(sessionId) ?: PairingMessage.Cancel(sessionId, CancelReason.TIMEOUT)
@@ -6986,16 +7027,52 @@ class DeviceGroupRouter(
                     return false
                 }
                 val publication = publications[sessionId] ?: error("Confirmed link has no validated KeyPackage")
+                val existingGroupId = approval.cachedStaged?.staged?.nostrGroupId ?: groups.deviceGroupNostrId()
+                if (existingGroupId != null) {
+                    val hasPendingObligation = engine.withStateTransition(allowDuringDeferredConvergenceReset = false) {
+                        manager.retryPendingPublishObligations(onlyGroupId = existingGroupId)
+                        !engine.gate.canPrepareLocalCommit(existingGroupId)
+                    }
+                    if (groups.roster()?.device(publication.newDeviceSlot) != null) {
+                        removePendingPairingApprovalLocked(sessionId)
+                        incomingPrompts[sessionId]?.state = IncomingLinkRequestState.WaitingForFirstCommit
+                        if (deviceStores != null) {
+                            flushPendingWelcomesLocked()
+                        }
+                        refreshSnapshotLocked()
+                        return true
+                    }
+                    if (hasPendingObligation) {
+                        // An existing Add/device-group publish obligation (PublishOutcome.UNKNOWN) is
+                        // still in flight; retain approval, staged context, and PendingLinkWelcome for
+                        // retry instead of staging a conflicting commit or deleting the Welcome.
+                        armFallbackRetryPumpLocked()
+                        refreshSnapshotLocked()
+                        return false
+                    }
+                }
                 if (groups.roster()?.device(publication.newDeviceSlot) != null) {
                     removePendingPairingApprovalLocked(sessionId)
+                    incomingPrompts[sessionId]?.state = IncomingLinkRequestState.WaitingForFirstCommit
+                    if (deviceStores != null) {
+                        flushPendingWelcomesLocked()
+                    }
                     refreshSnapshotLocked()
                     return true
                 }
                 val cached = approval.cachedStaged
                 val relaySet = relays()
                 if (cached != null && manager.groupManager.getGroup(cached.staged.nostrGroupId)?.epoch == cached.epochBefore) {
-                    cached.copy(relaySet = relaySet, wrapNow = now)
+                    cached.copy(relaySet = relaySet, wrapNow = now, commitSubmitted = false).also {
+                        approval.cachedStaged = it
+                    }
                 } else {
+                    // Authoritative supersession: epoch advanced without adding newDeviceSlot.
+                    val supersededWelcomeId = cached?.persistedWelcomeEventId
+                    if (supersededWelcomeId != null) {
+                        deviceStores?.removePendingLinkWelcome(supersededWelcomeId)
+                    }
+                    approval.cachedStaged = null
                     val newDeviceSlot = publication.newDeviceSlot
                     val prompt = incomingPrompts[sessionId]
                     val newDeviceLabel = prompt?.approvedLabel ?: approval.approvedLabel
@@ -7028,15 +7105,22 @@ class DeviceGroupRouter(
             throw e
         } catch (t: Throwable) {
             val failureKind = DeviceGroupDelivery.classifyRemoteSignerFailure(t)
+            val isPermanentValidationError = failureKind == null && (
+                t is IllegalArgumentException ||
+                    t is PairingException
+                )
             mutex.withLock {
                 if (engine.isActive) {
                     if (failureKind != null) {
                         recordSignerFailureLocked(bucket, failureKind, clock())
                         logger.w("Deferring device-link approval staging after remote signer $failureKind: ${t.message}")
-                    } else {
+                    } else if (isPermanentValidationError) {
                         removePendingPairingApprovalLocked(sessionId)
-                        logger.w("Approving confirmed device link failed: ${t.message}", t)
+                        logger.w("Approving confirmed device link rejected by validation: ${t.message}", t)
                         incomingPrompts[sessionId]?.state = IncomingLinkRequestState.Ended(DeviceLinkEndReason.LINK_FAILED)
+                    } else {
+                        logger.w("Deferring device-link approval staging after transient failure: ${t.message}", t)
+                        armFallbackRetryPumpLocked()
                     }
                     refreshSnapshotLocked()
                 }
@@ -7051,10 +7135,11 @@ class DeviceGroupRouter(
         }
 
         // Wrap Welcome OUTSIDE mutex & stateTransitionMutex with bounded timeout so signer failure
-        // leaves MLS & trust state strictly untouched.
+        // leaves MLS & trust state strictly untouched. Reuse cached wrappedWelcome across retries
+        // for the same staged epoch to avoid duplicate remote-signer prompts or duplicate rows.
         val staged = stagedCtx.staged
         val keyPackageEventId = staged.linkKeyPackageEventId
-        val wrappedWelcome = if (staged.welcomeBytes != null && keyPackageEventId != null) {
+        val wrappedWelcome = stagedCtx.wrappedWelcome ?: if (staged.welcomeBytes != null && keyPackageEventId != null) {
             try {
                 DeviceGroupDelivery.withSignerTimeout(signerBackgroundTimeoutMs, "wrap device-link welcome") {
                     DeviceGroupDelivery.wrapWelcome(
@@ -7066,11 +7151,14 @@ class DeviceGroupRouter(
                         signer = manager.signer,
                         createdAt = stagedCtx.wrapNow,
                     )
+                }.also { wrapped ->
+                    stagedCtx.wrappedWelcome = wrapped
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
                 val failureKind = DeviceGroupDelivery.classifyRemoteSignerFailure(t)
+                val isPermanentValidationError = failureKind == null && t is IllegalArgumentException
                 mutex.withLock {
                     if (engine.isActive) {
                         if (failureKind != null) {
@@ -7078,10 +7166,13 @@ class DeviceGroupRouter(
                             logger.w(
                                 "Deferring device-link Welcome wrap for ${sessionId.take(8)}… after remote signer $failureKind; MLS state untouched: ${t.message}",
                             )
-                        } else {
+                        } else if (isPermanentValidationError) {
                             removePendingPairingApprovalLocked(sessionId)
-                            logger.w("Wrapping device-link Welcome failed: ${t.message}", t)
+                            logger.w("Wrapping device-link Welcome rejected by validation: ${t.message}", t)
                             incomingPrompts[sessionId]?.state = IncomingLinkRequestState.Ended(DeviceLinkEndReason.LINK_FAILED)
+                        } else {
+                            logger.w("Deferring device-link Welcome wrap for ${sessionId.take(8)}… after transient failure: ${t.message}", t)
+                            armFallbackRetryPumpLocked()
                         }
                         refreshSnapshotLocked()
                     }
@@ -7096,15 +7187,30 @@ class DeviceGroupRouter(
             mutex.withLock {
                 if (!engine.isActive) return false
                 if (sessionId !in pendingApprovals) return false
+                approval.cachedStaged?.wrappedWelcome = wrappedWelcome
+                if (groups.roster()?.device(stagedCtx.newDeviceSlot) != null) {
+                    removePendingPairingApprovalLocked(sessionId)
+                    incomingPrompts[sessionId]?.state = IncomingLinkRequestState.WaitingForFirstCommit
+                    if (deviceStores != null) {
+                        flushPendingWelcomesLocked()
+                    }
+                    refreshSnapshotLocked()
+                    return true
+                }
                 // Guard against concurrent epoch drift while waiting on the remote signer.
                 val drifted = manager.groupManager.getGroup(staged.nostrGroupId)?.epoch != stagedCtx.epochBefore
                 if (drifted) {
+                    val supersededWelcomeId = stagedCtx.persistedWelcomeEventId
+                    if (supersededWelcomeId != null) {
+                        deviceStores?.removePendingLinkWelcome(supersededWelcomeId)
+                    }
                     approval.cachedStaged = null
                     logger.w("Device-group state changed while wrapping Welcome for ${sessionId.take(8)}…; retrying on next tick")
+                    armFallbackRetryPumpLocked()
                     return false
                 }
                 clearSignerBackoffLocked(bucket)
-                if (wrappedWelcome != null && deviceStores != null) {
+                if (wrappedWelcome != null && deviceStores != null && stagedCtx.persistedWelcomeEventId != wrappedWelcome.giftWrapEvent.id) {
                     val expiresAt = DisappearingMessages.expirationOf(wrappedWelcome.giftWrapEvent.tags, clock()) ?: (clock() + 1)
                     try {
                         deviceStores.savePendingLinkWelcome(
@@ -7117,6 +7223,8 @@ class DeviceGroupRouter(
                                 eventJson = wrappedWelcome.giftWrapEvent.toJson(),
                             ),
                         )
+                        stagedCtx.persistedWelcomeEventId = wrappedWelcome.giftWrapEvent.id
+                        approval.cachedStaged?.persistedWelcomeEventId = wrappedWelcome.giftWrapEvent.id
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
@@ -7131,17 +7239,13 @@ class DeviceGroupRouter(
                         return false
                     }
                 }
+                stagedCtx.commitSubmitted = true
+                approval.cachedStaged?.commitSubmitted = true
                 val applied = try {
                     engine.withStateTransition(allowDuringDeferredConvergenceReset = false) {
-                        applyStagedWithoutSignerLocked(staged).also { applied ->
+                        applyStagedWithoutSignerLocked(staged).also {
                             if (staged.isFounding) {
                                 reconcileAuthoritativeRelinkSafelyLocked()
-                            } else if (applied.event == null && wrappedWelcome != null && deviceStores != null) {
-                                val currentEpoch = manager.groupManager.getGroup(staged.nostrGroupId)?.epoch
-                                val inRoster = groups.roster()?.device(stagedCtx.newDeviceSlot) != null
-                                if (!inRoster && currentEpoch == stagedCtx.epochBefore) {
-                                    deviceStores.removePendingLinkWelcome(wrappedWelcome.giftWrapEvent.id)
-                                }
                             }
                         }
                     }
@@ -7151,15 +7255,6 @@ class DeviceGroupRouter(
                     throw e
                 } catch (t: Throwable) {
                     val stores = deviceStores
-                    val currentEpoch = try {
-                        manager.groupManager.getGroup(staged.nostrGroupId)?.epoch
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
-                        throw e
-                    } catch (_: Throwable) {
-                        null
-                    }
                     val inRoster = try {
                         groups.roster()?.device(stagedCtx.newDeviceSlot) != null
                     } catch (e: CancellationException) {
@@ -7168,18 +7263,6 @@ class DeviceGroupRouter(
                         throw e
                     } catch (_: Throwable) {
                         false
-                    }
-                    val provenNotApplied = !inRoster && currentEpoch == stagedCtx.epochBefore
-                    if (provenNotApplied && wrappedWelcome != null && stores != null) {
-                        try {
-                            stores.removePendingLinkWelcome(wrappedWelcome.giftWrapEvent.id)
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
-                            throw e
-                        } catch (_: Throwable) {
-                            Unit
-                        }
                     }
                     if (inRoster) {
                         logger.w(
@@ -7194,9 +7277,11 @@ class DeviceGroupRouter(
                         refreshSnapshotLocked()
                         return true
                     }
-                    approval.cachedStaged = null
+                    // Retain PendingApproval, cachedStaged, and PendingLinkWelcome on ambiguous
+                    // failure so any in-flight PublishOutcome.UNKNOWN obligation can still complete
+                    // and flush the durable Welcome once the commit becomes visible.
                     logger.w(
-                        "Applying approved device link failed for ${sessionId.take(8)}…; retaining recovery state for retry: ${t.message}",
+                        "Applying approved device link failed ambiguously for ${sessionId.take(8)}…; retaining staged context and Welcome for retry: ${t.message}",
                         t,
                     )
                     armFallbackRetryPumpLocked()
@@ -7204,8 +7289,10 @@ class DeviceGroupRouter(
                     return false
                 }
                 if (!staged.isFounding && applied.event == null) {
-                    approval.cachedStaged = null
-                    logger.w("Device-link commit for ${sessionId.take(8)}… was not confirmed; retaining approval for retry")
+                    // PublishOutcome.UNKNOWN (no relay ack yet): retain PendingApproval,
+                    // cachedStaged, and durable PendingLinkWelcome so obligation retry can install
+                    // the roster entry and flush the Welcome once visible.
+                    logger.w("Device-link commit for ${sessionId.take(8)}… was not confirmed yet; retaining approval, staged context, and Welcome for retry")
                     armFallbackRetryPumpLocked()
                     refreshSnapshotLocked()
                     return false
@@ -7229,8 +7316,7 @@ class DeviceGroupRouter(
         } catch (t: Throwable) {
             mutex.withLock {
                 if (engine.isActive) {
-                    approval.cachedStaged = null
-                    logger.w("Applying approved device link failed for ${sessionId.take(8)}…; retaining approval for retry: ${t.message}", t)
+                    logger.w("Applying approved device link failed for ${sessionId.take(8)}…; retaining approval and Welcome for retry: ${t.message}", t)
                     armFallbackRetryPumpLocked()
                     refreshSnapshotLocked()
                 }

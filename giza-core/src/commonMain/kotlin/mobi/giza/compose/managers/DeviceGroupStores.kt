@@ -40,6 +40,7 @@ import kotlinx.coroutines.withContext
 import mobi.giza.compose.PlatformLock
 import mobi.giza.compose.database.GENESIS_AT
 import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.crypto.EncryptedMarmotDeviceGroupBlobDao
 import mobi.giza.compose.database.model.MarmotDeviceGroupBlob
 import mobi.giza.compose.database.model.MarmotDeviceGroupRetainedEpoch
 import mobi.giza.compose.database.model.MarmotDeviceGroupState
@@ -1612,13 +1613,11 @@ class DeviceGroupStores(
             OVERFLOW_ATTACHMENT_KEY_PREFIX,
             OVERFLOW_ATTACHMENT_KEY_PREFIX_END,
         )
-        val pendingPairingApprovalBlobs = blobDao.getByNameRange(
-            owner,
+        val pendingPairingApprovalBlobs = listRawBlobsByNameRange(
             PENDING_PAIRING_APPROVAL_PREFIX,
             PENDING_PAIRING_APPROVAL_PREFIX_END,
         )
-        val pendingPairingOutboundBlobs = blobDao.getByNameRange(
-            owner,
+        val pendingPairingOutboundBlobs = listRawBlobsByNameRange(
             PENDING_PAIRING_OUTBOUND_PREFIX,
             PENDING_PAIRING_OUTBOUND_PREFIX_END,
         )
@@ -1845,17 +1844,35 @@ class DeviceGroupStores(
         }
     }
 
+    private suspend fun listRawBlobsByNameRange(
+        prefix: String,
+        prefixEnd: String,
+    ): List<MarmotDeviceGroupBlob> =
+        database.rawMarmotDeviceGroupBlobDao().getByNameRange(owner, prefix, prefixEnd)
+
+    private suspend fun getBlobsByNameRangeIndividually(
+        prefix: String,
+        prefixEnd: String,
+    ): List<Pair<MarmotDeviceGroupBlob, Result<MarmotDeviceGroupBlob>>> {
+        val dao = database.marmotDeviceGroupBlobDao()
+        return if (dao is EncryptedMarmotDeviceGroupBlobDao) {
+            dao.getByNameRangeIndividually(owner, prefix, prefixEnd)
+        } else {
+            dao.getByNameRange(owner, prefix, prefixEnd).map { it to Result.success(it) }
+        }
+    }
+
     internal suspend fun loadPendingPairingApprovals(): List<PersistedPendingPairingApproval> {
-        val shards = database.marmotDeviceGroupBlobDao().getByNameRange(
-            owner,
+        val shards = getBlobsByNameRangeIndividually(
             PENDING_PAIRING_APPROVAL_PREFIX,
             PENDING_PAIRING_APPROVAL_PREFIX_END,
         )
         val bySession = linkedMapOf<String, PersistedPendingPairingApproval>()
-        for (blob in shards) {
-            val suffix = blob.name.removePrefix(PENDING_PAIRING_APPROVAL_PREFIX)
+        for ((raw, decryptedResult) in shards) {
+            val suffix = raw.name.removePrefix(PENDING_PAIRING_APPROVAL_PREFIX)
             val normalizedSession = suffix.lowercase()
             val decoded = try {
+                val blob = decryptedResult.getOrThrow()
                 require(normalizedSession.isNotEmpty()) { "Missing sessionId in pending pairing approval shard" }
                 decodeSinglePendingPairingApproval(blob.bytes).also { entry ->
                     require(entry.sessionId == normalizedSession) {
@@ -1867,7 +1884,7 @@ class DeviceGroupStores(
             } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
                 throw e
             } catch (t: Throwable) {
-                logger.w("Skipping malformed pending pairing approval shard ${blob.name}: ${t.message}")
+                logger.w("Skipping malformed pending pairing approval shard ${raw.name}: ${t.message}")
                 continue
             }
             if (normalizedSession !in bySession) {
@@ -1893,16 +1910,16 @@ class DeviceGroupStores(
             checkActive()
             beforePendingPairingContinuationSaveForTest?.invoke()
             val blobDao = database.marmotDeviceGroupBlobDao()
-            val existingShards = blobDao.getByNameRange(
-                owner,
+            val existingShards = getBlobsByNameRangeIndividually(
                 PENDING_PAIRING_APPROVAL_PREFIX,
                 PENDING_PAIRING_APPROVAL_PREFIX_END,
             )
             val otherValidSessions = hashSetOf<String>()
-            for (blob in existingShards) {
-                val suffix = blob.name.removePrefix(PENDING_PAIRING_APPROVAL_PREFIX).lowercase()
+            for ((raw, decryptedResult) in existingShards) {
+                val suffix = raw.name.removePrefix(PENDING_PAIRING_APPROVAL_PREFIX).lowercase()
                 if (suffix.isEmpty() || suffix == normalized.sessionId) continue
                 val valid = try {
+                    val blob = decryptedResult.getOrThrow()
                     decodeSinglePendingPairingApproval(blob.bytes).sessionId == suffix
                 } catch (e: CancellationException) {
                     throw e
@@ -1922,6 +1939,7 @@ class DeviceGroupStores(
             database.withMonotonicStateAdvance {
                 checkActive()
                 existingShards
+                    .map { it.first }
                     .filter {
                         it.name.removePrefix(PENDING_PAIRING_APPROVAL_PREFIX).lowercase() == normalized.sessionId &&
                             it.name != canonicalName
@@ -1938,8 +1956,7 @@ class DeviceGroupStores(
         pendingPairingContinuationsMutex.withLock {
             checkActive()
             val blobDao = database.marmotDeviceGroupBlobDao()
-            val matching = blobDao.getByNameRange(
-                owner,
+            val matching = listRawBlobsByNameRange(
                 PENDING_PAIRING_APPROVAL_PREFIX,
                 PENDING_PAIRING_APPROVAL_PREFIX_END,
             ).filter { it.name.removePrefix(PENDING_PAIRING_APPROVAL_PREFIX).lowercase() == target }
@@ -1956,8 +1973,7 @@ class DeviceGroupStores(
         pendingPairingContinuationsMutex.withLock {
             checkActive()
             val blobDao = database.marmotDeviceGroupBlobDao()
-            val shards = blobDao.getByNameRange(
-                owner,
+            val shards = listRawBlobsByNameRange(
                 PENDING_PAIRING_APPROVAL_PREFIX,
                 PENDING_PAIRING_APPROVAL_PREFIX_END,
             )
@@ -1970,15 +1986,15 @@ class DeviceGroupStores(
     }
 
     internal suspend fun loadPendingPairingOutbound(): List<PersistedPendingPairingOutbound> {
-        val shards = database.marmotDeviceGroupBlobDao().getByNameRange(
-            owner,
+        val shards = getBlobsByNameRangeIndividually(
             PENDING_PAIRING_OUTBOUND_PREFIX,
             PENDING_PAIRING_OUTBOUND_PREFIX_END,
         )
         val byKey = linkedMapOf<Pair<String, String>, PersistedPendingPairingOutbound>()
-        for (blob in shards) {
+        for ((raw, decryptedResult) in shards) {
             val decoded = try {
-                val (normalizedSession, phaseName) = parsePendingPairingOutboundSuffix(blob.name)
+                val blob = decryptedResult.getOrThrow()
+                val (normalizedSession, phaseName) = parsePendingPairingOutboundSuffix(raw.name)
                 decodeSinglePendingPairingOutbound(blob.bytes).also { entry ->
                     require(entry.sessionId == normalizedSession && entry.phaseName == phaseName) {
                         "Pending pairing outbound shard mismatch: blob=$normalizedSession:$phaseName decoded=${entry.sessionId}:${entry.phaseName}"
@@ -1989,7 +2005,7 @@ class DeviceGroupStores(
             } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
                 throw e
             } catch (t: Throwable) {
-                logger.w("Skipping malformed pending pairing outbound shard ${blob.name}: ${t.message}")
+                logger.w("Skipping malformed pending pairing outbound shard ${raw.name}: ${t.message}")
                 continue
             }
             val key = decoded.sessionId to decoded.phaseName
@@ -2008,17 +2024,17 @@ class DeviceGroupStores(
             checkActive()
             beforePendingPairingContinuationSaveForTest?.invoke()
             val blobDao = database.marmotDeviceGroupBlobDao()
-            val existingShards = blobDao.getByNameRange(
-                owner,
+            val existingShards = getBlobsByNameRangeIndividually(
                 PENDING_PAIRING_OUTBOUND_PREFIX,
                 PENDING_PAIRING_OUTBOUND_PREFIX_END,
             )
             val targetKey = normalized.sessionId to normalized.phaseName
             val otherValidKeys = hashSetOf<Pair<String, String>>()
-            for (blob in existingShards) {
+            for ((raw, decryptedResult) in existingShards) {
                 val parsed = try {
-                    val key = parsePendingPairingOutboundSuffix(blob.name)
+                    val key = parsePendingPairingOutboundSuffix(raw.name)
                     if (key == targetKey) continue
+                    val blob = decryptedResult.getOrThrow()
                     val decoded = decodeSinglePendingPairingOutbound(blob.bytes)
                     if (decoded.sessionId == key.first && decoded.phaseName == key.second) key else null
                 } catch (e: CancellationException) {
@@ -2039,6 +2055,7 @@ class DeviceGroupStores(
             database.withMonotonicStateAdvance {
                 checkActive()
                 existingShards
+                    .map { it.first }
                     .filter { blob ->
                         runCatching { parsePendingPairingOutboundSuffix(blob.name) }.getOrNull() == targetKey &&
                             blob.name != canonicalName
@@ -2055,8 +2072,7 @@ class DeviceGroupStores(
         pendingPairingContinuationsMutex.withLock {
             checkActive()
             val blobDao = database.marmotDeviceGroupBlobDao()
-            val matching = blobDao.getByNameRange(
-                owner,
+            val matching = listRawBlobsByNameRange(
                 PENDING_PAIRING_OUTBOUND_PREFIX,
                 PENDING_PAIRING_OUTBOUND_PREFIX_END,
             ).filter { blob ->
@@ -2076,8 +2092,7 @@ class DeviceGroupStores(
         pendingPairingContinuationsMutex.withLock {
             checkActive()
             val blobDao = database.marmotDeviceGroupBlobDao()
-            val matching = blobDao.getByNameRange(
-                owner,
+            val matching = listRawBlobsByNameRange(
                 PENDING_PAIRING_OUTBOUND_PREFIX,
                 PENDING_PAIRING_OUTBOUND_PREFIX_END,
             ).filter { blob ->
@@ -2096,8 +2111,7 @@ class DeviceGroupStores(
         pendingPairingContinuationsMutex.withLock {
             checkActive()
             val blobDao = database.marmotDeviceGroupBlobDao()
-            val shards = blobDao.getByNameRange(
-                owner,
+            val shards = listRawBlobsByNameRange(
                 PENDING_PAIRING_OUTBOUND_PREFIX,
                 PENDING_PAIRING_OUTBOUND_PREFIX_END,
             )
@@ -2875,8 +2889,8 @@ class DeviceGroupStores(
                         blobDao.get(owner, PENDING_HISTORY_DELIVERIES) != null ||
                         blobDao.get(owner, FROST_CUSTODY) != null ||
                         blobDao.get(owner, FROST_REMOTE_SIGNING) != null ||
-                        blobDao.getByNameRange(owner, PENDING_PAIRING_APPROVAL_PREFIX, PENDING_PAIRING_APPROVAL_PREFIX_END).isNotEmpty() ||
-                        blobDao.getByNameRange(owner, PENDING_PAIRING_OUTBOUND_PREFIX, PENDING_PAIRING_OUTBOUND_PREFIX_END).isNotEmpty() ||
+                        listRawBlobsByNameRange(PENDING_PAIRING_APPROVAL_PREFIX, PENDING_PAIRING_APPROVAL_PREFIX_END).isNotEmpty() ||
+                        listRawBlobsByNameRange(PENDING_PAIRING_OUTBOUND_PREFIX, PENDING_PAIRING_OUTBOUND_PREFIX_END).isNotEmpty() ||
                         blobDao.getByNameRange(owner, HISTORY_META_PREFIX, HISTORY_META_PREFIX_END).isNotEmpty() ||
                         blobDao.getByNameRange(owner, HISTORY_RETRACTION_PREFIX, HISTORY_RETRACTION_PREFIX_END).isNotEmpty() ||
                         blobDao.getByNameRange(owner, PENDING_HISTORY_DELIVERY_PREFIX, PENDING_HISTORY_DELIVERY_PREFIX_END).isNotEmpty() ||
@@ -2921,18 +2935,19 @@ class DeviceGroupStores(
             }
         }
 
-        val pendingPairingApprovalBlobs = blobDao.getByNameRange(
-            owner,
+        val pendingPairingApprovalBlobs = getBlobsByNameRangeIndividually(
             PENDING_PAIRING_APPROVAL_PREFIX,
             PENDING_PAIRING_APPROVAL_PREFIX_END,
         )
         val seenPendingPairingApprovalSessions = hashSetOf<String>()
         val nonCanonicalPendingPairingApprovalShards = mutableListOf<MarmotDeviceGroupBlob>()
         val corruptPendingPairingShards = mutableListOf<MarmotDeviceGroupBlob>()
-        for (blob in pendingPairingApprovalBlobs) {
-            val suffix = blob.name.removePrefix(PENDING_PAIRING_APPROVAL_PREFIX)
+        for ((raw, decryptedResult) in pendingPairingApprovalBlobs) {
+            val suffix = raw.name.removePrefix(PENDING_PAIRING_APPROVAL_PREFIX)
             val normalizedSession = suffix.lowercase()
+            var decryptedBlob: MarmotDeviceGroupBlob? = null
             val valid = try {
+                val blob = decryptedResult.getOrThrow()
                 require(normalizedSession.isNotEmpty()) {
                     "Missing sessionId in pending pairing approval blob name"
                 }
@@ -2943,32 +2958,34 @@ class DeviceGroupStores(
                 check(seenPendingPairingApprovalSessions.add(normalizedSession)) {
                     "Duplicate case-variant pending pairing approval blob for $normalizedSession"
                 }
+                decryptedBlob = blob
                 true
             } catch (e: CancellationException) {
                 throw e
             } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
                 throw e
             } catch (t: Throwable) {
-                logger.w("Quarantining malformed pending pairing approval shard ${blob.name}: ${t.message}")
-                corruptPendingPairingShards += blob
+                logger.w("Quarantining malformed pending pairing approval shard ${raw.name}: ${t.message}")
+                corruptPendingPairingShards += raw
                 false
             }
-            if (valid && (blob.ownerPublicKey != owner || suffix != normalizedSession)) {
-                nonCanonicalPendingPairingApprovalShards += blob
+            if (valid && decryptedBlob != null && (decryptedBlob.ownerPublicKey != owner || suffix != normalizedSession)) {
+                nonCanonicalPendingPairingApprovalShards += decryptedBlob
             }
         }
 
-        val pendingPairingOutboundBlobs = blobDao.getByNameRange(
-            owner,
+        val pendingPairingOutboundBlobs = getBlobsByNameRangeIndividually(
             PENDING_PAIRING_OUTBOUND_PREFIX,
             PENDING_PAIRING_OUTBOUND_PREFIX_END,
         )
         val seenPendingPairingOutboundKeys = hashSetOf<Pair<String, String>>()
         val nonCanonicalPendingPairingOutboundShards = mutableListOf<MarmotDeviceGroupBlob>()
-        for (blob in pendingPairingOutboundBlobs) {
+        for ((raw, decryptedResult) in pendingPairingOutboundBlobs) {
             var canonicalKey: Pair<String, String>? = null
+            var decryptedBlob: MarmotDeviceGroupBlob? = null
             val valid = try {
-                val parsed = parsePendingPairingOutboundSuffix(blob.name)
+                val blob = decryptedResult.getOrThrow()
+                val parsed = parsePendingPairingOutboundSuffix(raw.name)
                 val decoded = decodeSinglePendingPairingOutbound(blob.bytes)
                 require(decoded.sessionId == parsed.first && decoded.phaseName == parsed.second) {
                     "Pending pairing outbound mismatch: blob=${parsed.first}:${parsed.second} decoded=${decoded.sessionId}:${decoded.phaseName}"
@@ -2977,20 +2994,21 @@ class DeviceGroupStores(
                     "Duplicate case-variant pending pairing outbound blob for ${parsed.first}:${parsed.second}"
                 }
                 canonicalKey = parsed
+                decryptedBlob = blob
                 true
             } catch (e: CancellationException) {
                 throw e
             } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
                 throw e
             } catch (t: Throwable) {
-                logger.w("Quarantining malformed pending pairing outbound shard ${blob.name}: ${t.message}")
-                corruptPendingPairingShards += blob
+                logger.w("Quarantining malformed pending pairing outbound shard ${raw.name}: ${t.message}")
+                corruptPendingPairingShards += raw
                 false
             }
-            if (valid && canonicalKey != null) {
+            if (valid && canonicalKey != null && decryptedBlob != null) {
                 val canonicalName = pendingPairingOutboundBlobName(canonicalKey.first, canonicalKey.second)
-                if (blob.ownerPublicKey != owner || blob.name != canonicalName) {
-                    nonCanonicalPendingPairingOutboundShards += blob
+                if (decryptedBlob.ownerPublicKey != owner || decryptedBlob.name != canonicalName) {
+                    nonCanonicalPendingPairingOutboundShards += decryptedBlob
                 }
             }
         }
