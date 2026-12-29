@@ -1958,4 +1958,161 @@ class DeviceGroupRemoteSignerJvmTest {
             )
         }
     }
+
+    @Test
+    fun pendingPairingApprovalAndConfirmNewSurviveColdRestartAndDbFailureDefersSourceWrap() = runBlocking<Unit> {
+        val account = KeyPair()
+        val a = TestDevice(account, isRemoteSigner = true, defaultLabel = { "Amber A" })
+        val b = TestDevice(account, isRemoteSigner = true, defaultLabel = { "Regent B" })
+        a.engine.ensureRestored()
+        b.engine.ensureRestored()
+
+        // Drive SAS handshake up to B emitting CONFIRM_NEW.
+        val sessionId = b.router.startPairing()
+        recordPublishedKeyPackage(a, b.acked.filterIsInstance<KeyPackageEvent>().last())
+        assertTrue(a.router.onGiftWrap(b.acked.last { it is GiftWrapEvent } as GiftWrapEvent))
+        assertTrue(b.router.onGiftWrap(a.acked.last { it is GiftWrapEvent } as GiftWrapEvent))
+        assertTrue(a.router.onGiftWrap(b.acked.last { it is GiftWrapEvent } as GiftWrapEvent))
+        assertTrue(a.router.confirmExistingDevice(sessionId, "Regent B"))
+        assertTrue(b.router.onGiftWrap(a.acked.last { it is GiftWrapEvent } as GiftWrapEvent))
+        assertTrue(b.router.confirmNewDevice())
+        val confirmWrap = b.acked.last { it is GiftWrapEvent } as GiftWrapEvent
+
+        // 1. If persisting PendingPairingApproval fails, onGiftWrapOutcome MUST return DEFER_RETRY
+        //    (never acknowledge the source wrap as CONSUMED).
+        var failSaveOnce = true
+        a.stores.beforePendingPairingContinuationSaveForTest = {
+            if (failSaveOnce) {
+                failSaveOnce = false
+                throw IllegalStateException("simulated transient DB write failure")
+            }
+        }
+        assertEquals(
+            DeviceGroupRouteOutcome.DEFER_RETRY,
+            a.router.onGiftWrapOutcome(confirmWrap),
+            "Failed durable PendingApproval write must defer source wrap acknowledgement",
+        )
+        assertTrue(a.stores.loadPendingPairingApprovals().isEmpty())
+        a.stores.beforePendingPairingContinuationSaveForTest = null
+
+        // 2. Redeliver CONFIRM_NEW while A's remote signer rejects Welcome wrap -> durable
+        //    PendingApproval is persisted on disk while MLS stays untouched!
+        a.remoteSigner!!.failOnly(
+            op = FakeRemoteNostrSigner.Op.SIGN,
+            kind = SealEvent.KIND,
+            error = SignerExceptions.ManuallyUnauthorizedException("User rejected Welcome"),
+        )
+        assertEquals(DeviceGroupRouteOutcome.CONSUMED, a.router.onGiftWrapOutcome(confirmWrap))
+        val stagedGroupId = assertNotNull(a.groups.deviceGroupNostrId())
+        assertEquals(
+            0L,
+            a.manager.groupManager.getGroup(stagedGroupId)?.epoch,
+            "Failed Welcome wrap must NOT advance MLS epoch",
+        )
+        assertEquals(
+            1,
+            a.groups.roster()?.devices?.size,
+            "Failed Welcome wrap must NOT add the new device to roster",
+        )
+        assertTrue(
+            a.router.state.value.otherDevices.isEmpty(),
+            "Failed Welcome wrap must NOT expose new device in UI roster",
+        )
+        assertNull(
+            a.groups.roster()?.device(b.groups.trust().ownSlot),
+            "New device must NOT be added to roster before Welcome signing succeeds",
+        )
+        val persistedApprovals = a.stores.loadPendingPairingApprovals()
+        assertEquals(1, persistedApprovals.size, "PendingApproval + validated publication must be durably persisted")
+        assertEquals("Regent B", persistedApprovals.single().approvedLabel)
+
+        // 3. Cold engine restart on A (wipes all RAM pairing maps, publications, ExistingDevicePairing).
+        a.engine.awaitDrained()
+        val aRestarted = TestDevice(
+            accountKeys = account,
+            isRemoteSigner = true,
+            now = a.now + 20L,
+            defaultLabel = { "Amber A" },
+            existingDb = a.db,
+        )
+        aRestarted.engine.ensureRestored()
+        // Preflight recovery validates the encrypted pending_pairing_approvals blob cleanly.
+        aRestarted.stores.preflightRecovery(allowCanonicalizationWrite = false)
+        assertTrue(
+            aRestarted.router.restorePendingPairingContinuationsForRestore(),
+            "Cold restart must restore durable PendingApproval from encrypted blob",
+        )
+
+        val aCursor = aRestarted.acked.size
+        aRestarted.router.tick()
+        assertTrue(
+            aRestarted.stores.loadPendingPairingApprovals().isEmpty(),
+            "Durable PendingApproval must be removed only after staged commit + durable Welcome hand-off",
+        )
+        val welcomeWrap = aRestarted.ackedSlice(aCursor).filterIsInstance<GiftWrapEvent>().last()
+        assertTrue(b.router.onGiftWrap(welcomeWrap))
+        val firstCommit = b.acked.last { it is GroupEvent } as GroupEvent
+        assertTrue(aRestarted.router.onGroupEvent(firstCommit))
+        assertTrue(aRestarted.router.state.value.isLinked)
+        assertTrue(b.router.state.value.isLinked)
+        assertEquals(
+            "Regent B",
+            aRestarted.groups.roster()?.device(b.groups.trust().ownSlot)?.label,
+            "Restored PendingApproval must preserve the user-approved device label across restart",
+        )
+
+        // 4. Cold engine restart on a new NIP-46 device C after CONFIRM_NEW signer rejection ->
+        //    persisted CONFIRM_NEW outbound continuation survives restart, publishes, and links C!
+        val c = TestDevice(account, isRemoteSigner = true, now = aRestarted.now + 10L, defaultLabel = { "Amber C" })
+        c.engine.ensureRestored()
+        val cSessionId = c.router.startPairing()
+        recordPublishedKeyPackage(aRestarted, c.acked.filterIsInstance<KeyPackageEvent>().last())
+        assertTrue(aRestarted.router.onGiftWrap(c.acked.last { it is GiftWrapEvent } as GiftWrapEvent))
+        assertTrue(c.router.onGiftWrap(aRestarted.acked.last { it is GiftWrapEvent } as GiftWrapEvent))
+        assertTrue(aRestarted.router.onGiftWrap(c.acked.last { it is GiftWrapEvent } as GiftWrapEvent))
+        assertTrue(aRestarted.router.confirmExistingDevice(cSessionId, "Amber C"))
+        assertTrue(c.router.onGiftWrap(aRestarted.acked.last { it is GiftWrapEvent } as GiftWrapEvent))
+
+        c.remoteSigner!!.failOnly(
+            op = FakeRemoteNostrSigner.Op.SIGN,
+            kind = SealEvent.KIND,
+            error = SignerExceptions.TimedOutException("bunker offline during CONFIRM_NEW"),
+        )
+        assertFailsWith<SignerExceptions.TimedOutException> {
+            c.router.confirmNewDevice()
+        }
+        assertEquals(
+            1,
+            c.stores.loadPendingPairingOutbound().size,
+            "CONFIRM_NEW must be durably persisted in PENDING_PAIRING_OUTBOUND",
+        )
+
+        c.engine.awaitDrained()
+        val cRestarted = TestDevice(
+            accountKeys = account,
+            isRemoteSigner = true,
+            now = c.now + 20L,
+            defaultLabel = { "Amber C" },
+            existingDb = c.db,
+        )
+        cRestarted.engine.ensureRestored()
+        assertTrue(
+            cRestarted.router.restorePendingPairingContinuationsForRestore(),
+            "Cold restart on new device must restore durable CONFIRM_NEW outbound continuation",
+        )
+        val cCursor = cRestarted.acked.size
+        cRestarted.router.tick()
+        assertTrue(
+            cRestarted.stores.loadPendingPairingOutbound().isEmpty(),
+            "Persisted CONFIRM_NEW must be removed after relay acknowledgement",
+        )
+        val cConfirmWrap = cRestarted.ackedSlice(cCursor).filterIsInstance<GiftWrapEvent>().last()
+        val aCursor2 = aRestarted.acked.size
+        assertTrue(aRestarted.router.onGiftWrap(cConfirmWrap))
+        val cWelcomeWrap = aRestarted.ackedSlice(aCursor2).filterIsInstance<GiftWrapEvent>().last()
+        assertTrue(cRestarted.router.onGiftWrap(cWelcomeWrap))
+        val cFirstCommit = cRestarted.acked.last { it is GroupEvent } as GroupEvent
+        assertTrue(aRestarted.router.onGroupEvent(cFirstCommit))
+        assertTrue(cRestarted.router.state.value.isLinked)
+    }
 }

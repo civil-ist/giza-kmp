@@ -1171,10 +1171,11 @@ class MarmotEngine(
                     deviceGroupRouter?.flushPendingInboundLinkWelcomes(flushOutbox = false)
                     deviceGroupRouter?.flushPendingWelcomes()
                     val hasDeferredKpAfterRestore = deviceGroupRouter?.flushPendingAppEventsForRestore() == true
+                    val hasDeferredPairingAfterRestore = deviceGroupRouter?.restorePendingPairingContinuationsForRestore() == true
                     deviceGroupRouter?.flushPendingSiblingWelcomes()
                     deviceGroupRouter?.completePendingFirstCommit(flushOutbox = false)
                     deviceGroupRouter?.flushDeviceGroupOutbox()
-                    if (deviceGroupRouter != null && hasDeferredKpAfterRestore) {
+                    if (deviceGroupRouter != null && (hasDeferredKpAfterRestore || hasDeferredPairingAfterRestore)) {
                         scheduleRemoteSignerRetryPump(deviceGroupRouter, 1_000L)
                     }
                     val needsDisbandRetry = withStateTransitionLock {

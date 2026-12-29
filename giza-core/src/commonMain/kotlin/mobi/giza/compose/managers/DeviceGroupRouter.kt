@@ -43,6 +43,7 @@ import com.vitorpamplona.marmot.features.deviceGroup.PrivateKeyPackageRequest
 import com.vitorpamplona.marmot.features.deviceGroup.PrivateKeyPackages
 import com.vitorpamplona.marmot.features.deviceGroup.SiblingWelcome
 import com.vitorpamplona.marmot.features.devicePairing.CancelReason
+import com.vitorpamplona.marmot.features.devicePairing.ConfirmedLink
 import com.vitorpamplona.marmot.features.devicePairing.ExistingDevicePairing
 import com.vitorpamplona.marmot.features.devicePairing.NewDevicePairing
 import com.vitorpamplona.marmot.features.devicePairing.PairingEndReason
@@ -174,7 +175,9 @@ class DeviceGroupRouter(
     private val publications = mutableMapOf<HexKey, Publication>()
     private val pendingPairingMessages = linkedMapOf<Pair<HexKey, PairingPhase>, PairingMessage>()
     private val pendingPairingWraps = mutableMapOf<Pair<HexKey, PairingPhase>, GiftWrapEvent>()
+    private val pendingPairingOutboundMeta = hashMapOf<Pair<HexKey, PairingPhase>, Pair<PairingMessage, Long>>()
     private val pendingApprovals = linkedMapOf<HexKey, PendingApproval>()
+    private var pendingPairingContinuationsLoaded = false
     private val signerBackoffByBucket = hashMapOf<String, SignerBackoffEntry>()
     private val incomingPrompts = linkedMapOf<HexKey, IncomingPrompt>()
     private val keyPackageFetchRequested = hashSetOf<HexKey>()
@@ -287,6 +290,7 @@ class DeviceGroupRouter(
     private data class PendingApproval(
         val event: ExistingDevicePairing.Event.Linked,
         val expiresAt: Long,
+        val approvedLabel: String = DEFAULT_NEW_DEVICE_LABEL,
         var cachedStaged: StagedApprovalContext? = null,
     )
 
@@ -390,6 +394,7 @@ class DeviceGroupRouter(
         val topUpDeferred = runSiblingKeyPackageTopUpOutsideLocks(clock())
         return mutex.withLock {
             if (!engine.isActive) return@withLock null
+            ensurePendingPairingContinuationsLoadedLocked()
             val now = clock()
             val hasDeferredWork = pendingPairingMessages.isNotEmpty() ||
                 pendingPairingWraps.isNotEmpty() ||
@@ -1359,13 +1364,167 @@ class DeviceGroupRouter(
         return deferred
     }
 
-    private fun clearSessionPairingStateLocked(sessionId: HexKey) {
+    private suspend fun ensurePendingPairingContinuationsLoadedLocked() {
+        if (pendingPairingContinuationsLoaded) return
+        val stores = deviceStores
+        if (stores != null) {
+            val now = clock()
+            val currentRoster = try {
+                groups.roster()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
+            stores.loadPendingPairingApprovals().forEach { persisted ->
+                if (currentRoster?.device(persisted.newDeviceSlot) != null) {
+                    stores.removePendingPairingApproval(persisted.sessionId)
+                    return@forEach
+                }
+                val link = ConfirmedLink(
+                    sessionId = persisted.sessionId,
+                    keyPackageEventId = persisted.keyPackageEventId,
+                    keyPackageRef = persisted.keyPackageRef,
+                    deviceGroupId = persisted.deviceGroupId,
+                    welcomeSenderKey = persisted.welcomeSenderKey,
+                    existingDeviceSlot = persisted.existingDeviceSlot,
+                )
+                if (persisted.sessionId !in publications) {
+                    publications[persisted.sessionId] = Publication(
+                        keyPackageBytes = persisted.keyPackageBytes,
+                        newDeviceSlot = persisted.newDeviceSlot,
+                    )
+                }
+                val label = persisted.approvedLabel.ifBlank { DEFAULT_NEW_DEVICE_LABEL }
+                if (persisted.sessionId !in pendingApprovals) {
+                    pendingApprovals[persisted.sessionId] = PendingApproval(
+                        event = ExistingDevicePairing.Event.Linked(link),
+                        expiresAt = persisted.expiresAt,
+                        approvedLabel = label,
+                    )
+                }
+                if (persisted.sessionId !in incomingPrompts) {
+                    incomingPrompts[persisted.sessionId] = IncomingPrompt(
+                        sessionId = persisted.sessionId,
+                        keyPackageEventId = persisted.keyPackageEventId,
+                        keyPackageRef = persisted.keyPackageRef,
+                        requestedAt = persisted.expiresAt - PENDING_APPROVAL_TTL_SECS,
+                        slot = persisted.newDeviceSlot,
+                        approvedLabel = label,
+                        state = IncomingLinkRequestState.WaitingForNewDeviceConfirm(confirmPendingAck = false),
+                    )
+                }
+            }
+            stores.loadPendingPairingOutbound().forEach { persisted ->
+                val phase = PairingPhase.entries.firstOrNull { it.name == persisted.phaseName }
+                val message = runCatching {
+                    PairingMessage.fromContent(persisted.messageKind, persisted.messageContent)
+                }.getOrNull()
+                if (phase == null || message == null || persisted.expiresAt <= now) {
+                    stores.removePendingPairingOutbound(persisted.sessionId, persisted.phaseName)
+                    return@forEach
+                }
+                val key = persisted.sessionId to phase
+                pendingPairingOutboundMeta[key] = message to persisted.expiresAt
+                val wrap = persisted.wrapEventJson?.let { Event.fromJsonOrNull(it) as? GiftWrapEvent }
+                if (wrap != null) {
+                    if (key !in pendingPairingWraps) {
+                        pendingPairingWraps[key] = wrap
+                    }
+                } else {
+                    if (key !in pendingPairingMessages && key !in pendingPairingWraps) {
+                        pendingPairingMessages[key] = message
+                    }
+                }
+            }
+        }
+        pendingPairingContinuationsLoaded = true
+    }
+
+    /**
+     * Startup-restore helper that loads persisted pairing approvals and outbound pairing messages
+     * from encrypted [DeviceGroupStores] without invoking remote-signer RPCs inside
+     * `MarmotEngine.ensureRestored()`. Returns `true` if any durable pairing work awaits retry.
+     */
+    internal suspend fun restorePendingPairingContinuationsForRestore(): Boolean = mutex.withLock {
+        if (!engine.isActive) return@withLock false
+        ensurePendingPairingContinuationsLoadedLocked()
+        val hasWork = pendingApprovals.isNotEmpty() ||
+            pendingPairingMessages.isNotEmpty() ||
+            pendingPairingWraps.isNotEmpty()
+        if (hasWork) {
+            refreshSnapshotLocked()
+        }
+        hasWork
+    }
+
+    private suspend fun queuePendingPairingMessageLocked(
+        sessionId: HexKey,
+        phase: PairingPhase,
+        message: PairingMessage,
+        now: Long,
+        expiresAt: Long = now + PENDING_APPROVAL_TTL_SECS,
+    ) {
+        val key = sessionId to phase
+        deviceStores?.savePendingPairingOutbound(
+            PersistedPendingPairingOutbound(
+                sessionId = sessionId,
+                phaseName = phase.name,
+                messageKind = message.kind,
+                messageContent = message.content(),
+                wrapEventJson = null,
+                expiresAt = expiresAt,
+            ),
+        )
+        pendingPairingMessages[key] = message
+        pendingPairingOutboundMeta[key] = message to expiresAt
+    }
+
+    private suspend fun persistPendingPairingApprovalLocked(approval: PendingApproval) {
+        val link = approval.event.link
+        val publication = publications[link.sessionId] ?: error("Confirmed link has no validated KeyPackage")
+        deviceStores?.savePendingPairingApproval(
+            PersistedPendingPairingApproval(
+                sessionId = link.sessionId,
+                keyPackageEventId = link.keyPackageEventId,
+                keyPackageRef = link.keyPackageRef,
+                deviceGroupId = link.deviceGroupId,
+                welcomeSenderKey = link.welcomeSenderKey,
+                existingDeviceSlot = link.existingDeviceSlot,
+                keyPackageBytes = publication.keyPackageBytes,
+                newDeviceSlot = publication.newDeviceSlot,
+                approvedLabel = approval.approvedLabel,
+                expiresAt = approval.expiresAt,
+            ),
+        )
+        pendingApprovals[link.sessionId] = approval
+    }
+
+    private suspend fun removePendingPairingApprovalLocked(sessionId: HexKey) {
+        pendingApprovals.remove(sessionId)
+        deviceStores?.removePendingPairingApproval(sessionId)
+    }
+
+    private suspend fun removePendingPairingOutboundLocked(sessionId: HexKey, phase: PairingPhase) {
+        val key = sessionId to phase
+        pendingPairingMessages.remove(key)
+        pendingPairingWraps.remove(key)
+        pendingPairingOutboundMeta.remove(key)
+        deviceStores?.removePendingPairingOutbound(sessionId, phase.name)
+    }
+
+    private suspend fun clearSessionPairingStateLocked(sessionId: HexKey) {
         pendingPairingWraps.keys.filter { it.first == sessionId }.forEach { pendingPairingWraps.remove(it) }
         pendingPairingMessages.keys.filter { it.first == sessionId }.forEach { pendingPairingMessages.remove(it) }
+        pendingPairingOutboundMeta.keys.filter { it.first == sessionId }.forEach { pendingPairingOutboundMeta.remove(it) }
         pendingApprovals.remove(sessionId)
         signerBackoffByBucket.keys
             .filter { it.startsWith("wrap:$sessionId:") || it == "approve:$sessionId" }
             .forEach { signerBackoffByBucket.remove(it) }
+        deviceStores?.removePendingPairingApproval(sessionId)
+        deviceStores?.removePendingPairingOutboundForSession(sessionId)
     }
 
     private suspend fun publishPreparedWrap(
@@ -1466,6 +1625,24 @@ class DeviceGroupRouter(
                 }
                 pendingPairingMessages.remove(key)
                 pendingPairingWraps[key] = wrapped
+                val expiresAt = pendingPairingOutboundMeta[key]?.second ?: (clock() + PENDING_APPROVAL_TTL_SECS)
+                pendingPairingOutboundMeta[key] = message to expiresAt
+                runCatching {
+                    deviceStores?.savePendingPairingOutbound(
+                        PersistedPendingPairingOutbound(
+                            sessionId = sessionId,
+                            phaseName = phase.name,
+                            messageKind = message.kind,
+                            messageContent = message.content(),
+                            wrapEventJson = wrapped.toJson(),
+                            expiresAt = expiresAt,
+                        ),
+                    )
+                }.onFailure { t ->
+                    if (t is CancellationException) throw t
+                    if (t is mobi.giza.compose.security.DatabaseStateRollbackException) throw t
+                    logger.w("Failed persisting prepared pairing wrap for ${sessionId.take(8)}…: ${t.message}", t)
+                }
                 wrapped to relays()
             }
             wrapToPublish = installed.first
@@ -1485,7 +1662,7 @@ class DeviceGroupRouter(
             if (!engine.isActive) return false
             if (ack) {
                 if (pendingPairingWraps[key] === wrapToPublish) {
-                    pendingPairingWraps.remove(key)
+                    removePendingPairingOutboundLocked(sessionId, phase)
                 }
                 updatePairingPendingAckAfterPublishLocked(sessionId, phase)
             } else {
@@ -1771,7 +1948,7 @@ class DeviceGroupRouter(
                 now,
             )
             publications[sessionId] = Publication(row.tlsEncodedMarmotKeyPackage, slot)
-            pendingPairingMessages[key] = answer
+            queuePendingPairingMessageLocked(sessionId, PairingPhase.ANSWER, answer, now)
             AnswerPrepResult.NEEDS_SEND
         } catch (e: PairingException) {
             applyPairingExceptionToPromptLocked(sessionId, e, now)
@@ -1799,7 +1976,7 @@ class DeviceGroupRouter(
         }
     }
 
-    private fun cancelInvalidIncomingPromptLocked(sessionId: HexKey, reason: DeviceLinkEndReason) {
+    private suspend fun cancelInvalidIncomingPromptLocked(sessionId: HexKey, reason: DeviceLinkEndReason) {
         existing?.cancel(sessionId)
         clearSessionPairingStateLocked(sessionId)
         incomingPrompts[sessionId]?.state = IncomingLinkRequestState.Ended(reason)
@@ -1823,15 +2000,18 @@ class DeviceGroupRouter(
         engine.ensureRestored()
         val (sessionIdForReveal, sessionIdForConfirm) = mutex.withLock {
             check(engine.isActive) { "The profile's Marmot engine has been retired" }
-            val session = newDevice ?: run {
+            ensurePendingPairingContinuationsLoadedLocked()
+            val session = newDevice
+            val activeSessionId = session?.sessionId ?: groups.trust().pendingLink?.link?.sessionId
+            if (activeSessionId == null) {
                 refreshSnapshotLocked()
                 return false
             }
-            val revealKey = session.sessionId to PairingPhase.REVEAL
-            val confirmKey = session.sessionId to PairingPhase.CONFIRM_NEW
-            val needsReveal = revealKey in pendingPairingWraps || revealKey in pendingPairingMessages
+            val revealKey = activeSessionId to PairingPhase.REVEAL
+            val confirmKey = activeSessionId to PairingPhase.CONFIRM_NEW
+            val needsReveal = session != null && (revealKey in pendingPairingWraps || revealKey in pendingPairingMessages)
             val needsConfirm = confirmKey in pendingPairingWraps || confirmKey in pendingPairingMessages
-            (if (needsReveal) session.sessionId else null) to (if (needsConfirm) session.sessionId else null)
+            (if (needsReveal) activeSessionId else null) to (if (needsConfirm) activeSessionId else null)
         }
         if (sessionIdForReveal != null) {
             if (!wrapAndPublishPendingPairing(sessionIdForReveal, PairingPhase.REVEAL, interactive = true)) {
@@ -1866,7 +2046,7 @@ class DeviceGroupRouter(
                     }
                     is NewDevicePairing.Confirmation.Linked -> {
                         groups.recordLink(confirmation.link, now)
-                        pendingPairingMessages[session.sessionId to PairingPhase.CONFIRM_NEW] = confirmation.confirm
+                        queuePendingPairingMessageLocked(session.sessionId, PairingPhase.CONFIRM_NEW, confirmation.confirm, now)
                         newDevicePhase = NewDevicePairingPhase.WaitingForWelcome(session.sessionId, confirmPendingAck = true)
                         refreshSnapshotLocked()
                         Triple(session.sessionId, null, null)
@@ -1934,7 +2114,6 @@ class DeviceGroupRouter(
             val sessionId = session?.sessionId ?: trustPending?.sessionId
             var cancelPayload: Triple<PairingMessage, Set<NormalizedRelayUrl>, Long>? = null
             if (session != null) {
-                clearSessionPairingStateLocked(session.sessionId)
                 val cancel = session.cancel()
                 if (cancel != null) {
                     cancelPayload = Triple(cancel, relays(), clock())
@@ -1942,6 +2121,7 @@ class DeviceGroupRouter(
                 newDevice = null
             }
             if (sessionId != null) {
+                clearSessionPairingStateLocked(sessionId)
                 groups.cancelLink(sessionId)
                 clearPendingInboundLinkWelcomesLocked()
             }
@@ -2067,7 +2247,7 @@ class DeviceGroupRouter(
             }
             try {
                 val confirm = pairing.confirmLink(sessionId, groupId, signatureKey, now)
-                pendingPairingMessages[confirmKey] = confirm
+                queuePendingPairingMessageLocked(sessionId, PairingPhase.CONFIRM_EXISTING, confirm, now)
                 incomingPrompts[sessionId]?.state = IncomingLinkRequestState.WaitingForNewDeviceConfirm(confirmPendingAck = true)
                 refreshSnapshotLocked()
                 true
@@ -2181,8 +2361,15 @@ class DeviceGroupRouter(
         engine.ensureRestored()
         val (bestEffortCancels, pendingWrapKeys, pendingApprovalList) = mutex.withLock {
             check(engine.isActive) { "The profile's Marmot engine has been retired" }
+            ensurePendingPairingContinuationsLoadedLocked()
             engine.evictRejectedMaterializations()
             val now = clock()
+            val expiredOutboundKeys = pendingPairingOutboundMeta.entries
+                .filter { (_, meta) -> now >= meta.second }
+                .map { it.key }
+            expiredOutboundKeys.forEach { (expiredSessionId, expiredPhase) ->
+                removePendingPairingOutboundLocked(expiredSessionId, expiredPhase)
+            }
             val cancels = ArrayList<Triple<PairingMessage, Set<NormalizedRelayUrl>, Long>>()
             var resolvedRelays: Set<NormalizedRelayUrl>? = null
             suspend fun targetRelays(): Set<NormalizedRelayUrl> =
@@ -4668,11 +4855,15 @@ class DeviceGroupRouter(
             publications.clear()
             pendingPairingMessages.clear()
             pendingPairingWraps.clear()
+            pendingPairingOutboundMeta.clear()
             pendingApprovals.clear()
+            pendingPairingContinuationsLoaded = false
             signerBackoffByBucket.clear()
             lastSignerFailureKindForTest = null
             incomingPrompts.clear()
             pendingRemovalSlots.clear()
+            stores?.clearPendingPairingApprovals()
+            stores?.clearPendingPairingOutbound()
             stores?.clearPendingSiblingWelcomes()
             stores?.clearPendingAppEvents()
             stores?.clearPendingSiblingAdds()
@@ -4928,10 +5119,20 @@ class DeviceGroupRouter(
             is DeviceGroupDelivery.GiftWrapInspection.Pairing -> {
                 val followUps = mutex.withLock {
                     check(engine.isActive) { "The profile's Marmot engine has been retired" }
-                    clearSignerBackoffLocked(unwrapBucket)
-                    engine.evictRejectedMaterializations()
-                    onPairingLocked(inspection.received.message, inspection.received.createdAt).also {
-                        refreshSnapshotLocked()
+                    try {
+                        ensurePendingPairingContinuationsLoadedLocked()
+                        clearSignerBackoffLocked(unwrapBucket)
+                        engine.evictRejectedMaterializations()
+                        onPairingLocked(inspection.received.message, inspection.received.createdAt).also {
+                            refreshSnapshotLocked()
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
+                        throw e
+                    } catch (t: Throwable) {
+                        logger.w("Failed persisting durable pairing continuation for ${wrap.id.take(8)}…; deferring sync ack: ${t.message}", t)
+                        return DeviceGroupGiftWrapRouteResult(DeviceGroupRouteOutcome.DEFER_RETRY)
                     }
                 }
                 executePairingFollowUps(followUps)
@@ -6530,7 +6731,7 @@ class DeviceGroupRouter(
         newDevice?.takeIf { it.sessionId == message.sessionId }?.let { session ->
             return when (val event = session.receive(message, now)) {
                 is NewDevicePairing.Event.Reveal -> {
-                    pendingPairingMessages[session.sessionId to PairingPhase.REVEAL] = event.reveal
+                    queuePendingPairingMessageLocked(session.sessionId, PairingPhase.REVEAL, event.reveal, now)
                     val emojis = session.code(now)?.map(SasEmojiSymbol::of).orEmpty()
                     newDevicePhase = NewDevicePairingPhase.Comparing(
                         sessionId = session.sessionId,
@@ -6549,7 +6750,7 @@ class DeviceGroupRouter(
                 }
                 is NewDevicePairing.Event.Linked -> {
                     groups.recordLink(event.link, now)
-                    pendingPairingMessages[session.sessionId to PairingPhase.CONFIRM_NEW] = event.confirm
+                    queuePendingPairingMessageLocked(session.sessionId, PairingPhase.CONFIRM_NEW, event.confirm, now)
                     newDevicePhase = NewDevicePairingPhase.WaitingForWelcome(
                         sessionId = session.sessionId,
                         confirmPendingAck = true,
@@ -6613,11 +6814,13 @@ class DeviceGroupRouter(
                 PairingFollowUps()
             }
             is ExistingDevicePairing.Event.Linked -> {
+                val approvedLabel = incomingPrompts[event.link.sessionId]?.approvedLabel ?: DEFAULT_NEW_DEVICE_LABEL
                 val pendingApproval = PendingApproval(
                     event = event,
                     expiresAt = now + PENDING_APPROVAL_TTL_SECS,
+                    approvedLabel = approvedLabel,
                 )
-                pendingApprovals[event.link.sessionId] = pendingApproval
+                persistPendingPairingApprovalLocked(pendingApproval)
                 PairingFollowUps(approvalToRun = pendingApproval)
             }
             is ExistingDevicePairing.Event.Ended -> {
@@ -6628,7 +6831,25 @@ class DeviceGroupRouter(
                 reconcileLivePromptsAfterChangeLocked(now)
                 PairingFollowUps(bestEffortCancels = cancels)
             }
-            else -> PairingFollowUps()
+            else -> {
+                if (message is PairingMessage.Confirm) {
+                    val linked = pairing.linked(message.sessionId)
+                    if (linked != null &&
+                        message.sessionId !in pendingApprovals &&
+                        message.sessionId in publications
+                    ) {
+                        val approvedLabel = incomingPrompts[linked.sessionId]?.approvedLabel ?: DEFAULT_NEW_DEVICE_LABEL
+                        val pendingApproval = PendingApproval(
+                            event = ExistingDevicePairing.Event.Linked(linked),
+                            expiresAt = now + PENDING_APPROVAL_TTL_SECS,
+                            approvedLabel = approvedLabel,
+                        )
+                        persistPendingPairingApprovalLocked(pendingApproval)
+                        return PairingFollowUps(approvalToRun = pendingApproval)
+                    }
+                }
+                PairingFollowUps()
+            }
         }
     }
 
@@ -6728,6 +6949,11 @@ class DeviceGroupRouter(
                     return false
                 }
                 val publication = publications[sessionId] ?: error("Confirmed link has no validated KeyPackage")
+                if (groups.roster()?.device(publication.newDeviceSlot) != null) {
+                    removePendingPairingApprovalLocked(sessionId)
+                    refreshSnapshotLocked()
+                    return true
+                }
                 val cached = approval.cachedStaged
                 val relaySet = relays()
                 if (cached != null && manager.groupManager.getGroup(cached.staged.nostrGroupId)?.epoch == cached.epochBefore) {
@@ -6735,7 +6961,7 @@ class DeviceGroupRouter(
                 } else {
                     val newDeviceSlot = publication.newDeviceSlot
                     val prompt = incomingPrompts[sessionId]
-                    val newDeviceLabel = prompt?.approvedLabel ?: DEFAULT_NEW_DEVICE_LABEL
+                    val newDeviceLabel = prompt?.approvedLabel ?: approval.approvedLabel
                     val ownDeviceLabel = boundedDeviceLabel(defaultDeviceLabel()).ifBlank { "Device" }
                     val staged = engine.withStateTransition(allowDuringDeferredConvergenceReset = false) {
                         groups.approve(
@@ -6770,7 +6996,7 @@ class DeviceGroupRouter(
                         recordSignerFailureLocked(bucket, failureKind, clock())
                         logger.w("Deferring device-link approval staging after remote signer $failureKind: ${t.message}")
                     } else {
-                        pendingApprovals.remove(sessionId)
+                        removePendingPairingApprovalLocked(sessionId)
                         logger.w("Approving confirmed device link failed: ${t.message}", t)
                         incomingPrompts[sessionId]?.state = IncomingLinkRequestState.Ended(DeviceLinkEndReason.LINK_FAILED)
                     }
@@ -6815,7 +7041,7 @@ class DeviceGroupRouter(
                                 "Deferring device-link Welcome wrap for ${sessionId.take(8)}… after remote signer $failureKind; MLS state untouched: ${t.message}",
                             )
                         } else {
-                            pendingApprovals.remove(sessionId)
+                            removePendingPairingApprovalLocked(sessionId)
                             logger.w("Wrapping device-link Welcome failed: ${t.message}", t)
                             incomingPrompts[sessionId]?.state = IncomingLinkRequestState.Ended(DeviceLinkEndReason.LINK_FAILED)
                         }
@@ -6877,7 +7103,7 @@ class DeviceGroupRouter(
                     refreshSnapshotLocked()
                     return false
                 }
-                pendingApprovals.remove(sessionId)
+                removePendingPairingApprovalLocked(sessionId)
                 incomingPrompts[sessionId]?.state = IncomingLinkRequestState.WaitingForFirstCommit
                 if (deviceStores != null) {
                     flushPendingWelcomesLocked()
@@ -6896,7 +7122,7 @@ class DeviceGroupRouter(
         } catch (t: Throwable) {
             mutex.withLock {
                 if (engine.isActive) {
-                    pendingApprovals.remove(sessionId)
+                    removePendingPairingApprovalLocked(sessionId)
                     logger.w("Applying approved device link failed: ${t.message}", t)
                     incomingPrompts[sessionId]?.state = IncomingLinkRequestState.Ended(DeviceLinkEndReason.LINK_FAILED)
                     refreshSnapshotLocked()
