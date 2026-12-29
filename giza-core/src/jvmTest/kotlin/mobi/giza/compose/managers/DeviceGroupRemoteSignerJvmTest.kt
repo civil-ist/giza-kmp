@@ -1,0 +1,1203 @@
+package mobi.giza.compose.managers
+
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.room3.Room
+import com.vitorpamplona.marmot.GroupEventResult
+import com.vitorpamplona.marmot.appComponents.AccountDevicesV1
+import com.vitorpamplona.marmot.client.MarmotManager
+import com.vitorpamplona.marmot.client.MarmotPublisher
+import com.vitorpamplona.marmot.mip00KeyPackages.KeyPackageUtils
+import com.vitorpamplona.quartz.marmot.mip00KeyPackages.KeyPackageEvent
+import com.vitorpamplona.quartz.marmot.mip03GroupMessages.GroupEvent
+import com.vitorpamplona.quartz.nip01Core.core.Event
+import com.vitorpamplona.quartz.nip01Core.core.HexKey
+import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
+import com.vitorpamplona.quartz.nip01Core.core.toHexKey
+import com.vitorpamplona.quartz.nip01Core.crypto.EventHasher
+import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
+import com.vitorpamplona.quartz.nip01Core.signers.EventTemplate
+import com.vitorpamplona.quartz.nip01Core.signers.NostrSigner
+import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerInternal
+import com.vitorpamplona.quartz.nip01Core.signers.SignerExceptions
+import com.vitorpamplona.quartz.nip01Core.signers.eventTemplate
+import com.vitorpamplona.quartz.nip57Zaps.PrivateZapEvent
+import com.vitorpamplona.quartz.nip57Zaps.ZapRequestEvent
+import com.vitorpamplona.quartz.nip59Giftwrap.rumors.Rumor
+import com.vitorpamplona.quartz.nip59Giftwrap.rumors.RumorAssembler
+import com.vitorpamplona.quartz.nip59Giftwrap.seals.SealEvent
+import com.vitorpamplona.quartz.nip59Giftwrap.wraps.GiftWrapEvent
+import com.vitorpamplona.quartz.nipC7Chats.ChatEvent
+import com.vitorpamplona.quartz.utils.TimeUtils
+import fr.acinq.bitcoin.ByteVector32
+import fr.acinq.bitcoin.PrivateKey
+import fr.acinq.phoenix.utils.preferences.InternalPrefs
+import fr.acinq.phoenix.utils.preferences.UserPrefs
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.io.encoding.Base64
+import kotlin.io.encoding.ExperimentalEncodingApi
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlin.time.Instant
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import mobi.giza.compose.IdentityTransitionCoordinator
+import mobi.giza.compose.TestHost
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.builder.getRoomDatabase
+import mobi.giza.compose.database.dao.currentProfileKeyPackageEventFor
+import mobi.giza.compose.database.model.ChatMessage
+import mobi.giza.compose.database.model.MarmotGroupEvent
+import mobi.giza.compose.database.model.MarmotInnerEvent
+import mobi.giza.compose.database.model.MarmotKeyPackage
+import mobi.giza.compose.database.model.NostrEvent
+import mobi.giza.compose.database.model.Profile
+import mobi.giza.compose.database.repository.DatabaseMarmotRepository
+import mobi.giza.compose.database.repository.DatabaseNostrRepository
+import mobi.giza.compose.identity.Identity
+import mobi.giza.compose.identity.IdentityKind
+import mobi.giza.compose.identity.remote.RemoteSignerConfig
+import mobi.giza.compose.identity.toWalletId
+import mobi.giza.compose.nostr.MarmotProfile
+import mobi.giza.compose.nostr.Relays
+import mobi.giza.compose.nostr.frost.OwnCommitEvent
+import okio.Path.Companion.toPath
+import org.junit.Rule
+import org.junit.rules.TemporaryFolder
+
+@OptIn(ExperimentalEncodingApi::class)
+class DeviceGroupRemoteSignerJvmTest {
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
+    private val databases = mutableListOf<GizaDatabase>()
+    private val devices = mutableListOf<TestDevice>()
+    private val scopes = mutableListOf<CoroutineScope>()
+
+    @AfterTest
+    fun tearDown() = runBlocking<Unit> {
+        for (d in devices) {
+            try {
+                d.engine.awaitDrained()
+            } catch (_: Throwable) {
+            }
+        }
+        for (scope in scopes) {
+            scope.cancel()
+        }
+        for (db in databases) {
+            try {
+                db.close()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    /**
+     * Injectable fake NIP-46 remote [NostrSigner] delegating crypto to an isolated [NostrSignerInternal]
+     * while allowing tests to simulate async latency, hanging RPCs, timeouts, offline errors, and
+     * explicit user rejections without exposing raw private-key bytes to the device.
+     */
+    private class FakeRemoteNostrSigner(
+        private val delegate: NostrSignerInternal,
+    ) : NostrSigner(delegate.pubKey) {
+        enum class Op {
+            SIGN,
+            NIP44_ENCRYPT,
+            NIP44_DECRYPT,
+        }
+
+        val signCount = AtomicInteger(0)
+        val nip44EncryptCount = AtomicInteger(0)
+        val nip44DecryptCount = AtomicInteger(0)
+        val totalCalls: Int
+            get() = signCount.get() + nip44EncryptCount.get() + nip44DecryptCount.get()
+
+        @Volatile
+        var delayMs: Long = 0L
+
+        @Volatile
+        var beforeCall: (suspend (Op, Int?) -> Unit)? = null
+
+        @Volatile
+        var errorProvider: ((Op, Int?) -> Throwable?)? = null
+
+        fun resetCounts() {
+            signCount.set(0)
+            nip44EncryptCount.set(0)
+            nip44DecryptCount.set(0)
+        }
+
+        fun failAllWith(error: Throwable) {
+            errorProvider = { _, _ -> error }
+        }
+
+        fun failOnly(op: Op, kind: Int? = null, error: Throwable) {
+            errorProvider = { currentOp, currentKind ->
+                if (currentOp == op && (kind == null || currentKind == kind)) error else null
+            }
+        }
+
+        fun recover() {
+            errorProvider = null
+            beforeCall = null
+            delayMs = 0L
+        }
+
+        override fun isWriteable(): Boolean = true
+        override fun hasForegroundSupport(): Boolean = true
+
+        override suspend fun <T : Event> sign(
+            createdAt: Long,
+            kind: Int,
+            tags: Array<Array<String>>,
+            content: String,
+        ): T {
+            signCount.incrementAndGet()
+            beforeCall?.invoke(Op.SIGN, kind)
+            if (delayMs > 0L) delay(delayMs)
+            errorProvider?.invoke(Op.SIGN, kind)?.let { throw it }
+            return delegate.sign(createdAt, kind, tags, content)
+        }
+
+        override suspend fun nip04Encrypt(plaintext: String, toPublicKey: HexKey): String =
+            delegate.nip04Encrypt(plaintext, toPublicKey)
+
+        override suspend fun nip04Decrypt(ciphertext: String, fromPublicKey: HexKey): String =
+            delegate.nip04Decrypt(ciphertext, fromPublicKey)
+
+        override suspend fun nip44Encrypt(plaintext: String, toPublicKey: HexKey): String {
+            nip44EncryptCount.incrementAndGet()
+            beforeCall?.invoke(Op.NIP44_ENCRYPT, null)
+            if (delayMs > 0L) delay(delayMs)
+            errorProvider?.invoke(Op.NIP44_ENCRYPT, null)?.let { throw it }
+            return delegate.nip44Encrypt(plaintext, toPublicKey)
+        }
+
+        override suspend fun nip44Decrypt(ciphertext: String, fromPublicKey: HexKey): String {
+            nip44DecryptCount.incrementAndGet()
+            beforeCall?.invoke(Op.NIP44_DECRYPT, null)
+            if (delayMs > 0L) delay(delayMs)
+            errorProvider?.invoke(Op.NIP44_DECRYPT, null)?.let { throw it }
+            return delegate.nip44Decrypt(ciphertext, fromPublicKey)
+        }
+
+        override suspend fun decryptZapEvent(event: ZapRequestEvent): PrivateZapEvent =
+            delegate.decryptZapEvent(event)
+
+        override suspend fun deriveKey(nonce: HexKey): HexKey =
+            delegate.deriveKey(nonce)
+
+        override suspend fun signPsbt(psbtHex: String): String =
+            delegate.signPsbt(psbtHex)
+    }
+
+    private inner class TestDevice(
+        val accountKeys: KeyPair,
+        val isRemoteSigner: Boolean,
+        var now: Long = TimeUtils.now(),
+        defaultLabel: () -> String = { if (isRemoteSigner) "Amber Phone" else "Local Desktop" },
+    ) {
+        val db: GizaDatabase = getRoomDatabase(Room.inMemoryDatabaseBuilder<GizaDatabase>()).also { databases += it }
+        val owner: HexKey = accountKeys.pubKey.toHexKey()
+        val remoteSigner: FakeRemoteNostrSigner? = if (isRemoteSigner) {
+            FakeRemoteNostrSigner(NostrSignerInternal(accountKeys))
+        } else {
+            null
+        }
+        val signer: NostrSigner = remoteSigner ?: NostrSignerInternal(accountKeys)
+
+        /** Public-only KeyPair when running as NIP-46 remote signer (privKey strictly null). */
+        val deviceKeyPair: KeyPair = if (isRemoteSigner) {
+            KeyPair(privKey = null, pubKey = accountKeys.pubKey)
+        } else {
+            accountKeys
+        }
+
+        var allowAck = true
+        private val eventsLock = Any()
+        val acked = mutableListOf<Event>()
+        val attempts = mutableListOf<Event>()
+
+        fun ackedSlice(fromCursor: Int): List<Event> = synchronized(eventsLock) {
+            if (fromCursor >= acked.size) emptyList() else acked.subList(fromCursor, acked.size).toList()
+        }
+
+        lateinit var manager: MarmotManager
+            private set
+        private var selfEngine: MarmotEngine? = null
+        private var isEngineActive: () -> Boolean = { selfEngine?.isActive ?: true }
+        val stores = DeviceGroupStores(db, owner) { isEngineActive() }
+        val messageStore = GizaHistoryMessageStore(db, owner, stores) { now }
+        val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default).also { scopes += it }
+
+        private fun buildEngine(dbInstance: GizaDatabase): MarmotEngine = MarmotEngine(
+            database = dbInstance,
+            scope = engineScope,
+            deviceStores = stores,
+            managerFactory = { store, obligations ->
+                MarmotManager(
+                    signer = signer,
+                    store = store,
+                    messageStore = messageStore,
+                    keyPackageStore = stores.keyPackageRotation,
+                    publisher = MarmotPublisher { event, _ ->
+                        synchronized(eventsLock) { attempts += event }
+                        if (!allowAck) {
+                            false
+                        } else {
+                            synchronized(eventsLock) { acked += event }
+                            true
+                        }
+                    },
+                    publishObligationStore = obligations,
+                    deviceGroupConfig = stores.config(listOf("wss://relay.invalid")),
+                ).also { manager = it }
+            },
+        ).also { selfEngine = it }
+
+        val engine: MarmotEngine = run {
+            db.prepareMarmotEngineForIdentity(
+                deviceGroupOwner = owner,
+                identityToken = stores,
+                factory = { dbInstance -> buildEngine(dbInstance) },
+            )
+            db.marmotEngine
+        }
+
+        val router = DeviceGroupRouter(engine, db, engine.manager!!.publisher, stores, defaultLabel) { now }
+        val groups get() = manager.deviceGroups!!
+        val marmotRepo = DatabaseMarmotRepository(
+            db,
+            engineScope,
+            keyPackageClientName = TestHost.keyPackageClientName,
+        )
+
+        init {
+            devices += this
+        }
+    }
+
+    private fun newPrefs(name: String): Pair<UserPrefs, InternalPrefs> {
+        val dir = tempFolder.newFolder("prefs-$name")
+        val u = PreferenceDataStoreFactory.createWithPath { dir.resolve("user.preferences_pb").path.toPath() }
+        val i = PreferenceDataStoreFactory.createWithPath { dir.resolve("internal.preferences_pb").path.toPath() }
+        return UserPrefs(u) to InternalPrefs(i)
+    }
+
+    private suspend fun recordPublishedKeyPackage(target: TestDevice, event: KeyPackageEvent) {
+        MarmotStandIn.seedProfile(target.db, target.owner, "Owner")
+        target.db.nostrEventDao().upsert(
+            NostrEvent(
+                id = event.id,
+                pubKey = event.pubKey,
+                kind = event.kind,
+                tags = event.tags,
+                content = event.content,
+                sig = event.sig,
+                createdAt = Instant.fromEpochSeconds(event.createdAt),
+            ),
+        )
+        val kpBytes = KeyPackageUtils.decodeKeyPackage(Base64.decode(event.content)).toTlsBytes()
+        target.db.marmotKeyPackageDao().upsert(
+            MarmotKeyPackage(
+                id = event.id,
+                publicKey = event.pubKey,
+                tlsEncodedMarmotKeyPackage = kpBytes,
+                profile = MarmotProfile.CURRENT.wireName,
+            ),
+        )
+    }
+
+    private suspend fun pairDevicesOverSas(a: TestDevice, b: TestDevice, label: String = "Linked Device") {
+        val sessionId = b.router.startPairing()
+        recordPublishedKeyPackage(a, b.acked.filterIsInstance<KeyPackageEvent>().last())
+        assertTrue(a.router.onGiftWrap(b.acked.last { it is GiftWrapEvent } as GiftWrapEvent))
+        assertTrue(b.router.onGiftWrap(a.acked.last { it is GiftWrapEvent } as GiftWrapEvent))
+        assertTrue(a.router.onGiftWrap(b.acked.last { it is GiftWrapEvent } as GiftWrapEvent))
+
+        assertTrue(a.router.confirmExistingDevice(sessionId, label))
+        assertTrue(b.router.onGiftWrap(a.acked.last { it is GiftWrapEvent } as GiftWrapEvent))
+        assertTrue(b.router.confirmNewDevice())
+        assertTrue(a.router.onGiftWrap(b.acked.last { it is GiftWrapEvent } as GiftWrapEvent))
+
+        val welcomeWrap = a.acked.last { it is GiftWrapEvent } as GiftWrapEvent
+        assertTrue(b.router.onGiftWrap(welcomeWrap))
+        val firstCommit = b.acked.last { it is GroupEvent } as GroupEvent
+        assertTrue(a.router.onGroupEvent(firstCommit))
+        assertTrue(a.router.state.value.isLinked)
+        assertTrue(b.router.state.value.isLinked)
+    }
+
+    private suspend fun drainDeviceGroupEventsBetween(from: TestDevice, fromCursor: Int, to: TestDevice): Int {
+        val slice = from.ackedSlice(fromCursor)
+        val dgId = to.groups.deviceGroupNostrId()
+        for (ev in slice.filterIsInstance<GroupEvent>()) {
+            if (dgId != null && ev.groupId()?.equals(dgId, ignoreCase = true) == true) {
+                to.router.onGroupEvent(ev)
+            }
+        }
+        return fromCursor + slice.size
+    }
+
+    private suspend fun seedPeerProfileAndCurrentKeyPackage(
+        targetDb: GizaDatabase,
+        peerKeys: KeyPair,
+        name: String = "Peer",
+    ): MarmotKeyPackage {
+        val peerHex = peerKeys.pubKey.toHexKey()
+        val profileEventId = peerHex.take(32).padEnd(64, 'd')
+        targetDb.nostrEventDao().upsert(
+            NostrEvent(
+                id = profileEventId,
+                pubKey = peerHex,
+                kind = 0,
+                tags = emptyArray(),
+                content = """{"name":"$name"}""",
+                sig = "0".repeat(128),
+            ),
+        )
+        targetDb.profileDao().upsert(
+            Profile(publicKey = peerHex, displayName = name, userName = name, nostrEventId = profileEventId),
+        )
+        val (kpEvent, _) = currentProfileKeyPackageEventFor(peerKeys)
+        targetDb.nostrEventDao().upsert(
+            NostrEvent(
+                id = kpEvent.id,
+                pubKey = kpEvent.pubKey,
+                kind = kpEvent.kind,
+                tags = kpEvent.tags,
+                content = kpEvent.content,
+                sig = kpEvent.sig,
+                createdAt = Instant.fromEpochSeconds(kpEvent.createdAt),
+            ),
+        )
+        val raw = KeyPackageUtils.decodeKeyPackage(Base64.decode(kpEvent.content)).toTlsBytes()
+        val kpRow = MarmotKeyPackage(
+            id = kpEvent.id,
+            publicKey = peerHex,
+            tlsEncodedMarmotKeyPackage = raw,
+            profile = MarmotProfile.CURRENT.wireName,
+        )
+        targetDb.marmotKeyPackageDao().upsert(kpRow)
+        return kpRow
+    }
+
+    /**
+     * Invites [device] (including NIP-46 remote-signer devices with `deviceKeyPair.privKey == null`)
+     * into a governed `AccountDevicesV1` room founded by [dana], exercising the full async
+     * `NostrSigner` KeyPackage publish and remote-signer Welcome pre-open pipeline.
+     */
+    private suspend fun createGovernedRoomForRemoteOrLocalDevice(
+        device: TestDevice,
+        dana: MarmotStandIn,
+        roomKey: KeyPair = KeyPair(),
+    ): Pair<HexKey, HexKey> {
+        val roomId = roomKey.pubKey.toHexKey()
+        MarmotStandIn.seedProfile(device.db, device.owner, "Owner")
+        MarmotStandIn.seedProfile(device.db, dana.hex, "Dana")
+
+        val keyed = MarmotRoomIdentity.describe(SharedKeyDerivation.describe("Admins."), roomId)
+        val routingId = dana.createGroup("keyed", GovernanceMarker.describe(keyed, minimumAdmins = 1))
+        dana.commitLocally(routingId) {
+            val activation = dana.manager.stageRequireAccountDevices(routingId)
+            dana.manager.installState(routingId, activation.pendingState)
+            activation.result
+        }
+
+        // Publish current-profile KeyPackage via the device's NostrSigner (never touching raw nsec).
+        device.marmotRepo.publishMarmotKeyPackageBundle(device.signer, setOf(MarmotProfile.CURRENT))
+        val unsigned = device.db.unsignedNostrEventDao().getAllUnprocessedUnsignedNostrEvents()
+            .last { it.kind == KeyPackageEvent.KIND && it.pubKey == device.owner }
+        val signedKp: KeyPackageEvent = device.signer.sign(
+            createdAt = unsigned.createdAt.epochSeconds,
+            kind = unsigned.kind,
+            tags = unsigned.tags,
+            content = unsigned.content,
+        )
+        val kpBytes = KeyPackageUtils.decodeKeyPackage(Base64.decode(signedKp.content)).toTlsBytes()
+        val staged = dana.manager.stageAddMember(routingId, kpBytes)
+        dana.manager.installState(routingId, staged.pendingState)
+        val welcomeBytes = checkNotNull(staged.result.welcomeBytes)
+        val welcomeDelivery = DeviceGroupDelivery.wrapWelcome(
+            welcomeBytes = welcomeBytes,
+            recipientPubKey = device.owner,
+            keyPackageEventId = signedKp.id,
+            relays = Relays.DefaultDMRelayList,
+            nostrGroupId = routingId,
+            signer = NostrSignerInternal(dana.keyPair),
+        )
+        val wrap = welcomeDelivery.giftWrapEvent
+        val identityFlow = MutableStateFlow<Identity?>(
+            if (device.isRemoteSigner) {
+                val (uPrefs, iPrefs) = newPrefs("gov-${device.owner.take(6)}")
+                val priv = PrivateKey(ByteVector32(checkNotNull(KeyPair().privKey)))
+                Identity.remoteSigner(
+                    id = priv.publicKey().xOnly().toWalletId(),
+                    config = RemoteSignerConfig(
+                        userPublicKey = device.owner,
+                        remoteSignerPublicKey = device.owner,
+                        relays = listOf("wss://relay.invalid"),
+                        clientPrivateKey = priv,
+                        hostKeySeed = ByteArray(32) { 7 },
+                    ),
+                    signer = device.signer,
+                    userPrefs = uPrefs,
+                    internalPrefs = iPrefs,
+                )
+            } else {
+                val (uPrefs, iPrefs) = newPrefs("gov-local-${device.owner.take(6)}")
+                val priv = PrivateKey(ByteVector32(checkNotNull(device.accountKeys.privKey)))
+                Identity.signing(
+                    id = priv.publicKey().xOnly().toWalletId(),
+                    kind = IdentityKind.NostrSecret,
+                    nostrPrivateKey = priv,
+                    userPrefs = uPrefs,
+                    internalPrefs = iPrefs,
+                )
+            },
+        )
+        val nostrRepo = DatabaseNostrRepository(
+            database = device.db,
+            scope = device.engineScope,
+            activeIdentity = identityFlow,
+        )
+        nostrRepo.saveNostrEvent(
+            nostrEvent = NostrEvent(
+                id = wrap.id,
+                pubKey = wrap.pubKey,
+                kind = wrap.kind,
+                tags = wrap.tags,
+                content = wrap.content,
+                sig = wrap.sig,
+                createdAt = Instant.fromEpochSeconds(wrap.createdAt),
+            ),
+            relayURL = Relays.DefaultDMRelayList.first().url,
+            synchronizationRelayURLs = Relays.DefaultDMRelayList.map { it.url },
+            level = 0,
+            activeKeyPair = device.deviceKeyPair,
+        )
+
+        val live = assertNotNull(device.engine.groupFor(routingId))
+        assertTrue(GovernanceGate.isGoverned(live))
+        assertTrue(AccountDevicesV1.isRequired(live.view().extensions))
+        return roomId to routingId
+    }
+
+    private suspend fun seedWireMessage(
+        device: TestDevice,
+        chatRoomId: HexKey,
+        routingId: HexKey,
+        content: String,
+        createdAt: Long,
+    ) {
+        val rumor = RumorAssembler.assembleRumor<Event>(
+            device.owner,
+            eventTemplate<Event>(ChatEvent.KIND, content, createdAt) {},
+        )
+        val epoch = device.engine.groupFor(routingId)!!.epoch
+        val outerId = EventHasher.hashId(
+            device.owner,
+            createdAt,
+            GroupEvent.KIND,
+            arrayOf(arrayOf("h", routingId)),
+            rumor.id,
+        )
+        device.db.nostrEventDao().upsert(
+            NostrEvent(
+                id = outerId,
+                pubKey = device.owner,
+                kind = GroupEvent.KIND,
+                tags = arrayOf(arrayOf("h", routingId)),
+                content = "enc",
+                sig = "0".repeat(128),
+                createdAt = Instant.fromEpochSeconds(createdAt),
+            ),
+        )
+        device.db.marmotGroupEventDao().upsert(
+            MarmotGroupEvent(
+                id = outerId,
+                userPublicKey = device.owner,
+                publicKey = device.owner,
+                encryptedContent = "enc",
+                chatRoomId = chatRoomId,
+                createdAt = Instant.fromEpochSeconds(createdAt),
+                expiresAt = null,
+                signature = "0".repeat(128),
+            ),
+        )
+        device.db.marmotInnerEventDao().upsert(
+            MarmotInnerEvent(
+                id = rumor.id,
+                publicKey = rumor.pubKey,
+                chatRoomId = chatRoomId,
+                kind = rumor.kind,
+                tags = rumor.tags,
+                content = rumor.content,
+                marmotGroupEventId = outerId,
+                directMessageRecipientPublicKey = null,
+                createdAt = Instant.fromEpochSeconds(createdAt),
+                deletedAt = null,
+            ),
+        )
+        device.db.chatMessageDao().upsert(
+            ChatMessage(
+                senderPublicKey = device.owner,
+                isUserMessage = true,
+                giftWrapPayloadId = null,
+                marmotGroupEventId = outerId,
+                marmotInnerEventId = rumor.id,
+                chatRoomId = chatRoomId,
+                content = content,
+                messageType = ChatMessage.TYPE_MESSAGE,
+                expiresAt = null,
+                createdAt = Instant.fromEpochSeconds(createdAt),
+                deletedAt = null,
+            ),
+        )
+        device.stores.recordHistoryEventMeta(
+            nostrGroupId = routingId,
+            eventId = rumor.id,
+            epoch = epoch,
+            expiresAt = null,
+        )
+    }
+
+    @Test
+    fun remoteSignerOptInPreservesPerDeviceHostKeySeedAndRejectsReadOnlyProfile() {
+        val db = getRoomDatabase(Room.inMemoryDatabaseBuilder<GizaDatabase>()).also { databases += it }
+        val account = KeyPair()
+        val pubHex = account.pubKey.toHexKey()
+        val clientPriv = PrivateKey(ByteVector32(checkNotNull(KeyPair().privKey)))
+        val hostSeed = ByteArray(32) { (it + 11).toByte() }
+        val (u1, i1) = newPrefs("remote-optin")
+        val (u2, i2) = newPrefs("readonly-optin")
+
+        val fakeSigner = FakeRemoteNostrSigner(NostrSignerInternal(account))
+        val remoteIdentity = Identity.remoteSigner(
+            id = PrivateKey(ByteVector32(checkNotNull(account.privKey))).publicKey().xOnly().toWalletId(),
+            config = RemoteSignerConfig(
+                userPublicKey = pubHex,
+                remoteSignerPublicKey = pubHex,
+                relays = listOf("wss://relay.invalid"),
+                clientPrivateKey = clientPriv,
+                hostKeySeed = hostSeed,
+            ),
+            signer = fakeSigner,
+            userPrefs = u1,
+            internalPrefs = i1,
+        )
+        val readOnlyIdentity = Identity.readOnly(
+            id = remoteIdentity.id,
+            nostrPublicKey = pubHex,
+            userPrefs = u2,
+            internalPrefs = i2,
+        )
+
+        assertTrue(remoteIdentity.supportsDeviceGroups)
+        assertFalse(remoteIdentity.hasLocalSecret)
+        assertNull(remoteIdentity.nostrPrivateKey)
+        assertNull(remoteIdentity.toKeyPair().privKey)
+        assertTrue(hostSeed.contentEquals(remoteIdentity.hostKeySeed))
+        assertFalse(readOnlyIdentity.supportsDeviceGroups)
+
+        val activeIdentity = MutableStateFlow<Identity?>(null)
+        val persistedOptIns = linkedSetOf<String>()
+        val coordinator = IdentityTransitionCoordinator(
+            activeIdentity = activeIdentity,
+            databaseProvider = { db },
+            loadInitialOptIns = { persistedOptIns.toSet() },
+            persistOptIn = { pk, enabled -> if (enabled) persistedOptIns += pk else persistedOptIns -= pk },
+            engineFactory = { owner, identity, database ->
+                val stores = DeviceGroupStores(database, owner) { true }
+                val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default).also { scopes += it }
+                MarmotEngine(
+                    database = database,
+                    scope = engineScope,
+                    deviceStores = stores,
+                    managerFactory = { store, obligations ->
+                        MarmotManager(
+                            signer = checkNotNull(identity.signer),
+                            store = store,
+                            messageStore = null,
+                            keyPackageStore = stores.keyPackageRotation,
+                            publisher = MarmotPublisher { _, _ -> true },
+                            publishObligationStore = obligations,
+                            deviceGroupConfig = stores.config(listOf("wss://relay.invalid")),
+                        )
+                    },
+                )
+            },
+        )
+
+        // Read-only NostrPublic identity is strictly rejected on opt-in and never gets a router.
+        coordinator.transitionActiveIdentity(readOnlyIdentity)
+        assertFailsWith<IllegalStateException> {
+            coordinator.setDeviceGroupOptIn(pubHex, enabled = true)
+        }
+        assertNull(coordinator.activeDeviceGroupRouter.value)
+
+        // Switching to RemoteSigner allows opt-in and activates DeviceGroupRouter using remoteSigner.
+        coordinator.transitionActiveIdentity(remoteIdentity)
+        coordinator.setDeviceGroupOptIn(pubHex, enabled = true)
+        val router = assertNotNull(coordinator.activeDeviceGroupRouter.value)
+        assertEquals(pubHex, router.state.value.ownerPublicKey)
+
+        // Switching back to read-only retires the device-group router even though pubHex is opted in.
+        coordinator.transitionActiveIdentity(readOnlyIdentity)
+        assertNull(coordinator.activeDeviceGroupRouter.value)
+    }
+
+    @Test
+    fun nip46ProfilePairsWithLocalNsecAndSecondNip46DeviceAndSyncsUngovernedAndGovernedRoomsAndChat() = runBlocking<Unit> {
+        val account = KeyPair()
+        val peer = KeyPair()
+        val dana = MarmotStandIn()
+
+        // Device A: NIP-46 remote signer (privKey == null), with async latency.
+        // Device B: Local nsec device.
+        // Device C: Second NIP-46 remote signer (privKey == null), with async latency.
+        val a = TestDevice(account, isRemoteSigner = true, defaultLabel = { "Amber Phone A" })
+        val b = TestDevice(account, isRemoteSigner = false, defaultLabel = { "Local Desktop B" })
+        val c = TestDevice(account, isRemoteSigner = true, defaultLabel = { "Regent Laptop C" })
+        a.remoteSigner!!.delayMs = 5L
+        c.remoteSigner!!.delayMs = 5L
+        a.engine.ensureRestored()
+        b.engine.ensureRestored()
+        c.engine.ensureRestored()
+
+        assertNull(a.deviceKeyPair.privKey)
+        assertNull(c.deviceKeyPair.privKey)
+
+        // 1. Pair NIP-46 Device A with local-nsec Device B, then add second NIP-46 Device C.
+        pairDevicesOverSas(a, b, label = "Local Desktop B")
+        assertTrue(a.remoteSigner.signCount.get() > 0, "Expected remote signer A to sign leaf proof & seals")
+        assertTrue(a.remoteSigner.nip44DecryptCount.get() > 0, "Expected remote signer A to decrypt pairing wraps")
+
+        val aCursorBeforeC = a.acked.size
+        pairDevicesOverSas(a, c, label = "Regent Laptop C")
+        // Forward C's Add commit + first commit in device group to B so all 3 devices share the roster.
+        drainDeviceGroupEventsBetween(a, aCursorBeforeC, b)
+        val cFirstCommit = c.acked.last { it is GroupEvent } as GroupEvent
+        assertTrue(b.router.onGroupEvent(cFirstCommit))
+        assertEquals(2, a.router.state.value.otherDevices.size)
+        assertEquals(2, c.router.state.value.otherDevices.size)
+
+        // Capture cursors BEFORE creating rooms so background room-sync pumps can never skip an emitted event.
+        var aCursor = a.acked.size
+        var bCursor = b.acked.size
+        var cCursor = c.acked.size
+
+        // 2. Create an ungoverned AccountDevicesV1 room on NIP-46 Device A (privKey == null!).
+        MarmotStandIn.seedProfile(a.db, a.owner, "Owner")
+        val peerKp = seedPeerProfileAndCurrentKeyPackage(a.db, peer, "Peer")
+        val ungovernedRoomId = a.db.marmotOutboundDao().createMlsDirectMessageChatRoom(
+            name = "NIP-46 Ungoverned Room",
+            creator = a.deviceKeyPair,
+            peerPublicKey = peer.pubKey.toHexKey(),
+            peerKeyPackage = peerKp,
+            relays = listOf("wss://relay.invalid"),
+            profile = MarmotProfile.CURRENT,
+            signer = a.signer,
+        )
+        val ungovernedRoutingId = a.db.marmotRoutingDao().findByChatRoomId(ungovernedRoomId).single().routingId
+        assertTrue(AccountDevicesV1.isRequired(a.engine.groupFor(ungovernedRoutingId)!!.view().extensions))
+        seedWireMessage(a, ungovernedRoomId, ungovernedRoutingId, "Pre-link NIP-46 ungoverned message", a.now - 10)
+
+        // 3. Join a governed (AccountDevicesV1) room on NIP-46 Device A via remote-signer KeyPackage + Welcome.
+        val (govRoomId, govRoutingId) = createGovernedRoomForRemoteOrLocalDevice(a, dana)
+        seedWireMessage(a, govRoomId, govRoutingId, "Pre-link NIP-46 governed message", a.now - 8)
+
+        // 4. Drive multi-device room sync across A (NIP-46), B (local), and C (NIP-46).
+        // Always consume monotonically from aCursor/bCursor/cCursor so background pumps never hide events.
+        val dgId = a.groups.deviceGroupNostrId()!!
+
+        suspend fun drainAEvents() {
+            val slice = a.ackedSlice(aCursor)
+            aCursor += slice.size
+            val eventsFromA = slice.filterIsInstance<GroupEvent>()
+            for (ev in eventsFromA) {
+                val gid = ev.groupId() ?: continue
+                if (gid.equals(govRoutingId, ignoreCase = true)) {
+                    val epochBefore = dana.manager.getGroup(govRoutingId)!!.epoch
+                    val appMsg = dana.inbound.processGroupEvent(ev) as GroupEventResult.ApplicationMessage
+                    val innerEnvelope = assertNotNull(appMsg.innerEvent)
+                    assertEquals(OwnCommitEvent.KIND, innerEnvelope.kind)
+                    val admitted = GovernanceGate.admit(dana.manager.getGroup(govRoutingId)!!, govRoomId, innerEnvelope).getOrThrow()
+                    dana.inbound.processGroupEvent(admitted)
+                    assertEquals(epochBefore + 1, dana.manager.getGroup(govRoutingId)!!.epoch)
+                }
+            }
+            for (ev in eventsFromA) {
+                val gid = ev.groupId() ?: continue
+                if (gid.equals(dgId, ignoreCase = true)) {
+                    b.router.onGroupEvent(ev)
+                    c.router.onGroupEvent(ev)
+                }
+            }
+            for (ev in eventsFromA) {
+                val gid = ev.groupId() ?: continue
+                when {
+                    gid.equals(ungovernedRoutingId, ignoreCase = true) -> {
+                        for (sibling in listOf(b, c)) {
+                            if (sibling.engine.groupManager.getGroup(ungovernedRoutingId) != null) {
+                                sibling.engine.processGroupEvent(ev)
+                            }
+                        }
+                    }
+                    gid.equals(govRoutingId, ignoreCase = true) -> {
+                        for (sibling in listOf(b, c)) {
+                            val group = sibling.engine.groupManager.getGroup(govRoutingId) ?: continue
+                            val app = sibling.engine.processGroupEvent(ev) as? GroupEventResult.ApplicationMessage
+                            val inner = app?.innerEvent
+                            if (inner?.kind == OwnCommitEvent.KIND) {
+                                val admitted = GovernanceGate.admit(group, govRoomId, inner).getOrNull()
+                                if (admitted != null) {
+                                    sibling.engine.processGroupEvent(admitted)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Round 1: A requests KPs, sends inventory, and retags own leaf; B and C respond with 0x8009 private KPs.
+        a.router.syncRooms()
+        drainAEvents()
+        b.router.syncRooms()
+        c.router.syncRooms()
+        bCursor = drainDeviceGroupEventsBetween(b, bCursor, a)
+        cCursor = drainDeviceGroupEventsBetween(c, cCursor, a)
+
+        // Rounds 2..5: A admits both siblings (B and C) to both ungoverned & governed rooms and delivers history.
+        repeat(4) {
+            a.now += 1
+            a.router.syncRooms()
+            a.router.syncHistory()
+            drainAEvents()
+            b.router.syncHistory()
+            c.router.syncHistory()
+            bCursor = drainDeviceGroupEventsBetween(b, bCursor, a)
+            cCursor = drainDeviceGroupEventsBetween(c, cCursor, a)
+        }
+
+        // Verify both B (local) and C (second NIP-46) joined BOTH rooms & imported history.
+        for (sibling in listOf(b, c)) {
+            assertTrue(assertNotNull(sibling.engine.groupManager.getGroup(ungovernedRoutingId)).isLocalMember())
+            assertTrue(assertNotNull(sibling.engine.groupManager.getGroup(govRoutingId)).isLocalMember())
+            val ungovRoom = sibling.db.chatRoomDao().getChatRoomListByUserPublicKey(sibling.owner)
+                .single { it.routingId.equals(ungovernedRoutingId, ignoreCase = true) }
+            val govRoom = sibling.db.chatRoomDao().getChatRoomListByUserPublicKey(sibling.owner)
+                .single { it.routingId.equals(govRoutingId, ignoreCase = true) }
+            assertTrue(
+                sibling.db.chatMessageDao().getChatMessagesByChatRoomId(ungovRoom.chatRoom.id)
+                    .any { it.chatMessage.content == "Pre-link NIP-46 ungoverned message" },
+            )
+            assertTrue(
+                sibling.db.chatMessageDao().getChatMessagesByChatRoomId(govRoom.chatRoom.id)
+                    .any { it.chatMessage.content == "Pre-link NIP-46 governed message" },
+            )
+        }
+
+        // 5. Verify live chat messages decrypt on A (NIP-46), B (local), and C (NIP-46) in the governed room.
+        val liveRumor = RumorAssembler.assembleRumor<Event>(
+            dana.hex,
+            eventTemplate<Event>(ChatEvent.KIND, "Hello NIP-46 multi-device governed chat!", a.now + 5) {},
+        )
+        val liveEvent = dana.outbound.buildGroupEvent(govRoutingId, liveRumor).signedEvent
+        for (dev in listOf(a, b, c)) {
+            val res = dev.engine.inbound.processGroupEvent(liveEvent) as GroupEventResult.ApplicationMessage
+            assertEquals("Hello NIP-46 multi-device governed chat!", assertNotNull(res.innerEvent).content)
+        }
+    }
+
+    @Test
+    fun remoteSignerTimeoutAndRejectionDuringPairingWrapRetainsWorkWithBackoffAndRecovers() = runBlocking<Unit> {
+        val account = KeyPair()
+        val a = TestDevice(account, isRemoteSigner = true, defaultLabel = { "Amber A" })
+        val b = TestDevice(account, isRemoteSigner = true, defaultLabel = { "Regent B" })
+        a.engine.ensureRestored()
+        b.engine.ensureRestored()
+
+        // Use tight test timeouts & deterministic backoff windows.
+        a.router.signerInteractiveTimeoutMs = 80L
+        a.router.signerBackgroundTimeoutMs = 80L
+        a.router.signerRetryInitialBackoffSecs = 10L
+        a.router.signerRejectionCooldownSecs = 30L
+        b.router.signerInteractiveTimeoutMs = 80L
+        b.router.signerBackgroundTimeoutMs = 80L
+        b.router.signerRetryInitialBackoffSecs = 10L
+        b.router.signerRejectionCooldownSecs = 30L
+
+        // 1. startPairing() timeout (hanging signer) converts cleanly to TimedOutException & keeps state Idle.
+        b.remoteSigner!!.beforeCall = { _, _ -> delay(500L) }
+        assertFailsWith<SignerExceptions.TimedOutException> { b.router.startPairing() }
+        assertEquals(NewDevicePairingPhase.Idle, b.router.state.value.newDevicePairing)
+        assertNull(b.groups.deviceGroupNostrId())
+
+        // 2. startPairing() user rejection fails closed cleanly & keeps state Idle.
+        b.remoteSigner.recover()
+        b.remoteSigner.failAllWith(SignerExceptions.ManuallyUnauthorizedException("User rejected"))
+        assertFailsWith<SignerExceptions.ManuallyUnauthorizedException> { b.router.startPairing() }
+        assertEquals(NewDevicePairingPhase.Idle, b.router.state.value.newDevicePairing)
+
+        // Recover B -> startPairing() succeeds cleanly.
+        b.remoteSigner.recover()
+        val sessionId = b.router.startPairing()
+        val kpEvent = b.acked.filterIsInstance<KeyPackageEvent>().last()
+        recordPublishedKeyPackage(a, kpEvent)
+        val requestWrap = b.acked.last { it is GiftWrapEvent } as GiftWrapEvent
+
+        // 3. On A, REQUEST decrypts fine, then ANSWER wrap is rejected by user -> retained with cooldown!
+        a.remoteSigner!!.failOnly(
+            op = FakeRemoteNostrSigner.Op.SIGN,
+            kind = SealEvent.KIND,
+            error = SignerExceptions.ManuallyUnauthorizedException("Rejected seal"),
+        )
+        assertTrue(a.router.onGiftWrap(requestWrap))
+        assertEquals(RemoteSignerFailureKind.REJECTED, a.router.lastSignerFailureKindForTest)
+        assertTrue(a.acked.none { it is GiftWrapEvent }, "Rejected ANSWER must not have been published")
+
+        // Immediate tick during rejection cooldown must NOT spam the remote signer.
+        val callsDuringCooldownBefore = a.remoteSigner.totalCalls
+        a.now += 5L
+        a.router.tick()
+        assertEquals(callsDuringCooldownBefore, a.remoteSigner.totalCalls, "tick() during rejection cooldown must not call signer")
+
+        // Advance clock past rejection cooldown & recover A -> tick() wraps & publishes the retained ANSWER!
+        a.remoteSigner.recover()
+        a.now += 35L
+        a.router.tick()
+        val answerWrap = a.acked.last { it is GiftWrapEvent } as GiftWrapEvent
+
+        // Deliver ANSWER to B -> B sends REVEAL -> A receives REVEAL.
+        assertTrue(b.router.onGiftWrap(answerWrap))
+        val revealWrap = b.acked.last { it is GiftWrapEvent } as GiftWrapEvent
+        assertTrue(a.router.onGiftWrap(revealWrap))
+
+        // 4. Existing confirm -> B receives -> B's CONFIRM_NEW wrap times out, retains message, recovers on retry.
+        assertTrue(a.router.confirmExistingDevice(sessionId, "Regent B"))
+        val confirmExistingWrap = a.acked.last { it is GiftWrapEvent } as GiftWrapEvent
+        assertTrue(b.router.onGiftWrap(confirmExistingWrap))
+
+        b.remoteSigner.failOnly(
+            op = FakeRemoteNostrSigner.Op.SIGN,
+            kind = SealEvent.KIND,
+            error = SignerExceptions.TimedOutException("Bunker offline"),
+        )
+        assertFailsWith<SignerExceptions.TimedOutException> { b.router.confirmNewDevice() }
+        val waitingPhase = b.router.state.value.newDevicePairing as NewDevicePairingPhase.WaitingForWelcome
+        assertTrue(waitingPhase.confirmPendingAck, "Failed CONFIRM_NEW wrap must stay marked pending")
+
+        b.remoteSigner.recover()
+        assertTrue(b.router.confirmNewDevice())
+        val confirmNewWrap = b.acked.last { it is GiftWrapEvent } as GiftWrapEvent
+
+        // 5. On A, CONFIRM_NEW triggers approve() -> Welcome wrap is rejected -> Add commit MUST NOT apply!
+        val ackedWrapsBeforeApprove = a.acked.count { it is GiftWrapEvent }
+        a.remoteSigner.failOnly(
+            op = FakeRemoteNostrSigner.Op.SIGN,
+            kind = SealEvent.KIND,
+            error = SignerExceptions.ManuallyUnauthorizedException("Rejected welcome seal"),
+        )
+        assertTrue(a.router.onGiftWrap(confirmNewWrap))
+        val stagedGroupId = assertNotNull(a.groups.deviceGroupNostrId())
+        assertEquals(0L, a.manager.groupManager.getGroup(stagedGroupId)?.epoch, "Failed Welcome wrap must NOT advance MLS epoch")
+        assertEquals(1, a.groups.roster()?.devices?.size, "Failed Welcome wrap must NOT add the new device to roster")
+        assertTrue(a.router.state.value.otherDevices.isEmpty(), "Failed Welcome wrap must NOT expose new device in UI roster")
+        assertFalse(
+            a.router.state.value.incomingRequests.single().state is IncomingLinkRequestState.WaitingForFirstCommit,
+            "Failed Welcome wrap must NOT advance prompt to WaitingForFirstCommit",
+        )
+        assertEquals(ackedWrapsBeforeApprove, a.acked.count { it is GiftWrapEvent }, "Failed Welcome wrap must not publish")
+
+        // Immediate tick during cooldown must NOT spam signer.
+        val approveCallsBefore = a.remoteSigner.totalCalls
+        a.now += 5L
+        a.router.tick()
+        assertEquals(approveCallsBefore, a.remoteSigner.totalCalls, "approve retry must respect rejection cooldown")
+        assertEquals(0L, a.manager.groupManager.getGroup(stagedGroupId)?.epoch)
+        assertEquals(1, a.groups.roster()?.devices?.size)
+
+        // Advance past cooldown + recover signer -> tick() applies staged commit & publishes Welcome!
+        a.remoteSigner.recover()
+        a.now += 35L
+        a.router.tick()
+        val groupId = assertNotNull(a.groups.deviceGroupNostrId())
+        assertEquals(1L, a.manager.groupManager.getGroup(groupId)?.epoch)
+        assertEquals(2, a.groups.roster()?.devices?.size)
+        assertTrue(a.router.state.value.incomingRequests.single().state is IncomingLinkRequestState.WaitingForFirstCommit)
+        val welcomeWrap = a.acked.last { it is GiftWrapEvent } as GiftWrapEvent
+
+        // Deliver Welcome to B -> first commit -> A processes -> both linked!
+        assertTrue(b.router.onGiftWrap(welcomeWrap))
+        assertEquals(groupId, b.groups.deviceGroupNostrId())
+        val firstCommit = b.acked.last { it is GroupEvent } as GroupEvent
+        assertTrue(a.router.onGroupEvent(firstCommit))
+        assertTrue(a.router.state.value.isLinked)
+        assertTrue(b.router.state.value.isLinked)
+    }
+
+    @Test
+    fun remoteSignerFailureDuringWelcomeUnwrapDefersWithoutDroppingAndRecoversWithBackoff() = runBlocking<Unit> {
+        val account = KeyPair()
+        val a = TestDevice(account, isRemoteSigner = false, defaultLabel = { "Local A" })
+        val b = TestDevice(account, isRemoteSigner = true, defaultLabel = { "Amber B" })
+        a.engine.ensureRestored()
+        b.engine.ensureRestored()
+        b.router.signerBackgroundTimeoutMs = 80L
+        b.router.signerRetryInitialBackoffSecs = 10L
+        b.router.signerRejectionCooldownSecs = 30L
+
+        val sessionId = b.router.startPairing()
+        recordPublishedKeyPackage(a, b.acked.filterIsInstance<KeyPackageEvent>().last())
+        assertTrue(a.router.onGiftWrap(b.acked.last { it is GiftWrapEvent } as GiftWrapEvent))
+        assertTrue(b.router.onGiftWrap(a.acked.last { it is GiftWrapEvent } as GiftWrapEvent))
+        assertTrue(a.router.onGiftWrap(b.acked.last { it is GiftWrapEvent } as GiftWrapEvent))
+        assertTrue(a.router.confirmExistingDevice(sessionId, "Amber B"))
+        assertTrue(b.router.onGiftWrap(a.acked.last { it is GiftWrapEvent } as GiftWrapEvent))
+        assertTrue(b.router.confirmNewDevice())
+        assertTrue(a.router.onGiftWrap(b.acked.last { it is GiftWrapEvent } as GiftWrapEvent))
+        val welcomeWrap = a.acked.last { it is GiftWrapEvent } as GiftWrapEvent
+
+        // 1. Live onGiftWrapOutcome while B's signer times out -> MUST return DEFER_RETRY (never NOT_HIDDEN).
+        b.remoteSigner!!.failAllWith(SignerExceptions.TimedOutException("Signer offline"))
+        assertEquals(DeviceGroupRouteOutcome.DEFER_RETRY, b.router.onGiftWrapOutcome(welcomeWrap))
+        assertNull(b.groups.deviceGroupNostrId(), "MLS state must remain untouched on unwrap timeout")
+        assertNotNull(b.groups.trust().pendingLink, "pendingLink must stay intact")
+
+        // Immediate retry during backoff returns DEFER_RETRY without calling the remote signer.
+        val callsAfterFirstFail = b.remoteSigner.totalCalls
+        b.now += 2L
+        assertEquals(DeviceGroupRouteOutcome.DEFER_RETRY, b.router.onGiftWrapOutcome(welcomeWrap))
+        assertEquals(callsAfterFirstFail, b.remoteSigner.totalCalls, "Backoff must suppress immediate unwrap retry")
+
+        // 2. Also verify durably retained PendingInboundLinkWelcome survives user rejection on flush/tick!
+        val pendingLink = assertNotNull(b.groups.trust().pendingLink)
+        b.stores.savePendingInboundLinkWelcome(
+            PendingInboundLinkWelcome(
+                eventId = welcomeWrap.id,
+                keyPackageRef = pendingLink.link.keyPackageRef,
+                expiresAt = pendingLink.waitUntil,
+                eventJson = welcomeWrap.toJson(),
+            ),
+        )
+        b.now += 15L // past first timeout backoff
+        b.remoteSigner.failAllWith(SignerExceptions.ManuallyUnauthorizedException("User tapped reject"))
+        b.router.flushPendingInboundLinkWelcomes()
+        assertEquals(
+            1,
+            b.stores.loadPendingInboundLinkWelcomes().size,
+            "Rejected Welcome unwrap MUST retain PendingInboundLinkWelcome instead of deleting it",
+        )
+        assertNull(b.groups.deviceGroupNostrId())
+
+        // Immediate tick during rejection cooldown must NOT call signer again.
+        val callsAfterReject = b.remoteSigner.totalCalls
+        b.now += 5L
+        b.router.tick()
+        assertEquals(callsAfterReject, b.remoteSigner.totalCalls, "Rejection cooldown must prevent popup spam")
+        assertEquals(1, b.stores.loadPendingInboundLinkWelcomes().size)
+
+        // Advance past cooldown & recover signer -> flush/tick unwraps, joins, and clears pending row!
+        b.remoteSigner.recover()
+        b.now += 35L
+        b.router.tick()
+        assertEquals(a.groups.deviceGroupNostrId(), b.groups.deviceGroupNostrId())
+        assertTrue(b.stores.loadPendingInboundLinkWelcomes().isEmpty())
+        val firstCommit = b.acked.last { it is GroupEvent } as GroupEvent
+        assertTrue(a.router.onGroupEvent(firstCommit))
+        assertTrue(b.router.state.value.isLinked)
+    }
+
+    @Test
+    fun remoteSignerFailureDuringSiblingKeyPackageIssuanceLeavesMlsStateIntactAndRecoversWithBackoff() = runBlocking<Unit> {
+        val account = KeyPair()
+        val dana = MarmotStandIn()
+        val a = TestDevice(account, isRemoteSigner = false, defaultLabel = { "Local A" })
+        val b = TestDevice(account, isRemoteSigner = true, defaultLabel = { "Amber B" })
+        a.engine.ensureRestored()
+        b.engine.ensureRestored()
+        b.router.signerBackgroundTimeoutMs = 80L
+        b.router.signerRetryInitialBackoffSecs = 10L
+        b.router.signerRejectionCooldownSecs = 30L
+
+        pairDevicesOverSas(a, b, label = "Amber B")
+        val (govRoomId, govRoutingId) = createGovernedRoomForRemoteOrLocalDevice(a, dana)
+
+        var aCursor = a.acked.size
+        // A requests private KeyPackages from B (kind:462) and retags own leaf.
+        a.router.syncRooms()
+        a.ackedSlice(aCursor).filterIsInstance<GroupEvent>()
+            .filter { it.groupId()?.equals(govRoutingId, ignoreCase = true) == true }
+            .forEach { retagCarrier ->
+                val msg = dana.inbound.processGroupEvent(retagCarrier) as GroupEventResult.ApplicationMessage
+                val inner = assertNotNull(msg.innerEvent)
+                val innerCommit = GovernanceGate.admit(dana.manager.getGroup(govRoutingId)!!, govRoomId, inner).getOrThrow()
+                dana.inbound.processGroupEvent(innerCommit)
+            }
+
+        // B's remote signer rejects kind:450 leaf proof signing when A's PRIVATE_KEY_PACKAGE_REQUEST arrives!
+        val bDgId = assertNotNull(b.groups.deviceGroupNostrId())
+        val bEpochBefore = b.engine.groupManager.getGroup(bDgId)!!.epoch
+        val bIssuedBefore = b.stores.privateKeyPackages.load()?.issued.orEmpty().size
+        b.remoteSigner!!.failOnly(
+            op = FakeRemoteNostrSigner.Op.SIGN,
+            kind = 450,
+            error = SignerExceptions.ManuallyUnauthorizedException("Rejected 0x8009 proof"),
+        )
+        aCursor = drainDeviceGroupEventsBetween(a, aCursor, b)
+
+        // Verify MLS epoch & PrivateKeyPackages are intact, continuation is retained, and no KeyPackage handoff was sent.
+        assertEquals(bEpochBefore, b.engine.groupManager.getGroup(bDgId)!!.epoch)
+        assertEquals(bIssuedBefore, b.stores.privateKeyPackages.load()?.issued.orEmpty().size)
+        assertTrue(
+            b.stores.loadPendingAppEvents().isNotEmpty(),
+            "Failed PRIVATE_KEY_PACKAGE_REQUEST must stay retained in PendingAppEvents",
+        )
+
+        // Immediate tick & syncRooms during rejection cooldown must NOT spam B's remote signer.
+        val callsDuringCooldown = b.remoteSigner.totalCalls
+        b.now += 5L
+        b.router.tick()
+        b.router.syncRooms()
+        assertEquals(callsDuringCooldown, b.remoteSigner.totalCalls, "Backoff must suppress repeated kind:450 prompts")
+
+        // Advance past cooldown & recover B's signer -> B issues private KeyPackages -> A adds B to governed room!
+        val bCursorBeforeRecover = b.acked.size
+        b.remoteSigner.recover()
+        b.now += 35L
+        b.router.tick()
+        b.router.syncRooms()
+        assertTrue(b.stores.loadPendingAppEvents().isEmpty(), "Pending KP request should drain once signer recovers")
+        assertTrue(b.stores.privateKeyPackages.load()?.issued.orEmpty().isNotEmpty())
+
+        drainDeviceGroupEventsBetween(b, bCursorBeforeRecover, a)
+        a.now += 1L
+        val aBeforeAdd = a.acked.size
+        a.router.syncRooms()
+        a.ackedSlice(aBeforeAdd).filterIsInstance<GroupEvent>()
+            .filter { it.groupId()?.equals(govRoutingId, ignoreCase = true) == true }
+            .forEach { carrier ->
+                val appMsg = dana.inbound.processGroupEvent(carrier) as GroupEventResult.ApplicationMessage
+                val inner = assertNotNull(appMsg.innerEvent)
+                assertEquals(OwnCommitEvent.KIND, inner.kind)
+                val admitted = GovernanceGate.admit(dana.manager.getGroup(govRoutingId)!!, govRoomId, inner).getOrThrow()
+                dana.inbound.processGroupEvent(admitted)
+            }
+        drainDeviceGroupEventsBetween(a, aBeforeAdd, b)
+        b.router.syncRooms()
+
+        val bGroup = assertNotNull(b.engine.groupManager.getGroup(govRoutingId))
+        assertTrue(bGroup.isLocalMember())
+    }
+
+    @Test
+    fun routerMutexIsNotHeldDuringSlowRemoteSignerCallsAndSinglePassUnwrapAvoidsDuplicateRpcs() = runBlocking<Unit> {
+        val account = KeyPair()
+        val peer = KeyPair()
+        val b = TestDevice(account, isRemoteSigner = true, defaultLabel = { "Slow Amber" })
+        b.engine.ensureRestored()
+        b.router.signerInteractiveTimeoutMs = 5_000L
+        b.router.signerBackgroundTimeoutMs = 5_000L
+
+        // 1. Block remote signer inside startPairing(); concurrent refresh() MUST NOT deadlock on router.mutex!
+        val enteredSign = CompletableDeferred<Unit>()
+        val releaseSign = CompletableDeferred<Unit>()
+        b.remoteSigner!!.beforeCall = { op, _ ->
+            if (op == FakeRemoteNostrSigner.Op.SIGN && !enteredSign.isCompleted) {
+                enteredSign.complete(Unit)
+                releaseSign.await()
+            }
+        }
+        val startJob = async(Dispatchers.Default) { b.router.startPairing() }
+        withTimeout(2_000L) { enteredSign.await() }
+        val refreshSucceeded = withTimeout(1_000L) { b.router.refresh() }
+        assertTrue(refreshSucceeded, "router.refresh() must complete while startPairing awaits remote signer")
+        releaseSign.complete(Unit)
+        withTimeout(2_000L) { startJob.await() }
+
+        // 2. Single-pass unwrap via DatabaseNostrRepository: ordinary NIP-17 DM calls nip44Decrypt at most 2 times!
+        b.remoteSigner.recover()
+        b.remoteSigner.resetCounts()
+        val dmRumor = RumorAssembler.assembleRumor<Event>(
+            peer.pubKey.toHexKey(),
+            EventTemplate(
+                createdAt = b.now,
+                kind = ChatEvent.KIND,
+                tags = arrayOf(arrayOf("p", b.owner)),
+                content = "Ordinary NIP-17 DM",
+            ),
+        )
+        val dmSeal = SealEvent.create(
+            rumor = Rumor.create(dmRumor),
+            encryptTo = b.owner,
+            signer = NostrSignerInternal(peer),
+        )
+        val dmWrap = GiftWrapEvent.create(
+            event = dmSeal,
+            recipientPubKey = b.owner,
+            createdAt = b.now,
+        )
+
+        val (uPrefs, iPrefs) = newPrefs("single-pass")
+        val clientPriv = PrivateKey(ByteVector32(checkNotNull(KeyPair().privKey)))
+        val identityFlow = MutableStateFlow<Identity?>(
+            Identity.remoteSigner(
+                id = PrivateKey(ByteVector32(checkNotNull(account.privKey))).publicKey().xOnly().toWalletId(),
+                config = RemoteSignerConfig(
+                    userPublicKey = b.owner,
+                    remoteSignerPublicKey = b.owner,
+                    relays = listOf("wss://relay.invalid"),
+                    clientPrivateKey = clientPriv,
+                    hostKeySeed = ByteArray(32) { 3 },
+                ),
+                signer = b.signer,
+                userPrefs = uPrefs,
+                internalPrefs = iPrefs,
+            ),
+        )
+        val nostrRepo = DatabaseNostrRepository(
+            database = b.db,
+            scope = b.engineScope,
+            activeIdentity = identityFlow,
+        )
+        MarmotStandIn.seedProfile(b.db, b.owner, "Owner")
+        MarmotStandIn.seedProfile(b.db, peer.pubKey.toHexKey(), "Peer")
+
+        nostrRepo.saveNostrEvent(
+            nostrEvent = NostrEvent(
+                id = dmWrap.id,
+                pubKey = dmWrap.pubKey,
+                kind = dmWrap.kind,
+                tags = dmWrap.tags,
+                content = dmWrap.content,
+                sig = dmWrap.sig,
+                createdAt = Instant.fromEpochSeconds(dmWrap.createdAt),
+            ),
+            relayURL = "wss://relay.invalid",
+            synchronizationRelayURLs = listOf("wss://relay.invalid"),
+            level = 0,
+            activeKeyPair = b.deviceKeyPair,
+        )
+        assertEquals(
+            2,
+            b.remoteSigner.nip44DecryptCount.get(),
+            "Ordinary gift wrap on NIP-46 profile must decrypt outer wrap + inner seal ONCE (2 RPCs total, not 4 or 6)",
+        )
+    }
+}

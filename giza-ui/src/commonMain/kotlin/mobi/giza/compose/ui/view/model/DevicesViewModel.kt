@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
+import com.vitorpamplona.quartz.nip01Core.signers.SignerExceptions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
@@ -562,14 +563,40 @@ class DevicesViewModel(
                 throw e
             } catch (e: DatabaseStateRollbackException) {
                 throw e
-            } catch (_: Throwable) {
-                feedback.value = DeviceActionFeedback.ACTION_FAILED
+            } catch (t: Throwable) {
+                feedback.value = classifyActionFailureFeedback(t)
                 false
             }
         } finally {
             actionInProgress.value = false
             actionMutex.unlock()
         }
+    }
+
+    private fun classifyActionFailureFeedback(throwable: Throwable): DeviceActionFeedback {
+        var current: Throwable? = throwable
+        var steps = 0
+        while (current != null && steps < 32) {
+            when (current) {
+                is SignerExceptions.TimedOutException -> return DeviceActionFeedback.SIGNER_TIMED_OUT
+                is SignerExceptions.ManuallyUnauthorizedException,
+                is SignerExceptions.AutomaticallyUnauthorizedException,
+                is SignerExceptions.RunningOnBackgroundWithoutAutomaticPermissionException,
+                is SignerExceptions.ReadOnlyException,
+                is SignerExceptions.UnauthorizedDecryptionException,
+                is SignerExceptions.UnsupportedMethodException,
+                -> return DeviceActionFeedback.SIGNER_REJECTED
+                is SignerExceptions.SignerNotFoundException,
+                is SignerExceptions.CouldNotPerformException,
+                is SignerExceptions,
+                -> return DeviceActionFeedback.SIGNER_UNAVAILABLE
+            }
+            val next = current.cause
+            if (next === current) break
+            current = next
+            steps++
+        }
+        return DeviceActionFeedback.ACTION_FAILED
     }
 
     private fun matchesProfile(identity: Identity?): Boolean =

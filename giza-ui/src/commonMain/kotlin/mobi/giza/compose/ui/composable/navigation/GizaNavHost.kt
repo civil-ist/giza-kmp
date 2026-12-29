@@ -1025,7 +1025,7 @@ fun GizaNavHost(
                     activeUserPublicKey = route.activeUserPublicKey,
                     nostrEventId = route.nostrEventId,
                     nostrRepository = databaseNostrRepository,
-                    hasLocalSecret = activeIdentityState?.supportsDeviceGroups == true,
+                    supportsDeviceGroups = activeIdentityState?.supportsDeviceGroups == true,
                     pendingDeviceLinks = pendingDeviceLinks,
                     hostProfileActions = ui.profileActions,
                     onNavigateToHostRoute = { navController.navigate(it) },

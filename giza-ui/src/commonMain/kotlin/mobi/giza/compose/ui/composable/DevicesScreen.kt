@@ -66,6 +66,9 @@ import mobi.giza.compose.resources.Res
 import mobi.giza.compose.resources.device_action_failed
 import mobi.giza.compose.resources.device_auth_allow_remote_subtitle
 import mobi.giza.compose.resources.device_auth_allow_remote_title
+import mobi.giza.compose.resources.device_signer_rejected
+import mobi.giza.compose.resources.device_signer_timed_out
+import mobi.giza.compose.resources.device_signer_unavailable
 import mobi.giza.compose.resources.device_auth_cancelled
 import mobi.giza.compose.resources.device_auth_context_changed
 import mobi.giza.compose.resources.device_auth_failed
@@ -601,6 +604,9 @@ private fun FeedbackBannerCard(
         DeviceActionFeedback.AUTH_UNAVAILABLE -> stringResource(Res.string.device_auth_unavailable)
         DeviceActionFeedback.AUTH_CONTEXT_CHANGED -> stringResource(Res.string.device_auth_context_changed)
         DeviceActionFeedback.AUTH_FAILED -> stringResource(Res.string.device_auth_failed)
+        DeviceActionFeedback.SIGNER_TIMED_OUT -> stringResource(Res.string.device_signer_timed_out)
+        DeviceActionFeedback.SIGNER_REJECTED -> stringResource(Res.string.device_signer_rejected)
+        DeviceActionFeedback.SIGNER_UNAVAILABLE -> stringResource(Res.string.device_signer_unavailable)
         DeviceActionFeedback.ACTION_FAILED -> stringResource(Res.string.device_action_failed)
     }
     Card(
