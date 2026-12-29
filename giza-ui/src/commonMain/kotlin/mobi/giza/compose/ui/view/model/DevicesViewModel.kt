@@ -586,6 +586,7 @@ class DevicesViewModel(
                 is SignerExceptions.UnauthorizedDecryptionException,
                 is SignerExceptions.UnsupportedMethodException,
                 -> return DeviceActionFeedback.SIGNER_REJECTED
+                is SignerExceptions.NothingToDecrypt -> return DeviceActionFeedback.ACTION_FAILED
                 is SignerExceptions.SignerNotFoundException,
                 is SignerExceptions.CouldNotPerformException,
                 is SignerExceptions,

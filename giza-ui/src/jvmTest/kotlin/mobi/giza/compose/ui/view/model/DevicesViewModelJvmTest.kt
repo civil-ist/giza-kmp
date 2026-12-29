@@ -841,6 +841,10 @@ class DevicesViewModelJvmTest {
         assertFalse(vm.startLinking(okAuth, "Title", "Sub"))
         assertEquals(DeviceActionFeedback.SIGNER_UNAVAILABLE, vm.uiState.value.feedback)
 
+        ops.nextStartError = SignerExceptions.NothingToDecrypt()
+        assertFalse(vm.startLinking(okAuth, "Title", "Sub"))
+        assertEquals(DeviceActionFeedback.ACTION_FAILED, vm.uiState.value.feedback)
+
         ops.nextStartError = null
         vm.clearFeedback()
         assertTrue(vm.startLinking(okAuth, "Title", "Sub"))

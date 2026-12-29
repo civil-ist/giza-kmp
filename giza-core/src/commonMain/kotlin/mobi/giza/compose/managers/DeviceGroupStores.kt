@@ -30,6 +30,7 @@ import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.quartz.nip01Core.relay.normalizer.RelayUrlNormalizer
 import com.vitorpamplona.quartz.nip59Giftwrap.wraps.GiftWrapEvent
+import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
@@ -494,10 +495,33 @@ class DeviceGroupStores(
         }
     }
 
+    private object MaskDeferredKeyPackageRequestsContext : CoroutineContext.Element {
+        override val key: CoroutineContext.Key<*> = Key
+        object Key : CoroutineContext.Key<MaskDeferredKeyPackageRequestsContext>
+    }
+
+    /**
+     * Runs [block] while hiding `pendingKeyPackageRequests` from [work] loads and preserving any
+     * durable `pendingKeyPackageRequests` on [work] saves, so locked `MarmotDeviceGroupManager.refresh`
+     * / `applyStaged` calls never invoke NIP-46 `kind:450` signing while holding locks.
+     */
+    internal suspend fun <T> withMaskedPendingKeyPackageRequests(block: suspend () -> T): T =
+        withContext(MaskDeferredKeyPackageRequestsContext) { block() }
+
     val work = object : DeviceGroupWorkStore {
         override suspend fun load(): DeviceGroupWork? {
             if (isWorkScrubbed()) return null
-            return loadBlob(WORK)?.let { DeviceGroupWork.decode(it) }
+            val loaded = loadBlob(WORK)?.let { DeviceGroupWork.decode(it) } ?: return null
+            if (coroutineContext[MaskDeferredKeyPackageRequestsContext.Key] != null &&
+                loaded.pendingKeyPackageRequests.isNotEmpty()
+            ) {
+                return loaded.withDeferredOutbox(
+                    pendingKeyPackageRequests = emptyList(),
+                    rewindBroadcastPending = loaded.rewindBroadcastPending,
+                    broadcastRequestPending = loaded.broadcastRequestPending,
+                )
+            }
+            return loaded
         }
 
         override suspend fun save(work: DeviceGroupWork) {
@@ -505,8 +529,27 @@ class DeviceGroupStores(
                 try {
                     checkActive()
                     beforeWorkSaveHookForTest?.invoke()
+                    val effectiveWork = if (coroutineContext[MaskDeferredKeyPackageRequestsContext.Key] != null &&
+                        work.pendingKeyPackageRequests.isEmpty()
+                    ) {
+                        val existingPending = loadBlob(WORK)
+                            ?.let { DeviceGroupWork.decode(it) }
+                            ?.pendingKeyPackageRequests
+                            .orEmpty()
+                        if (existingPending.isNotEmpty()) {
+                            work.withDeferredOutbox(
+                                pendingKeyPackageRequests = existingPending,
+                                rewindBroadcastPending = work.rewindBroadcastPending,
+                                broadcastRequestPending = work.broadcastRequestPending,
+                            )
+                        } else {
+                            work
+                        }
+                    } else {
+                        work
+                    }
                     database.withMonotonicStateAdvance {
-                        persistWorkWithOverflowLocked(work)
+                        persistWorkWithOverflowLocked(effectiveWork)
                     }
                     workStateLock.withLock {
                         pendingEvictedKeptDeliveries.clear()

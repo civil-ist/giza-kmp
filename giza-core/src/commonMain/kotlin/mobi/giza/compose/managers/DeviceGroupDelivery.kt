@@ -5,6 +5,7 @@ import com.vitorpamplona.marmot.WelcomeDelivery
 import com.vitorpamplona.marmot.features.devicePairing.MarmotDevicePairingKinds
 import com.vitorpamplona.marmot.features.devicePairing.PairingDelivery
 import com.vitorpamplona.marmot.features.devicePairing.PairingMessage
+import com.vitorpamplona.marmot.features.devicePairing.PairingMessageException
 import com.vitorpamplona.marmot.mip02Welcome.MarmotPqWelcomeV1
 import com.vitorpamplona.quartz.marmot.mip02Welcome.WelcomeEvent
 import com.vitorpamplona.quartz.nip01Core.core.Event
@@ -156,8 +157,11 @@ object DeviceGroupDelivery {
             rumor.pubKey == signer.pubKey &&
             MarmotDevicePairingKinds.isPairingKind(rumor.kind)
         ) {
-            val message = PairingMessage.fromContent(rumor.kind, rumor.content)
-                ?: return GiftWrapInspection.NotForUsOrInvalid
+            val message = try {
+                PairingMessage.fromContent(rumor.kind, rumor.content)
+            } catch (_: PairingMessageException) {
+                return GiftWrapInspection.NotForUsOrInvalid
+            }
             return GiftWrapInspection.Pairing(PairingDelivery.Received(message, rumor.createdAt))
         }
 
@@ -181,6 +185,33 @@ object DeviceGroupDelivery {
         return GiftWrapInspection.Ordinary(seal = seal, rumor = rumor)
     }
 
+    private suspend fun createVerifiedSeal(
+        rumor: Event,
+        encryptTo: HexKey,
+        signer: NostrSigner,
+    ): SealEvent {
+        val template = SealEvent.build(
+            rumor = Rumor.create(rumor),
+            encryptTo = encryptTo,
+            signer = signer,
+        )
+        val seal: SealEvent = signer.sign(template)
+        val tagsMatch = seal.tags.size == template.tags.size &&
+            seal.tags.indices.all { i -> seal.tags[i].contentEquals(template.tags[i]) }
+        val valid = seal.pubKey == signer.pubKey &&
+            seal.kind == template.kind &&
+            seal.createdAt == template.createdAt &&
+            seal.content == template.content &&
+            tagsMatch &&
+            seal.verify()
+        if (!valid) {
+            throw SignerExceptions.CouldNotPerformException(
+                "Remote signer returned a SealEvent that did not match the requested template",
+            )
+        }
+        return seal
+    }
+
     suspend fun wrapPairing(
         message: PairingMessage,
         signer: NostrSigner,
@@ -192,7 +223,7 @@ object DeviceGroupDelivery {
             signer.pubKey,
             EventTemplate(createdAt = createdAt, kind = message.kind, tags = tags, content = message.content()),
         )
-        val seal = SealEvent.create(rumor = Rumor.create(rumor), encryptTo = signer.pubKey, signer = signer)
+        val seal = createVerifiedSeal(rumor = rumor, encryptTo = signer.pubKey, signer = signer)
         return GiftWrapEvent.create(
             event = seal,
             recipientPubKey = signer.pubKey,
@@ -231,7 +262,7 @@ object DeviceGroupDelivery {
             expiration(expiry)
         }
         val welcome = RumorAssembler.assembleRumor(signer.pubKey, template)
-        val seal = SealEvent.create(rumor = Rumor.create(welcome), encryptTo = recipientPubKey, signer = signer)
+        val seal = createVerifiedSeal(rumor = welcome, encryptTo = recipientPubKey, signer = signer)
         return WelcomeDelivery(
             giftWrapEvent = GiftWrapEvent.create(
                 event = seal,
