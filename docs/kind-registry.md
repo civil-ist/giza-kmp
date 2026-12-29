@@ -38,6 +38,7 @@ three places:
 | 30410–30416 | group inbox key ceremony | rumor, inner | `nostr/inbox/InboxKeyRitualEvents.kt` |
 | 30420–30428 | stored secrets | inner | `nostr/storedsecret/StoredSecretEvents.kt` |
 | 30430 | delivery receipt | inner | `nostr/DeliveryReceipt.kt` |
+| 30433, 30434 | device-group signed-state snapshot and request | inner | `managers/DeviceGroupSignedStateBridge.kt` |
 | 21059, 25100 | WebTorrent peer signals | relay (ephemeral) | `nostr/media/PeerSignals.kt` |
 | 25050–25055 | NIP-AC call events ([nips#2301](https://github.com/nostr-protocol/nips/pull/2301)): a NIP's, with quartz's constants, read by the library | relay (ephemeral, in 21059) | `nostr/call/CallSignals.kt` |
 | 31980, 31981 | group bunker policy | relay | `bunker/GroupBunkerPolicy.kt` |

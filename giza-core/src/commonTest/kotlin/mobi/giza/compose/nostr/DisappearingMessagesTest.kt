@@ -91,7 +91,7 @@ class DisappearingMessagesTest {
 
     @Test
     fun `pairing and hidden device coordination always expire`() {
-        (MarmotDevicePairingKinds.ALL + MarmotDeviceGroupKinds.ALL + GroupEvent.KIND + DeliveryReceipt.KIND).forEach { kind ->
+        (MarmotDevicePairingKinds.ALL + MarmotDeviceGroupKinds.ALL + mobi.giza.compose.managers.DeviceGroupSignedStateBridge.ALL_KINDS + GroupEvent.KIND + DeliveryReceipt.KIND).forEach { kind ->
             assertEquals(ExpiryClass.Protocol(DAY), DisappearingMessages.classOf(kind))
             assertEquals(createdAt + DAY, DisappearingMessages.expiryFor(kind, createdAt, OFF, emptyArray()))
         }

@@ -51,10 +51,10 @@ internal object DeviceGroupSignedStateBridge {
     const val SCHEMA_VERSION = "group-signed-state-v1"
 
     /** Device-group app event carrying a verified snapshot of one room's group-signed state. */
-    const val SNAPSHOT_KIND: Kind = 30431
+    const val SNAPSHOT_KIND: Kind = 30433
 
     /** Device-group app event asking a sibling for one room's group-signed state snapshot. */
-    const val REQUEST_KIND: Kind = 30432
+    const val REQUEST_KIND: Kind = 30434
 
     val ALL_KINDS: Set<Kind> = setOf(SNAPSHOT_KIND, REQUEST_KIND)
 
@@ -71,6 +71,12 @@ internal object DeviceGroupSignedStateBridge {
 
     /** Strict cap on carried confederation charters per room snapshot. */
     const val MAX_SNAPSHOT_CHARTERS = 16
+
+    /** Upper bound on room-event rows verified per section while assembling a snapshot. */
+    private const val MAX_CANDIDATE_SCAN = MAX_SNAPSHOT_EVENTS * 2
+
+    /** Upper bound on confederation charter rows verified while assembling a snapshot. */
+    private const val MAX_CHARTER_SCAN = MAX_SNAPSHOT_CHARTERS * 4
 
     /** Strict cap on request payload size in UTF-8 bytes. */
     const val MAX_REQUEST_BYTES = 2048
@@ -330,8 +336,7 @@ internal object DeviceGroupSignedStateBridge {
         }
 
         // Priority 1: Latest verified GroupKeyStateEvent (lives under its ceremony room or this room).
-        val keyStateEvent = runCatching { GroupKeyStateManager.signedEventFor(database, normalizedRoomId) }
-            .getOrNull()
+        val keyStateEvent = GroupKeyStateManager.signedEventFor(database, normalizedRoomId)
             ?.takeIf { it.signerKeyId == null }
             ?.toEvent()
             ?.takeIf { verifyKeyStateEvent(it, normalizedRoomId) != null }
@@ -339,10 +344,12 @@ internal object DeviceGroupSignedStateBridge {
         val seenRoomEventIds = HashSet<String>()
         keyStateEvent?.id?.lowercase()?.let(seenRoomEventIds::add)
 
+        val maxRoomMetadataAndPosts = (MAX_SNAPSHOT_EVENTS - (if (keyStateEvent != null) 1 else 0)).coerceAtLeast(0)
+
         // Priority 2: Verifiable room metadata (profile, relay lists, inbox key, subgroup certs).
         val priorityMetadata = ArrayList<Event>()
         fun addRoomEventCandidate(candidate: Event?) {
-            if (candidate == null) return
+            if (candidate == null || priorityMetadata.size >= maxRoomMetadataAndPosts) return
             val id = candidate.id.lowercase()
             if (id in seenRoomEventIds) return
             if (!verifyRoomMetadataEvent(candidate, normalizedRoomId, nowSeconds)) return
@@ -353,59 +360,83 @@ internal object DeviceGroupSignedStateBridge {
         val profileRows = database.groupSignedEventDao()
             .getByChatRoomIdAndKind(normalizedRoomId, MetadataEvent.KIND)
             .filter { it.signerKeyId == null }
-        addRoomEventCandidate(GroupNostrProfile.newestAmong(profileRows, normalizedRoomId)?.signedEvent?.toEvent())
+        addRoomEventCandidate(
+            newestVerifiedRoomEvent(profileRows, normalizedRoomId, nowSeconds) { row ->
+                GroupNostrProfile.of(row, normalizedRoomId) != null
+            },
+        )
 
         for (relaySet in GroupRelaySet.entries) {
             val relayRows = database.groupSignedEventDao()
                 .getByChatRoomIdAndKind(normalizedRoomId, relaySet.kind)
                 .filter { it.signerKeyId == null }
-            addRoomEventCandidate(GroupRelayList.newestAmong(relayRows, normalizedRoomId, relaySet).signedEvent?.toEvent())
+            addRoomEventCandidate(
+                newestVerifiedRoomEvent(relayRows, normalizedRoomId, nowSeconds) { row ->
+                    GroupRelayList.of(row, normalizedRoomId, relaySet) != null
+                },
+            )
         }
 
         val inboxKeyRows = database.groupSignedEventDao()
             .getByChatRoomIdAndKind(normalizedRoomId, InboxAnnouncement.KEY_KIND)
             .filter { it.signerKeyId == null }
-            .map { it.toEvent() }
-            .filter { GroupKeyStateEvent.isSignedByRoom(it, normalizedRoomId) && InboxAnnouncement.groupKeyOf(it) != null }
         addRoomEventCandidate(
-            InboxAnnouncement.newest(
-                candidates = inboxKeyRows,
-                now = nowSeconds,
-                createdAt = { it.createdAt },
-                id = { it.id },
-            ),
+            newestVerifiedInboxKey(inboxKeyRows, normalizedRoomId, nowSeconds),
         )
 
-        runCatching { SubgroupManager.subgroupsOf(database, normalizedRoomId) }
-            .getOrDefault(emptyList())
-            .forEach { subgroup ->
-                if (subgroup.certificate.signerKeyId == null) {
-                    addRoomEventCandidate(subgroup.certificate.toEvent())
-                }
-            }
+        val subgroupCertRows = database.groupSignedEventDao()
+            .getByChatRoomIdAndKind(normalizedRoomId, SubgroupBirthCertificateEvent.KIND)
+            .filter { it.signerKeyId == null }
+        val seenSubgroups = HashSet<String>()
+        var subgroupScanned = 0
+        for (row in newestFirstRows(subgroupCertRows)) {
+            if (priorityMetadata.size >= maxRoomMetadataAndPosts || subgroupScanned >= MAX_CANDIDATE_SCAN) break
+            subgroupScanned++
+            val event = row.toEvent()
+            val subgroupId = SubgroupBirthCertificateEvent.parseSubgroupChatRoomId(event.tags)?.lowercase() ?: continue
+            if (subgroupId in seenSubgroups) continue
+            if (!SubgroupBirthCertificateEvent.certifies(event, subgroupId, normalizedRoomId)) continue
+            seenSubgroups += subgroupId
+            addRoomEventCandidate(event)
+        }
 
         // Priority 2b: Verifiable confederation membership charters naming this room.
-        val charterCandidates = database.confederationDao()
+        val charterRows = database.confederationDao()
             .getChartersNaming(normalizedRoomId)
-            .map { it.toEvent() }
-            .mapNotNull { event ->
-                val charter = verifyCharterEvent(event, normalizedRoomId) ?: return@mapNotNull null
-                charter.confederation.lowercase() to event
+            .sortedWith(compareByDescending<ConfederationEvent> { it.eventCreatedAt }.thenBy { it.id })
+        val charterCandidates = ArrayList<Event>()
+        val seenConfederations = HashSet<String>()
+        var charterScanned = 0
+        for (row in charterRows) {
+            if (charterCandidates.size >= MAX_SNAPSHOT_CHARTERS || charterScanned >= MAX_CHARTER_SCAN) break
+            charterScanned++
+            val event = row.toEvent()
+            val charter = verifyCharterEvent(event, normalizedRoomId) ?: continue
+            val confKey = charter.confederation.lowercase()
+            if (seenConfederations.add(confKey)) {
+                charterCandidates += event
             }
-            .distinctBy { it.first }
-            .map { it.second }
-            .take(MAX_SNAPSHOT_CHARTERS)
+        }
 
-        // Priority 3: Verifiable group posts, newest first, bounded by remaining budget.
+        // Priority 3: Verifiable group posts, newest first, lazily verified and bounded by remaining budget.
         val postRows = database.groupSignedEventDao()
             .getByChatRoomIdAndKind(normalizedRoomId, TextNoteEvent.KIND)
             .filter { it.signerKeyId == null }
-        val postCandidates = GroupPost.newestFirstAmong(postRows, normalizedRoomId)
-            .map { it.signedEvent.toEvent() }
-            .filter { candidate ->
-                val id = candidate.id.lowercase()
-                id !in seenRoomEventIds && verifyRoomMetadataEvent(candidate, normalizedRoomId, nowSeconds)
+        val remainingPostSlots = (maxRoomMetadataAndPosts - priorityMetadata.size - charterCandidates.size).coerceAtLeast(0)
+        val postCandidates = ArrayList<Event>()
+        if (remainingPostSlots > 0) {
+            var postScanned = 0
+            for (row in newestFirstRows(postRows)) {
+                if (postCandidates.size >= remainingPostSlots || postScanned >= MAX_CANDIDATE_SCAN) break
+                postScanned++
+                val event = row.toEvent()
+                val id = event.id.lowercase()
+                if (id in seenRoomEventIds) continue
+                if (!verifyRoomMetadataEvent(event, normalizedRoomId, nowSeconds)) continue
+                seenRoomEventIds += id
+                postCandidates += event
             }
+        }
 
         return packSnapshotWithinCaps(
             fromSlot = normalizedFrom,
@@ -599,61 +630,70 @@ internal object DeviceGroupSignedStateBridge {
         charters: List<Event>,
         posts: List<Event>,
     ): Snapshot? {
+        val baseJson = buildSnapshotJson(
+            Snapshot(
+                fromSlot = fromSlot,
+                toSlot = toSlot,
+                roomId = roomId,
+            ),
+        )
+        var rawBytes = baseJson.encodeToByteArray().size
+        var escapedBytes = ChronicleEvent.escapedByteSize(baseJson)
+        var total = 0
+
         var chosenKeyState: Event? = null
         val chosenEvents = ArrayList<Event>()
         val chosenCharters = ArrayList<Event>()
 
-        fun currentFits(
-            candidateKeyState: Event? = chosenKeyState,
-            candidateEvents: List<Event> = chosenEvents,
-            candidateCharters: List<Event> = chosenCharters,
-        ): Boolean {
-            val total = (if (candidateKeyState != null) 1 else 0) + candidateEvents.size + candidateCharters.size
-            if (total == 0 || total > MAX_SNAPSHOT_EVENTS || candidateCharters.size > MAX_SNAPSHOT_CHARTERS) {
-                return false
-            }
-            val encoded = buildSnapshotJson(
-                Snapshot(
-                    fromSlot = fromSlot,
-                    toSlot = toSlot,
-                    roomId = roomId,
-                    keyState = candidateKeyState,
-                    events = candidateEvents,
-                    charters = candidateCharters,
-                ),
-            )
-            return fitsWithinSnapshotByteCap(encoded)
+        fun encodedEventSizes(event: Event): Pair<Int, Int> {
+            val compact = CommonJson.parseToJsonElement(event.toJson()).toString()
+            return compact.encodeToByteArray().size to ChronicleEvent.escapedByteSize(compact)
         }
 
-        if (keyState != null && currentFits(candidateKeyState = keyState)) {
-            chosenKeyState = keyState
+        if (keyState != null && total < MAX_SNAPSHOT_EVENTS) {
+            val keyPrefix = ",\"$FIELD_KEY_STATE\":"
+            val (evRaw, evEsc) = encodedEventSizes(keyState)
+            val addRaw = keyPrefix.encodeToByteArray().size + evRaw
+            val addEsc = ChronicleEvent.escapedByteSize(keyPrefix) + evEsc
+            if (rawBytes + addRaw <= MAX_SNAPSHOT_BYTES && escapedBytes + addEsc <= MAX_SNAPSHOT_BYTES) {
+                chosenKeyState = keyState
+                rawBytes += addRaw
+                escapedBytes += addEsc
+                total++
+            }
+        }
+
+        fun tryAddTo(list: ArrayList<Event>, event: Event, maxListSize: Int = MAX_SNAPSHOT_EVENTS): Boolean {
+            if (total >= MAX_SNAPSHOT_EVENTS || list.size >= maxListSize) return false
+            val comma = if (list.isEmpty()) 0 else 1
+            val (evRaw, evEsc) = encodedEventSizes(event)
+            val addRaw = comma + evRaw
+            val addEsc = comma + evEsc
+            if (rawBytes + addRaw > MAX_SNAPSHOT_BYTES || escapedBytes + addEsc > MAX_SNAPSHOT_BYTES) {
+                return false
+            }
+            list += event
+            rawBytes += addRaw
+            escapedBytes += addEsc
+            total++
+            return true
         }
 
         for (event in priorityMetadata) {
-            val next = chosenEvents + event
-            if (currentFits(candidateEvents = next)) {
-                chosenEvents += event
-            }
+            tryAddTo(chosenEvents, event)
         }
 
         for (charter in charters) {
-            val next = chosenCharters + charter
-            if (currentFits(candidateCharters = next)) {
-                chosenCharters += charter
-            }
+            tryAddTo(chosenCharters, charter, MAX_SNAPSHOT_CHARTERS)
         }
 
         for (post in posts) {
-            val next = chosenEvents + post
-            if (currentFits(candidateEvents = next)) {
-                chosenEvents += post
-            }
+            tryAddTo(chosenEvents, post)
         }
 
-        val total = (if (chosenKeyState != null) 1 else 0) + chosenEvents.size + chosenCharters.size
         if (total == 0) return null
 
-        return Snapshot(
+        val snapshot = Snapshot(
             fromSlot = fromSlot,
             toSlot = toSlot,
             roomId = roomId,
@@ -661,6 +701,46 @@ internal object DeviceGroupSignedStateBridge {
             events = chosenEvents,
             charters = chosenCharters,
         )
+        return snapshot.takeIf { fitsWithinSnapshotByteCap(buildSnapshotJson(it)) }
+    }
+
+    private fun newestFirstRows(rows: List<GroupSignedEvent>): List<GroupSignedEvent> =
+        rows.sortedWith(compareByDescending<GroupSignedEvent> { it.createdAt }.thenBy { it.id })
+
+    private fun newestVerifiedRoomEvent(
+        rows: List<GroupSignedEvent>,
+        roomId: HexKey,
+        nowSeconds: Long,
+        predicate: (GroupSignedEvent) -> Boolean,
+    ): Event? {
+        var scanned = 0
+        for (row in newestFirstRows(rows)) {
+            if (scanned >= MAX_CANDIDATE_SCAN) break
+            scanned++
+            val event = row.toEvent()
+            if (verifyRoomMetadataEvent(event, roomId, nowSeconds) && predicate(row)) {
+                return event
+            }
+        }
+        return null
+    }
+
+    private fun newestVerifiedInboxKey(
+        rows: List<GroupSignedEvent>,
+        roomId: HexKey,
+        nowSeconds: Long,
+    ): Event? {
+        var scanned = 0
+        for (row in newestFirstRows(rows)) {
+            if (scanned >= MAX_CANDIDATE_SCAN) break
+            scanned++
+            val event = row.toEvent()
+            if (InboxAnnouncement.overFutureSkew(event.createdAt, nowSeconds)) continue
+            if (GroupKeyStateEvent.isSignedByRoom(event, roomId) && InboxAnnouncement.groupKeyOf(event) != null) {
+                return event
+            }
+        }
+        return null
     }
 
     private fun buildSnapshotJson(snapshot: Snapshot): String = buildJsonObject {

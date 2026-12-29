@@ -126,6 +126,7 @@ private const val KEY_PACKAGE_REQUEST_MIN_INTERVAL_SECS = 60L
 private const val KEY_PACKAGE_TARGET_PER_SIBLING = 4
 private const val MAX_OWN_LEAF_RETAGS_PER_TICK = 2
 private const val MAX_PENDING_OUTBOUND_APP_EVENTS = 256
+private const val MAX_SIGNED_STATE_THROTTLE_ENTRIES = 256
 
 /** Production-path pairing and hidden-event routing for one engine and one account. */
 @OptIn(ExperimentalEncodingApi::class)
@@ -172,6 +173,7 @@ class DeviceGroupRouter(
     private var outboundAppEventsDirty = false
     private val lastKeyPackageRequestAt = hashMapOf<Pair<HexKey, Int>, Long>()
     private val lastSignedStateRequestAt = hashMapOf<Pair<HexKey, HexKey>, Long>()
+    private val lastSignedStateResponseAt = hashMapOf<Pair<HexKey, HexKey>, Long>()
     private val lastInventoryRevision = hashMapOf<HexKey, Long>()
     private var inventoryRevisionsLoaded = false
     private val lastInventoryFingerprint = hashMapOf<HexKey, String>()
@@ -219,6 +221,12 @@ class DeviceGroupRouter(
     private enum class AppEventDispatchOutcome {
         DROP,
         KEEP,
+    }
+
+    private enum class SignedStateEnqueueResult {
+        ENQUEUED,
+        NO_SIGNED_STATE,
+        OUTBOX_FULL,
     }
 
     private enum class PairingPhase {
@@ -1071,18 +1079,20 @@ class DeviceGroupRouter(
                 owedAt = now,
             ),
         )
-        runCatching {
-            enqueueSignedStateSnapshotForRoutingLocked(deviceGroupId, pending.routingId, pending.slot, now)
-        }.onFailure { err ->
-            if (err is CancellationException || err is mobi.giza.compose.security.DatabaseStateRollbackException) throw err
-            logger.w("Failed queueing group-signed state snapshot for ${pending.routingId.take(8)}…: ${err.message}", err)
-        }
-        if (outboundAppEventsDirty) {
-            persistPendingOutboundAppEventsLocked()
-        }
+        val chatRoomId = database.marmotRoutingDao().chatRoomIdFor(pending.routingId)
+        stores.savePendingSignedStateWork(
+            PendingSignedStateWork(
+                kind = DeviceGroupStores.SIGNED_STATE_WORK_PUSH,
+                chatRoomId = chatRoomId,
+                targetSlot = pending.slot,
+                createdAt = now,
+            ),
+        )
         engine.withStateTransition { groups.refresh() }
-        // Only remove durable pending record AFTER Repair, kind:461 enqueue, and OwedHistory succeed.
+        // Only remove durable pending record AFTER Repair, kind:461 enqueue, OwedHistory,
+        // and durable signed-state push obligation succeed.
         stores.removePendingSiblingAdd(pending.obligationId)
+        drainSignedStateBestEffortLocked(deviceGroupId, now)
         return true
     }
 
@@ -1281,27 +1291,32 @@ class DeviceGroupRouter(
         return true
     }
 
-    private suspend fun enqueueSignedStateSnapshotForRoutingLocked(
-        deviceGroupId: HexKey,
-        routingId: HexKey,
-        targetSlot: HexKey,
+    private fun pruneSignedStateThrottleMap(
+        map: MutableMap<Pair<HexKey, HexKey>, Long>,
         now: Long,
-    ): Boolean = enqueueSignedStateSnapshotForChatRoomLocked(
-        deviceGroupId = deviceGroupId,
-        chatRoomId = database.marmotRoutingDao().chatRoomIdFor(routingId),
-        targetSlot = targetSlot,
-        now = now,
-    )
+    ) {
+        map.entries.removeAll { (_, ts) -> now - ts >= DeviceGroupSignedStateBridge.REQUEST_MIN_INTERVAL_SECS }
+        if (map.size >= MAX_SIGNED_STATE_THROTTLE_ENTRIES) {
+            val oldestKey = map.minByOrNull { it.value }?.key
+            if (oldestKey != null) map.remove(oldestKey)
+        }
+    }
 
     private suspend fun enqueueSignedStateSnapshotForChatRoomLocked(
         deviceGroupId: HexKey,
         chatRoomId: HexKey,
         targetSlot: HexKey,
         now: Long,
-    ): Boolean {
+    ): SignedStateEnqueueResult {
         ensurePendingOutboundAppEventsLoadedLocked()
         val logicalKey = DeviceGroupSignedStateBridge.snapshotLogicalKey(chatRoomId, targetSlot)
-        if (!canEnqueueOutboundAppEventLocked(logicalKey)) return false
+        if (logicalKey in pendingOutboundAppEvents) {
+            if (outboundAppEventsDirty) {
+                persistPendingOutboundAppEventsLocked()
+            }
+            return SignedStateEnqueueResult.ENQUEUED
+        }
+        if (!canEnqueueOutboundAppEventLocked(logicalKey)) return SignedStateEnqueueResult.OUTBOX_FULL
         val rumor = DeviceGroupSignedStateBridge.buildSnapshotRumorForRoom(
             database = database,
             ownerPublicKey = manager.signer.pubKey,
@@ -1309,43 +1324,172 @@ class DeviceGroupRouter(
             toSlot = targetSlot,
             chatRoomId = chatRoomId,
             nowSeconds = now,
-        ) ?: return false
+        ) ?: return SignedStateEnqueueResult.NO_SIGNED_STATE
         val signedEvent = engine.withStateTransition { manager.buildGroupMessage(deviceGroupId, rumor).signedEvent }
-        return enqueueOutboundAppEventLocked(logicalKey, signedEvent)
+        if (!enqueueOutboundAppEventLocked(logicalKey, signedEvent)) {
+            return SignedStateEnqueueResult.OUTBOX_FULL
+        }
+        try {
+            persistPendingOutboundAppEventsLocked()
+        } catch (t: Throwable) {
+            pendingOutboundAppEvents.remove(logicalKey)
+            throw t
+        }
+        return SignedStateEnqueueResult.ENQUEUED
     }
 
-    private suspend fun afterSiblingRoomJoinedLocked(
+    private suspend fun enqueueSignedStateRequestForChatRoomLocked(
+        deviceGroupId: HexKey,
+        chatRoomId: HexKey,
+        targetSlot: HexKey,
+        now: Long,
+    ): SignedStateEnqueueResult {
+        ensurePendingOutboundAppEventsLoadedLocked()
+        val normalizedRoomId = chatRoomId.lowercase()
+        if (database.groupKeyStateDao().getByChatRoomId(normalizedRoomId) != null) {
+            return SignedStateEnqueueResult.NO_SIGNED_STATE
+        }
+        val logicalKey = DeviceGroupSignedStateBridge.requestLogicalKey(normalizedRoomId, targetSlot)
+        if (logicalKey in pendingOutboundAppEvents) {
+            if (outboundAppEventsDirty) {
+                persistPendingOutboundAppEventsLocked()
+            }
+            return SignedStateEnqueueResult.ENQUEUED
+        }
+        if (!canEnqueueOutboundAppEventLocked(logicalKey)) return SignedStateEnqueueResult.OUTBOX_FULL
+        val throttleKey = normalizedRoomId to targetSlot.lowercase()
+        if (lastSignedStateRequestAt[throttleKey]?.let {
+                now - it < DeviceGroupSignedStateBridge.REQUEST_MIN_INTERVAL_SECS
+            } == true
+        ) {
+            return SignedStateEnqueueResult.ENQUEUED
+        }
+        val rumor = DeviceGroupSignedStateBridge.buildRequestRumorIfMissingKeyState(
+            database = database,
+            ownerPublicKey = manager.signer.pubKey,
+            fromSlot = groups.trust().ownSlot,
+            toSlot = targetSlot,
+            chatRoomId = normalizedRoomId,
+            nowSeconds = now,
+        ) ?: return SignedStateEnqueueResult.NO_SIGNED_STATE
+        val signedEvent = engine.withStateTransition { manager.buildGroupMessage(deviceGroupId, rumor).signedEvent }
+        if (!enqueueOutboundAppEventLocked(logicalKey, signedEvent)) {
+            return SignedStateEnqueueResult.OUTBOX_FULL
+        }
+        try {
+            persistPendingOutboundAppEventsLocked()
+        } catch (t: Throwable) {
+            pendingOutboundAppEvents.remove(logicalKey)
+            throw t
+        }
+        pruneSignedStateThrottleMap(lastSignedStateRequestAt, now)
+        lastSignedStateRequestAt[throttleKey] = now
+        return SignedStateEnqueueResult.ENQUEUED
+    }
+
+    private suspend fun recordSignedStateRequestIfMissingLocked(
         deviceGroupId: HexKey,
         routingId: HexKey,
         senderSlot: HexKey,
-    ) {
+        now: Long,
+    ): HexKey? {
         retryPendingAppEventsLocked(onlyGroupId = deviceGroupId)
-        val now = clock()
-        runCatching {
-            val chatRoomId = database.marmotRoutingDao().chatRoomIdFor(routingId)
-            ensurePendingOutboundAppEventsLoadedLocked()
-            val logicalKey = DeviceGroupSignedStateBridge.requestLogicalKey(chatRoomId, senderSlot)
-            if (logicalKey in pendingOutboundAppEvents || !canEnqueueOutboundAppEventLocked(logicalKey)) return@runCatching
-            val throttleKey = chatRoomId.lowercase() to senderSlot.lowercase()
-            if (lastSignedStateRequestAt[throttleKey]?.let { now - it < DeviceGroupSignedStateBridge.REQUEST_MIN_INTERVAL_SECS } == true) {
-                return@runCatching
-            }
-            val rumor = DeviceGroupSignedStateBridge.buildRequestRumorIfMissingKeyState(
-                database = database,
-                ownerPublicKey = manager.signer.pubKey,
-                fromSlot = groups.trust().ownSlot,
-                toSlot = senderSlot,
+        val chatRoomId = database.marmotRoutingDao().chatRoomIdFor(routingId).lowercase()
+        if (database.groupKeyStateDao().getByChatRoomId(chatRoomId) != null) {
+            return null
+        }
+        deviceStores?.savePendingSignedStateWork(
+            PendingSignedStateWork(
+                kind = DeviceGroupStores.SIGNED_STATE_WORK_REQUEST,
                 chatRoomId = chatRoomId,
-                nowSeconds = now,
-            ) ?: return@runCatching
-            val signedEvent = engine.withStateTransition { manager.buildGroupMessage(deviceGroupId, rumor).signedEvent }
-            if (enqueueOutboundAppEventLocked(logicalKey, signedEvent)) {
-                lastSignedStateRequestAt[throttleKey] = now
-                persistPendingOutboundAppEventsLocked()
+                targetSlot = senderSlot,
+                createdAt = now,
+            ),
+        )
+        return chatRoomId
+    }
+
+    private suspend fun drainPendingSignedStateWorkLocked(
+        deviceGroupId: HexKey,
+        now: Long,
+    ): Pair<Boolean, Boolean> {
+        val stores = deviceStores ?: return false to false
+        val items = stores.loadPendingSignedStateWork()
+        if (items.isEmpty()) return false to false
+        val roster = engine.withStateTransition { groups.roster() } ?: return false to true
+        var madeProgress = false
+        var needsMoreWork = false
+        for (item in items) {
+            if (!engine.isActive) break
+            if (now - item.createdAt > DeviceGroupSignedStateBridge.MAX_DEFERRED_SNAPSHOT_AGE_SECONDS) {
+                stores.removePendingSignedStateWork(item.key)
+                continue
             }
-        }.onFailure { err ->
-            if (err is CancellationException || err is mobi.giza.compose.security.DatabaseStateRollbackException) throw err
-            logger.w("Failed requesting group-signed state for ${routingId.take(8)}…: ${err.message}", err)
+            val targetDevice = roster.device(item.targetSlot)
+            val targetEligible = targetDevice != null &&
+                (targetDevice.status == DeviceStatusV1.ACTIVE || targetDevice.status == DeviceStatusV1.INACTIVE)
+            if (!targetEligible) {
+                stores.removePendingSignedStateWork(item.key)
+                continue
+            }
+            val result = try {
+                when (item.kind) {
+                    DeviceGroupStores.SIGNED_STATE_WORK_PUSH ->
+                        enqueueSignedStateSnapshotForChatRoomLocked(deviceGroupId, item.chatRoomId, item.targetSlot, now)
+                    DeviceGroupStores.SIGNED_STATE_WORK_REQUEST ->
+                        enqueueSignedStateRequestForChatRoomLocked(deviceGroupId, item.chatRoomId, item.targetSlot, now)
+                    else -> SignedStateEnqueueResult.NO_SIGNED_STATE
+                }
+            } catch (e: CancellationException) {
+                engine.schedulePendingDeviceGroupContinuationDrain()
+                engine.scheduleDeviceGroupRoomSyncPump(this)
+                throw e
+            } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
+                throw e
+            } catch (t: Throwable) {
+                logger.w("Deferring signed-state work ${item.key} after transient failure: ${t.message}", t)
+                needsMoreWork = true
+                null
+            }
+            when (result) {
+                SignedStateEnqueueResult.ENQUEUED -> {
+                    stores.removePendingSignedStateWork(item.key)
+                    madeProgress = true
+                }
+                SignedStateEnqueueResult.NO_SIGNED_STATE -> {
+                    stores.removePendingSignedStateWork(item.key)
+                }
+                SignedStateEnqueueResult.OUTBOX_FULL -> {
+                    needsMoreWork = true
+                }
+                null -> Unit
+            }
+        }
+        return madeProgress to needsMoreWork
+    }
+
+    private suspend fun drainSignedStateBestEffortLocked(
+        deviceGroupId: HexKey,
+        now: Long,
+    ) {
+        val (madeProgress, needsMoreWork) = try {
+            drainPendingSignedStateWorkLocked(deviceGroupId, now)
+        } catch (e: CancellationException) {
+            engine.schedulePendingDeviceGroupContinuationDrain()
+            engine.scheduleDeviceGroupRoomSyncPump(this)
+            throw e
+        } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
+            throw e
+        } catch (t: Throwable) {
+            logger.w("Deferring group-signed state drain after transient failure: ${t.message}", t)
+            false to true
+        }
+        if (madeProgress) {
+            scheduleOutboxRetry()
+        }
+        if (needsMoreWork) {
+            engine.schedulePendingDeviceGroupContinuationDrain()
+            engine.scheduleDeviceGroupRoomSyncPump(this)
         }
     }
 
@@ -1383,18 +1527,36 @@ class DeviceGroupRouter(
         }
         DeviceGroupSignedStateBridge.REQUEST_KIND -> {
             val request = DeviceGroupSignedStateBridge.decodeRequest(inner.content) ?: return AppEventDispatchOutcome.DROP
-            if (request.fromSlot.equals(senderSlot, ignoreCase = true) &&
-                request.toSlot.equals(groups.trust().ownSlot, ignoreCase = true)
+            if (!request.fromSlot.equals(senderSlot, ignoreCase = true) ||
+                !request.toSlot.equals(groups.trust().ownSlot, ignoreCase = true)
             ) {
-                runCatching {
-                    enqueueSignedStateSnapshotForChatRoomLocked(deviceGroupId, request.roomId, senderSlot, now)
-                    if (outboundAppEventsDirty) persistPendingOutboundAppEventsLocked()
-                }.onFailure { err ->
-                    if (err is CancellationException || err is mobi.giza.compose.security.DatabaseStateRollbackException) throw err
-                    logger.w("Failed answering group-signed state request for ${request.roomId.take(8)}…: ${err.message}", err)
+                return AppEventDispatchOutcome.DROP
+            }
+            val responseKey = request.roomId.lowercase() to senderSlot.lowercase()
+            if (lastSignedStateResponseAt[responseKey]?.let {
+                    now - it < DeviceGroupSignedStateBridge.REQUEST_MIN_INTERVAL_SECS
+                } == true
+            ) {
+                return AppEventDispatchOutcome.DROP
+            }
+            when (enqueueSignedStateSnapshotForChatRoomLocked(deviceGroupId, request.roomId, senderSlot, now)) {
+                SignedStateEnqueueResult.ENQUEUED -> {
+                    pruneSignedStateThrottleMap(lastSignedStateResponseAt, now)
+                    lastSignedStateResponseAt[responseKey] = now
+                    scheduleOutboxRetry()
+                    AppEventDispatchOutcome.DROP
+                }
+                SignedStateEnqueueResult.NO_SIGNED_STATE -> AppEventDispatchOutcome.DROP
+                SignedStateEnqueueResult.OUTBOX_FULL -> {
+                    if (now - entryCreatedAt > DeviceGroupSignedStateBridge.MAX_DEFERRED_SNAPSHOT_AGE_SECONDS) {
+                        AppEventDispatchOutcome.DROP
+                    } else {
+                        engine.schedulePendingDeviceGroupContinuationDrain()
+                        engine.scheduleDeviceGroupRoomSyncPump(this)
+                        AppEventDispatchOutcome.KEEP
+                    }
                 }
             }
-            AppEventDispatchOutcome.DROP
         }
         else -> AppEventDispatchOutcome.DROP
     }
@@ -1520,6 +1682,20 @@ class DeviceGroupRouter(
             deviceGroupId = deviceGroupId,
             now = now,
         )
+        val (signedStateProgress, signedStateNeedsMoreWork) = drainPendingSignedStateWorkLocked(
+            deviceGroupId = deviceGroupId,
+            now = now,
+        )
+        val pendingAppEventsBackpressured = hasPendingAppEventsLocked() &&
+            pendingOutboundAppEvents.size >= MAX_PENDING_OUTBOUND_APP_EVENTS
+        val retriedAppEvents = if (!pendingAppEventsBackpressured && hasPendingAppEventsLocked()) {
+            retryPendingAppEventsLocked(onlyGroupId = deviceGroupId)
+        } else {
+            false
+        }
+        if (retriedAppEvents) {
+            engine.withStateTransition { groups.refresh() }
+        }
 
         return engine.withStateTransition {
             val deviceGroup = engine.groupManager.getGroup(deviceGroupId) ?: return@withStateTransition null
@@ -1679,7 +1855,11 @@ class DeviceGroupRouter(
 
             val smallState = groups.smallState()
             val operations = ArrayList<PlannedRoomSyncOp>()
-            var needsMoreWork = roomLoadFailed || reconciledNeedsMoreWork || outboxDeferred
+            var needsMoreWork = roomLoadFailed ||
+                reconciledNeedsMoreWork ||
+                signedStateNeedsMoreWork ||
+                pendingAppEventsBackpressured ||
+                outboxDeferred
             var retagsPlanned = 0
 
             val fallbackRelayUrls = relays().map { it.url }
@@ -1827,7 +2007,7 @@ class DeviceGroupRouter(
             PlannedOutboundRoomSync(
                 operations = operations,
                 hasAppEventsToFlush = groups.peekOutbox().isNotEmpty() || pendingOutboundAppEvents.isNotEmpty(),
-                madeProgress = reconciledProgress,
+                madeProgress = reconciledProgress || signedStateProgress || retriedAppEvents,
                 needsMoreWork = needsMoreWork,
             ) to inventoryUpdatesToPersist
         }?.let { (plan, inventoryUpdates) ->
@@ -2465,6 +2645,7 @@ class DeviceGroupRouter(
             stores?.clearPendingAppEvents()
             stores?.clearPendingSiblingAdds()
             stores?.clearPendingOutboundAppEvents()
+            stores?.clearPendingSignedStateWork()
             stores?.clearInventoryRevisions()
             inMemoryPendingSiblingWelcomes.clear()
             inMemoryPendingAppEvents.clear()
@@ -2473,6 +2654,8 @@ class DeviceGroupRouter(
             pendingOutboundAppEventsLoaded = false
             outboundAppEventsDirty = false
             lastKeyPackageRequestAt.clear()
+            lastSignedStateRequestAt.clear()
+            lastSignedStateResponseAt.clear()
             lastInventoryRevision.clear()
             inventoryRevisionsLoaded = false
             lastInventoryFingerprint.clear()
@@ -2541,15 +2724,38 @@ class DeviceGroupRouter(
 
     internal suspend fun drainPendingContinuations(): Boolean {
         if (!engine.isActive) return false
-        return mutex.withLock {
-            if (!engine.isActive) return@withLock false
+        val (hasRemaining, hasOutbound) = mutex.withLock {
+            if (!engine.isActive) return@withLock false to false
             engine.evictRejectedMaterializations()
             if (retryPendingAppEventsLocked()) {
                 engine.withStateTransition { groups.refresh() }
             }
             retryPendingSiblingWelcomesLocked(fromReplay = false)
+            groups.deviceGroupNostrId()?.let { deviceGroupId ->
+                drainPendingSignedStateWorkLocked(deviceGroupId, clock())
+            }
             refreshSnapshotLocked()
-            hasPendingContinuationsLocked()
+            val remaining = hasPendingContinuationsLocked()
+            val outbound = groups.peekOutbox().isNotEmpty() || pendingOutboundAppEvents.isNotEmpty()
+            remaining to outbound
+        }
+        if (hasOutbound) {
+            scheduleOutboxRetry()
+        }
+        return hasRemaining
+    }
+
+    private suspend fun hasPendingAppEventsLocked(): Boolean {
+        if (inMemoryPendingAppEvents.isNotEmpty()) return true
+        val stores = deviceStores ?: return false
+        return try {
+            stores.loadPendingAppEvents().isNotEmpty()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
+            throw e
+        } catch (_: Throwable) {
+            true
         }
     }
 
@@ -2559,7 +2765,9 @@ class DeviceGroupRouter(
         }
         val stores = deviceStores ?: return false
         return try {
-            stores.loadPendingAppEvents().isNotEmpty() || stores.loadPendingSiblingWelcomes().isNotEmpty()
+            stores.loadPendingAppEvents().isNotEmpty() ||
+                stores.loadPendingSiblingWelcomes().isNotEmpty() ||
+                stores.loadPendingSignedStateWork().isNotEmpty()
         } catch (e: CancellationException) {
             throw e
         } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
@@ -3526,13 +3734,17 @@ class DeviceGroupRouter(
                             groups.onChatAdmitted(joinResult.nostrGroupId, inheritedGeneration = it, founded = false)
                         }
                     }
-                    consumeIssuedKeyPackageLocked(kpStore, issued.ref)
-                    dropPending()
-                    afterSiblingRoomJoinedLocked(
+                    val pendingSignedStateRoomId = recordSignedStateRequestIfMissingLocked(
                         deviceGroupId = entry.groupId,
                         routingId = joinResult.nostrGroupId,
                         senderSlot = entry.senderSlot,
+                        now = clock(),
                     )
+                    consumeIssuedKeyPackageLocked(kpStore, issued.ref)
+                    dropPending()
+                    if (pendingSignedStateRoomId != null) {
+                        drainSignedStateBestEffortLocked(entry.groupId, clock())
+                    }
                 } catch (e: CancellationException) {
                     engine.schedulePendingDeviceGroupContinuationDrain()
                     throw e
@@ -3555,13 +3767,17 @@ class DeviceGroupRouter(
                             groups.onChatAdmitted(joinResult.nostrGroupId, inheritedGeneration = it, founded = false)
                         }
                     }
-                    consumeIssuedKeyPackageLocked(kpStore, issued.ref)
-                    dropPending()
-                    afterSiblingRoomJoinedLocked(
+                    val pendingSignedStateRoomId = recordSignedStateRequestIfMissingLocked(
                         deviceGroupId = entry.groupId,
                         routingId = joinResult.nostrGroupId,
                         senderSlot = entry.senderSlot,
+                        now = clock(),
                     )
+                    consumeIssuedKeyPackageLocked(kpStore, issued.ref)
+                    dropPending()
+                    if (pendingSignedStateRoomId != null) {
+                        drainSignedStateBestEffortLocked(entry.groupId, clock())
+                    }
                 } catch (e: CancellationException) {
                     engine.schedulePendingDeviceGroupContinuationDrain()
                     throw e
@@ -3948,18 +4164,24 @@ class DeviceGroupRouter(
                 if (ackedAppIds.isEmpty()) break
             }
 
-            val hasRemainder = mutex.withLock {
+            val (hasRemainder, hasPendingContinuations) = mutex.withLock {
                 if (!engine.isActive) {
-                    false
+                    false to false
                 } else {
                     if (madeProgress) {
                         refreshSnapshotLocked()
                     }
-                    groups.peekOutbox().isNotEmpty() || pendingOutboundAppEvents.isNotEmpty()
+                    val rem = groups.peekOutbox().isNotEmpty() || pendingOutboundAppEvents.isNotEmpty()
+                    val cont = madeProgress && hasPendingContinuationsLocked()
+                    rem to cont
                 }
             }
             if (hasRemainder) {
                 scheduleOutboxRetry()
+            }
+            if (hasPendingContinuations) {
+                engine.schedulePendingDeviceGroupContinuationDrain()
+                engine.scheduleDeviceGroupRoomSyncPump(this)
             }
             return OutboxFlushResult(madeProgress = madeProgress, hasRemainder = hasRemainder)
         } catch (e: CancellationException) {

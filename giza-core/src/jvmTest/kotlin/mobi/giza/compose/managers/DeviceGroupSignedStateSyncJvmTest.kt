@@ -35,10 +35,13 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Instant
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -124,6 +127,10 @@ class DeviceGroupSignedStateSyncJvmTest {
         val owner = keys.pubKey.toHexKey()
         private val eventsLock = Any()
         val acked = mutableListOf<Event>()
+        @Volatile
+        var publishEnabled: Boolean = true
+        @Volatile
+        var publishFilter: ((Event) -> Boolean)? = null
 
         fun ackedSlice(fromCursor: Int): List<Event> = synchronized(eventsLock) {
             if (fromCursor >= acked.size) emptyList() else acked.subList(fromCursor, acked.size).toList()
@@ -147,6 +154,8 @@ class DeviceGroupSignedStateSyncJvmTest {
                     messageStore = messageStore,
                     keyPackageStore = stores.keyPackageRotation,
                     publisher = MarmotPublisher { event, _ ->
+                        if (!publishEnabled) return@MarmotPublisher false
+                        if (publishFilter?.invoke(event) == false) return@MarmotPublisher false
                         synchronized(eventsLock) { acked += event }
                         true
                     },
@@ -174,6 +183,7 @@ class DeviceGroupSignedStateSyncJvmTest {
         )
 
         init {
+            engine.deviceGroupRoomSyncBaseDelayMsForTest = 600_000L
             devices += this
         }
     }
@@ -1084,5 +1094,462 @@ class DeviceGroupSignedStateSyncJvmTest {
 
         // Decode rejects oversized request.
         assertNull(DeviceGroupSignedStateBridge.decodeRequest("x".repeat(DeviceGroupSignedStateBridge.MAX_REQUEST_BYTES + 1)))
+
+        // Pin registered kind numbers inside KindRegistry.LIBRARY_BANDS (30370..30439).
+        assertEquals(30433, DeviceGroupSignedStateBridge.SNAPSHOT_KIND)
+        assertEquals(30434, DeviceGroupSignedStateBridge.REQUEST_KIND)
+    }
+
+    private suspend fun makeOutboundAppEventFillers(device: Device, count: Int, now: Long): List<PersistedOutboundAppEvent> {
+        val dgId = requireNotNull(device.groups.deviceGroupNostrId())
+        val signer = NostrSignerInternal(KeyPair())
+        val sampleEvent = signer.sign(
+            GroupEvent.build(
+                encryptedContentBase64 = Base64.encode(byteArrayOf(1, 2, 3, 4)),
+                nostrGroupId = dgId,
+                createdAt = now,
+            ),
+        )
+        val json = sampleEvent.toJson()
+        return (0 until count).map { idx ->
+            PersistedOutboundAppEvent(
+                logicalKey = "filler:$idx",
+                eventJson = json,
+            )
+        }
+    }
+
+    @Test
+    fun fullOutboxBackpressureOnAddFinalizationRecoversAcrossColdRestart() = runBlocking<Unit> {
+        val account = KeyPair()
+        val now = TimeUtils.now()
+        val dirA = Files.createTempDirectory("dg-signed-state-full-add-a").toFile().also { tempDirs += it }
+
+        val a1 = Device(account, now = now, database = openFileDb(dirA))
+        val b = Device(account, now = now)
+        a1.engine.ensureRestored()
+        b.engine.ensureRestored()
+
+        pairDevicesOverSas(a1, b, label = "Laptop")
+        var bCursor = b.acked.size
+        b.router.syncRooms()
+        bCursor = drainDeviceGroupEventsBetween(b, bCursor, a1)
+
+        val fixture = GroupSignedEventFixture("1e0ffee0000000000000000000000000000000000000000000000000000000d1")
+        val parentFixture = GroupSignedEventFixture("2e0ffee0000000000000000000000000000000000000000000000000000000d2")
+        val childFixture = GroupSignedEventFixture("3e0ffee0000000000000000000000000000000000000000000000000000000d3")
+        val confedFixture = GroupSignedEventFixture("4e0ffee0000000000000000000000000000000000000000000000000000000d4")
+
+        val dana = MarmotStandIn()
+        val routingId = createGovernedRoomForDevice(a1, dana, roomId = fixture.chatRoomId)
+        val seeded = seedRoomSignedStateOnDeviceA(a1, fixture, parentFixture, childFixture, confedFixture, now)
+
+        // Stage and confirm PendingSiblingAdd on a1 without finalizing yet (blocking finalization once),
+        // so inventory/heartbeat are already settled and reconciliation on a2 hits exact 255 -> 256 saturation.
+        a1.publishFilter = { ev -> (ev as? GroupEvent)?.groupId()?.equals(routingId, ignoreCase = true) != true }
+        a1.router.syncRooms()
+        val pendingAdd = a1.stores.loadPendingSiblingAdds().single()
+        var finalizeBlocked = false
+        a1.router.beforeFinalizePendingSiblingAddTransitionForTest = {
+            a1.router.beforeFinalizePendingSiblingAddTransitionForTest = null
+            finalizeBlocked = true
+            throw IllegalStateException("defer finalize until restarted with 255 fillers")
+        }
+        assertEquals(
+            MarmotEngine.CommitApplyOutcome.APPLIED,
+            a1.engine.confirmPublished(pendingAdd.obligationId, pendingAdd.carrierId),
+        )
+        withTimeout(5_000L) {
+            while (!finalizeBlocked) {
+                delay(10L)
+            }
+        }
+        val fillers255 = makeOutboundAppEventFillers(a1, 255, now)
+        a1.engine.awaitDrained()
+        a1.db.close()
+        devices.remove(a1)
+        databases.remove(a1.db)
+
+        // Restart Device A with 255 outbound app events already persisted so kind:461 takes slot #256
+        // and the signed-state snapshot push hits full-outbox backpressure (256/256).
+        val a2 = Device(account, now = now + 2, database = openFileDb(dirA))
+        a2.router.outboxRetryInitialDelayMs = 600_000L
+        a2.engine.ensureRestored()
+        a2.publishEnabled = false
+        a2.stores.savePendingOutboundAppEvents(fillers255)
+        a2.router.syncRooms()
+
+        // The durable PUSH obligation MUST be persisted on disk while outbox was full (256/256 with kind:461).
+        val pendingWork = a2.stores.loadPendingSignedStateWork()
+        assertEquals(1, pendingWork.size)
+        assertEquals(DeviceGroupStores.SIGNED_STATE_WORK_PUSH, pendingWork.single().kind)
+        assertEquals(fixture.chatRoomId.lowercase(), pendingWork.single().chatRoomId)
+        assertTrue(a2.stores.loadPendingSiblingAdds().isEmpty())
+
+        // Deliver only the SiblingWelcome (no snapshot was sent yet because outbox was full).
+        val a2Outbound = a2.stores.loadPendingOutboundAppEvents()
+        val swEntry = assertNotNull(a2Outbound.firstOrNull { it.logicalKey.startsWith("sw:") })
+        val swEvent = Event.fromJson(swEntry.eventJson) as GroupEvent
+        // Keep Device B quiet so we isolate Device A's cold-restart PUSH recovery.
+        b.router.outboxRetryInitialDelayMs = 600_000L
+        b.publishEnabled = false
+        assertTrue(b.router.onGroupEvent(swEvent))
+        assertNotNull(b.db.chatRoomDao().findChatRoomById(fixture.chatRoomId))
+        assertNull(GroupKeyStateManager.keyStateFor(b.db, fixture.chatRoomId))
+
+        // Cold restart Device A, clear filler saturation, and let syncRooms drain the persisted PUSH.
+        a2.engine.awaitDrained()
+        a2.db.close()
+        devices.remove(a2)
+        databases.remove(a2.db)
+
+        val a3 = Device(account, now = now + 10, database = openFileDb(dirA))
+        a3.engine.ensureRestored()
+        a3.stores.savePendingOutboundAppEvents(emptyList())
+        assertEquals(1, a3.stores.loadPendingSignedStateWork().size)
+        val a3Cursor = a3.acked.size
+        a3.router.syncRooms()
+        assertTrue(a3.stores.loadPendingSignedStateWork().isEmpty())
+
+        drainDeviceGroupEventsBetween(a3, a3Cursor, b)
+        val adopted = assertNotNull(GroupKeyStateManager.keyStateFor(b.db, fixture.chatRoomId))
+        assertEquals(seeded.thresholdPubKey, adopted.thresholdPublicKey)
+        assertFalse(FrostSigningManager.canSign(b.db, fixture.chatRoomId))
+    }
+
+    @Test
+    fun fullOutboxBackpressureOnSiblingWelcomeJoinRecoversAcrossColdRestart() = runBlocking<Unit> {
+        val account = KeyPair()
+        val now = TimeUtils.now()
+        val dirB = Files.createTempDirectory("dg-signed-state-full-join-b").toFile().also { tempDirs += it }
+
+        val a = Device(account, now = now)
+        val b1 = Device(account, now = now, database = openFileDb(dirB))
+        a.engine.ensureRestored()
+        b1.engine.ensureRestored()
+
+        pairDevicesOverSas(a, b1, label = "Phone")
+        var aCursor = a.acked.size
+        var bCursor = b1.acked.size
+        b1.router.syncRooms()
+        bCursor = drainDeviceGroupEventsBetween(b1, bCursor, a)
+
+        val fixture = GroupSignedEventFixture("5e0ffee0000000000000000000000000000000000000000000000000000000d5")
+        val parentFixture = GroupSignedEventFixture("6e0ffee0000000000000000000000000000000000000000000000000000000d6")
+        val childFixture = GroupSignedEventFixture("7e0ffee0000000000000000000000000000000000000000000000000000000d7")
+        val confedFixture = GroupSignedEventFixture("8e0ffee0000000000000000000000000000000000000000000000000000000d8")
+
+        val dana = MarmotStandIn()
+        createGovernedRoomForDevice(a, dana, roomId = fixture.chatRoomId)
+        val seeded = seedRoomSignedStateOnDeviceA(a, fixture, parentFixture, childFixture, confedFixture, now)
+
+        a.router.syncRooms()
+        val dgId = b1.groups.deviceGroupNostrId()!!
+        val dgEvents = a.ackedSlice(aCursor).filterIsInstance<GroupEvent>()
+            .filter { it.groupId()?.equals(dgId, ignoreCase = true) == true }
+        assertTrue(dgEvents.size >= 2)
+        aCursor = a.acked.size
+
+        // Restart Device B with a FULL 256-event outbox and publishing disabled so REQUEST_KIND cannot enqueue.
+        val fillers256 = makeOutboundAppEventFillers(b1, 256, now)
+        b1.engine.awaitDrained()
+        b1.db.close()
+        devices.remove(b1)
+        databases.remove(b1.db)
+
+        val b2 = Device(account, now = now + 2, database = openFileDb(dirB))
+        b2.engine.deviceGroupRoomSyncBaseDelayMsForTest = 600_000L
+        b2.router.outboxRetryInitialDelayMs = 600_000L
+        b2.engine.ensureRestored()
+        b2.publishEnabled = false
+        b2.stores.savePendingOutboundAppEvents(fillers256)
+
+        // Deliver SiblingWelcome without the pushed snapshot.
+        for (ev in dgEvents.dropLast(1)) {
+            assertTrue(b2.router.onGroupEvent(ev))
+        }
+        assertNotNull(b2.db.chatRoomDao().findChatRoomById(fixture.chatRoomId))
+        assertNull(GroupKeyStateManager.keyStateFor(b2.db, fixture.chatRoomId))
+        // Durable REQUEST obligation MUST be persisted on disk despite full outbox.
+        val pendingWork = b2.stores.loadPendingSignedStateWork()
+        assertEquals(1, pendingWork.size)
+        assertEquals(DeviceGroupStores.SIGNED_STATE_WORK_REQUEST, pendingWork.single().kind)
+        assertEquals(fixture.chatRoomId.lowercase(), pendingWork.single().chatRoomId)
+
+        // Cold restart Device B, free outbox space, and let syncRooms emit the persisted REQUEST_KIND.
+        b2.engine.awaitDrained()
+        b2.db.close()
+        devices.remove(b2)
+        databases.remove(b2.db)
+
+        val b3 = Device(account, now = now + 10, database = openFileDb(dirB))
+        b3.engine.ensureRestored()
+        b3.stores.savePendingOutboundAppEvents(emptyList())
+        assertEquals(1, b3.stores.loadPendingSignedStateWork().size)
+        val b3Cursor = b3.acked.size
+        b3.router.syncRooms()
+        assertTrue(b3.stores.loadPendingSignedStateWork().isEmpty())
+
+        drainDeviceGroupEventsBetween(b3, b3Cursor, a)
+        drainDeviceGroupEventsBetween(a, aCursor, b3)
+
+        val adopted = assertNotNull(GroupKeyStateManager.keyStateFor(b3.db, fixture.chatRoomId))
+        assertEquals(seeded.thresholdPubKey, adopted.thresholdPublicKey)
+        assertFalse(FrostSigningManager.canSign(b3.db, fixture.chatRoomId))
+    }
+
+    @Test
+    fun fullOutboxBackpressureOnRequestResponderKeepsAppEventAndRecoversAcrossColdRestart() = runBlocking<Unit> {
+        val account = KeyPair()
+        val now = TimeUtils.now()
+        val dirA = Files.createTempDirectory("dg-signed-state-full-resp-a").toFile().also { tempDirs += it }
+
+        val a1 = Device(account, now = now, database = openFileDb(dirA))
+        val b = Device(account, now = now)
+        a1.engine.ensureRestored()
+        b.engine.ensureRestored()
+
+        pairDevicesOverSas(a1, b, label = "Tablet")
+        var aCursor = a1.acked.size
+        var bCursor = b.acked.size
+        b.router.syncRooms()
+        bCursor = drainDeviceGroupEventsBetween(b, bCursor, a1)
+
+        val fixture = GroupSignedEventFixture("9e0ffee0000000000000000000000000000000000000000000000000000000d9")
+        val parentFixture = GroupSignedEventFixture("ae0ffee0000000000000000000000000000000000000000000000000000000da")
+        val childFixture = GroupSignedEventFixture("be0ffee0000000000000000000000000000000000000000000000000000000db")
+        val confedFixture = GroupSignedEventFixture("ce0ffee0000000000000000000000000000000000000000000000000000000dc")
+
+        val dana = MarmotStandIn()
+        createGovernedRoomForDevice(a1, dana, roomId = fixture.chatRoomId)
+        val seeded = seedRoomSignedStateOnDeviceA(a1, fixture, parentFixture, childFixture, confedFixture, now)
+
+        a1.router.syncRooms()
+        val dgId = b.groups.deviceGroupNostrId()!!
+        val dgEvents = a1.ackedSlice(aCursor).filterIsInstance<GroupEvent>()
+            .filter { it.groupId()?.equals(dgId, ignoreCase = true) == true }
+        assertTrue(dgEvents.size >= 2)
+
+        // Deliver only SiblingWelcome to B so B emits REQUEST_KIND.
+        for (ev in dgEvents.dropLast(1)) {
+            assertTrue(b.router.onGroupEvent(ev))
+        }
+        assertNull(GroupKeyStateManager.keyStateFor(b.db, fixture.chatRoomId))
+        val requestEvents = b.ackedSlice(bCursor).filterIsInstance<GroupEvent>()
+            .filter { it.groupId()?.equals(dgId, ignoreCase = true) == true }
+        assertTrue(requestEvents.isNotEmpty(), "Expected Device B to emit REQUEST_KIND")
+
+        // Restart Device A with a FULL 256-event outbox and publishing paused so responder hits OUTBOX_FULL.
+        val fillers256 = makeOutboundAppEventFillers(a1, 256, now)
+        a1.engine.awaitDrained()
+        a1.db.close()
+        devices.remove(a1)
+        databases.remove(a1.db)
+
+        val a2 = Device(account, now = now + 2, database = openFileDb(dirA))
+        a2.engine.deviceGroupRoomSyncBaseDelayMsForTest = 600_000L
+        a2.router.outboxRetryInitialDelayMs = 600_000L
+        a2.engine.ensureRestored()
+        a2.publishEnabled = false
+        a2.stores.savePendingOutboundAppEvents(fillers256)
+
+        for (reqEv in requestEvents) {
+            assertTrue(a2.router.onGroupEvent(reqEv))
+        }
+        // Responder MUST return KEEP (retaining PendingDeviceGroupAppEvent on disk), NOT DROP.
+        assertTrue(a2.stores.loadPendingAppEvents().isNotEmpty(), "Expected REQUEST_KIND to be retained when outbox is full")
+
+        // Cold restart Device A, clear fillers, let syncRooms retry the retained REQUEST_KIND and flush the snapshot.
+        a2.engine.awaitDrained()
+        a2.db.close()
+        devices.remove(a2)
+        databases.remove(a2.db)
+
+        val a3 = Device(account, now = now + 10, database = openFileDb(dirA))
+        a3.engine.ensureRestored()
+        a3.stores.savePendingOutboundAppEvents(emptyList())
+        assertTrue(a3.stores.loadPendingAppEvents().isNotEmpty())
+        val a3Cursor = a3.acked.size
+        a3.router.syncRooms()
+        assertTrue(a3.stores.loadPendingAppEvents().isEmpty())
+
+        drainDeviceGroupEventsBetween(a3, a3Cursor, b)
+        val adopted = assertNotNull(GroupKeyStateManager.keyStateFor(b.db, fixture.chatRoomId))
+        assertEquals(seeded.thresholdPubKey, adopted.thresholdPublicKey)
+    }
+
+    @Test
+    fun throwOnceAndCancellationRecoverThroughSiblingWelcomeAndRequestResponder() = runBlocking<Unit> {
+        val account = KeyPair()
+        val now = TimeUtils.now()
+        val a = Device(account, now = now)
+        val b = Device(account, now = now)
+        a.engine.ensureRestored()
+        b.engine.ensureRestored()
+
+        pairDevicesOverSas(a, b, label = "Workstation")
+        var aCursor = a.acked.size
+        var bCursor = b.acked.size
+        b.router.syncRooms()
+        bCursor = drainDeviceGroupEventsBetween(b, bCursor, a)
+
+        val fixture = GroupSignedEventFixture("de0ffee0000000000000000000000000000000000000000000000000000000dd")
+        val parentFixture = GroupSignedEventFixture("ee0ffee0000000000000000000000000000000000000000000000000000000de")
+        val childFixture = GroupSignedEventFixture("fe0ffee0000000000000000000000000000000000000000000000000000000df")
+        val confedFixture = GroupSignedEventFixture("0f0ffee0000000000000000000000000000000000000000000000000000000e0")
+
+        val dana = MarmotStandIn()
+        createGovernedRoomForDevice(a, dana, roomId = fixture.chatRoomId)
+        val seeded = seedRoomSignedStateOnDeviceA(a, fixture, parentFixture, childFixture, confedFixture, now)
+
+        a.router.syncRooms()
+        val dgId = b.groups.deviceGroupNostrId()!!
+        val dgEvents = a.ackedSlice(aCursor).filterIsInstance<GroupEvent>()
+            .filter { it.groupId()?.equals(dgId, ignoreCase = true) == true }
+        assertTrue(dgEvents.size >= 2)
+        aCursor = a.acked.size
+
+        // 1. First SiblingWelcome attempt (WelcomeResult.Joined path) hits a transient throw-once on persisting REQUEST.
+        var saveAttempts = 0
+        b.stores.beforePendingSignedStateWorkSaveForTest = {
+            saveAttempts++
+            when (saveAttempts) {
+                1 -> throw IllegalStateException("Injected transient DB failure on Joined path")
+                2 -> throw CancellationException("Injected cancellation on AlreadyJoined path")
+            }
+        }
+        val kpCountBefore = b.stores.privateKeyPackages.load()?.issued?.size ?: 0
+        for (ev in dgEvents.dropLast(1)) {
+            assertTrue(b.router.onGroupEvent(ev))
+        }
+        // PendingSiblingWelcome MUST be retained and issued KeyPackage MUST NOT be consumed!
+        assertEquals(1, saveAttempts)
+        assertTrue(b.stores.loadPendingSiblingWelcomes().isNotEmpty())
+        assertEquals(kpCountBefore, b.stores.privateKeyPackages.load()?.issued?.size)
+
+        // 2. Second attempt (WelcomeResult.AlreadyJoined path) hits CancellationException -> still retains continuation & KP.
+        var cancelled = false
+        try {
+            b.router.flushPendingSiblingWelcomes()
+        } catch (_: CancellationException) {
+            cancelled = true
+        }
+        assertTrue(cancelled)
+        assertEquals(2, saveAttempts)
+        assertTrue(b.stores.loadPendingSiblingWelcomes().isNotEmpty())
+        assertEquals(kpCountBefore, b.stores.privateKeyPackages.load()?.issued?.size)
+
+        // 3. Third attempt (WelcomeResult.AlreadyJoined path) succeeds -> consumes KP, drops PendingSiblingWelcome, sends REQUEST.
+        b.stores.beforePendingSignedStateWorkSaveForTest = null
+        b.router.flushPendingSiblingWelcomes()
+        b.router.flushDeviceGroupOutbox()
+        assertTrue(b.stores.loadPendingSiblingWelcomes().isEmpty())
+        assertTrue(b.stores.loadPendingSignedStateWork().isEmpty())
+        assertEquals(kpCountBefore - 1, b.stores.privateKeyPackages.load()?.issued?.size)
+
+        // 4. On Device A responder, inject throw-once on persisting outbound app events -> REQUEST_KIND MUST stay retained.
+        var persistAttempts = 0
+        a.stores.beforePendingOutboundAppEventsSaveForTest = {
+            persistAttempts++
+            if (persistAttempts == 1) {
+                throw IllegalStateException("Injected transient persist failure on REQUEST responder")
+            }
+        }
+        bCursor = drainDeviceGroupEventsBetween(b, bCursor, a)
+        assertEquals(1, persistAttempts)
+        assertTrue(a.stores.loadPendingAppEvents().isNotEmpty(), "Responder failure must retain PendingDeviceGroupAppEvent")
+
+        // 5. Retry on Device A succeeds without losing the response snapshot.
+        a.stores.beforePendingOutboundAppEventsSaveForTest = null
+        a.router.flushPendingAppEvents()
+        a.router.flushDeviceGroupOutbox()
+        assertTrue(a.stores.loadPendingAppEvents().isEmpty())
+
+        aCursor = drainDeviceGroupEventsBetween(a, aCursor, b)
+        val adopted = assertNotNull(GroupKeyStateManager.keyStateFor(b.db, fixture.chatRoomId))
+        assertEquals(seeded.thresholdPubKey, adopted.thresholdPublicKey)
+    }
+
+    @Test
+    fun throwOnceAndCancellationDuringAddFinalizationRetainsPendingSiblingAddAndUnlinkClearsWork() = runBlocking<Unit> {
+        val account = KeyPair()
+        val now = TimeUtils.now()
+        val a = Device(account, now = now)
+        val b = Device(account, now = now)
+        a.engine.ensureRestored()
+        b.engine.ensureRestored()
+
+        pairDevicesOverSas(a, b, label = "Mini")
+        var aCursor = a.acked.size
+        var bCursor = b.acked.size
+        b.router.syncRooms()
+        bCursor = drainDeviceGroupEventsBetween(b, bCursor, a)
+
+        val fixture = GroupSignedEventFixture("1f0ffee0000000000000000000000000000000000000000000000000000000e1")
+        val parentFixture = GroupSignedEventFixture("2f0ffee0000000000000000000000000000000000000000000000000000000e2")
+        val childFixture = GroupSignedEventFixture("3f0ffee0000000000000000000000000000000000000000000000000000000e3")
+        val confedFixture = GroupSignedEventFixture("4f0ffee0000000000000000000000000000000000000000000000000000000e4")
+
+        val dana = MarmotStandIn()
+        createGovernedRoomForDevice(a, dana, roomId = fixture.chatRoomId)
+        val seeded = seedRoomSignedStateOnDeviceA(a, fixture, parentFixture, childFixture, confedFixture, now)
+
+        // Inject throw-once AND CancellationException on savePendingSignedStateWork during add finalization
+        // -> PendingSiblingAdd MUST be retained across both failures!
+        var failMode = "throw"
+        var finalizeSaveAttempts = 0
+        a.stores.beforePendingSignedStateWorkSaveForTest = {
+            finalizeSaveAttempts++
+            when (failMode) {
+                "throw" -> throw IllegalStateException("Injected transient failure saving PUSH obligation")
+                "cancel" -> throw CancellationException("Injected cancellation saving PUSH obligation")
+            }
+        }
+        a.router.syncRooms()
+        withTimeout(5_000L) {
+            while (finalizeSaveAttempts < 1) {
+                delay(15L)
+            }
+        }
+        a.router.awaitIdle()
+        assertTrue(finalizeSaveAttempts >= 1)
+        assertTrue(a.stores.loadPendingSiblingAdds().isNotEmpty(), "PendingSiblingAdd must stay durable on save failure")
+
+        // Second attempt hits CancellationException during reconciliation -> PendingSiblingAdd still retained!
+        val attemptsBeforeCancel = finalizeSaveAttempts
+        failMode = "cancel"
+        var cancelled = false
+        try {
+            a.router.syncRooms()
+        } catch (_: CancellationException) {
+            cancelled = true
+        }
+        assertTrue(cancelled)
+        assertTrue(finalizeSaveAttempts > attemptsBeforeCancel)
+        assertTrue(a.stores.loadPendingSiblingAdds().isNotEmpty(), "PendingSiblingAdd must stay durable on cancellation")
+
+        // Third attempt reconciles PendingSiblingAdd, saves PUSH, removes PendingSiblingAdd, and flushes snapshot.
+        failMode = "pass"
+        a.stores.beforePendingSignedStateWorkSaveForTest = null
+        a.router.syncRooms()
+        assertTrue(a.stores.loadPendingSiblingAdds().isEmpty())
+        assertTrue(a.stores.loadPendingSignedStateWork().isEmpty())
+
+        aCursor = drainDeviceGroupEventsBetween(a, aCursor, b)
+        val adopted = assertNotNull(GroupKeyStateManager.keyStateFor(b.db, fixture.chatRoomId))
+        assertEquals(seeded.thresholdPubKey, adopted.thresholdPublicKey)
+
+        // Unlink scrubs any persisted PendingSignedStateWork cleanly.
+        b.stores.savePendingSignedStateWork(
+            PendingSignedStateWork(
+                kind = DeviceGroupStores.SIGNED_STATE_WORK_REQUEST,
+                chatRoomId = fixture.chatRoomId,
+                targetSlot = a.groups.trust().ownSlot,
+                createdAt = now,
+            ),
+        )
+        assertEquals(1, b.stores.loadPendingSignedStateWork().size)
+        b.router.completeLocalUnlink()
+        assertTrue(b.stores.loadPendingSignedStateWork().isEmpty())
     }
 }

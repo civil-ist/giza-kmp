@@ -1648,6 +1648,6 @@
     <string name="call_settings_problem_credentials">A TURN server needs a username and a password</string>
     <string name="chat_room_left_label">Left</string>
     <string name="read_only_signing_device_badge">Read-only on this device</string>
-    <string name="read_only_signing_device_title">Signing key on another device</string>
-    <string name="read_only_signing_device_body">This device has read-only access to the group's signed details. The signing key is held on another linked device, not this one.</string>
+    <string name="read_only_signing_device_title">No signing key on this device</string>
+    <string name="read_only_signing_device_body">This device can view the group's verified signed details, but does not hold a live signing share (for example, it is held on another linked device or by other signers).</string>
 </resources>
