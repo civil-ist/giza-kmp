@@ -1,8 +1,5 @@
 package mobi.giza.compose.ui.composable.widgets.chat
 
-import androidx.compose.foundation.hoverable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,20 +12,13 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.text.input.TextFieldState
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.outlined.AddReaction
-import androidx.compose.material.icons.outlined.SentimentSatisfied
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -55,25 +45,21 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import kotlin.time.Clock
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import mobi.giza.compose.ui.platform.rememberLocalNetworkPermission
 import mobi.giza.compose.database.model.ChatMessage
 import mobi.giza.compose.database.model.intermdiate.LocalChatMessage
-import mobi.giza.compose.extensions.toFormattedTimeAndDateString
 import mobi.giza.compose.nostr.AgentApprovals
 import mobi.giza.compose.nostr.AgentNotices
+import mobi.giza.compose.nostr.ChatReplies
 import mobi.giza.compose.nostr.ChatThreads
 import mobi.giza.compose.ui.view.state.ChatMessageListUIState
 import mobi.giza.compose.resources.Res
-import mobi.giza.compose.resources.add_reaction
 import mobi.giza.compose.resources.close_thread
 import mobi.giza.compose.resources.copy_message
 import mobi.giza.compose.resources.could_not_update_reaction
@@ -85,8 +71,6 @@ import mobi.giza.compose.resources.thread_one_reply
 import mobi.giza.compose.resources.thread_one_status_update
 import mobi.giza.compose.resources.thread_reply_placeholder
 import mobi.giza.compose.resources.thread_title
-import mobi.giza.compose.resources.view_reactions
-import mobi.giza.compose.resources.you
 import mobi.giza.compose.ui.composable.ChatMessageComposer
 import mobi.giza.compose.ui.composable.widgets.UiTestTags
 import mobi.giza.compose.ui.composable.dismissKeyboardOnTap
@@ -97,7 +81,6 @@ import mobi.giza.compose.ui.composable.widgets.NavigateBackButton
 import mobi.giza.compose.ui.theme.readableContent
 import mobi.giza.compose.ui.composable.widgets.VerticalLazyListScrollbar
 import mobi.giza.compose.ui.composable.widgets.rememberNotifier
-import mobi.giza.compose.ui.composable.widgets.profile.ProfileColor
 import mobi.giza.compose.ui.theme.spacing
 import mobi.giza.compose.ui.view.model.ChatMessageListViewModel
 import org.jetbrains.compose.resources.stringResource
@@ -364,20 +347,24 @@ private fun ChatThreadContent(
                 state = listState,
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = MaterialTheme.spacing.space125),
-                verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.space100),
+                    .padding(MaterialTheme.spacing.space50),
+                // The room's rhythm: close within a run, and the bubble's own space100 above a
+                // new sender (docs/thread-message-rendering.md, Phase 4).
+                verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.space25),
                 reverseLayout = true,
             ) {
                 item(key = "thread-bottom-spacer") {
                     Spacer(modifier = Modifier.height(MaterialTheme.spacing.space100))
                 }
 
-                items(
+                itemsIndexed(
                     items = collapsedReplies,
-                    key = { it.stableKey },
-                ) { entry ->
+                    key = { _, entry -> entry.stableKey },
+                ) { entryIndex, entry ->
                     ThreadEntry(
                         entry = entry,
+                        // Newest first, as in the room, so the older neighbour is the next one.
+                        older = collapsedReplies.getOrNull(entryIndex + 1),
                         viewModel = viewModel,
                         approvalDecisions = approvalDecisions,
                         nowEpochSec = nowEpochSec,
@@ -394,10 +381,10 @@ private fun ChatThreadContent(
                 // what is drawn inside one, so the divider stays under the root.
                 item(key = "thread-root") {
                     Spacer(modifier = Modifier.height(MaterialTheme.spacing.space100))
-                    ThreadMessageCard(
+                    ThreadBubble(
                         localChatMessage = thread.root,
                         viewModel = viewModel,
-                        isRoot = true,
+                        isGroupedContinuation = false,
                         onCopy = { copyMessage(thread.root) },
                         onReactionError = { notify(reactionErrorNotice) },
                     )
@@ -430,6 +417,14 @@ private fun ChatThreadContent(
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
                     .fillMaxHeight(),
+            )
+
+            // As the room has it: once the reader scrolls up, a way back to the newest reply
+            // and a count of those that came since (docs/thread-message-rendering.md, Phase 5).
+            JumpToLatest(
+                listState = listState,
+                visibleMessages = visibleReplies,
+                modifier = Modifier.align(Alignment.BottomEnd),
             )
         }
 
@@ -485,6 +480,7 @@ private fun ChatThreadContent(
 @Composable
 private fun ThreadEntry(
     entry: AgentNotices.TranscriptDisplayEntry,
+    older: AgentNotices.TranscriptDisplayEntry?,
     viewModel: ChatMessageListViewModel,
     approvalDecisions: Map<AgentApprovals.ApprovalKey, AgentApprovals.ApprovalResolution.Decided>,
     nowEpochSec: Long,
@@ -541,10 +537,13 @@ private fun ThreadEntry(
                     )
                 }
                 else -> {
-                    ThreadMessageCard(
+                    ThreadBubble(
                         localChatMessage = reply,
                         viewModel = viewModel,
-                        isRoot = false,
+                        isGroupedContinuation = ChatReplies.isGroupedContinuation(
+                            current = reply.chatMessage,
+                            previousOlder = (older as? AgentNotices.TranscriptDisplayEntry.Single)?.message?.chatMessage,
+                        ),
                         onCopy = { onCopy(reply) },
                         onReactionError = onReactionError,
                     )
@@ -555,275 +554,53 @@ private fun ThreadEntry(
 }
 
 /**
- * A thread message's files (docs/p2p-media-webtorrent.md, Phase 8): a file sent as a reply in a
- * thread lives only here, since the transcript leaves thread replies to this panel.
+ * A message in a thread, drawn with the room's bubble (docs/thread-message-rendering.md, D4).
+ * It offers what a thread can do with it (D5): react, view reactions and copy. A reply, a reply
+ * in a thread or a private reply belong to the room, not to a thread inside it.
+ *
+ * The menu's state is the thread's own. The room's [ChatMessageListViewModel.openMessageActionsFor]
+ * would open the root's menu in the transcript beside the thread as well, since the root is in both.
  */
 @Composable
-private fun ThreadMessageFiles(localChatMessage: LocalChatMessage, viewModel: ChatMessageListViewModel) {
-    val attachments = viewModel.attachmentsOf(localChatMessage)
-    if (attachments.isEmpty()) return
-    val localNetworkPermission = rememberLocalNetworkPermission()
-    MessageAttachments(
-        attachments = attachments,
-        progress = viewModel.transferProgress,
-        read = viewModel::readAttachment,
-        onRetry = { attachment ->
-            if (!localNetworkPermission.granted) localNetworkPermission.request()
-            viewModel.retryAttachment(attachment)
-        },
-        transfersRun = viewModel.canSendFiles,
-    )
-}
-
-@Composable
-private fun ThreadMessageCard(
+private fun ThreadBubble(
     localChatMessage: LocalChatMessage,
     viewModel: ChatMessageListViewModel,
-    isRoot: Boolean,
+    isGroupedContinuation: Boolean,
     onCopy: () -> Unit,
     onReactionError: () -> Unit,
 ) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val isHovered by interactionSource.collectIsHoveredAsState()
     var menuExpanded by remember { mutableStateOf(false) }
     val canCopy = localChatMessage.chatMessage.content.isNotBlank()
-    val canReact = viewModel.canReactTo(localChatMessage.chatMessage)
-    val reactionTallies = viewModel.reactionTalliesFor(localChatMessage.chatMessage)
-    val selectedReactionEmojis = remember(reactionTallies) {
-        reactionTallies.filter { it.mine }.mapTo(mutableSetOf()) { it.emoji }
+    val canOpenMenu = canCopy ||
+        viewModel.canReactTo(localChatMessage.chatMessage) ||
+        viewModel.reactionTalliesFor(localChatMessage.chatMessage).isNotEmpty()
+    val copy = {
+        menuExpanded = false
+        onCopy()
     }
-    val canOpenMenu = canCopy || canReact || reactionTallies.isNotEmpty()
-    val authorName = if (localChatMessage.chatMessage.isUserMessage) {
-        stringResource(Res.string.you)
-    } else {
-        localChatMessage.profile?.humanReadableNameOrPubkey()
-            ?: localChatMessage.chatMessage.senderPublicKey
-    }
-    val authorColor = if (localChatMessage.chatMessage.isUserMessage) {
-        MaterialTheme.colorScheme.primary
-    } else {
-        ProfileColor.fromPublicKey(localChatMessage.chatMessage.senderPublicKey)
-    }
-
-    val isFlatIncomingReply = !isRoot && !localChatMessage.chatMessage.isUserMessage
-
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Box(modifier = Modifier.fillMaxWidth()) {
-            if (isFlatIncomingReply) {
-                Surface(
-                    onClick = {
-                        if (canOpenMenu) {
-                            menuExpanded = true
-                        }
+    ChatMessageBubble(
+        localChatMessage = localChatMessage,
+        viewModel = viewModel,
+        isGroupedContinuation = isGroupedContinuation,
+        isActionsMenuOpen = menuExpanded,
+        onOpenActions = if (canOpenMenu) {
+            { menuExpanded = true }
+        } else {
+            null
+        },
+        onDismissActions = { menuExpanded = false },
+        onReactionError = onReactionError,
+        onCopy = if (canCopy) copy else null,
+        menuItems = {
+            if (canCopy) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(Res.string.copy_message)) },
+                    leadingIcon = {
+                        Icon(Icons.Default.ContentCopy, contentDescription = Decorative)
                     },
-                    color = androidx.compose.ui.graphics.Color.Transparent,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(
-                                horizontal = MaterialTheme.spacing.space50,
-                                vertical = MaterialTheme.spacing.space75,
-                            ),
-                        verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.space75),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.space75),
-                        ) {
-                            Row(
-                                modifier = Modifier.weight(1f),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.space75),
-                            ) {
-                                Text(
-                                    text = authorName,
-                                    color = authorColor,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false),
-                                )
-                                Text(
-                                    text = localChatMessage.chatMessage.createdAt.toFormattedTimeAndDateString(),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                )
-                            }
-                            if (canReact) {
-                                IconButton(
-                                    onClick = {
-                                        viewModel.openReactionEmojiPicker(localChatMessage.chatMessage)
-                                    },
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.AddReaction,
-                                        contentDescription = stringResource(Res.string.add_reaction),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                            }
-                            if (canCopy) {
-                                IconButton(onClick = onCopy) {
-                                    Icon(
-                                        imageVector = Icons.Default.ContentCopy,
-                                        contentDescription = stringResource(Res.string.copy_message),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                            }
-                        }
-
-                        ThreadMessageFiles(localChatMessage, viewModel)
-                        if (!viewModel.isFileMessageWithoutCaption(localChatMessage)) {
-                            SelectionContainer {
-                                ChatMarkdownText(
-                                    content = localChatMessage.chatMessage.content,
-                                    resolveName = viewModel::nameFor,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                            }
-                        }
-                        // docs/link-previews.md, Phase 4: the preview its sender carried, never fetched here.
-                        localChatMessage.linkPreview?.let { preview ->
-                            val uriHandler = LocalUriHandler.current
-                            LinkPreviewCard(preview = preview, onOpen = { uriHandler.openUri(preview.url) })
-                        }
-                    }
-                }
-            } else {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .hoverable(interactionSource),
-                ) {
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = {
-                            if (canOpenMenu) {
-                                menuExpanded = true
-                            }
-                        },
-                        colors = CardDefaults.cardColors(
-                            containerColor = if (isRoot) {
-                                MaterialTheme.colorScheme.surfaceContainerHigh
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainerLow
-                            },
-                        ),
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(MaterialTheme.spacing.space125),
-                            verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.space50),
-                        ) {
-                            Text(
-                                text = authorName,
-                                color = authorColor,
-                                style = MaterialTheme.typography.labelMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-
-                            ThreadMessageFiles(localChatMessage, viewModel)
-                            if (!viewModel.isFileMessageWithoutCaption(localChatMessage)) {
-                                SelectionContainer {
-                                    ChatMarkdownText(
-                                        content = localChatMessage.chatMessage.content,
-                                        resolveName = viewModel::nameFor,
-                                    )
-                                }
-                            }
-                            // docs/link-previews.md, Phase 4: the preview its sender carried, never fetched here.
-                            localChatMessage.linkPreview?.let { preview ->
-                                val uriHandler = LocalUriHandler.current
-                                LinkPreviewCard(preview = preview, onOpen = { uriHandler.openUri(preview.url) })
-                            }
-
-                            Text(
-                                text = localChatMessage.chatMessage.createdAt.toFormattedTimeAndDateString(),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-
-                    FloatingMessageHoverActions(
-                        visible = (canCopy || canReact) && isHovered && !menuExpanded,
-                        alignment = Alignment.TopEnd,
-                        onReact = if (canReact) {
-                            { viewModel.openReactionEmojiPicker(localChatMessage.chatMessage) }
-                        } else {
-                            null
-                        },
-                        onCopy = if (canCopy) onCopy else null,
-                    )
-                }
+                    onClick = copy,
+                )
             }
-
-            DropdownMenu(
-                expanded = menuExpanded,
-                onDismissRequest = { menuExpanded = false },
-            ) {
-                if (canReact) {
-                    QuickReactionBar(
-                        selectedEmojis = selectedReactionEmojis,
-                        onSelectEmoji = { emoji ->
-                            menuExpanded = false
-                            viewModel.toggleReaction(
-                                message = localChatMessage.chatMessage,
-                                emoji = emoji,
-                                onError = { onReactionError() },
-                            )
-                        },
-                        onOpenMore = {
-                            menuExpanded = false
-                            viewModel.openReactionEmojiPicker(localChatMessage.chatMessage)
-                        },
-                    )
-                    HorizontalDivider()
-                }
-                if (reactionTallies.isNotEmpty()) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(Res.string.view_reactions)) },
-                        leadingIcon = {
-                            Icon(Icons.Outlined.SentimentSatisfied, contentDescription = Decorative)
-                        },
-                        onClick = {
-                            menuExpanded = false
-                            viewModel.openReactionDetails(localChatMessage.chatMessage, null)
-                        },
-                    )
-                }
-                if (canCopy) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(Res.string.copy_message)) },
-                        leadingIcon = {
-                            Icon(Icons.Default.ContentCopy, contentDescription = Decorative)
-                        },
-                        onClick = {
-                            menuExpanded = false
-                            onCopy()
-                        },
-                    )
-                }
-            }
-        }
-
-        if (reactionTallies.isNotEmpty()) {
-            ReactionPillsRow(
-                tallies = reactionTallies,
-                onPillClick = { initialEmoji ->
-                    viewModel.openReactionDetails(localChatMessage.chatMessage, initialEmoji)
-                },
-                modifier = Modifier.padding(top = MaterialTheme.spacing.space50),
-            )
-        }
-    }
+        },
+    )
 }

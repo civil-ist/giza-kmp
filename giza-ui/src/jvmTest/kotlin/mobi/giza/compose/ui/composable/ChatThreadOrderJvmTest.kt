@@ -15,10 +15,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.runDesktopComposeUiTest
 import androidx.compose.ui.unit.dp
@@ -31,7 +35,6 @@ import kotlin.test.assertTrue
 import mobi.giza.compose.nostr.ChatThreads
 import mobi.giza.compose.ui.composable.widgets.ProvideSnackbarHost
 import mobi.giza.compose.ui.composable.widgets.chat.ChatThreadPane
-import mobi.giza.compose.ui.composable.widgets.chat.ChatThreadScreen
 import mobi.giza.compose.ui.composable.widgets.chat.ThreadDrafts
 import mobi.giza.compose.ui.theme.GizaTheme
 import mobi.giza.compose.ui.view.model.ChatMessageListViewModel
@@ -117,6 +120,37 @@ class ChatThreadOrderJvmTest {
             onAllNodes(hasText(ThreadFixture.replyText(replies + 1))).fetchSemanticsNodes().isEmpty(),
             "the new reply waits below, where the reader is not",
         )
+    }
+
+    @Test
+    fun `a reply arriving while scrolled up is counted, and the button goes to it`() = runDesktopComposeUiTest(400, 900) {
+        val messages = ThreadFixture.threadMessages(replies)
+        val viewModel = ThreadFixture.viewModel(messages)
+        var thread by mutableStateOf(ThreadFixture.threadOf(messages))
+        lateinit var state: LazyListState
+        lateinit var scope: CoroutineScope
+        setContent {
+            Thread(viewModel, thread) { listState, coroutineScope ->
+                state = listState
+                scope = coroutineScope
+            }
+        }
+        waitForIdle()
+        assertTrue(
+            onAllNodesWithContentDescription("Scroll to bottom").fetchSemanticsNodes().isEmpty(),
+            "at the bottom there is nowhere to go back to",
+        )
+
+        scope.launch { state.scrollToItem(12) }
+        waitForIdle()
+        thread = ThreadFixture.threadOf(ThreadFixture.threadMessages(replies + 1))
+        waitForIdle()
+
+        onNodeWithContentDescription("Scroll to bottom").assert(hasText("1")).performClick()
+        waitForIdle()
+
+        onNodeWithText(ThreadFixture.replyText(replies + 1)).assertIsDisplayed()
+        assertEquals(0, state.firstVisibleItemIndex)
     }
 
     @Test
@@ -236,19 +270,8 @@ class ChatThreadOrderJvmTest {
         thread: ChatThreads.ThreadData,
         observe: @Composable (LazyListState, CoroutineScope) -> Unit = { _, _ -> },
     ) {
-        GizaTheme {
-            ProvideSnackbarHost {
-                val listState = rememberLazyListState()
-                observe(listState, rememberCoroutineScope())
-                ChatThreadScreen(
-                    viewModel = viewModel,
-                    activeUserPublicKey = ThreadFixture.ME,
-                    thread = thread,
-                    drafts = remember { ThreadDrafts() },
-                    onNavigateBack = {},
-                    listState = listState,
-                )
-            }
-        }
+        val listState = rememberLazyListState()
+        observe(listState, rememberCoroutineScope())
+        ThreadFixture.ThreadScreen(viewModel, thread, listState)
     }
 }

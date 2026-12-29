@@ -5,7 +5,8 @@ the right with space to their left, everyone else's on the left, and the thread 
 newest reply at the bottom without scrolling there.
 
 Written against `42b835952` on 2026-12-28, after [thread-screen.md](thread-screen.md) gave the
-thread its own screen. One commit per phase.
+thread its own screen. Built the same day on `claude/thread-detail-rendering-11ef0d`, one commit
+per phase, with each phase's record below it. Left: the checks by hand, on devices and the desktop.
 
 ## Where Giza is today
 
@@ -203,6 +204,14 @@ Tests: every existing transcript test passes unchanged. That includes the `ChatT
 notes-to-self tests, and those that find a bubble by text, tag or content description.
 `./gradlew :composeApp:m3Audit` reports no new site.
 
+**Built.** `ChatMessageBubble` takes `onOpenActions` (null where the menu would be empty),
+`onDismissActions`, the three hover callbacks, `quote`, `menuItems` and `below`. It reads reactions
+and the room's notes-to-self flag from the view model itself. The bubble calls `onDismissActions`
+before each of its own menu actions: a quick reaction, more reactions and view reactions. That
+does nothing new in the room, whose view model already closes its menu on those, and it lets a
+thread keep its menu open-state locally. The transcript went from 2,120 lines to 1,895. All 802
+`giza-ui` JVM tests pass unchanged, and the audit is clean.
+
 ### Phase 4: the thread draws its messages with the room's bubble
 
 1. Replace `ThreadMessageCard` with `ChatMessageBubble` for the root and for ordinary replies.
@@ -237,6 +246,17 @@ Tests, in `ChatThreadBubbleJvmTest`, with `ThreadFixture` given a reply from `ME
 - **Your reply has its delivery tick.** `DeliveryStatusIcon`'s description is present on your
   reply and absent on theirs.
 
+**Built.** `ThreadBubble` wraps `ChatMessageBubble` with the thread's actions and keeps the menu's
+open state locally. The room's `openMessageActionsFor` would also open the root's menu in the
+transcript beside the thread, because the root is in both. `ThreadMessageCard` and
+`ThreadMessageFiles` are gone, along with the thread's two `18.dp` icon sizes. The bubble's card
+carries `UiTestTags.CHAT_MESSAGE_BUBBLE`, which is how `ChatThreadBubbleJvmTest` measures it. The
+room-and-thread comparison came out equal in width and in right edge at 400dp without any
+adjustment. Text stays selectable through `ChatMessageBody`, except in a note-to-self room, where
+that is deliberate. The thread's own copy action still writes the clipboard directly rather than
+through `copyChatText`. Threads need a Marmot group, and a note-to-self room is not one, so the
+difference does not show. All 807 `giza-ui` JVM tests pass, and every audit budget is met.
+
 ### Phase 5 (optional): a way back to the newest reply
 
 The room shows a `SmallFloatingActionButton` with an unread badge once the reader scrolls up
@@ -249,6 +269,11 @@ The room shows a `SmallFloatingActionButton` with an unread badge once the reade
 
 Test: in a thread scrolled up, a new reply shows the badge "1", and tapping the button displays
 that reply.
+
+**Built** as `JumpToLatest` in `widgets/chat/JumpToLatest.kt`, taking the list state, the visible
+messages and a modifier for placement. The transcript lost its 70 lines of the same. The thread
+counts `visibleReplies`, the replies left after approval answers are folded into their prompts.
+The test is in `ChatThreadOrderJvmTest`.
 
 ## Checking
 

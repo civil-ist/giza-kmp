@@ -24,6 +24,8 @@ object UiTestTags {
     const val CHAT_EMOJI_BUTTON = "chat-emoji-button"
 
     const val THREAD_COMPOSER_INPUT = "thread-composer-input"
+    /** A message's bubble, in the room or in a thread (docs/thread-message-rendering.md). */
+    const val CHAT_MESSAGE_BUBBLE = "chat-message-bubble"
     const val THREAD_SEND_BUTTON = "thread-send-button"
     const val THREAD_EMOJI_BUTTON = "thread-emoji-button"
 

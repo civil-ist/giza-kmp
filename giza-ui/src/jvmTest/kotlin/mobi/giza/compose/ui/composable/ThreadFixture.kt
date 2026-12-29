@@ -1,6 +1,9 @@
 package mobi.giza.compose.ui.composable
 
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -21,6 +24,8 @@ import mobi.giza.compose.repository.FrostSigningRepository
 import mobi.giza.compose.repository.NostrRepository
 import mobi.giza.compose.ui.composable.widgets.ProvideSnackbarHost
 import mobi.giza.compose.ui.composable.widgets.UiTestTags
+import mobi.giza.compose.ui.composable.widgets.chat.ChatThreadScreen
+import mobi.giza.compose.ui.composable.widgets.chat.ThreadDrafts
 import mobi.giza.compose.ui.theme.Breakpoint
 import mobi.giza.compose.ui.theme.GizaTheme
 import mobi.giza.compose.ui.theme.LocalBreakpoint
@@ -37,7 +42,7 @@ import mobi.giza.compose.ui.view.state.ChatRoomMessagingUIState
  */
 internal object ThreadFixture {
     const val ME = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-    private const val BOB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    const val BOB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
     const val ROOM_ID = "7070707070707070707070707070707070707070707070707070707070707070"
     const val ROOT_ID = "1111111111111111111111111111111111111111111111111111111111111111"
     private const val REPLY_ID = "2222222222222222222222222222222222222222222222222222222222222222"
@@ -101,16 +106,23 @@ internal object ThreadFixture {
     fun replyText(n: Int) = "Reply $n"
 
     /**
-     * The root and [replies] replies to it, a reply every twenty minutes so none group, newest
-     * first. The replies are Bob's, but for those whose number is in [mine].
+     * The root and [replies] replies to it, newest first. A reply comes every [spacingSeconds],
+     * by default twenty minutes, so that none group. The replies are Bob's, but for those whose
+     * number is in [mine].
      */
-    fun threadMessages(replies: Int, mine: Set<Int> = emptySet()): List<LocalChatMessage> =
-        (listOf(message(1, ROOT_ID, ME, ROOT_TEXT, threadRoot = null)) + (1..replies).map { n ->
+    fun threadMessages(
+        replies: Int,
+        mine: Set<Int> = emptySet(),
+        rootText: String = ROOT_TEXT,
+        spacingSeconds: Long = 1_200L,
+        replyContent: (Int) -> String = ::replyText,
+    ): List<LocalChatMessage> =
+        (listOf(message(1, ROOT_ID, ME, rootText, threadRoot = null)) + (1..replies).map { n ->
             message(
-                id = 1_200L * n,
+                id = 1L + spacingSeconds * n,
                 innerId = (0x1000 + n).toString(16).padStart(64, '0'),
                 sender = if (n in mine) ME else BOB,
-                content = replyText(n),
+                content = replyContent(n),
                 threadRoot = ROOT_ID,
             )
         }).asReversed()
@@ -128,6 +140,27 @@ internal object ThreadFixture {
         frostSigningRepository = FrostSigningRepository.NO_OP_FROST_SIGNING_REPOSITORY,
         dkgRepository = DkgRepository.NO_OP_DKG_REPOSITORY,
     )
+
+    /** A thread's own screen with no room around it, scrolled by [listState]. */
+    @Composable
+    fun ThreadScreen(
+        viewModel: ChatMessageListViewModel,
+        thread: ChatThreads.ThreadData,
+        listState: LazyListState = rememberLazyListState(),
+    ) {
+        GizaTheme {
+            ProvideSnackbarHost {
+                ChatThreadScreen(
+                    viewModel = viewModel,
+                    activeUserPublicKey = ME,
+                    thread = thread,
+                    drafts = remember { ThreadDrafts() },
+                    onNavigateBack = {},
+                    listState = listState,
+                )
+            }
+        }
+    }
 
     @Composable
     fun Room(

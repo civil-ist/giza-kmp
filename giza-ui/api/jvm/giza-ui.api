@@ -4503,6 +4503,7 @@ public final class mobi/giza/compose/ui/composable/widgets/UiTestTags {
 	public static final field $stable I
 	public static final field CHAT_COMPOSER_INPUT Ljava/lang/String;
 	public static final field CHAT_EMOJI_BUTTON Ljava/lang/String;
+	public static final field CHAT_MESSAGE_BUBBLE Ljava/lang/String;
 	public static final field CHAT_ROOM_MULTI_DEVICE_ROW Ljava/lang/String;
 	public static final field CHAT_SEND_BUTTON Ljava/lang/String;
 	public static final field COMPLETE_LOCAL_UNLINK_BUTTON Ljava/lang/String;
