@@ -3299,6 +3299,7 @@ public final class mobi/giza/compose/database/model/ChatMessage : mobi/giza/comp
 	public static final field TYPE_FROST_STARTED Ljava/lang/String;
 	public static final field TYPE_GROUP_DISBANDED Ljava/lang/String;
 	public static final field TYPE_GROUP_DM_FORGOTTEN Ljava/lang/String;
+	public static final field TYPE_GROUP_HOST_SIGNED Ljava/lang/String;
 	public static final field TYPE_GROUP_POST_SIGNED Ljava/lang/String;
 	public static final field TYPE_GROUP_PROFILE_SIGNED Ljava/lang/String;
 	public static final field TYPE_GROUP_RELAYS_SIGNED Ljava/lang/String;
@@ -7653,6 +7654,15 @@ public final class mobi/giza/compose/extension/GizaExtensions$Companion {
 	public final fun getNONE ()Lmobi/giza/compose/extension/GizaExtensions;
 }
 
+public abstract interface class mobi/giza/compose/extension/HostChatLine {
+	public abstract fun line (Lcom/vitorpamplona/quartz/nip01Core/core/Event;Lmobi/giza/compose/extension/HostChatRoom;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
+public abstract interface class mobi/giza/compose/extension/HostChatRoom {
+	public abstract fun getChatRoomId ()Ljava/lang/String;
+	public abstract fun signedEvents (ILkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
 public final class mobi/giza/compose/extension/HostExtensions {
 	public static final field INSTANCE Lmobi/giza/compose/extension/HostExtensions;
 	public final fun getCurrent ()Lmobi/giza/compose/extension/GizaExtensions;
@@ -7660,18 +7670,22 @@ public final class mobi/giza/compose/extension/HostExtensions {
 }
 
 public final class mobi/giza/compose/extension/HostKind {
-	public fun <init> (ILmobi/giza/compose/extension/ProposalCheck;Lmobi/giza/compose/nostr/DisappearingMessages$ExpiryClass;Z)V
-	public synthetic fun <init> (ILmobi/giza/compose/extension/ProposalCheck;Lmobi/giza/compose/nostr/DisappearingMessages$ExpiryClass;ZILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (ILmobi/giza/compose/extension/ProposalCheck;Lmobi/giza/compose/nostr/DisappearingMessages$ExpiryClass;ZLmobi/giza/compose/extension/ProposalDescription;Lmobi/giza/compose/extension/HostChatLine;)V
+	public synthetic fun <init> (ILmobi/giza/compose/extension/ProposalCheck;Lmobi/giza/compose/nostr/DisappearingMessages$ExpiryClass;ZLmobi/giza/compose/extension/ProposalDescription;Lmobi/giza/compose/extension/HostChatLine;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun component1 ()I
 	public final fun component2 ()Lmobi/giza/compose/extension/ProposalCheck;
 	public final fun component3 ()Lmobi/giza/compose/nostr/DisappearingMessages$ExpiryClass;
 	public final fun component4 ()Z
-	public final fun copy (ILmobi/giza/compose/extension/ProposalCheck;Lmobi/giza/compose/nostr/DisappearingMessages$ExpiryClass;Z)Lmobi/giza/compose/extension/HostKind;
-	public static synthetic fun copy$default (Lmobi/giza/compose/extension/HostKind;ILmobi/giza/compose/extension/ProposalCheck;Lmobi/giza/compose/nostr/DisappearingMessages$ExpiryClass;ZILjava/lang/Object;)Lmobi/giza/compose/extension/HostKind;
+	public final fun component5 ()Lmobi/giza/compose/extension/ProposalDescription;
+	public final fun component6 ()Lmobi/giza/compose/extension/HostChatLine;
+	public final fun copy (ILmobi/giza/compose/extension/ProposalCheck;Lmobi/giza/compose/nostr/DisappearingMessages$ExpiryClass;ZLmobi/giza/compose/extension/ProposalDescription;Lmobi/giza/compose/extension/HostChatLine;)Lmobi/giza/compose/extension/HostKind;
+	public static synthetic fun copy$default (Lmobi/giza/compose/extension/HostKind;ILmobi/giza/compose/extension/ProposalCheck;Lmobi/giza/compose/nostr/DisappearingMessages$ExpiryClass;ZLmobi/giza/compose/extension/ProposalDescription;Lmobi/giza/compose/extension/HostChatLine;ILjava/lang/Object;)Lmobi/giza/compose/extension/HostKind;
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getCheck ()Lmobi/giza/compose/extension/ProposalCheck;
+	public final fun getDescribe ()Lmobi/giza/compose/extension/ProposalDescription;
 	public final fun getExpiry ()Lmobi/giza/compose/nostr/DisappearingMessages$ExpiryClass;
 	public final fun getKind ()I
+	public final fun getLine ()Lmobi/giza/compose/extension/HostChatLine;
 	public final fun getLocalOnly ()Z
 	public fun hashCode ()I
 	public fun toString ()Ljava/lang/String;
@@ -7698,6 +7712,10 @@ public final class mobi/giza/compose/extension/HostLifecycleHooks$DefaultImpls {
 
 public abstract interface class mobi/giza/compose/extension/ProposalCheck {
 	public abstract fun refusal (Lcom/vitorpamplona/quartz/nip01Core/core/Event;)Ljava/lang/String;
+}
+
+public abstract interface class mobi/giza/compose/extension/ProposalDescription {
+	public abstract fun summary (Lcom/vitorpamplona/quartz/nip01Core/core/Event;)Lmobi/giza/compose/text/ProposedEvent$Summary;
 }
 
 public final class mobi/giza/compose/extensions/CredentialsKt {
@@ -17826,8 +17844,8 @@ public final class mobi/giza/compose/text/ProposedEvent {
 	public final fun getWALLET ()Lmobi/giza/compose/text/ProposedEvent$Summary;
 	public final fun hasHiddenDetails (Lcom/vitorpamplona/quartz/nip01Core/core/Event;)Z
 	public final fun inspect (Lcom/vitorpamplona/quartz/nip01Core/core/Event;)Lmobi/giza/compose/text/ProposedEvent$Inspection;
-	public final fun summarize (Lcom/vitorpamplona/quartz/nip01Core/core/Event;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function0;)Lmobi/giza/compose/text/ProposedEvent$Summary;
-	public static synthetic fun summarize$default (Lmobi/giza/compose/text/ProposedEvent;Lcom/vitorpamplona/quartz/nip01Core/core/Event;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function0;ILjava/lang/Object;)Lmobi/giza/compose/text/ProposedEvent$Summary;
+	public final fun summarize (Lcom/vitorpamplona/quartz/nip01Core/core/Event;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function0;Lmobi/giza/compose/extension/GizaExtensions;)Lmobi/giza/compose/text/ProposedEvent$Summary;
+	public static synthetic fun summarize$default (Lmobi/giza/compose/text/ProposedEvent;Lcom/vitorpamplona/quartz/nip01Core/core/Event;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function0;Lmobi/giza/compose/extension/GizaExtensions;ILjava/lang/Object;)Lmobi/giza/compose/text/ProposedEvent$Summary;
 }
 
 public final class mobi/giza/compose/text/ProposedEvent$Inspection {

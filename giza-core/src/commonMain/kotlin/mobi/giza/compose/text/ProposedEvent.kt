@@ -12,6 +12,8 @@ import mobi.giza.compose.nostr.confederation.ConfederationCharterEvent
 import mobi.giza.compose.nostr.confederation.ConfederationKinds
 import mobi.giza.compose.nostr.confederation.ConfederationStatements
 import mobi.giza.compose.bunker.BunkerSanitizer
+import mobi.giza.compose.extension.GizaExtensions
+import mobi.giza.compose.extension.HostExtensions
 import mobi.giza.compose.managers.SharedKeyDerivation
 import mobi.giza.compose.managers.WalletRefusal
 import mobi.giza.compose.nostr.GroupRelaySet
@@ -123,7 +125,11 @@ object ProposedEvent {
         event: Event,
         nameOf: (HexKey) -> String? = { null },
         currentMediaPolicy: (() -> EncryptedMediaPolicyV2?)? = null,
-    ): Summary = when (event.kind) {
+        // A host's own words for a kind it claims come first: a host claims nothing in the library's
+        // bands but a retired wallet kind it signs itself, and that one it describes better than
+        // the library's refusal does (docs/giza-library.md, Phase 8).
+        extensions: GizaExtensions = HostExtensions.current,
+    ): Summary = extensions.kinds[event.kind]?.describe?.summary(event) ?: when (event.kind) {
         // The one thing a group signs that is about the group rather than about
         // its work, and the only one a member sees before the room has done
         // anything. Shown as the path and the ceremony rather than as the key:

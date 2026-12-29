@@ -34,6 +34,10 @@ import kotlin.time.Clock
 import kotlin.time.Instant
 import kotlinx.coroutines.sync.Mutex
 import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.extension.GizaExtensions
+import mobi.giza.compose.extension.HostChatRoom
+import mobi.giza.compose.extension.HostExtensions
+import com.vitorpamplona.quartz.nip01Core.core.Kind
 import mobi.giza.compose.database.model.traits.LocalStoreEntity
 import mobi.giza.compose.database.model.traits.SoftDeletableEntity
 import mobi.giza.compose.database.model.traits.TimestampedEntity
@@ -610,6 +614,13 @@ data class ChatMessage(
         const val TYPE_GROUP_POST_SIGNED = "groupPostSigned"
 
         /**
+         * The group signed an event of a kind a host claims, and the host said what it was
+         * (`HostKind.line`, docs/giza-library.md, Phase 8): a system line in the host's words, like
+         * the post's in the library's.
+         */
+        const val TYPE_GROUP_HOST_SIGNED = "groupHostSigned"
+
+        /**
          * The group signed one of its relay lists (`GroupRelaySet`): a system line
          * naming which, since the list itself is on the group's relays screen.
          *
@@ -744,6 +755,7 @@ data class ChatMessage(
             TYPE_GROUP_PROFILE_SIGNED,
             TYPE_GROUP_RELAYS_SIGNED,
             TYPE_GROUP_POST_SIGNED,
+            TYPE_GROUP_HOST_SIGNED,
             TYPE_GROUP_DM_FORGOTTEN,
             TYPE_LEGACY_GROUP_SCHEMA_SIGNED,
             TYPE_LEGACY_GROUP_ENTRY_CURATED,
@@ -1518,6 +1530,7 @@ data class ChatMessage(
             createdAt: Instant,
             groupSignedEventId: HexKey? = null,
             authenticatedSender: HexKey = senderPublicKey,
+            extensions: GizaExtensions = HostExtensions.current,
         ): ChatMessage? {
             // The last resort: raw JSON in a bubble, the only trace an
             // unrecognised payload leaves.
@@ -1532,6 +1545,33 @@ data class ChatMessage(
                 createdAt = createdAt,
                 content = event.toJson(),
             )
+
+            // A kind a host claims and has a line for (`HostKind.line`). Above the library's arms:
+            // a host claims nothing in the library's bands but a retired wallet kind it signs
+            // itself, which it can say better than the library's refusal. Verified as the group's
+            // post is, so no member can put a line in the group's mouth; an event that fails is
+            // not the group signing anything, and shows as unsupported.
+            extensions.kinds[event.kind]?.line?.let { hostLine ->
+                if (!GroupSignedEvent.fromEvent(event, chatRoomId = groupId).verifies()) return unsupported()
+                val room = object : HostChatRoom {
+                    override val chatRoomId: String = groupId
+
+                    override suspend fun signedEvents(kind: Kind): List<GroupSignedEvent> =
+                        database.groupSignedEventDao().getByChatRoomIdAndKind(groupId, kind)
+                }
+                val content = hostLine.line(event, room) ?: return null
+                return ChatMessage(
+                    giftWrapPayloadId = null,
+                    messageType = TYPE_GROUP_HOST_SIGNED,
+                    marmotGroupEventId = marmotGroupEventId,
+                    marmotInnerEventId = marmotInnerEventId,
+                    senderPublicKey = senderPublicKey,
+                    isUserMessage = isUserMessage,
+                    chatRoomId = groupId,
+                    createdAt = createdAt,
+                    content = content,
+                )
+            }
 
             return when (event.kind) {
                 // First, above every content kind: protocol kinds are never

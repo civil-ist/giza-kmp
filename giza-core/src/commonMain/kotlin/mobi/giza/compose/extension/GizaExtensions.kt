@@ -3,10 +3,12 @@ package mobi.giza.compose.extension
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.Kind
+import mobi.giza.compose.database.model.GroupSignedEvent
 import mobi.giza.compose.exceptions.LocalOnlyEventException
 import mobi.giza.compose.nostr.DisappearingMessages
 import mobi.giza.compose.nostr.KindRegistry
 import mobi.giza.compose.nostr.RetiredKinds
+import mobi.giza.compose.text.ProposedEvent
 
 /**
  * What a host adds to the engine (docs/giza-library.md, D5 and Phase 5): the kinds it owns, and for
@@ -34,7 +36,45 @@ data class HostKind(
      * and group-signing boundaries throw [LocalOnlyEventException] rather than sending or proposing.
      */
     val localOnly: Boolean = false,
+    /**
+     * How a proposal of [kind] is said to the member asked to sign it, on the signing screen and in
+     * the room's list of proposals. Without one it is "Event of kind N" and its content.
+     */
+    val describe: ProposalDescription? = null,
+    /**
+     * The room's transcript line when the group's own signature on an event of [kind] arrives in
+     * the room -- the line `ChatMessage` writes for a post or a profile the group signed. Asked only
+     * for an event the group's key verifies, so no member can put a line in the group's mouth.
+     * Without one, the event shows as an unsupported one.
+     */
+    val line: HostChatLine? = null,
 )
+
+/** A host's words for a proposal of a kind it claims. */
+fun interface ProposalDescription {
+    /** What [event] is, as [ProposedEvent.Summary]'s label, and which one, as its detail. */
+    fun summary(event: Event): ProposedEvent.Summary
+}
+
+/**
+ * A host's transcript line for an event of a kind it claims, which its group signed.
+ *
+ * The words are stored with the row and shown as a system line, as the library's own group lines
+ * are; they are not localised later, the same as the library's.
+ */
+fun interface HostChatLine {
+    /** The line for [event], signed by the group of [room]; null for no line at all. */
+    suspend fun line(event: Event, room: HostChatRoom): String?
+}
+
+/** The room a [HostChatLine] is asked about, and what the group has already signed in it. */
+interface HostChatRoom {
+    /** The room's id, which is the group's public key. */
+    val chatRoomId: String
+
+    /** Every event of [kind] this group has signed and this device has filed, as `GroupSignedEvent`s. */
+    suspend fun signedEvents(kind: Kind): List<GroupSignedEvent>
+}
 
 /** A host's check on an event its group proposes to sign. */
 fun interface ProposalCheck {
