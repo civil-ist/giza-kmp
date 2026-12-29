@@ -67,6 +67,7 @@ import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
 import mobi.giza.compose.database.dao.currentProfileKeyPackageEventFor
 import mobi.giza.compose.database.model.ChatMessage
+import mobi.giza.compose.database.model.MarmotDeviceGroupBlob
 import mobi.giza.compose.database.model.MarmotGroupEvent
 import mobi.giza.compose.database.model.MarmotInnerEvent
 import mobi.giza.compose.database.model.MarmotKeyPackage
@@ -2114,5 +2115,228 @@ class DeviceGroupRemoteSignerJvmTest {
         val cFirstCommit = cRestarted.acked.last { it is GroupEvent } as GroupEvent
         assertTrue(aRestarted.router.onGroupEvent(cFirstCommit))
         assertTrue(cRestarted.router.state.value.isLinked)
+    }
+
+    @Test
+    fun shardedPairingContinuationsQuarantineCorruptEntryEnforceCapacityBackpressureAndRetainOnWelcomeFailure() = runBlocking<Unit> {
+        val account = KeyPair()
+        val a = TestDevice(account, isRemoteSigner = true, defaultLabel = { "Amber A" })
+        val b = TestDevice(account, isRemoteSigner = true, defaultLabel = { "Regent B" })
+        a.engine.ensureRestored()
+        b.engine.ensureRestored()
+
+        // 1. Pre-Linked SAS (REQUEST / ANSWER / REVEAL / CONFIRM_EXISTING) must NOT persist
+        //    ephemeral frames into pending_pairing_outbound:* shards.
+        val sessionId = b.router.startPairing()
+        recordPublishedKeyPackage(a, b.acked.filterIsInstance<KeyPackageEvent>().last())
+        assertTrue(a.router.onGiftWrap(b.acked.last { it is GiftWrapEvent } as GiftWrapEvent))
+        assertTrue(a.stores.loadPendingPairingOutbound().isEmpty(), "ANSWER must not persist to pending_pairing_outbound")
+        assertTrue(b.router.onGiftWrap(a.acked.last { it is GiftWrapEvent } as GiftWrapEvent))
+        assertTrue(b.stores.loadPendingPairingOutbound().isEmpty(), "REVEAL must not persist to pending_pairing_outbound")
+        assertTrue(a.router.onGiftWrap(b.acked.last { it is GiftWrapEvent } as GiftWrapEvent))
+        assertTrue(a.router.confirmExistingDevice(sessionId, "Regent B"))
+        assertTrue(a.stores.loadPendingPairingOutbound().isEmpty(), "CONFIRM_EXISTING must not persist to pending_pairing_outbound")
+        assertTrue(b.router.onGiftWrap(a.acked.last { it is GiftWrapEvent } as GiftWrapEvent))
+        assertTrue(b.router.confirmNewDevice())
+        val confirmWrap = b.acked.last { it is GiftWrapEvent } as GiftWrapEvent
+
+        // 2. Capacity backpressure: filling pending_pairing_approval:* to MAX (8) causes incoming
+        //    CONFIRM_NEW to fail closed with DEFER_RETRY without evicting any existing live approval!
+        val fillerSessions = (1..DeviceGroupStores.MAX_PENDING_PAIRING_APPROVALS).map { i ->
+            i.toString().padStart(64, 'a')
+        }
+        fillerSessions.forEach { sid ->
+            a.stores.savePendingPairingApproval(
+                PersistedPendingPairingApproval(
+                    sessionId = sid,
+                    keyPackageEventId = sid,
+                    keyPackageRef = sid,
+                    deviceGroupId = "",
+                    welcomeSenderKey = a.owner,
+                    existingDeviceSlot = a.groups.trust().ownSlot,
+                    keyPackageBytes = byteArrayOf(1, 2, 3),
+                    newDeviceSlot = sid,
+                    approvedLabel = "Filler $sid",
+                    expiresAt = a.now + 300L,
+                ),
+            )
+        }
+        assertEquals(DeviceGroupStores.MAX_PENDING_PAIRING_APPROVALS, a.stores.loadPendingPairingApprovals().size)
+        assertEquals(
+            DeviceGroupRouteOutcome.DEFER_RETRY,
+            a.router.onGiftWrapOutcome(confirmWrap),
+            "Full pending_pairing_approval queue must fail closed with DEFER_RETRY instead of evicting live work",
+        )
+        assertEquals(
+            fillerSessions.toSet(),
+            a.stores.loadPendingPairingApprovals().map { it.sessionId }.toSet(),
+            "Existing durable approvals must NEVER be truncated when capacity is exceeded",
+        )
+
+        // 3. Per-entry sharded quarantine in preflightRecovery: one corrupt approval shard and one
+        //    corrupt outbound shard must be quarantined without blocking restore of valid shards!
+        val corruptApprovalName = DeviceGroupStores.pendingPairingApprovalBlobName("f".repeat(64))
+        val corruptOutboundName = DeviceGroupStores.pendingPairingOutboundBlobName("e".repeat(64), "CONFIRM_NEW")
+        val validOutboundSession = "d".repeat(64)
+        val validConfirmMsg = PairingMessage.Confirm(
+            sessionId = validOutboundSession,
+            fromExistingDevice = false,
+            deviceGroup = null,
+            signatureKey = null,
+            mac = "42".repeat(32),
+        )
+        a.stores.savePendingPairingOutbound(
+            PersistedPendingPairingOutbound(
+                sessionId = validOutboundSession,
+                phaseName = "CONFIRM_NEW",
+                messageKind = validConfirmMsg.kind,
+                messageContent = validConfirmMsg.content(),
+                wrapEventJson = null,
+                expiresAt = a.now + 300L,
+            ),
+        )
+        a.db.marmotDeviceGroupBlobDao().upsert(
+            MarmotDeviceGroupBlob(a.owner, corruptApprovalName, byteArrayOf(0x00, 0x7f, 0x01)),
+        )
+        a.db.marmotDeviceGroupBlobDao().upsert(
+            MarmotDeviceGroupBlob(a.owner, corruptOutboundName, byteArrayOf(0x00, 0x7f, 0x02)),
+        )
+
+        a.stores.preflightRecovery(allowCanonicalizationWrite = true)
+        assertNull(
+            a.db.marmotDeviceGroupBlobDao().get(a.owner, corruptApprovalName),
+            "Malformed approval shard must be quarantined during preflightRecovery",
+        )
+        assertNull(
+            a.db.marmotDeviceGroupBlobDao().get(a.owner, corruptOutboundName),
+            "Malformed outbound shard must be quarantined during preflightRecovery",
+        )
+        assertEquals(
+            fillerSessions.toSet(),
+            a.stores.loadPendingPairingApprovals().map { it.sessionId }.toSet(),
+            "Valid approval shards must survive quarantine of one malformed shard",
+        )
+        assertEquals(
+            listOf(validOutboundSession),
+            a.stores.loadPendingPairingOutbound().map { it.sessionId },
+            "Valid outbound shard must survive quarantine of one malformed shard",
+        )
+
+        // Outbound capacity backpressure (16 max) also fails closed without truncating existing entries.
+        val extraOutboundSessions = (1 until DeviceGroupStores.MAX_PENDING_PAIRING_OUTBOUND).map { i ->
+            i.toString().padStart(64, 'c')
+        }
+        extraOutboundSessions.forEach { sid ->
+            val msg = PairingMessage.Confirm(
+                sessionId = sid,
+                fromExistingDevice = false,
+                deviceGroup = null,
+                signatureKey = null,
+                mac = "11".repeat(32),
+            )
+            a.stores.savePendingPairingOutbound(
+                PersistedPendingPairingOutbound(
+                    sessionId = sid,
+                    phaseName = "CONFIRM_NEW",
+                    messageKind = msg.kind,
+                    messageContent = msg.content(),
+                    wrapEventJson = null,
+                    expiresAt = a.now + 300L,
+                ),
+            )
+        }
+        val overflowSession = "b".repeat(64)
+        val overflowMsg = PairingMessage.Confirm(
+            sessionId = overflowSession,
+            fromExistingDevice = false,
+            deviceGroup = null,
+            signatureKey = null,
+            mac = "22".repeat(32),
+        )
+        assertFailsWith<PendingPairingCapacityExceededException> {
+            a.stores.savePendingPairingOutbound(
+                PersistedPendingPairingOutbound(
+                    sessionId = overflowSession,
+                    phaseName = "CONFIRM_NEW",
+                    messageKind = overflowMsg.kind,
+                    messageContent = overflowMsg.content(),
+                    wrapEventJson = null,
+                    expiresAt = a.now + 300L,
+                ),
+            )
+        }
+        assertEquals(DeviceGroupStores.MAX_PENDING_PAIRING_OUTBOUND, a.stores.loadPendingPairingOutbound().size)
+        assertTrue(validOutboundSession in a.stores.loadPendingPairingOutbound().map { it.sessionId })
+
+        // Free capacity for real sessionId & test Finding #2 (savePendingLinkWelcome failure).
+        fillerSessions.forEach { a.stores.removePendingPairingApproval(it) }
+        a.stores.clearPendingPairingOutbound()
+        assertTrue(a.stores.loadPendingPairingApprovals().isEmpty())
+        assertTrue(a.stores.loadPendingPairingOutbound().isEmpty())
+
+        var failWelcomeSaveOnce = true
+        a.stores.beforePendingLinkWelcomeSaveHookForTest = {
+            if (failWelcomeSaveOnce) {
+                failWelcomeSaveOnce = false
+                throw IllegalStateException("simulated transient PendingLinkWelcome DB write failure")
+            }
+        }
+        assertEquals(DeviceGroupRouteOutcome.CONSUMED, a.router.onGiftWrapOutcome(confirmWrap))
+        a.stores.beforePendingLinkWelcomeSaveHookForTest = null
+        assertEquals(
+            listOf(sessionId),
+            a.stores.loadPendingPairingApprovals().map { it.sessionId },
+            "savePendingLinkWelcome failure must RETAIN durable PendingApproval for retry",
+        )
+        assertFalse(
+            a.router.state.value.incomingRequests.any {
+                it.sessionId == sessionId && it.state is IncomingLinkRequestState.Ended
+            },
+            "savePendingLinkWelcome failure must NOT mark prompt LINK_FAILED",
+        )
+        assertNull(
+            a.groups.roster()?.device(b.groups.trust().ownSlot),
+            "New device must NOT be added to roster before Welcome is durably saved",
+        )
+
+        // Next tick retries cleanly, persists PendingLinkWelcome, applies staged commit, and links B!
+        val aCursor = a.acked.size
+        a.router.tick()
+        assertTrue(a.stores.loadPendingPairingApprovals().isEmpty())
+        val welcomeWrap = a.ackedSlice(aCursor).filterIsInstance<GiftWrapEvent>().last()
+        assertTrue(b.router.onGiftWrap(welcomeWrap))
+        val firstCommit = b.acked.last { it is GroupEvent } as GroupEvent
+        assertTrue(a.router.onGroupEvent(firstCommit))
+        assertTrue(a.router.state.value.isLinked)
+        assertTrue(b.router.state.value.isLinked)
+
+        // 4. completeLocalUnlink scrubs ALL pending_pairing_approval:* and pending_pairing_outbound:* shards.
+        a.stores.savePendingPairingApproval(
+            PersistedPendingPairingApproval(
+                sessionId = fillerSessions.first(),
+                keyPackageEventId = fillerSessions.first(),
+                keyPackageRef = fillerSessions.first(),
+                deviceGroupId = "",
+                welcomeSenderKey = a.owner,
+                existingDeviceSlot = a.groups.trust().ownSlot,
+                keyPackageBytes = byteArrayOf(1, 2, 3),
+                newDeviceSlot = fillerSessions.first(),
+                approvedLabel = "ToScrub",
+                expiresAt = a.now + 300L,
+            ),
+        )
+        a.stores.savePendingPairingOutbound(
+            PersistedPendingPairingOutbound(
+                sessionId = validOutboundSession,
+                phaseName = "CONFIRM_NEW",
+                messageKind = validConfirmMsg.kind,
+                messageContent = validConfirmMsg.content(),
+                wrapEventJson = null,
+                expiresAt = a.now + 300L,
+            ),
+        )
+        assertTrue(a.router.completeLocalUnlink())
+        assertTrue(a.stores.loadPendingPairingApprovals().isEmpty(), "completeLocalUnlink must scrub all approval shards")
+        assertTrue(a.stores.loadPendingPairingOutbound().isEmpty(), "completeLocalUnlink must scrub all outbound shards")
     }
 }

@@ -176,6 +176,7 @@ class DeviceGroupRouter(
     private val pendingPairingMessages = linkedMapOf<Pair<HexKey, PairingPhase>, PairingMessage>()
     private val pendingPairingWraps = mutableMapOf<Pair<HexKey, PairingPhase>, GiftWrapEvent>()
     private val pendingPairingOutboundMeta = hashMapOf<Pair<HexKey, PairingPhase>, Pair<PairingMessage, Long>>()
+    private val pendingNewDeviceLinkedConfirm = hashMapOf<HexKey, Pair<ConfirmedLink, PairingMessage>>()
     private val pendingApprovals = linkedMapOf<HexKey, PendingApproval>()
     private var pendingPairingContinuationsLoaded = false
     private val signerBackoffByBucket = hashMapOf<String, SignerBackoffEntry>()
@@ -1422,7 +1423,7 @@ class DeviceGroupRouter(
                 val message = runCatching {
                     PairingMessage.fromContent(persisted.messageKind, persisted.messageContent)
                 }.getOrNull()
-                if (phase == null || message == null || persisted.expiresAt <= now) {
+                if (phase != PairingPhase.CONFIRM_NEW || message == null || persisted.expiresAt <= now) {
                     stores.removePendingPairingOutbound(persisted.sessionId, persisted.phaseName)
                     return@forEach
                 }
@@ -1468,16 +1469,18 @@ class DeviceGroupRouter(
         expiresAt: Long = now + PENDING_APPROVAL_TTL_SECS,
     ) {
         val key = sessionId to phase
-        deviceStores?.savePendingPairingOutbound(
-            PersistedPendingPairingOutbound(
-                sessionId = sessionId,
-                phaseName = phase.name,
-                messageKind = message.kind,
-                messageContent = message.content(),
-                wrapEventJson = null,
-                expiresAt = expiresAt,
-            ),
-        )
+        if (phase == PairingPhase.CONFIRM_NEW) {
+            deviceStores?.savePendingPairingOutbound(
+                PersistedPendingPairingOutbound(
+                    sessionId = sessionId,
+                    phaseName = phase.name,
+                    messageKind = message.kind,
+                    messageContent = message.content(),
+                    wrapEventJson = null,
+                    expiresAt = expiresAt,
+                ),
+            )
+        }
         pendingPairingMessages[key] = message
         pendingPairingOutboundMeta[key] = message to expiresAt
     }
@@ -1512,13 +1515,16 @@ class DeviceGroupRouter(
         pendingPairingMessages.remove(key)
         pendingPairingWraps.remove(key)
         pendingPairingOutboundMeta.remove(key)
-        deviceStores?.removePendingPairingOutbound(sessionId, phase.name)
+        if (phase == PairingPhase.CONFIRM_NEW) {
+            deviceStores?.removePendingPairingOutbound(sessionId, phase.name)
+        }
     }
 
     private suspend fun clearSessionPairingStateLocked(sessionId: HexKey) {
         pendingPairingWraps.keys.filter { it.first == sessionId }.forEach { pendingPairingWraps.remove(it) }
         pendingPairingMessages.keys.filter { it.first == sessionId }.forEach { pendingPairingMessages.remove(it) }
         pendingPairingOutboundMeta.keys.filter { it.first == sessionId }.forEach { pendingPairingOutboundMeta.remove(it) }
+        pendingNewDeviceLinkedConfirm.remove(sessionId)
         pendingApprovals.remove(sessionId)
         signerBackoffByBucket.keys
             .filter { it.startsWith("wrap:$sessionId:") || it == "approve:$sessionId" }
@@ -1627,21 +1633,23 @@ class DeviceGroupRouter(
                 pendingPairingWraps[key] = wrapped
                 val expiresAt = pendingPairingOutboundMeta[key]?.second ?: (clock() + PENDING_APPROVAL_TTL_SECS)
                 pendingPairingOutboundMeta[key] = message to expiresAt
-                runCatching {
-                    deviceStores?.savePendingPairingOutbound(
-                        PersistedPendingPairingOutbound(
-                            sessionId = sessionId,
-                            phaseName = phase.name,
-                            messageKind = message.kind,
-                            messageContent = message.content(),
-                            wrapEventJson = wrapped.toJson(),
-                            expiresAt = expiresAt,
-                        ),
-                    )
-                }.onFailure { t ->
-                    if (t is CancellationException) throw t
-                    if (t is mobi.giza.compose.security.DatabaseStateRollbackException) throw t
-                    logger.w("Failed persisting prepared pairing wrap for ${sessionId.take(8)}…: ${t.message}", t)
+                if (phase == PairingPhase.CONFIRM_NEW) {
+                    runCatching {
+                        deviceStores?.savePendingPairingOutbound(
+                            PersistedPendingPairingOutbound(
+                                sessionId = sessionId,
+                                phaseName = phase.name,
+                                messageKind = message.kind,
+                                messageContent = message.content(),
+                                wrapEventJson = wrapped.toJson(),
+                                expiresAt = expiresAt,
+                            ),
+                        )
+                    }.onFailure { t ->
+                        if (t is CancellationException) throw t
+                        if (t is mobi.giza.compose.security.DatabaseStateRollbackException) throw t
+                        logger.w("Failed persisting prepared pairing wrap for ${sessionId.take(8)}…: ${t.message}", t)
+                    }
                 }
                 wrapped to relays()
             }
@@ -2037,6 +2045,15 @@ class DeviceGroupRouter(
                 return@withLock Triple(null, true, null)
             }
             val now = clock()
+            val pendingLinked = pendingNewDeviceLinkedConfirm[session.sessionId]
+            if (pendingLinked != null) {
+                queuePendingPairingMessageLocked(session.sessionId, PairingPhase.CONFIRM_NEW, pendingLinked.second, now)
+                groups.recordLink(pendingLinked.first, now)
+                pendingNewDeviceLinkedConfirm.remove(session.sessionId)
+                newDevicePhase = NewDevicePairingPhase.WaitingForWelcome(session.sessionId, confirmPendingAck = true)
+                refreshSnapshotLocked()
+                return@withLock Triple(session.sessionId, null, null)
+            }
             try {
                 when (val confirmation = session.confirmMatch(now)) {
                     NewDevicePairing.Confirmation.Waiting -> {
@@ -2045,8 +2062,10 @@ class DeviceGroupRouter(
                         Triple(null, false, null)
                     }
                     is NewDevicePairing.Confirmation.Linked -> {
-                        groups.recordLink(confirmation.link, now)
+                        pendingNewDeviceLinkedConfirm[session.sessionId] = confirmation.link to confirmation.confirm
                         queuePendingPairingMessageLocked(session.sessionId, PairingPhase.CONFIRM_NEW, confirmation.confirm, now)
+                        groups.recordLink(confirmation.link, now)
+                        pendingNewDeviceLinkedConfirm.remove(session.sessionId)
                         newDevicePhase = NewDevicePairingPhase.WaitingForWelcome(session.sessionId, confirmPendingAck = true)
                         refreshSnapshotLocked()
                         Triple(session.sessionId, null, null)
@@ -4856,6 +4875,7 @@ class DeviceGroupRouter(
             pendingPairingMessages.clear()
             pendingPairingWraps.clear()
             pendingPairingOutboundMeta.clear()
+            pendingNewDeviceLinkedConfirm.clear()
             pendingApprovals.clear()
             pendingPairingContinuationsLoaded = false
             signerBackoffByBucket.clear()
@@ -6749,8 +6769,10 @@ class DeviceGroupRouter(
                     PairingFollowUps()
                 }
                 is NewDevicePairing.Event.Linked -> {
-                    groups.recordLink(event.link, now)
+                    pendingNewDeviceLinkedConfirm[session.sessionId] = event.link to event.confirm
                     queuePendingPairingMessageLocked(session.sessionId, PairingPhase.CONFIRM_NEW, event.confirm, now)
+                    groups.recordLink(event.link, now)
+                    pendingNewDeviceLinkedConfirm.remove(session.sessionId)
                     newDevicePhase = NewDevicePairingPhase.WaitingForWelcome(
                         sessionId = session.sessionId,
                         confirmPendingAck = true,
@@ -6766,7 +6788,21 @@ class DeviceGroupRouter(
                     newDevice = null
                     PairingFollowUps(bestEffortCancels = cancels)
                 }
-                else -> PairingFollowUps()
+                else -> {
+                    val pendingLinked = pendingNewDeviceLinkedConfirm[session.sessionId]
+                    if (pendingLinked != null) {
+                        queuePendingPairingMessageLocked(session.sessionId, PairingPhase.CONFIRM_NEW, pendingLinked.second, now)
+                        groups.recordLink(pendingLinked.first, now)
+                        pendingNewDeviceLinkedConfirm.remove(session.sessionId)
+                        newDevicePhase = NewDevicePairingPhase.WaitingForWelcome(
+                            sessionId = session.sessionId,
+                            confirmPendingAck = true,
+                        )
+                        PairingFollowUps(wrapsToSend = listOf(session.sessionId to PairingPhase.CONFIRM_NEW))
+                    } else {
+                        PairingFollowUps()
+                    }
+                }
             }
         }
         val trust = groups.trust()
@@ -6910,6 +6946,7 @@ class DeviceGroupRouter(
 
     private data class StagedApprovalContext(
         val staged: MarmotDeviceGroupManager.Staged,
+        val newDeviceSlot: HexKey,
         val epochBefore: Long?,
         val minEpoch: Long,
         val relaySet: Set<NormalizedRelayUrl>,
@@ -6977,6 +7014,7 @@ class DeviceGroupRouter(
                     val minEpoch = if (staged.isFounding) 0L else (epochBefore ?: 0L) + 1L
                     StagedApprovalContext(
                         staged = staged,
+                        newDeviceSlot = newDeviceSlot,
                         epochBefore = epochBefore,
                         minEpoch = minEpoch,
                         relaySet = relaySet,
@@ -7068,16 +7106,30 @@ class DeviceGroupRouter(
                 clearSignerBackoffLocked(bucket)
                 if (wrappedWelcome != null && deviceStores != null) {
                     val expiresAt = DisappearingMessages.expirationOf(wrappedWelcome.giftWrapEvent.tags, clock()) ?: (clock() + 1)
-                    deviceStores.savePendingLinkWelcome(
-                        PendingLinkWelcome(
-                            eventId = wrappedWelcome.giftWrapEvent.id,
-                            nostrGroupId = staged.nostrGroupId,
-                            minEpoch = stagedCtx.minEpoch,
-                            relays = stagedCtx.relaySet.map { it.url },
-                            expiresAt = expiresAt,
-                            eventJson = wrappedWelcome.giftWrapEvent.toJson(),
-                        ),
-                    )
+                    try {
+                        deviceStores.savePendingLinkWelcome(
+                            PendingLinkWelcome(
+                                eventId = wrappedWelcome.giftWrapEvent.id,
+                                nostrGroupId = staged.nostrGroupId,
+                                minEpoch = stagedCtx.minEpoch,
+                                relays = stagedCtx.relaySet.map { it.url },
+                                expiresAt = expiresAt,
+                                eventJson = wrappedWelcome.giftWrapEvent.toJson(),
+                            ),
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
+                        throw e
+                    } catch (t: Throwable) {
+                        logger.w(
+                            "Failed persisting device-link Welcome for ${sessionId.take(8)}…; retaining approval for retry: ${t.message}",
+                            t,
+                        )
+                        armFallbackRetryPumpLocked()
+                        refreshSnapshotLocked()
+                        return false
+                    }
                 }
                 val applied = try {
                     engine.withStateTransition(allowDuringDeferredConvergenceReset = false) {
@@ -7085,16 +7137,71 @@ class DeviceGroupRouter(
                             if (staged.isFounding) {
                                 reconcileAuthoritativeRelinkSafelyLocked()
                             } else if (applied.event == null && wrappedWelcome != null && deviceStores != null) {
-                                deviceStores.removePendingLinkWelcome(wrappedWelcome.giftWrapEvent.id)
+                                val currentEpoch = manager.groupManager.getGroup(staged.nostrGroupId)?.epoch
+                                val inRoster = groups.roster()?.device(stagedCtx.newDeviceSlot) != null
+                                if (!inRoster && currentEpoch == stagedCtx.epochBefore) {
+                                    deviceStores.removePendingLinkWelcome(wrappedWelcome.giftWrapEvent.id)
+                                }
                             }
                         }
                     }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
+                    throw e
                 } catch (t: Throwable) {
                     val stores = deviceStores
-                    if (wrappedWelcome != null && stores != null) {
-                        runCatching { stores.removePendingLinkWelcome(wrappedWelcome.giftWrapEvent.id) }
+                    val currentEpoch = try {
+                        manager.groupManager.getGroup(staged.nostrGroupId)?.epoch
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        null
                     }
-                    throw t
+                    val inRoster = try {
+                        groups.roster()?.device(stagedCtx.newDeviceSlot) != null
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        false
+                    }
+                    val provenNotApplied = !inRoster && currentEpoch == stagedCtx.epochBefore
+                    if (provenNotApplied && wrappedWelcome != null && stores != null) {
+                        try {
+                            stores.removePendingLinkWelcome(wrappedWelcome.giftWrapEvent.id)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
+                            throw e
+                        } catch (_: Throwable) {
+                            Unit
+                        }
+                    }
+                    if (inRoster) {
+                        logger.w(
+                            "Applying approved device link threw after ${stagedCtx.newDeviceSlot.take(8)}… joined roster; flushing retained Welcome: ${t.message}",
+                            t,
+                        )
+                        removePendingPairingApprovalLocked(sessionId)
+                        incomingPrompts[sessionId]?.state = IncomingLinkRequestState.WaitingForFirstCommit
+                        if (stores != null) {
+                            flushPendingWelcomesLocked()
+                        }
+                        refreshSnapshotLocked()
+                        return true
+                    }
+                    approval.cachedStaged = null
+                    logger.w(
+                        "Applying approved device link failed for ${sessionId.take(8)}…; retaining recovery state for retry: ${t.message}",
+                        t,
+                    )
+                    armFallbackRetryPumpLocked()
+                    refreshSnapshotLocked()
+                    return false
                 }
                 if (!staged.isFounding && applied.event == null) {
                     approval.cachedStaged = null
@@ -7122,9 +7229,9 @@ class DeviceGroupRouter(
         } catch (t: Throwable) {
             mutex.withLock {
                 if (engine.isActive) {
-                    removePendingPairingApprovalLocked(sessionId)
-                    logger.w("Applying approved device link failed: ${t.message}", t)
-                    incomingPrompts[sessionId]?.state = IncomingLinkRequestState.Ended(DeviceLinkEndReason.LINK_FAILED)
+                    approval.cachedStaged = null
+                    logger.w("Applying approved device link failed for ${sessionId.take(8)}…; retaining approval for retry: ${t.message}", t)
+                    armFallbackRetryPumpLocked()
                     refreshSnapshotLocked()
                 }
             }
