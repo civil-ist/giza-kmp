@@ -152,11 +152,11 @@ class DatabaseDkgRepository(
                     ?.thresholdPublicKey
                     ?.let { runCatching { SharedKeyDerivation.marmotGroupId(it) }.getOrNull() }
 
-                subjectRoomId?.let { GroupKeyStateManager.stateAmong(signedEvents, it) }
+                subjectRoomId?.let { GroupKeyStateManager.stateAmong(signedEvents, it)?.keyState }
             }
 
     override suspend fun adoptGroupKeyState(chatRoomId: String): GroupKeyState? = try {
-        GroupKeyStateManager.adopt(database = database, chatRoomId = chatRoomId)
+        GroupKeyStateManager.adopt(database = database, chatRoomId = chatRoomId)?.keyState
     } catch (e: Throwable) {
         // The room is made and usable either way; what it loses is the shortcut
         // from room to ceremony, and `FrostSigningManager.completedKey` still

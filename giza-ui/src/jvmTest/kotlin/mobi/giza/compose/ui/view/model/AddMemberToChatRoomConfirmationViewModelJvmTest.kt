@@ -16,6 +16,7 @@ import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
 import mobi.giza.compose.database.model.ChatRoom
 import mobi.giza.compose.database.model.GroupKeyState
+import mobi.giza.compose.database.model.intermdiate.LocalGroupKeyState
 import mobi.giza.compose.database.model.MarmotKeyPackage
 import mobi.giza.compose.database.model.NegentropySynchronizeRequest
 import mobi.giza.compose.database.model.Profile
@@ -75,16 +76,16 @@ class AddMemberToChatRoomConfirmationViewModelJvmTest {
 
         override suspend fun getChatRoomListByPublicKey(publicKey: HexKey): List<LocalChatRoom> = listOf(room)
 
-        override suspend fun groupKeyState(chatRoomId: String): GroupKeyState? =
+        override suspend fun groupKeyState(chatRoomId: String): LocalGroupKeyState? =
             if (keyed && chatRoomId == room.chatRoom.id) {
-                GroupKeyState(
+                LocalGroupKeyState(GroupKeyState(
                     chatRoomId = chatRoomId,
                     dkgSessionId = "ceremony",
                     thresholdPublicKey = "02" + "11".repeat(32),
                     derivationPath = "m",
                     announcedBy = chatRoomId,
                     announcedAt = Instant.fromEpochSeconds(1_700_000_000),
-                )
+                ))
             } else {
                 null
             }

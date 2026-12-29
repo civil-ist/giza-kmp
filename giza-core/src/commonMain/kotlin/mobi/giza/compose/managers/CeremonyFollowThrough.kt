@@ -269,10 +269,6 @@ object CeremonyFollowThrough {
                 ceremony = current,
                 ceremonyRoom = ceremonyRoom,
                 keyPair = keyPair,
-                // Verified by the time it is written: the key state this room was
-                // gated on carries the certificate, and `stateFrom` refused it
-                // otherwise.
-                parentChatRoomId = parent,
             )
         ) {
             is MarmotGroupCreation.Outcome.Created -> {

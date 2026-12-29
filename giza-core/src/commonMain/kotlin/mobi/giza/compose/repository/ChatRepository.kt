@@ -22,6 +22,7 @@ import mobi.giza.compose.database.model.MarmotKeyPackage
 import mobi.giza.compose.database.model.Participant
 import mobi.giza.compose.database.model.intermdiate.LocalChatMessage
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.database.model.intermdiate.LocalGroupKeyState
 import mobi.giza.compose.database.model.types.MarmotReindexReport
 import mobi.giza.compose.managers.AccountDevicesActivationResult
 import mobi.giza.compose.managers.MarmotGroupCreation
@@ -94,9 +95,11 @@ interface ChatRepository {
      * The row the app resolves a signing request against -- see
      * `FrostSigningManager.completedKey` -- and the thing the group detail screen
      * puts at the top, because which key a room signs as is the one fact about a
-     * room that decides whether anything it signs will be believed.
+     * room that decides whether anything it signs will be believed. With the
+     * groups that certified the room as their subgroup, since the two are one
+     * signed statement.
      */
-    suspend fun groupKeyState(chatRoomId: String): GroupKeyState?
+    suspend fun groupKeyState(chatRoomId: String): LocalGroupKeyState?
 
     /**
      * The event the group signed to say it, as the group signed it.
@@ -166,14 +169,14 @@ interface ChatRepository {
     suspend fun subgroupsOf(chatRoomId: String): List<SubgroupManager.Subgroup>
 
     /**
-     * The group this room is a subgroup of, verified, or null if it is nobody's
-     * child.
+     * The groups this room is a subgroup of, verified, in canonical order --
+     * empty if it is nobody's child.
      *
-     * Off the room's `GroupKeyState`, which only carries a parent whose
-     * certificate was checked. A member welcomed in after the founding holds no
-     * state and gets null here even when the room really is a subgroup.
+     * Off the room's lineage, which only carries parents whose certificates
+     * were checked. A member welcomed in after the founding holds no state and
+     * gets none here even when the room really is a subgroup.
      */
-    suspend fun parentOf(chatRoomId: String): HexKey?
+    suspend fun parentsOf(chatRoomId: String): List<HexKey>
 
 
     /**
@@ -418,7 +421,6 @@ interface ChatRepository {
         ceremony: DkgSession,
         ceremonyRoom: LocalChatRoom,
         keyPair: KeyPair,
-        parentChatRoomId: HexKey? = null,
     ): MarmotGroupCreation.Outcome
 
     /**
@@ -771,7 +773,7 @@ interface ChatRepository {
                 userPublicKey: HexKey
             ): Boolean = false
 
-            override suspend fun groupKeyState(chatRoomId: String): GroupKeyState? = null
+            override suspend fun groupKeyState(chatRoomId: String): LocalGroupKeyState? = null
 
             override suspend fun signedGroupKeyStateEvent(
                 chatRoomId: String
@@ -786,7 +788,7 @@ interface ChatRepository {
             override suspend fun subgroupsOf(chatRoomId: String): List<SubgroupManager.Subgroup> =
                 emptyList()
 
-            override suspend fun parentOf(chatRoomId: String): HexKey? = null
+            override suspend fun parentsOf(chatRoomId: String): List<HexKey> = emptyList()
 
             override suspend fun canSign(chatRoomId: String): Boolean = false
 
@@ -886,7 +888,6 @@ interface ChatRepository {
                 ceremony: DkgSession,
                 ceremonyRoom: LocalChatRoom,
                 keyPair: KeyPair,
-                parentChatRoomId: HexKey?,
             ): MarmotGroupCreation.Outcome =
                 MarmotGroupCreation.Outcome.Failed("No database")
 

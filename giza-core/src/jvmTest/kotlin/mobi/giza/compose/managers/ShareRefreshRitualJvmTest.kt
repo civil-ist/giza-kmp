@@ -969,7 +969,7 @@ class ShareRefreshRitualJvmTest {
         )
         dao.replace(base)
         val older = base.copy(announcedAt = kotlin.time.Instant.fromEpochSeconds(9_000), generation = null, publicSharesHash = null)
-        assertEquals(1, dao.replace(older).generation)
+        assertEquals(1, dao.replace(older).keyState.generation)
         assertEquals(1, dao.getByChatRoomId(group.roomId)?.generation)
     }
 

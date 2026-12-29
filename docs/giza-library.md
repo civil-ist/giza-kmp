@@ -475,7 +475,7 @@ note. Porting is not the default:
 | Mantra change | proposal |
 |---|---|
 | two local profiles in one group, membership as a row (schema 23, 25), refusing a welcome another profile holds | **port.** [multiple-profiles.md](./multiple-profiles.md) names this collision and calls keying a room by `(id, userPublicKey)` the real fix. Mantra built it. It is the largest port in the plan, a migration of every table that references a room, and it gets its own plan |
-| subgroups with several parents, adoption, `subgroupFor` | port the several-parents model, and keep `subgroupFor` as Mantra's own tag through `claim` |
+| subgroups with several parents, adoption, `subgroupFor` | port the several-parents model, and keep `subgroupFor` as Mantra's own tag through `claim`. **Lineage ported** (`lib/subgroup-lineage`, schema 75): a key state writes and reads every parent as paired, repeated `parent_group`/`birth_certificate` tags sorted by parent id, so an older build still reads a true first pair; `GroupKeyStateParent` holds them, `GroupKeyStateDao.replace` rewrites them with the state, and a rotation (`generationTemplate`) re-signs every pair instead of dropping all but one. `MIGRATION_74_75` copies each row's one parent and drops the two columns and `ChatRoom.parentChatRoomId`; a legacy import carries a pre-75 host's pair across. Adoption, acceptance and disavowal are the next slice |
 | FROST proposal size, one transcript line per wave | compare with Giza's current code, and port what is still missing |
 | DKG ritual rows per profile (schema 22) | very likely covered by Giza's multiple-profiles work. Confirm it |
 | iOS Darwin engine, Room constructor without reflection | Giza has both |

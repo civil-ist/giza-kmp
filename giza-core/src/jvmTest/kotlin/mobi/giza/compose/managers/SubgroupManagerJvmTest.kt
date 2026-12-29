@@ -38,6 +38,7 @@ import mobi.giza.compose.database.model.ChatRoom
 import mobi.giza.compose.database.model.DkgParticipantMessage
 import mobi.giza.compose.database.model.DkgSession
 import mobi.giza.compose.database.model.GroupKeyState
+import mobi.giza.compose.database.model.GroupKeyStateParent
 import mobi.giza.compose.database.model.GroupSignedEvent
 import mobi.giza.compose.database.model.MarmotGroupEvent
 import mobi.giza.compose.database.model.NostrEvent
@@ -647,7 +648,7 @@ class SubgroupManagerJvmTest {
             path = path,
         ) + extraTags
         val parentCertificate = certificate(subgroupMaterial = parentMaterial, tags = tags, author = strangerMaterial)
-        db.groupKeyStateDao().upsert(
+        db.groupKeyStateDao().replace(
             GroupKeyState(
                 chatRoomId = parentRoomId,
                 dkgSessionId = "parent-ceremony",
@@ -655,9 +656,8 @@ class SubgroupManagerJvmTest {
                 derivationPath = SharedKeyDerivation.formatPath(path),
                 announcedBy = parentRoomId,
                 announcedAt = Instant.fromEpochSeconds(1_700_000_000),
-                parentChatRoomId = grandparentRoomId,
-                birthCertificateJson = parentCertificate.toJson(),
-            )
+            ),
+            listOf(GroupKeyStateParent(parentRoomId, grandparentRoomId, parentCertificate.toJson())),
         )
     }
 
