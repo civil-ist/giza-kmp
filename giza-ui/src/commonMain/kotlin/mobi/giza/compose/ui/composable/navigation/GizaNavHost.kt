@@ -272,6 +272,9 @@ fun GizaNavHost(
     val databaseGroupInboxRepository = runtime.groupInboxRepository
     val databaseMarmotRepository = runtime.marmotRepository
     val searchRepository = runtime.searchRepository
+    val deviceGroupGateway = remember(runtime) {
+        mobi.giza.compose.ui.view.state.RuntimeDeviceGroupGateway(runtime)
+    }
 
     val navigationViewModel: NavigationViewModel =  viewModel (
         factory = NavigationViewModel.factory(
@@ -1383,6 +1386,10 @@ fun GizaNavHost(
             }
             composable<FrostSigningRoute> { backStackEntry ->
                 val route = backStackEntry.toRoute<FrostSigningRoute>()
+                val authorizer = rememberPlatformLocalAuthorizer(
+                    platformContext = runtime.gizaGlobal.platformContext,
+                    currentAccountPublicKey = { runtime.activeIdentity.value?.nostrPublicKey },
+                )
 
                 FrostSigningScreen(
                     activeUserPublicKey = route.activeUserPublicKey,
@@ -1391,6 +1398,8 @@ fun GizaNavHost(
                     chatRepository = databaseChatRepository,
                     frostSigningRepository = databaseFrostSigningRepository,
                     confederationRepository = databaseConfederationRepository,
+                    deviceGroupGateway = deviceGroupGateway,
+                    authorizer = authorizer,
                     onNavigateBack = {
                         navController.popBackStack()
                     }
@@ -1961,6 +1970,24 @@ fun GizaNavHost(
                             LinkDeviceRoute(
                                 activeUserPublicKey = route.activeUserPublicKey,
                                 incomingSessionId = sessionId,
+                            ),
+                        )
+                    },
+                    onOpenRotateRoomShares = { chatRoomId ->
+                        navController.navigate(
+                            GroupSharesRoute(
+                                activeUserPublicKey = route.activeUserPublicKey,
+                                chatRoomId = chatRoomId,
+                                relayHint = null,
+                            ),
+                        )
+                    },
+                    onOpenReviewRemoteSigning = { chatRoomId, sessionId ->
+                        navController.navigate(
+                            FrostSigningRoute(
+                                activeUserPublicKey = route.activeUserPublicKey,
+                                chatRoomId = chatRoomId,
+                                sessionId = sessionId,
                             ),
                         )
                     },

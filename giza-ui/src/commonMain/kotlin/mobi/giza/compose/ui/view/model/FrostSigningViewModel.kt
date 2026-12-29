@@ -12,6 +12,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.IO
@@ -22,6 +23,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import mobi.giza.compose.bunker.Nip34ContextLookup
 import mobi.giza.compose.bunker.Nip34RelayEnricher
 import mobi.giza.compose.bunker.Nip34RepositoryState
@@ -29,10 +31,19 @@ import mobi.giza.compose.bunker.Nip34TrustedGroupKeys
 import mobi.giza.compose.database.model.FrostSignerMessage
 import mobi.giza.compose.database.model.FrostSigningItem
 import mobi.giza.compose.database.model.FrostSigningSession
+import mobi.giza.compose.managers.DeviceGroupSnapshot
+import mobi.giza.compose.managers.RemoteFrostSigningDecision
 import mobi.giza.compose.nostr.frost.FrostSigningEvents
 import mobi.giza.compose.repository.ChatRepository
 import mobi.giza.compose.repository.ConfederationRepository
 import mobi.giza.compose.repository.FrostSigningRepository
+import mobi.giza.compose.security.DatabaseStateRollbackException
+import mobi.giza.compose.security.LocalAuthorizationAction
+import mobi.giza.compose.security.LocalAuthorizationRequest
+import mobi.giza.compose.security.LocalAuthorizationResult
+import mobi.giza.compose.security.LocalDeviceAuthorizer
+import mobi.giza.compose.ui.view.state.DeviceGroupGateway
+import mobi.giza.compose.ui.view.state.DeviceGroupOperations
 import mobi.giza.compose.ui.view.state.FrostSigningUIState
 
 class FrostSigningViewModel(
@@ -50,6 +61,7 @@ class FrostSigningViewModel(
             trustedAttestationSigners = trustedAttestationSigners,
         )
     },
+    private val deviceGroupGateway: DeviceGroupGateway? = null,
 ): ViewModel() {
 
     var frostSigningUIState: FrostSigningUIState by mutableStateOf(initialFrostSigningUIState)
@@ -63,6 +75,7 @@ class FrostSigningViewModel(
     private var notes: List<String>? = null
 
     private val nip34PreviewsFlow = MutableStateFlow<Map<HexKey, Nip34RepositoryState.Nip34SigningPreview>>(emptyMap())
+    private val remoteActionFeedbackFlow = MutableStateFlow<String?>(null)
     private var nip34LoadedForEventIds: Set<HexKey>? = null
     private var nip34LookupJob: Job? = null
 
@@ -93,6 +106,14 @@ class FrostSigningViewModel(
                     ?: flowOf(emptySet())
             }
 
+            val deviceGroupSnapshots = deviceGroupGateway?.activeOperations?.flatMapLatest { ops ->
+                if (ops != null && ops.ownerPublicKey.equals(activeUserPublicKey, ignoreCase = true)) {
+                    ops.state
+                } else {
+                    flowOf<DeviceGroupSnapshot?>(null)
+                }
+            } ?: flowOf(null)
+
             val observedFlow = combine(
                 sessions,
                 frostSigningRepository.observeMessages(sessionId),
@@ -100,9 +121,14 @@ class FrostSigningViewModel(
                 shareHolders
             ) { session, messages, items, holders -> Observed(session, messages, items, holders) }
 
-            combine(observedFlow, nip34PreviewsFlow) { observed, nip34Previews ->
-                observed to nip34Previews
-            }.collect { (observed, nip34Previews) ->
+            combine(
+                observedFlow,
+                nip34PreviewsFlow,
+                deviceGroupSnapshots,
+                remoteActionFeedbackFlow,
+            ) { observed, nip34Previews, deviceSnapshot, remoteFeedback ->
+                CombinedState(observed, nip34Previews, deviceSnapshot, remoteFeedback)
+            }.collect { (observed, nip34Previews, deviceSnapshot, remoteFeedback) ->
                 val (session, messages, items, holders) = observed
                 val proposed = proposedEvents(items)
                 if (notes == null && items.isNotEmpty()) {
@@ -138,6 +164,18 @@ class FrostSigningViewModel(
                     // `FrostSigningRepository.membersOwing`.
                     val owed = session?.let { frostSigningRepository.membersOwing(it) } ?: emptySet()
 
+                    val pendingAnchorRemoteRequest = session?.let { s ->
+                        deviceSnapshot?.pendingAnchorRemoteApprovals?.firstOrNull { pending ->
+                            pending.sessionId == s.id && pending.chatRoomId == s.chatRoomId
+                        }
+                    }
+                    val remoteCustodianLabel = resolveRemoteCustodianLabel(deviceSnapshot, session)
+                    val outboundRemoteSigningRequest = session?.let { s ->
+                        deviceSnapshot?.outboundRemoteSigningRequests
+                            ?.filter { it.sessionId == s.id && it.chatRoomId == s.chatRoomId }
+                            ?.maxByOrNull { it.updatedAt }
+                    }
+
                     frostSigningUIState = FrostSigningUIState.Loaded(
                         localChatRoom = localChatRoom,
                         session = session,
@@ -160,6 +198,10 @@ class FrostSigningViewModel(
                         signsAs = signsAs,
                         signsAsPubKey = signsAsPubKey,
                         nip34Previews = nip34Previews,
+                        pendingAnchorRemoteRequest = pendingAnchorRemoteRequest,
+                        remoteCustodianLabel = remoteCustodianLabel,
+                        outboundRemoteSigningRequest = outboundRemoteSigningRequest,
+                        remoteActionFeedback = remoteFeedback,
                     )
                 }
         }
@@ -283,6 +325,177 @@ class FrostSigningViewModel(
         }
     }
 
+    private data class CombinedState(
+        val observed: Observed,
+        val nip34Previews: Map<HexKey, Nip34RepositoryState.Nip34SigningPreview>,
+        val deviceSnapshot: DeviceGroupSnapshot?,
+        val remoteFeedback: String?,
+    )
+
+    private fun resolveRemoteCustodianLabel(
+        snapshot: DeviceGroupSnapshot?,
+        session: FrostSigningSession?,
+    ): String? {
+        if (snapshot == null || session == null || !snapshot.isLinked || snapshot.isUnlinked) return null
+        val ownSlot = snapshot.thisDevice?.slot?.lowercase() ?: return null
+        val custody = snapshot.frostCustodyRooms.firstOrNull { it.dkgSessionId == session.dkgSessionId } ?: return null
+        if (ownSlot in custody.custodians) return null
+        val remoteSlot = custody.custodians.firstOrNull { !it.equals(ownSlot, ignoreCase = true) } ?: return null
+        val remoteDevice = snapshot.otherDevices.firstOrNull { it.slot.equals(remoteSlot, ignoreCase = true) }
+        return remoteDevice?.label?.takeIf { it.isNotBlank() } ?: remoteSlot.take(8)
+    }
+
+    private fun currentMatchingDeviceOperations(): DeviceGroupOperations? {
+        val gateway = deviceGroupGateway ?: return null
+        val activePubKey = gateway.activeIdentity.value?.nostrPublicKey ?: return null
+        if (!activePubKey.equals(activeUserPublicKey, ignoreCase = true)) return null
+        val ops = gateway.activeOperations.value ?: return null
+        return ops.takeIf { it.ownerPublicKey.equals(activeUserPublicKey, ignoreCase = true) }
+    }
+
+    /**
+     * Sends an authenticated `frost-remote-sign-v1` decision from this linked thin device to the
+     * custodian anchor holding the share for this session.
+     */
+    fun requestRemoteDecision(
+        decision: RemoteFrostSigningDecision,
+        failureMessage: String = "",
+        onResult: (Boolean) -> Unit = {},
+    ) {
+        val state = frostSigningUIState as? FrostSigningUIState.Loaded ?: return
+        val session = state.session ?: return
+        val orderedIds = state.items.sortedBy { it.itemIndex }.map { it.eventId }
+        if (orderedIds.isEmpty()) return
+
+        if (isActionPending.value) return
+        isActionPending.value = true
+        remoteActionFeedbackFlow.value = null
+
+        viewModelScope.launch(Dispatchers.IO) {
+            val ok = try {
+                val ops = currentMatchingDeviceOperations()
+                if (ops == null) {
+                    false
+                } else {
+                    ops.requestRemoteFrostSigning(
+                        sessionId = session.id,
+                        chatRoomId = session.chatRoomId,
+                        dkgSessionId = session.dkgSessionId,
+                        orderedItemEventIds = orderedIds,
+                        decision = decision,
+                    ) != null
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: DatabaseStateRollbackException) {
+                throw e
+            } catch (t: Throwable) {
+                logger.w("Remote FROST signing request failed for session ${session.id}", t)
+                false
+            } finally {
+                isActionPending.value = false
+            }
+            if (!ok && failureMessage.isNotBlank()) {
+                remoteActionFeedbackFlow.value = failureMessage
+            }
+            viewModelScope.launch(Dispatchers.Main) { onResult(ok) }
+        }
+    }
+
+    /**
+     * Locally confirms a pending remote signing request on this Anchor device after the owner has
+     * inspected the full proposal and completed local device authorization on the main thread.
+     */
+    fun confirmPendingRemoteRequest(
+        requestId: HexKey,
+        authorizer: LocalDeviceAuthorizer?,
+        authTitle: String,
+        authSubtitle: String,
+        failureMessage: String = "",
+        onResult: (Boolean) -> Unit = {},
+    ) {
+        if (isActionPending.value) return
+        if (authorizer == null) {
+            if (failureMessage.isNotBlank()) remoteActionFeedbackFlow.value = failureMessage
+            onResult(false)
+            return
+        }
+        isActionPending.value = true
+        remoteActionFeedbackFlow.value = null
+
+        viewModelScope.launch(Dispatchers.Main) {
+            val ok = try {
+                val authResult = try {
+                    authorizer.authorize(
+                        LocalAuthorizationRequest(
+                            action = LocalAuthorizationAction.CONFIRM_REMOTE_SIGNING,
+                            accountPublicKey = activeUserPublicKey,
+                            title = authTitle,
+                            subtitle = authSubtitle,
+                        ),
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: DatabaseStateRollbackException) {
+                    throw e
+                } catch (t: Throwable) {
+                    logger.w("Local authorization failed for remote signing $requestId", t)
+                    LocalAuthorizationResult.Failed(t.message)
+                }
+                if (authResult == LocalAuthorizationResult.Authorized) {
+                    withContext(Dispatchers.IO) {
+                        currentMatchingDeviceOperations()?.confirmPendingRemoteFrostSigning(requestId) == true
+                    }
+                } else {
+                    false
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: DatabaseStateRollbackException) {
+                throw e
+            } catch (t: Throwable) {
+                logger.w("Confirming pending remote signing $requestId failed", t)
+                false
+            } finally {
+                isActionPending.value = false
+            }
+            if (!ok && failureMessage.isNotBlank()) {
+                remoteActionFeedbackFlow.value = failureMessage
+            }
+            onResult(ok)
+        }
+    }
+
+    /** Rejects a queued remote signing request on this Anchor device without signing. */
+    fun rejectPendingRemoteRequest(
+        requestId: HexKey,
+        failureMessage: String = "",
+        onResult: (Boolean) -> Unit = {},
+    ) {
+        if (isActionPending.value) return
+        isActionPending.value = true
+        remoteActionFeedbackFlow.value = null
+
+        viewModelScope.launch(Dispatchers.IO) {
+            val ok = try {
+                currentMatchingDeviceOperations()?.rejectPendingRemoteFrostSigning(requestId) == true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: DatabaseStateRollbackException) {
+                throw e
+            } catch (t: Throwable) {
+                logger.w("Rejecting pending remote signing $requestId failed", t)
+                false
+            } finally {
+                isActionPending.value = false
+            }
+            if (!ok && failureMessage.isNotBlank()) {
+                remoteActionFeedbackFlow.value = failureMessage
+            }
+            viewModelScope.launch(Dispatchers.Main) { onResult(ok) }
+        }
+    }
+
     companion object {
         private const val TAG = "FrostSigningViewModel"
 
@@ -294,6 +507,7 @@ class FrostSigningViewModel(
             chatRepository: ChatRepository,
             frostSigningRepository: FrostSigningRepository,
             confederationRepository: ConfederationRepository,
+            deviceGroupGateway: DeviceGroupGateway? = null,
         ): ViewModelProvider.Factory = viewModelFactory {
             initializer {
                 FrostSigningViewModel(
@@ -304,6 +518,7 @@ class FrostSigningViewModel(
                     chatRepository = chatRepository,
                     frostSigningRepository = frostSigningRepository,
                     confederationRepository = confederationRepository,
+                    deviceGroupGateway = deviceGroupGateway,
                 )
             }
         }
