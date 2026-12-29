@@ -9838,6 +9838,12 @@ public final class mobi/giza/compose/managers/DeviceGroupDelivery$UnwrappedWelco
 	public fun toString ()Ljava/lang/String;
 }
 
+public final class mobi/giza/compose/managers/DeviceGroupFrostCustody {
+	public static final field FROST_CUSTODY_KIND I
+	public static final field INSTANCE Lmobi/giza/compose/managers/DeviceGroupFrostCustody;
+	public static final field PAYLOAD_VERSION Ljava/lang/String;
+}
+
 public final class mobi/giza/compose/managers/DeviceGroupHistoryPolicy {
 	public static final field INSTANCE Lmobi/giza/compose/managers/DeviceGroupHistoryPolicy;
 	public static final field MAX_FUTURE_CLOCK_SKEW_SECONDS J
@@ -9921,18 +9927,35 @@ public final class mobi/giza/compose/managers/DeviceGroupReadError : java/lang/E
 	public static fun values ()[Lmobi/giza/compose/managers/DeviceGroupReadError;
 }
 
+public final class mobi/giza/compose/managers/DeviceGroupRemoteSigning {
+	public static final field ANCHOR_ONLINE_RECENCY_SECONDS J
+	public static final field DEFAULT_TTL_SECONDS J
+	public static final field FROST_REMOTE_SIGN_KIND I
+	public static final field INSTANCE Lmobi/giza/compose/managers/DeviceGroupRemoteSigning;
+	public static final field MAX_CLOCK_SKEW_SECONDS J
+	public static final field MAX_TTL_SECONDS J
+	public static final field PAYLOAD_VERSION Ljava/lang/String;
+	public final fun computeItemEventIdsDigest (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;)Ljava/lang/String;
+	public final fun isAnchorOnline (Lcom/vitorpamplona/marmot/appComponents/DeviceEntryV1;Ljava/lang/Long;J)Z
+	public final fun resolveThinDeviceStatus (Lmobi/giza/compose/managers/RemoteSigningRequestItem;Lcom/vitorpamplona/marmot/appComponents/DeviceEntryV1;Ljava/lang/Long;J)Lmobi/giza/compose/managers/RemoteFrostSigningStatus;
+}
+
 public final class mobi/giza/compose/managers/DeviceGroupRouter {
 	public static final field Companion Lmobi/giza/compose/managers/DeviceGroupRouter$Companion;
 	public fun <init> (Lmobi/giza/compose/managers/MarmotEngine;Lmobi/giza/compose/database/GizaDatabase;Lcom/vitorpamplona/marmot/client/MarmotPublisher;Lmobi/giza/compose/managers/DeviceGroupStores;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;)V
 	public synthetic fun <init> (Lmobi/giza/compose/managers/MarmotEngine;Lmobi/giza/compose/database/GizaDatabase;Lcom/vitorpamplona/marmot/client/MarmotPublisher;Lmobi/giza/compose/managers/DeviceGroupStores;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun advertiseFrostCustody (ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun advertiseFrostCustody$default (Lmobi/giza/compose/managers/DeviceGroupRouter;ZLkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public final fun answerPairing (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun cancelNewDevicePairing (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun completeLocalUnlink (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun confirmExistingDevice (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun confirmExistingDevice$default (Lmobi/giza/compose/managers/DeviceGroupRouter;Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public final fun confirmNewDevice (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun confirmPendingRemoteFrostSigning (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun declineIncomingPairing (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun dismissIncomingPrompt (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun dismissShareRotationObligation (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun flushDeviceGroupOutbox (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun flushPendingAppEvents (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun flushPendingInboundLinkWelcomes (ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -9946,9 +9969,14 @@ public final class mobi/giza/compose/managers/DeviceGroupRouter {
 	public final fun refresh (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun rejectIncomingPairing (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun rejectNewDeviceSas (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun rejectPendingRemoteFrostSigning (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun removeDevice (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun removeDevice (Ljava/lang/String;Lmobi/giza/compose/managers/DeviceUnlinkReason;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun renameDevice (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun requestRemoteFrostSigning (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Lmobi/giza/compose/managers/RemoteFrostSigningDecision;JLkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun requestRemoteFrostSigning$default (Lmobi/giza/compose/managers/DeviceGroupRouter;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Lmobi/giza/compose/managers/RemoteFrostSigningDecision;JLkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public final fun resetNewDevicePairingUi (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun setAllowRemoteFrostApproval (Ljava/lang/String;ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun setBringHistory (Ljava/lang/String;ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun setKeepWhileInactive (Ljava/lang/String;ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun startPairing (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -9999,8 +10027,8 @@ public final class mobi/giza/compose/managers/DeviceGroupRoutingGuard$HiddenWrap
 }
 
 public final class mobi/giza/compose/managers/DeviceGroupSnapshot {
-	public fun <init> (Ljava/lang/String;Ljava/lang/String;ZZZLmobi/giza/compose/managers/LinkedDeviceItem;Ljava/util/List;Ljava/util/List;Lmobi/giza/compose/managers/NewDevicePairingPhase;Ljava/util/List;ZZLmobi/giza/compose/managers/DeviceGroupReadError;Lmobi/giza/compose/managers/DeviceGroupHistoryStatus;Lmobi/giza/compose/managers/DeviceChatSyncSummary;)V
-	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;ZZZLmobi/giza/compose/managers/LinkedDeviceItem;Ljava/util/List;Ljava/util/List;Lmobi/giza/compose/managers/NewDevicePairingPhase;Ljava/util/List;ZZLmobi/giza/compose/managers/DeviceGroupReadError;Lmobi/giza/compose/managers/DeviceGroupHistoryStatus;Lmobi/giza/compose/managers/DeviceChatSyncSummary;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;ZZZLmobi/giza/compose/managers/LinkedDeviceItem;Ljava/util/List;Ljava/util/List;Lmobi/giza/compose/managers/NewDevicePairingPhase;Ljava/util/List;ZZLmobi/giza/compose/managers/DeviceGroupReadError;Lmobi/giza/compose/managers/DeviceGroupHistoryStatus;Lmobi/giza/compose/managers/DeviceChatSyncSummary;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;ZZZLmobi/giza/compose/managers/LinkedDeviceItem;Ljava/util/List;Ljava/util/List;Lmobi/giza/compose/managers/NewDevicePairingPhase;Ljava/util/List;ZZLmobi/giza/compose/managers/DeviceGroupReadError;Lmobi/giza/compose/managers/DeviceGroupHistoryStatus;Lmobi/giza/compose/managers/DeviceChatSyncSummary;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun component1 ()Ljava/lang/String;
 	public final fun component10 ()Ljava/util/List;
 	public final fun component11 ()Z
@@ -10008,6 +10036,10 @@ public final class mobi/giza/compose/managers/DeviceGroupSnapshot {
 	public final fun component13 ()Lmobi/giza/compose/managers/DeviceGroupReadError;
 	public final fun component14 ()Lmobi/giza/compose/managers/DeviceGroupHistoryStatus;
 	public final fun component15 ()Lmobi/giza/compose/managers/DeviceChatSyncSummary;
+	public final fun component16 ()Ljava/util/List;
+	public final fun component17 ()Ljava/util/List;
+	public final fun component18 ()Ljava/util/List;
+	public final fun component19 ()Ljava/util/List;
 	public final fun component2 ()Ljava/lang/String;
 	public final fun component3 ()Z
 	public final fun component4 ()Z
@@ -10016,20 +10048,24 @@ public final class mobi/giza/compose/managers/DeviceGroupSnapshot {
 	public final fun component7 ()Ljava/util/List;
 	public final fun component8 ()Ljava/util/List;
 	public final fun component9 ()Lmobi/giza/compose/managers/NewDevicePairingPhase;
-	public final fun copy (Ljava/lang/String;Ljava/lang/String;ZZZLmobi/giza/compose/managers/LinkedDeviceItem;Ljava/util/List;Ljava/util/List;Lmobi/giza/compose/managers/NewDevicePairingPhase;Ljava/util/List;ZZLmobi/giza/compose/managers/DeviceGroupReadError;Lmobi/giza/compose/managers/DeviceGroupHistoryStatus;Lmobi/giza/compose/managers/DeviceChatSyncSummary;)Lmobi/giza/compose/managers/DeviceGroupSnapshot;
-	public static synthetic fun copy$default (Lmobi/giza/compose/managers/DeviceGroupSnapshot;Ljava/lang/String;Ljava/lang/String;ZZZLmobi/giza/compose/managers/LinkedDeviceItem;Ljava/util/List;Ljava/util/List;Lmobi/giza/compose/managers/NewDevicePairingPhase;Ljava/util/List;ZZLmobi/giza/compose/managers/DeviceGroupReadError;Lmobi/giza/compose/managers/DeviceGroupHistoryStatus;Lmobi/giza/compose/managers/DeviceChatSyncSummary;ILjava/lang/Object;)Lmobi/giza/compose/managers/DeviceGroupSnapshot;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;ZZZLmobi/giza/compose/managers/LinkedDeviceItem;Ljava/util/List;Ljava/util/List;Lmobi/giza/compose/managers/NewDevicePairingPhase;Ljava/util/List;ZZLmobi/giza/compose/managers/DeviceGroupReadError;Lmobi/giza/compose/managers/DeviceGroupHistoryStatus;Lmobi/giza/compose/managers/DeviceChatSyncSummary;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;)Lmobi/giza/compose/managers/DeviceGroupSnapshot;
+	public static synthetic fun copy$default (Lmobi/giza/compose/managers/DeviceGroupSnapshot;Ljava/lang/String;Ljava/lang/String;ZZZLmobi/giza/compose/managers/LinkedDeviceItem;Ljava/util/List;Ljava/util/List;Lmobi/giza/compose/managers/NewDevicePairingPhase;Ljava/util/List;ZZLmobi/giza/compose/managers/DeviceGroupReadError;Lmobi/giza/compose/managers/DeviceGroupHistoryStatus;Lmobi/giza/compose/managers/DeviceChatSyncSummary;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;ILjava/lang/Object;)Lmobi/giza/compose/managers/DeviceGroupSnapshot;
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getBeingRemovedDevices ()Ljava/util/List;
 	public final fun getChatSyncSummary ()Lmobi/giza/compose/managers/DeviceChatSyncSummary;
 	public final fun getCompetingRequests ()Z
+	public final fun getFrostCustodyRooms ()Ljava/util/List;
 	public final fun getHasLoadedSuccessfully ()Z
 	public final fun getHistoryStatus ()Lmobi/giza/compose/managers/DeviceGroupHistoryStatus;
 	public final fun getIncomingRequests ()Ljava/util/List;
 	public final fun getNewDevicePairing ()Lmobi/giza/compose/managers/NewDevicePairingPhase;
 	public final fun getOtherDevices ()Ljava/util/List;
+	public final fun getOutboundRemoteSigningRequests ()Ljava/util/List;
 	public final fun getOwnSlot ()Ljava/lang/String;
 	public final fun getOwnerPublicKey ()Ljava/lang/String;
+	public final fun getPendingAnchorRemoteApprovals ()Ljava/util/List;
 	public final fun getPendingIncomingRequestCount ()I
+	public final fun getPendingShareRotations ()Ljava/util/List;
 	public final fun getReadError ()Lmobi/giza/compose/managers/DeviceGroupReadError;
 	public final fun getThisDevice ()Lmobi/giza/compose/managers/LinkedDeviceItem;
 	public fun hashCode ()I
@@ -10153,6 +10189,15 @@ public final class mobi/giza/compose/managers/DeviceRosterStatus : java/lang/Enu
 	public static fun values ()[Lmobi/giza/compose/managers/DeviceRosterStatus;
 }
 
+public final class mobi/giza/compose/managers/DeviceUnlinkReason : java/lang/Enum {
+	public static final field LOST_OR_COMPROMISED Lmobi/giza/compose/managers/DeviceUnlinkReason;
+	public static final field RETIRED_AND_WIPED Lmobi/giza/compose/managers/DeviceUnlinkReason;
+	public static final field THIN_DEVICE Lmobi/giza/compose/managers/DeviceUnlinkReason;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lmobi/giza/compose/managers/DeviceUnlinkReason;
+	public static fun values ()[Lmobi/giza/compose/managers/DeviceUnlinkReason;
+}
+
 public final class mobi/giza/compose/managers/DisappearingMessageSweeper {
 	public static final field INSTANCE Lmobi/giza/compose/managers/DisappearingMessageSweeper;
 	public final fun dropOnArrival (Lmobi/giza/compose/database/GizaDatabase;Ljava/lang/String;[[Ljava/lang/String;JLkotlin/time/Instant;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -10194,6 +10239,60 @@ public final class mobi/giza/compose/managers/EngineMlsGroupStateStore$DefaultIm
 	public static fun loadSenderRatchet (Lmobi/giza/compose/managers/EngineMlsGroupStateStore;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static fun saveConvergenceWindow (Lmobi/giza/compose/managers/EngineMlsGroupStateStore;Ljava/lang/String;[BLkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static fun saveSenderRatchet (Lmobi/giza/compose/managers/EngineMlsGroupStateStore;Ljava/lang/String;[BLkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
+public final class mobi/giza/compose/managers/FrostCustodyRoomSummary {
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/Set;I)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/Set;IILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Ljava/lang/String;
+	public final fun component4 ()Ljava/util/Set;
+	public final fun component5 ()I
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/Set;I)Lmobi/giza/compose/managers/FrostCustodyRoomSummary;
+	public static synthetic fun copy$default (Lmobi/giza/compose/managers/FrostCustodyRoomSummary;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/Set;IILjava/lang/Object;)Lmobi/giza/compose/managers/FrostCustodyRoomSummary;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getChatRoomId ()Ljava/lang/String;
+	public final fun getCustodians ()Ljava/util/Set;
+	public final fun getDkgSessionId ()Ljava/lang/String;
+	public final fun getGeneration ()I
+	public final fun getRoomName ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/managers/FrostRotationUrgency : java/lang/Enum {
+	public static final field RECOMMENDED_RETIRED Lmobi/giza/compose/managers/FrostRotationUrgency;
+	public static final field URGENT_COMPROMISED Lmobi/giza/compose/managers/FrostRotationUrgency;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lmobi/giza/compose/managers/FrostRotationUrgency;
+	public static fun values ()[Lmobi/giza/compose/managers/FrostRotationUrgency;
+}
+
+public final class mobi/giza/compose/managers/FrostShareRotationObligation {
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lmobi/giza/compose/managers/FrostRotationUrgency;JI)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lmobi/giza/compose/managers/FrostRotationUrgency;JIILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Ljava/lang/String;
+	public final fun component4 ()Ljava/lang/String;
+	public final fun component5 ()Ljava/lang/String;
+	public final fun component6 ()Lmobi/giza/compose/managers/FrostRotationUrgency;
+	public final fun component7 ()J
+	public final fun component8 ()I
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lmobi/giza/compose/managers/FrostRotationUrgency;JI)Lmobi/giza/compose/managers/FrostShareRotationObligation;
+	public static synthetic fun copy$default (Lmobi/giza/compose/managers/FrostShareRotationObligation;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lmobi/giza/compose/managers/FrostRotationUrgency;JIILjava/lang/Object;)Lmobi/giza/compose/managers/FrostShareRotationObligation;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getBaseGeneration ()I
+	public final fun getChatRoomId ()Ljava/lang/String;
+	public final fun getDkgSessionId ()Ljava/lang/String;
+	public final fun getFlaggedAt ()J
+	public final fun getRemovedDeviceLabel ()Ljava/lang/String;
+	public final fun getRemovedSlot ()Ljava/lang/String;
+	public final fun getRoomName ()Ljava/lang/String;
+	public final fun getUrgency ()Lmobi/giza/compose/managers/FrostRotationUrgency;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
 }
 
 public final class mobi/giza/compose/managers/FrostSigningManager {
@@ -10802,11 +10901,13 @@ public final class mobi/giza/compose/managers/IncomingLinkRequestState$WaitingFo
 }
 
 public final class mobi/giza/compose/managers/LinkedDeviceItem {
-	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JLjava/lang/Long;Lmobi/giza/compose/managers/DeviceRosterStatus;ZZZZ)V
-	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JLjava/lang/Long;Lmobi/giza/compose/managers/DeviceRosterStatus;ZZZZILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JLjava/lang/Long;Lmobi/giza/compose/managers/DeviceRosterStatus;ZZZZLjava/util/List;Z)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JLjava/lang/Long;Lmobi/giza/compose/managers/DeviceRosterStatus;ZZZZLjava/util/List;ZILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun component1 ()Ljava/lang/String;
 	public final fun component10 ()Z
 	public final fun component11 ()Z
+	public final fun component12 ()Ljava/util/List;
+	public final fun component13 ()Z
 	public final fun component2 ()Ljava/lang/String;
 	public final fun component3 ()Ljava/lang/String;
 	public final fun component4 ()Ljava/lang/String;
@@ -10815,12 +10916,15 @@ public final class mobi/giza/compose/managers/LinkedDeviceItem {
 	public final fun component7 ()Lmobi/giza/compose/managers/DeviceRosterStatus;
 	public final fun component8 ()Z
 	public final fun component9 ()Z
-	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JLjava/lang/Long;Lmobi/giza/compose/managers/DeviceRosterStatus;ZZZZ)Lmobi/giza/compose/managers/LinkedDeviceItem;
-	public static synthetic fun copy$default (Lmobi/giza/compose/managers/LinkedDeviceItem;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JLjava/lang/Long;Lmobi/giza/compose/managers/DeviceRosterStatus;ZZZZILjava/lang/Object;)Lmobi/giza/compose/managers/LinkedDeviceItem;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JLjava/lang/Long;Lmobi/giza/compose/managers/DeviceRosterStatus;ZZZZLjava/util/List;Z)Lmobi/giza/compose/managers/LinkedDeviceItem;
+	public static synthetic fun copy$default (Lmobi/giza/compose/managers/LinkedDeviceItem;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JLjava/lang/Long;Lmobi/giza/compose/managers/DeviceRosterStatus;ZZZZLjava/util/List;ZILjava/lang/Object;)Lmobi/giza/compose/managers/LinkedDeviceItem;
 	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAllowRemoteFrostApproval ()Z
 	public final fun getBringHistory ()Z
 	public final fun getCanRemove ()Z
 	public final fun getClient ()Ljava/lang/String;
+	public final fun getFrostCustodyRooms ()Ljava/util/List;
+	public final fun getHoldsFrostShares ()Z
 	public final fun getKeepWhileInactive ()Z
 	public final fun getLabel ()Ljava/lang/String;
 	public final fun getLastActiveAt ()Ljava/lang/Long;
@@ -11288,6 +11392,39 @@ public abstract interface class mobi/giza/compose/managers/PayloadRetention {
 	public abstract fun isReleased (Lmobi/giza/compose/database/GizaDatabase;Lmobi/giza/compose/database/model/GiftWrapPayload;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 }
 
+public final class mobi/giza/compose/managers/PendingAnchorRemoteSigningItem {
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lmobi/giza/compose/managers/RemoteFrostSigningDecision;Ljava/lang/String;IJJ)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component10 ()I
+	public final fun component11 ()J
+	public final fun component12 ()J
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Ljava/lang/String;
+	public final fun component4 ()Ljava/lang/String;
+	public final fun component5 ()Ljava/lang/String;
+	public final fun component6 ()Ljava/lang/String;
+	public final fun component7 ()Ljava/lang/String;
+	public final fun component8 ()Lmobi/giza/compose/managers/RemoteFrostSigningDecision;
+	public final fun component9 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lmobi/giza/compose/managers/RemoteFrostSigningDecision;Ljava/lang/String;IJJ)Lmobi/giza/compose/managers/PendingAnchorRemoteSigningItem;
+	public static synthetic fun copy$default (Lmobi/giza/compose/managers/PendingAnchorRemoteSigningItem;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lmobi/giza/compose/managers/RemoteFrostSigningDecision;Ljava/lang/String;IJJILjava/lang/Object;)Lmobi/giza/compose/managers/PendingAnchorRemoteSigningItem;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getChatRoomId ()Ljava/lang/String;
+	public final fun getDecision ()Lmobi/giza/compose/managers/RemoteFrostSigningDecision;
+	public final fun getDkgSessionId ()Ljava/lang/String;
+	public final fun getExpiresAt ()J
+	public final fun getItemCount ()I
+	public final fun getItemEventIdsDigest ()Ljava/lang/String;
+	public final fun getReceivedAt ()J
+	public final fun getRequestId ()Ljava/lang/String;
+	public final fun getRoomName ()Ljava/lang/String;
+	public final fun getSenderLabel ()Ljava/lang/String;
+	public final fun getSenderSlot ()Ljava/lang/String;
+	public final fun getSessionId ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
 public final class mobi/giza/compose/managers/PendingHistoryCapacity {
 	public fun <init> (IJ)V
 	public final fun component1 ()I
@@ -11435,6 +11572,74 @@ public final class mobi/giza/compose/managers/Quorum {
 	public final fun isPossible (I)Z
 	public final fun minimumAdmins (Ljava/lang/Integer;)I
 	public final fun range (I)Lkotlin/ranges/IntRange;
+}
+
+public final class mobi/giza/compose/managers/RemoteFrostSigningDecision : java/lang/Enum {
+	public static final field APPROVE Lmobi/giza/compose/managers/RemoteFrostSigningDecision;
+	public static final field DECLINE Lmobi/giza/compose/managers/RemoteFrostSigningDecision;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lmobi/giza/compose/managers/RemoteFrostSigningDecision;
+	public static fun values ()[Lmobi/giza/compose/managers/RemoteFrostSigningDecision;
+}
+
+public final class mobi/giza/compose/managers/RemoteFrostSigningStatus : java/lang/Enum {
+	public static final field ANCHOR_OFFLINE Lmobi/giza/compose/managers/RemoteFrostSigningStatus;
+	public static final field AWAITING_ANCHOR_CONFIRMATION Lmobi/giza/compose/managers/RemoteFrostSigningStatus;
+	public static final field EXECUTED_APPROVED Lmobi/giza/compose/managers/RemoteFrostSigningStatus;
+	public static final field EXECUTED_DECLINED Lmobi/giza/compose/managers/RemoteFrostSigningStatus;
+	public static final field EXPIRED Lmobi/giza/compose/managers/RemoteFrostSigningStatus;
+	public static final field REJECTED_ALREADY_DECIDED Lmobi/giza/compose/managers/RemoteFrostSigningStatus;
+	public static final field REJECTED_BY_ANCHOR_USER Lmobi/giza/compose/managers/RemoteFrostSigningStatus;
+	public static final field REJECTED_DIGEST_MISMATCH Lmobi/giza/compose/managers/RemoteFrostSigningStatus;
+	public static final field REJECTED_EXPIRED Lmobi/giza/compose/managers/RemoteFrostSigningStatus;
+	public static final field REJECTED_NOT_CUSTODIAN Lmobi/giza/compose/managers/RemoteFrostSigningStatus;
+	public static final field REJECTED_POLICY Lmobi/giza/compose/managers/RemoteFrostSigningStatus;
+	public static final field REJECTED_REPLAY Lmobi/giza/compose/managers/RemoteFrostSigningStatus;
+	public static final field REJECTED_UNKNOWN_SESSION Lmobi/giza/compose/managers/RemoteFrostSigningStatus;
+	public static final field REJECTED_UNTRUSTED_SENDER Lmobi/giza/compose/managers/RemoteFrostSigningStatus;
+	public static final field SENT_AWAITING_ANCHOR Lmobi/giza/compose/managers/RemoteFrostSigningStatus;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public final fun isTerminal ()Z
+	public static fun valueOf (Ljava/lang/String;)Lmobi/giza/compose/managers/RemoteFrostSigningStatus;
+	public static fun values ()[Lmobi/giza/compose/managers/RemoteFrostSigningStatus;
+}
+
+public final class mobi/giza/compose/managers/RemoteSigningRequestItem {
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lmobi/giza/compose/managers/RemoteFrostSigningDecision;Ljava/lang/String;IJJLmobi/giza/compose/managers/RemoteFrostSigningStatus;Ljava/lang/String;J)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lmobi/giza/compose/managers/RemoteFrostSigningDecision;Ljava/lang/String;IJJLmobi/giza/compose/managers/RemoteFrostSigningStatus;Ljava/lang/String;JILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component10 ()J
+	public final fun component11 ()J
+	public final fun component12 ()Lmobi/giza/compose/managers/RemoteFrostSigningStatus;
+	public final fun component13 ()Ljava/lang/String;
+	public final fun component14 ()J
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Ljava/lang/String;
+	public final fun component4 ()Ljava/lang/String;
+	public final fun component5 ()Ljava/lang/String;
+	public final fun component6 ()Ljava/lang/String;
+	public final fun component7 ()Lmobi/giza/compose/managers/RemoteFrostSigningDecision;
+	public final fun component8 ()Ljava/lang/String;
+	public final fun component9 ()I
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lmobi/giza/compose/managers/RemoteFrostSigningDecision;Ljava/lang/String;IJJLmobi/giza/compose/managers/RemoteFrostSigningStatus;Ljava/lang/String;J)Lmobi/giza/compose/managers/RemoteSigningRequestItem;
+	public static synthetic fun copy$default (Lmobi/giza/compose/managers/RemoteSigningRequestItem;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lmobi/giza/compose/managers/RemoteFrostSigningDecision;Ljava/lang/String;IJJLmobi/giza/compose/managers/RemoteFrostSigningStatus;Ljava/lang/String;JILjava/lang/Object;)Lmobi/giza/compose/managers/RemoteSigningRequestItem;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getChatRoomId ()Ljava/lang/String;
+	public final fun getCreatedAt ()J
+	public final fun getDecision ()Lmobi/giza/compose/managers/RemoteFrostSigningDecision;
+	public final fun getDkgSessionId ()Ljava/lang/String;
+	public final fun getExpiresAt ()J
+	public final fun getItemCount ()I
+	public final fun getItemEventIdsDigest ()Ljava/lang/String;
+	public final fun getRequestId ()Ljava/lang/String;
+	public final fun getSessionId ()Ljava/lang/String;
+	public final fun getStatus ()Lmobi/giza/compose/managers/RemoteFrostSigningStatus;
+	public final fun getStatusDetail ()Ljava/lang/String;
+	public final fun getTargetCustodianSlot ()Ljava/lang/String;
+	public final fun getTargetDeviceLabel ()Ljava/lang/String;
+	public final fun getUpdatedAt ()J
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
 }
 
 public final class mobi/giza/compose/managers/RoomAdmins {
@@ -17780,7 +17985,9 @@ public final class mobi/giza/compose/security/LoadedDatabaseDek {
 }
 
 public final class mobi/giza/compose/security/LocalAuthorizationAction : java/lang/Enum {
+	public static final field ALLOW_REMOTE_SIGNING Lmobi/giza/compose/security/LocalAuthorizationAction;
 	public static final field APPROVE_LINK Lmobi/giza/compose/security/LocalAuthorizationAction;
+	public static final field CONFIRM_REMOTE_SIGNING Lmobi/giza/compose/security/LocalAuthorizationAction;
 	public static final field REMOVE_DEVICE Lmobi/giza/compose/security/LocalAuthorizationAction;
 	public static final field START_LINKING Lmobi/giza/compose/security/LocalAuthorizationAction;
 	public static fun getEntries ()Lkotlin/enums/EnumEntries;

@@ -213,6 +213,8 @@ class DeviceGroupStores(
     private val pendingOutboundAppEventsMutex = Mutex()
     private val pendingSignedStateWorkMutex = Mutex()
     private val inventoryRevisionsMutex = Mutex()
+    private val frostCustodyMutex = Mutex()
+    private val frostRemoteSigningMutex = Mutex()
     private val workWriteMutex = Mutex()
     private val epochLeafSlotsMutex = Mutex()
     private val workStateLock = PlatformLock()
@@ -1385,6 +1387,8 @@ class DeviceGroupStores(
         blobDao.deleteIgnoringOwnerCase(owner, PENDING_OUTBOUND_APP_EVENTS)
         blobDao.deleteIgnoringOwnerCase(owner, PENDING_SIGNED_STATE_WORK)
         blobDao.deleteIgnoringOwnerCase(owner, INVENTORY_REVISIONS)
+        blobDao.deleteIgnoringOwnerCase(owner, FROST_CUSTODY)
+        blobDao.deleteIgnoringOwnerCase(owner, FROST_REMOTE_SIGNING)
         pendingShards.forEach { blob -> blobDao.deleteIgnoringOwnerCase(owner, blob.name) }
         overflowBlobs.forEach { blob -> blobDao.deleteIgnoringOwnerCase(owner, blob.name) }
         overflowAttKeyBlobs.forEach { blob -> blobDao.deleteIgnoringOwnerCase(owner, blob.name) }
@@ -2072,6 +2076,180 @@ class DeviceGroupStores(
         }
     }
 
+    internal suspend fun loadFrostCustodyState(): FrostCustodyStoreState {
+        if (isWorkScrubbed()) return FrostCustodyStoreState()
+        return loadBlob(FROST_CUSTODY)?.let(DeviceGroupFrostCustody::decodeStoreState) ?: FrostCustodyStoreState()
+    }
+
+    internal suspend fun saveFrostCustodyState(state: FrostCustodyStoreState) {
+        if (isWorkScrubbed()) return
+        checkActive()
+        database.withMonotonicStateAdvance {
+            frostCustodyMutex.withLock {
+                if (isWorkScrubbed()) return@withLock
+                checkActive()
+                database.marmotDeviceGroupBlobDao().upsert(
+                    MarmotDeviceGroupBlob(owner, FROST_CUSTODY, DeviceGroupFrostCustody.encodeStoreState(state)),
+                )
+            }
+        }
+    }
+
+    internal suspend fun clearFrostCustodyState() {
+        checkActive()
+        database.withMonotonicStateAdvance(
+            shouldAdvance = { it },
+            requireVerifiedScrubBeforeFinalize = true,
+        ) {
+            frostCustodyMutex.withLock {
+                checkActive()
+                if (loadBlob(FROST_CUSTODY) == null) return@withLock false
+                database.marmotDeviceGroupBlobDao().deleteIgnoringOwnerCase(owner, FROST_CUSTODY)
+                true
+            }
+        }
+    }
+
+    internal suspend fun loadFrostRemoteSigningState(): FrostRemoteSigningStoreState {
+        if (isWorkScrubbed()) return FrostRemoteSigningStoreState()
+        return loadBlob(FROST_REMOTE_SIGNING)?.let(DeviceGroupRemoteSigning::decodeStoreState)
+            ?: FrostRemoteSigningStoreState()
+    }
+
+    internal suspend fun saveFrostRemoteSigningState(state: FrostRemoteSigningStoreState) {
+        if (isWorkScrubbed()) return
+        checkActive()
+        database.withMonotonicStateAdvance {
+            frostRemoteSigningMutex.withLock {
+                if (isWorkScrubbed()) return@withLock
+                checkActive()
+                database.marmotDeviceGroupBlobDao().upsert(
+                    MarmotDeviceGroupBlob(
+                        owner,
+                        FROST_REMOTE_SIGNING,
+                        DeviceGroupRemoteSigning.encodeStoreState(state),
+                    ),
+                )
+            }
+        }
+    }
+
+    internal suspend fun savePendingOutboundAppEventsWithFrostCustody(
+        entries: List<PersistedOutboundAppEvent>,
+        custodyState: FrostCustodyStoreState,
+    ) {
+        if (isWorkScrubbed()) return
+        checkActive()
+        database.withMonotonicStateAdvance {
+            pendingOutboundAppEventsMutex.withLock {
+                frostCustodyMutex.withLock {
+                    if (isWorkScrubbed()) return@withLock
+                    checkActive()
+                    val blobDao = database.marmotDeviceGroupBlobDao()
+                    if (entries.isEmpty()) {
+                        blobDao.deleteIgnoringOwnerCase(owner, PENDING_OUTBOUND_APP_EVENTS)
+                    } else {
+                        blobDao.upsert(
+                            MarmotDeviceGroupBlob(
+                                owner,
+                                PENDING_OUTBOUND_APP_EVENTS,
+                                encodePendingOutboundAppEvents(entries),
+                            ),
+                        )
+                    }
+                    blobDao.upsert(
+                        MarmotDeviceGroupBlob(
+                            owner,
+                            FROST_CUSTODY,
+                            DeviceGroupFrostCustody.encodeStoreState(custodyState),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    internal suspend fun savePendingOutboundAppEventsWithFrostRemoteSigning(
+        entries: List<PersistedOutboundAppEvent>,
+        remoteState: FrostRemoteSigningStoreState,
+    ) {
+        if (isWorkScrubbed()) return
+        checkActive()
+        database.withMonotonicStateAdvance {
+            pendingOutboundAppEventsMutex.withLock {
+                frostRemoteSigningMutex.withLock {
+                    if (isWorkScrubbed()) return@withLock
+                    checkActive()
+                    val blobDao = database.marmotDeviceGroupBlobDao()
+                    if (entries.isEmpty()) {
+                        blobDao.deleteIgnoringOwnerCase(owner, PENDING_OUTBOUND_APP_EVENTS)
+                    } else {
+                        blobDao.upsert(
+                            MarmotDeviceGroupBlob(
+                                owner,
+                                PENDING_OUTBOUND_APP_EVENTS,
+                                encodePendingOutboundAppEvents(entries),
+                            ),
+                        )
+                    }
+                    blobDao.upsert(
+                        MarmotDeviceGroupBlob(
+                            owner,
+                            FROST_REMOTE_SIGNING,
+                            DeviceGroupRemoteSigning.encodeStoreState(remoteState),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    internal suspend fun saveFrostCustodyAndRemoteSigningState(
+        custodyState: FrostCustodyStoreState,
+        remoteState: FrostRemoteSigningStoreState,
+    ) {
+        if (isWorkScrubbed()) return
+        checkActive()
+        database.withMonotonicStateAdvance {
+            frostCustodyMutex.withLock {
+                frostRemoteSigningMutex.withLock {
+                    if (isWorkScrubbed()) return@withLock
+                    checkActive()
+                    val blobDao = database.marmotDeviceGroupBlobDao()
+                    blobDao.upsert(
+                        MarmotDeviceGroupBlob(
+                            owner,
+                            FROST_CUSTODY,
+                            DeviceGroupFrostCustody.encodeStoreState(custodyState),
+                        ),
+                    )
+                    blobDao.upsert(
+                        MarmotDeviceGroupBlob(
+                            owner,
+                            FROST_REMOTE_SIGNING,
+                            DeviceGroupRemoteSigning.encodeStoreState(remoteState),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    internal suspend fun clearFrostRemoteSigningState() {
+        checkActive()
+        database.withMonotonicStateAdvance(
+            shouldAdvance = { it },
+            requireVerifiedScrubBeforeFinalize = true,
+        ) {
+            frostRemoteSigningMutex.withLock {
+                checkActive()
+                if (loadBlob(FROST_REMOTE_SIGNING) == null) return@withLock false
+                database.marmotDeviceGroupBlobDao().deleteIgnoringOwnerCase(owner, FROST_REMOTE_SIGNING)
+                true
+            }
+        }
+    }
+
     suspend fun loadEpochLeafSlots(): Pair<HexKey, Map<Long, Map<Int, HexKey>>>? {
         beforeLoadEpochLeafSlotsForTest?.invoke()
         return loadBlob(EPOCH_LEAF_SLOTS)?.let(::decodeEpochLeafSlots)
@@ -2187,6 +2365,8 @@ class DeviceGroupStores(
                 val hasLeftoverScrubbedBlobs =
                     blobDao.get(owner, WORK) != null ||
                         blobDao.get(owner, PENDING_HISTORY_DELIVERIES) != null ||
+                        blobDao.get(owner, FROST_CUSTODY) != null ||
+                        blobDao.get(owner, FROST_REMOTE_SIGNING) != null ||
                         blobDao.getByNameRange(owner, HISTORY_META_PREFIX, HISTORY_META_PREFIX_END).isNotEmpty() ||
                         blobDao.getByNameRange(owner, HISTORY_RETRACTION_PREFIX, HISTORY_RETRACTION_PREFIX_END).isNotEmpty() ||
                         blobDao.getByNameRange(owner, PENDING_HISTORY_DELIVERY_PREFIX, PENDING_HISTORY_DELIVERY_PREFIX_END).isNotEmpty() ||
@@ -2214,6 +2394,8 @@ class DeviceGroupStores(
             PENDING_OUTBOUND_APP_EVENTS to { decodePendingOutboundAppEvents(it) },
             PENDING_SIGNED_STATE_WORK to { decodePendingSignedStateWork(it) },
             INVENTORY_REVISIONS to { decodeInventoryRevisions(it) },
+            FROST_CUSTODY to { DeviceGroupFrostCustody.decodeStoreState(it) },
+            FROST_REMOTE_SIGNING to { DeviceGroupRemoteSigning.decodeStoreState(it) },
             EPOCH_LEAF_SLOTS to { decodeEpochLeafSlots(it) },
             TRUST to { DeviceGroupTrust.decode(it) },
             PRIVATE_KEY_PACKAGES to { PrivateKeyPackages.decode(it) },
@@ -2714,6 +2896,8 @@ class DeviceGroupStores(
         private const val PENDING_OUTBOUND_APP_EVENTS = "pending_outbound_app_events"
         private const val PENDING_SIGNED_STATE_WORK = "pending_signed_state_work"
         private const val INVENTORY_REVISIONS = "inventory_revisions"
+        private const val FROST_CUSTODY = "frost_custody"
+        private const val FROST_REMOTE_SIGNING = "frost_remote_signing"
         private const val EPOCH_LEAF_SLOTS = "epoch_leaf_slots"
         private const val PENDING_HISTORY_DELIVERIES = "pending_history_deliveries"
         private const val PENDING_HISTORY_DELIVERY_PREFIX = "pending_history_delivery:"

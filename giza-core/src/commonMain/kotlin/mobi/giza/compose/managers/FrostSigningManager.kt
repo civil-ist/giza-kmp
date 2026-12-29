@@ -572,10 +572,10 @@ object FrostSigningManager {
         }
 
         // A transaction or a sweep is a wallet's to sign, and Giza declines every one
-        // (docs/giza-wallet-removal.md, Phase 1). Filed first, by the code that has
-        // always filed them, so the decline goes out through [advance] like any other.
-        if (FrostSigningEvents.isProposal(innerEvent.kind) && declinesAsWallet(database, session)) {
-            update(database, session) { it.copy(signDeclinedAt = Clock.System.now()) }
+        // (docs/giza-wallet-removal.md, Phase 1). Filed first, serialized under the session lock
+        // so it cannot race a concurrent decision and produce contradictory markers.
+        if (FrostSigningEvents.isProposal(innerEvent.kind)) {
+            declineIfWallet(database, session)
         }
 
         // The other answer a device can give on its owner's behalf, and only to one
@@ -3006,13 +3006,47 @@ object FrostSigningManager {
         return resumed
     }
 
-    /** Approves [session] on its owner's behalf when [signsAsItsOwnKeyState] says this device can. */
-    private suspend fun approveIfVouched(database: GizaDatabase, session: FrostSigningSession): Boolean {
-        if (!signsAsItsOwnKeyState(database, session) && !announcesItsRotatedInbox(database, session)) return false
-        logger.i("Session ${session.id} is a key state this device can vouch for; signing")
-        update(database, session) { it.copy(signApprovedAt = Clock.System.now()) }
-        return true
-    }
+    /**
+     * Atomically declines wallet proposals under [withSessionLock], re-checking that no decision
+     * has already been recorded so automatic refusal cannot race concurrent local/remote decisions.
+     */
+    private suspend fun declineIfWallet(database: GizaDatabase, session: FrostSigningSession): Boolean =
+        withSessionLock(database, session.id) {
+            val latest = database.frostSigningSessionDao().getSessionById(session.id, session.userPublicKey) ?: return@withSessionLock false
+            if (latest.stage == FrostSigningStage.COMPLETE || latest.stage == FrostSigningStage.FAILED) {
+                return@withSessionLock false
+            }
+            if (!declinesAsWallet(database, latest)) return@withSessionLock false
+            update(database, latest) { it.copy(signDeclinedAt = Clock.System.now()) }
+            true
+        }
+
+    /**
+     * Atomically approves [session] on its owner's behalf under [withSessionLock] when
+     * [signsAsItsOwnKeyState] or [announcesItsRotatedInbox] says this device can. Checks terminal
+     * stage, existing approve/decline decision markers, already-signed items, and signer-set
+     * membership inside the lock — while exempting automatic vouching from the UI-only
+     * `approvalRequestedAt` gate required for manual kind:10044 approval.
+     */
+    internal suspend fun approveIfVouched(database: GizaDatabase, session: FrostSigningSession): Boolean =
+        withSessionLock(database, session.id) {
+            val latest = database.frostSigningSessionDao().getSessionById(session.id, session.userPublicKey) ?: return@withSessionLock false
+            if (latest.stage == FrostSigningStage.COMPLETE || latest.stage == FrostSigningStage.FAILED) {
+                return@withSessionLock false
+            }
+            if (latest.signApprovedAt != null || latest.signDeclinedAt != null) {
+                return@withSessionLock false
+            }
+            val items = database.frostSigningSessionDao().getItems(latest.id, latest.userPublicKey)
+            if (items.isNotEmpty() && items.all { it.isSigned() }) return@withSessionLock false
+            if (latest.signerIdList()?.contains(latest.signerId) == false) return@withSessionLock false
+            if (!signsAsItsOwnKeyState(database, latest) && !announcesItsRotatedInbox(database, latest)) {
+                return@withSessionLock false
+            }
+            logger.i("Session ${latest.id} is a key state this device can vouch for; signing")
+            update(database, latest) { it.copy(signApprovedAt = Clock.System.now()) }
+            true
+        }
 
     /**
      * Ends every session of [dkgSessionId] still running at a generation older than
@@ -3231,6 +3265,13 @@ object FrostSigningManager {
         return session.signApprovedAt == null && session.signDeclinedAt == null
     }
 
+    internal enum class DecisionAttemptResult {
+        APPROVED,
+        DECLINED,
+        DECLINED_BY_POLICY,
+        IGNORED_ALREADY_DECIDED,
+    }
+
     /**
      * Records that this device's owner agreed to sign, then lets the session run
      * as far as the next thing it is waiting on.
@@ -3245,100 +3286,113 @@ object FrostSigningManager {
         /** Whose answer: a session id names one row per profile taking part. */
         userPublicKey: HexKey,
     ) {
-        val session = database.frostSigningSessionDao().getSessionById(sessionId, userPublicKey) ?: return
-        if (session.chatRoomId != localChatRoom.chatRoom.id) {
-            logger.w("Signing session $sessionId belongs to room ${session.chatRoomId}, not ${localChatRoom.chatRoom.id}; ignoring approve")
-            return
-        }
-        val items = database.frostSigningSessionDao().getItems(sessionId, userPublicKey)
+        approveWithOutcome(database, localChatRoom, sessionId, userPublicKey)
+    }
 
-        if (!isAwaitingApproval(session, items)) {
-            logger.i("Session $sessionId is not waiting on an approval; ignoring it")
-            return
-        }
-
-        // Nothing should be asking, since [processSigningPayload] declines these on arrival. This is
-        // the backstop, for a session filed before it did.
-        if (refusedSessionReason(session, items) != null) {
-            logger.w("Session $sessionId is a wallet's to sign, and this device declines those; declining")
-            update(database, session) { it.copy(signDeclinedAt = Clock.System.now()) }
-            advance(database, localChatRoom, sessionId, userPublicKey)
-            return
-        }
-
-        // The same backstop for a profile or a post nothing would show, for a
-        // session an older build filed before it declined those on arrival.
-        if (isUnshowableSession(session, items)) {
-            logger.w("Session $sessionId signs a profile or a post nothing could show; declining")
-            update(database, session) { it.copy(signDeclinedAt = Clock.System.now()) }
-            advance(database, localChatRoom, sessionId, userPublicKey)
-            return
-        }
-
-        // A message from the group this device did not read on arrival -- filed by an
-        // older build, or reached here some other way -- is declined, never signed blind.
-        // Read means filed: GroupDmSender.record wrote it as outgoing. D13.
-        if (session.subject == FrostSigningSubject.EVENTS && GroupDmRefusal.involvesItems(items) &&
-            database.groupDmDao().getMessageBySigningSession(sessionId) == null
-        ) {
-            logger.w("Session $sessionId signs a message from the group this device has not read; declining")
-            update(database, session) { it.copy(signDeclinedAt = Clock.System.now()) }
-            advance(database, localChatRoom, sessionId, userPublicKey)
-            return
-        }
-
-        // Checked again rather than trusted from arrival: the group's admins can change
-        // while a member decides, and the seal has to hold the ones it has when it signs.
-        // docs/confederation.md, D6.
-        confederationRefusalNow(database, localChatRoom, session, items)?.let { why ->
-            logger.w("Session $sessionId: $why")
-            database.confederationDao().getSigning(sessionId, userPublicKey)?.let {
-                database.confederationDao().upsertSigning(it.copy(refusal = why))
+    /**
+     * Atomically checks [isAwaitingApproval] and records either an approval or policy refusal
+     * under [withSessionLock], guaranteeing first-decision-wins serialization against concurrent
+     * local or remote [decline] calls before invoking [advance].
+     */
+    internal suspend fun approveWithOutcome(
+        database: GizaDatabase,
+        localChatRoom: LocalChatRoom,
+        sessionId: String,
+        userPublicKey: HexKey,
+    ): DecisionAttemptResult {
+        val result = withSessionLock(database, sessionId) {
+            val session = database.frostSigningSessionDao().getSessionById(sessionId, userPublicKey)
+                ?: return@withSessionLock DecisionAttemptResult.IGNORED_ALREADY_DECIDED
+            if (session.chatRoomId != localChatRoom.chatRoom.id) {
+                logger.w("Signing session $sessionId belongs to room ${session.chatRoomId}, not ${localChatRoom.chatRoom.id}; ignoring approve")
+                return@withSessionLock DecisionAttemptResult.IGNORED_ALREADY_DECIDED
             }
-            update(database, session) { it.copy(signDeclinedAt = Clock.System.now()) }
-            advance(database, localChatRoom, sessionId, userPublicKey)
-            return
-        }
+            val items = database.frostSigningSessionDao().getItems(sessionId, userPublicKey)
 
-        // And the inbox's, checked again: a newer key can be made, or the admins change,
-        // while a member decides. docs/group-inbox.md, D5.
-        when (val verdict = inboxVerdictNow(database, localChatRoom, session, items)) {
-            is InboxRefusal.Verdict.Refuse -> {
-                logger.w("Session $sessionId: ${verdict.reason}")
-                InboxRefusal.remember(database, sessionId, localChatRoom.chatRoom.id, verdict.reason)
+            if (!isAwaitingApproval(session, items)) {
+                logger.i("Session $sessionId is not waiting on an approval; ignoring it")
+                return@withSessionLock DecisionAttemptResult.IGNORED_ALREADY_DECIDED
+            }
+
+            // Nothing should be asking, since [processSigningPayload] declines these on arrival. This is
+            // the backstop, for a session filed before it did.
+            if (refusedSessionReason(session, items) != null) {
+                logger.w("Session $sessionId is a wallet's to sign, and this device declines those; declining")
                 update(database, session) { it.copy(signDeclinedAt = Clock.System.now()) }
-                advance(database, localChatRoom, sessionId, userPublicKey)
-                return
+                return@withSessionLock DecisionAttemptResult.DECLINED_BY_POLICY
             }
-            InboxRefusal.Verdict.Pending -> {
-                logger.i("Session $sessionId is waiting for its inbox key ceremony; ignoring approval")
-                return
-            }
-            InboxRefusal.Verdict.Allow, null -> Unit
-        }
 
-        // And a stored secret's, checked again: a holder can decline the deal, or the
-        // group retire the secret, while a member decides. docs/group-stored-secrets.md.
-        val storedSecretKey = database.dkgSessionDao().getSessionById(session.dkgSessionId, session.userPublicKey)
-        if (storedSecretKey != null && isCrossRoomDealtKey(storedSecretKey, session.chatRoomId)) {
-            failCrossRoomDealtSession(database, session)
-            return
-        }
-        val storedSecretEvents = items.mapNotNull { Event.fromJsonOrNull(it.unsignedEventJson) }
-        if (storedSecretKey != null) {
-            StoredSecretRefusal.of(database, storedSecretKey, storedSecretEvents, session.chatRoomId)?.let { why ->
+            // The same backstop for a profile or a post nothing would show, for a
+            // session an older build filed before it declined those on arrival.
+            if (isUnshowableSession(session, items)) {
+                logger.w("Session $sessionId signs a profile or a post nothing could show; declining")
+                update(database, session) { it.copy(signDeclinedAt = Clock.System.now()) }
+                return@withSessionLock DecisionAttemptResult.DECLINED_BY_POLICY
+            }
+
+            // A message from the group this device did not read on arrival -- filed by an
+            // older build, or reached here some other way -- is declined, never signed blind.
+            // Read means filed: GroupDmSender.record wrote it as outgoing. D13.
+            if (session.subject == FrostSigningSubject.EVENTS && GroupDmRefusal.involvesItems(items) &&
+                database.groupDmDao().getMessageBySigningSession(sessionId) == null
+            ) {
+                logger.w("Session $sessionId signs a message from the group this device has not read; declining")
+                update(database, session) { it.copy(signDeclinedAt = Clock.System.now()) }
+                return@withSessionLock DecisionAttemptResult.DECLINED_BY_POLICY
+            }
+
+            // Checked again rather than trusted from arrival: the group's admins can change
+            // while a member decides, and the seal has to hold the ones it has when it signs.
+            // docs/confederation.md, D6.
+            confederationRefusalNow(database, localChatRoom, session, items)?.let { why ->
                 logger.w("Session $sessionId: $why")
+                database.confederationDao().getSigning(sessionId, userPublicKey)?.let {
+                    database.confederationDao().upsertSigning(it.copy(refusal = why))
+                }
                 update(database, session) { it.copy(signDeclinedAt = Clock.System.now()) }
-                advance(database, localChatRoom, sessionId, userPublicKey)
-                return
+                return@withSessionLock DecisionAttemptResult.DECLINED_BY_POLICY
             }
+
+            // And the inbox's, checked again: a newer key can be made, or the admins change,
+            // while a member decides. docs/group-inbox.md, D5.
+            when (val verdict = inboxVerdictNow(database, localChatRoom, session, items)) {
+                is InboxRefusal.Verdict.Refuse -> {
+                    logger.w("Session $sessionId: ${verdict.reason}")
+                    InboxRefusal.remember(database, sessionId, localChatRoom.chatRoom.id, verdict.reason)
+                    update(database, session) { it.copy(signDeclinedAt = Clock.System.now()) }
+                    return@withSessionLock DecisionAttemptResult.DECLINED_BY_POLICY
+                }
+                InboxRefusal.Verdict.Pending -> {
+                    logger.i("Session $sessionId is waiting for its inbox key ceremony; ignoring approval")
+                    return@withSessionLock DecisionAttemptResult.IGNORED_ALREADY_DECIDED
+                }
+                InboxRefusal.Verdict.Allow, null -> Unit
+            }
+
+            // And a stored secret's, checked again: a holder can decline the deal, or the
+            // group retire the secret, while a member decides. docs/group-stored-secrets.md.
+            val storedSecretKey = database.dkgSessionDao().getSessionById(session.dkgSessionId, session.userPublicKey)
+            if (storedSecretKey != null && isCrossRoomDealtKey(storedSecretKey, session.chatRoomId)) {
+                failCrossRoomDealtSession(database, session)
+                return@withSessionLock DecisionAttemptResult.DECLINED_BY_POLICY
+            }
+            val storedSecretEvents = items.mapNotNull { Event.fromJsonOrNull(it.unsignedEventJson) }
+            if (storedSecretKey != null) {
+                StoredSecretRefusal.of(database, storedSecretKey, storedSecretEvents, session.chatRoomId)?.let { why ->
+                    logger.w("Session $sessionId: $why")
+                    update(database, session) { it.copy(signDeclinedAt = Clock.System.now()) }
+                    return@withSessionLock DecisionAttemptResult.DECLINED_BY_POLICY
+                }
+            }
+
+            update(database, session) { it.copy(signApprovedAt = Clock.System.now()) }
+            logger.i("Session $sessionId: signing approved")
+            DecisionAttemptResult.APPROVED
         }
-
-        update(database, session) { it.copy(signApprovedAt = Clock.System.now()) }
-
-        logger.i("Session $sessionId: signing approved")
-
-        advance(database, localChatRoom, sessionId, userPublicKey)
+        if (result == DecisionAttemptResult.APPROVED || result == DecisionAttemptResult.DECLINED_BY_POLICY) {
+            advance(database, localChatRoom, sessionId, userPublicKey)
+        }
+        return result
     }
 
     /**
@@ -3367,23 +3421,37 @@ object FrostSigningManager {
         /** Whose answer: a session id names one row per profile taking part. */
         userPublicKey: HexKey,
     ) {
-        val session = database.frostSigningSessionDao().getSessionById(sessionId, userPublicKey) ?: return
-        if (session.chatRoomId != localChatRoom.chatRoom.id) {
-            logger.w("Signing session $sessionId belongs to room ${session.chatRoomId}, not ${localChatRoom.chatRoom.id}; ignoring decline")
-            return
+        declineWithOutcome(database, localChatRoom, sessionId, userPublicKey)
+    }
+
+    internal suspend fun declineWithOutcome(
+        database: GizaDatabase,
+        localChatRoom: LocalChatRoom,
+        sessionId: String,
+        userPublicKey: HexKey,
+    ): DecisionAttemptResult {
+        val result = withSessionLock(database, sessionId) {
+            val session = database.frostSigningSessionDao().getSessionById(sessionId, userPublicKey)
+                ?: return@withSessionLock DecisionAttemptResult.IGNORED_ALREADY_DECIDED
+            if (session.chatRoomId != localChatRoom.chatRoom.id) {
+                logger.w("Signing session $sessionId belongs to room ${session.chatRoomId}, not ${localChatRoom.chatRoom.id}; ignoring decline")
+                return@withSessionLock DecisionAttemptResult.IGNORED_ALREADY_DECIDED
+            }
+            val items = database.frostSigningSessionDao().getItems(sessionId, userPublicKey)
+
+            if (!isAwaitingApproval(session, items)) {
+                logger.i("Session $sessionId is not waiting on an approval; ignoring the refusal")
+                return@withSessionLock DecisionAttemptResult.IGNORED_ALREADY_DECIDED
+            }
+
+            update(database, session) { it.copy(signDeclinedAt = Clock.System.now()) }
+            logger.i("Session $sessionId: signing declined")
+            DecisionAttemptResult.DECLINED
         }
-        val items = database.frostSigningSessionDao().getItems(sessionId, userPublicKey)
-
-        if (!isAwaitingApproval(session, items)) {
-            logger.i("Session $sessionId is not waiting on an approval; ignoring the refusal")
-            return
+        if (result == DecisionAttemptResult.DECLINED) {
+            advance(database, localChatRoom, sessionId, userPublicKey)
         }
-
-        update(database, session) { it.copy(signDeclinedAt = Clock.System.now()) }
-
-        logger.i("Session $sessionId: signing declined")
-
-        advance(database, localChatRoom, sessionId, userPublicKey)
+        return result
     }
 
     /**
