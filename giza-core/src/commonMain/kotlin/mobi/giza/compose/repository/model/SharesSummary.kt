@@ -21,6 +21,10 @@ data class SharesSummary(
     val running: Running? = null,
     /** Why the newest rotation ended, when it ended without completing and nothing has run since. */
     val lastFailure: String? = null,
+    /** True when another linked device handles share refresh/repair ceremonies for this account. */
+    val isPassiveDevice: Boolean = false,
+    /** Display label of the linked device handling ceremonies, when known unambiguously. */
+    val handledOnDeviceLabel: String? = null,
 ) {
     data class Member(val publicKey: HexKey, val name: String, val standing: ShareStanding, val isSelf: Boolean)
 

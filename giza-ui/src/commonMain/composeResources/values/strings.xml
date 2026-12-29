@@ -1698,4 +1698,11 @@
     <string name="read_only_signing_device_badge">Read-only on this device</string>
     <string name="read_only_signing_device_title">No signing key on this device</string>
     <string name="read_only_signing_device_body">This device can view the group's verified signed details, but does not hold a live signing share (for example, it is held on another linked device or by other signers).</string>
+    <string name="ceremony_handled_on_device">Ceremony handled on %1$s</string>
+    <string name="ceremony_handled_on_another_device">Ceremony handled on another linked device</string>
+    <string name="ceremony_handled_on_device_detail">This device is observing in read-only mode so your linked devices do not conflict.</string>
+    <string name="create_shared_key_handled_on_device">New key ceremonies are handled on %1$s. Start the ceremony from that device.</string>
+    <string name="create_shared_key_handled_on_another_device">New key ceremonies are handled on another linked device. Start the ceremony from that device.</string>
+    <string name="shares_handled_on_device">Share rotation and repair are handled on %1$s.</string>
+    <string name="shares_handled_on_another_device">Share rotation and repair are handled on another linked device.</string>
 </resources>

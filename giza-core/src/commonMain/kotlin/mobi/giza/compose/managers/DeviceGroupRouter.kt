@@ -2,6 +2,7 @@ package mobi.giza.compose.managers
 
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.crypto.random.RandomInstance
+import com.vitorpamplona.crypto.sha2.sha256
 import com.vitorpamplona.marmot.OutboundGroupEvent
 import com.vitorpamplona.marmot.appComponents.AccountDevicesV1
 import com.vitorpamplona.marmot.appComponents.CurrentProfileGroupFactory
@@ -247,6 +248,7 @@ class DeviceGroupRouter(
     internal fun currentClockSeconds(): Long = clock()
     internal var beforePeekOutboxInOnGroupEventHookForTest: (suspend () -> Unit)? = null
     internal var beforeAppEventDispatchForTest: (suspend (PendingDeviceGroupAppEvent) -> Unit)? = null
+    internal var beforeFinalCeremonyLeadershipSaveForTest: (suspend () -> Unit)? = null
     internal var beforeSiblingWelcomeFollowThroughForTest: (suspend (PendingSiblingWelcome, Boolean) -> Unit)? = null
     internal var inventoryListedCountOverrideForTest: Int? = null
     internal var beforeFinalizePendingSiblingAddTransitionForTest: (() -> Unit)? = null
@@ -3812,13 +3814,21 @@ class DeviceGroupRouter(
                     }
                     throw t
                 }
-            } else if (outboundAppEventsDirty) {
+            }
+            val leadershipQueued = runCatching {
+                maybeEnqueueCeremonyLeadershipLocked(now)
+            }.getOrElse { e ->
+                if (e is CancellationException) throw e
+                logger.w("Failed to enqueue ceremony leadership sync: ${e.message}", e)
+                false
+            }
+            if (outboundAppEventsDirty) {
                 persistPendingOutboundAppEventsLocked()
             }
             inventoryUpdates.forEach { (slot, rev) ->
                 deviceStores?.saveInventoryRevision(slot, rev)
             }
-            plan
+            plan.copy(hasAppEventsToFlush = plan.hasAppEventsToFlush || leadershipQueued)
         }
     }
 
@@ -4371,6 +4381,351 @@ class DeviceGroupRouter(
             flushDeviceGroupOutboxInternal()
         }
         return result
+    }
+
+    /**
+     * Scans this device's active FROST share holdings and, when changed or when a new sibling
+     * finishes linking, broadcasts an authenticated [CeremonyCustodyPayloadV1]
+     * (`kind = DeviceCeremonyLeadership.CUSTODY_SYNC_KIND`) over the private MLS Device Group so
+     * every linked sibling resolves ceremony leadership from identical inputs.
+     */
+    suspend fun syncCeremonyLeadership(flushOutbox: Boolean = true): Boolean {
+        engine.ensureRestored()
+        val (queued, shouldFlush) = mutex.withLock {
+            if (!engine.isActive) return@withLock false to false
+            ensurePendingOutboundAppEventsLoadedLocked()
+            val enqueued = maybeEnqueueCeremonyLeadershipLocked(clock())
+            if (outboundAppEventsDirty) {
+                persistPendingOutboundAppEventsLocked()
+            }
+            enqueued to (groups.peekOutbox().isNotEmpty() || pendingOutboundAppEvents.isNotEmpty())
+        }
+        if (flushOutbox && shouldFlush) {
+            flushDeviceGroupOutboxInternal()
+        }
+        return queued
+    }
+
+    /**
+     * Sets (or clears) an explicit anchor `deviceSlot` override for ceremony leadership and
+     * replicates the bounded logical-version LWW update across all linked siblings over the
+     * private MLS Device Group.
+     */
+    suspend fun setCeremonyAnchorSlot(anchorSlot: HexKey?, flushOutbox: Boolean = true): Boolean {
+        engine.ensureRestored()
+        val normalizedAnchor = anchorSlot?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        if (normalizedAnchor != null) {
+            require(CeremonyCustodyPayloadV1.isValidHex64(normalizedAnchor)) {
+                "Invalid ceremony anchor slot: $anchorSlot"
+            }
+        }
+        val (updated, shouldFlush) = mutex.withLock {
+            check(engine.isActive) { "The profile's Marmot engine has been retired" }
+            val stores = deviceStores ?: error("Device group stores unavailable")
+            val trust = groups.trust()
+            check(trust.trustsDeviceGroup && !trust.unlinked) { "No trusted device group" }
+            val ownSlot = trust.ownSlot.lowercase()
+            val now = clock()
+            stores.updateCeremonyLeadership { latest ->
+                check(latest.anchorVersion < CeremonyCustodyPayloadV1.MAX_ANCHOR_VERSION) {
+                    "Ceremony anchor version limit reached"
+                }
+                val expectedStateSeq = maxOf(latest.localStateSeq, latest.reportedStateSeqBySlot[ownSlot] ?: 0L) + 1L
+                latest.copy(
+                    anchorSlot = normalizedAnchor,
+                    anchorVersion = latest.anchorVersion + 1L,
+                    anchorSetBySlot = ownSlot,
+                    localAnchorPendingStateSeq = expectedStateSeq,
+                    lastPublishedFingerprint = null,
+                    lastPublishedStateFingerprint = null,
+                )
+            }
+            ensurePendingOutboundAppEventsLoadedLocked()
+            val enqueued = maybeEnqueueCeremonyLeadershipLocked(now)
+            if (outboundAppEventsDirty) {
+                persistPendingOutboundAppEventsLocked()
+            }
+            enqueued to (groups.peekOutbox().isNotEmpty() || pendingOutboundAppEvents.isNotEmpty())
+        }
+        if (flushOutbox && shouldFlush) {
+            flushDeviceGroupOutboxInternal()
+        }
+        return updated
+    }
+
+    /**
+     * Enqueues a [DeviceCeremonyLeadership.CUSTODY_SYNC_KIND] app event when this device's active
+     * share generations, non-holder attestations, anchor policy, or roster `madeSlots` have changed
+     * since the last published snapshot.
+     *
+     * Crash-safety: persists `selfYieldedGenerations` before enqueueing and persists
+     * `pendingOutboundAppEvents` BEFORE saving `lastPublishedFingerprint` so a crash between writes
+     * can never strand an unsent custody update or lose a monotonic non-holder commitment.
+     *
+     * Must be called under [mutex] and OUTSIDE `engine.withStateTransition`.
+     */
+    private suspend fun maybeEnqueueCeremonyLeadershipLocked(now: Long): Boolean {
+        val stores = deviceStores ?: return false
+        if (!engine.isActive) return false
+        val snapshot = engine.withStateTransition {
+            val deviceGroupId = groups.deviceGroupNostrId() ?: return@withStateTransition null
+            val trust = groups.trust()
+            if (!trust.trustsDeviceGroup || trust.unlinked) return@withStateTransition null
+            val deviceGroup = engine.groupManager.getGroup(deviceGroupId) ?: return@withStateTransition null
+            val deviceView = deviceGroup.view()
+            val roster = DeviceRosterRules.rosterOf(deviceView.extensions) ?: return@withStateTransition null
+            val ownLeaf = deviceView.leafNode(deviceView.myLeafIndex) ?: return@withStateTransition null
+            if (DeviceTagV1.read(ownLeaf, roster, deviceGroup.cipherSuite) != DeviceTagV1.Claim.Device(trust.ownSlot)) {
+                return@withStateTransition null
+            }
+            val madeSlots = (0 until deviceView.leafCount).mapNotNullTo(HashSet()) { idx ->
+                deviceView.leafNode(idx)?.let {
+                    (DeviceTagV1.read(it, roster, deviceGroup.cipherSuite) as? DeviceTagV1.Claim.Device)?.slot?.lowercase()
+                }
+            }
+            val rosterSlots = roster.devices
+                .filter { it.status != DeviceStatusV1.LEAVING && it.status != DeviceStatusV1.MOVED }
+                .mapTo(HashSet()) { it.slot.lowercase() }
+            Triple(deviceGroupId, trust.ownSlot.lowercase(), madeSlots to rosterSlots)
+        } ?: return false
+        val (deviceGroupId, ownSlot, slotSets) = snapshot
+        val (madeSlots, rosterSlots) = slotSets
+        val current = DeviceCeremonyLeadership.pruneDepartedSlots(stores.loadCeremonyLeadership(), rosterSlots)
+        val siblingHoldings = current.reportedHoldingsBySlot.filterKeys { !it.equals(ownSlot, ignoreCase = true) }
+        val localShares = DeviceCeremonyLeadership.localShareSnapshot(
+            database = database,
+            userPublicKey = manager.signer.pubKey,
+            knownSiblingHoldings = siblingHoldings,
+        )
+        val nextSelfYielded = current.selfYieldedGenerations.toMutableMap()
+        localShares.nonHolderGenerations.forEach { (keyId, gen) ->
+            val existing = nextSelfYielded[keyId]
+            if (existing == null || gen < existing) {
+                nextSelfYielded[keyId] = gen
+            }
+        }
+        val nextSelfYieldRank = current.selfYieldRankByKey.toMutableMap()
+        localShares.nonHolderGenerations.forEach { (keyId, nonHolderGen) ->
+            var minRank = maxOf(1, nextSelfYieldRank[keyId] ?: 1)
+            siblingHoldings.forEach { (siblingSlot, genByKey) ->
+                if (genByKey[keyId] == nonHolderGen) {
+                    val siblingYielded = current.reportedYieldedBySlot[siblingSlot]?.get(keyId)?.let { it in 0..nonHolderGen } == true
+                    val holderRank = if (siblingYielded) {
+                        maxOf(1, current.reportedYieldRankBySlot[siblingSlot]?.get(keyId) ?: 1)
+                    } else {
+                        0
+                    }
+                    minRank = maxOf(minRank, holderRank + 1)
+                }
+            }
+            nextSelfYieldRank[keyId] = minRank
+        }
+        val snapshotPinned = current.pinnedDkgLeaderBySession
+        val activePinnedForWire = linkedMapOf<HexKey, PinnedDkgLeader>()
+        for ((sessionId, pin) in snapshotPinned) {
+            val isTerminal = DeviceCeremonyLeadership.isTerminalCeremonySession(database, sessionId) == true
+            if (!isTerminal && activePinnedForWire.size < CeremonyCustodyPayloadV1.MAX_HELD_KEYS) {
+                activePinnedForWire[sessionId] = pin
+            }
+        }
+        val currentRosterEpoch = manager.groupManager.getGroup(deviceGroupId)?.epoch ?: 0L
+        val stateFingerprintRaw = buildString {
+            append(ownSlot).append('|')
+            append(currentRosterEpoch).append('|')
+            append(localShares.heldGenerations.entries.sortedBy { it.key }.joinToString(",") { "${it.key}:${it.value}" }).append('|')
+            append(localShares.nonHolderGenerations.entries.sortedBy { it.key }.joinToString(",") { "${it.key}:${it.value}" }).append('|')
+            append(nextSelfYielded.entries.sortedBy { it.key }.joinToString(",") { "${it.key}:${it.value}" }).append('|')
+            append(nextSelfYieldRank.entries.sortedBy { it.key }.joinToString(",") { "${it.key}:${it.value}" }).append('|')
+            append(current.anchorSlot.orEmpty()).append('|')
+            append(current.anchorVersion).append('|')
+            append(current.anchorSetBySlot.orEmpty()).append('|')
+            append(
+                activePinnedForWire.entries
+                    .sortedBy { it.key }
+                    .joinToString(",") { "${it.key}:${it.value.slot}:${it.value.anchorVersion}" },
+            ).append('|')
+            append(madeSlots.sorted().joinToString(","))
+        }
+        val stateFingerprint = sha256(stateFingerprintRaw.encodeToByteArray()).toHexKey()
+        val observedStateSeqBySlot = current.reportedStateSeqBySlot
+            .filterKeys { slot ->
+                !slot.equals(ownSlot, ignoreCase = true) &&
+                    slot.lowercase() in rosterSlots &&
+                    (
+                        current.hasReportedRetractedYield(slot) ||
+                            (
+                                current.anchorVersion > 0L && (
+                                    current.anchorSetBySlot.equals(slot, ignoreCase = true) ||
+                                        current.anchorSlot.equals(slot, ignoreCase = true)
+                                    )
+                                )
+                        )
+            }
+            .filterValues { it > 0L }
+        val ackFingerprint = observedStateSeqBySlot.entries
+            .sortedBy { it.key }
+            .joinToString(",") { "${it.key}:${it.value}" }
+        val fingerprint = sha256("$stateFingerprint||$ackFingerprint".encodeToByteArray()).toHexKey()
+        if (fingerprint == current.lastPublishedFingerprint) {
+            return false
+        }
+        val logicalKey = "ceremony-custody"
+        if (!canEnqueueOutboundAppEventLocked(logicalKey)) {
+            return false
+        }
+        val nextSeq = maxOf(current.localSeq, current.reportedSeqBySlot[ownSlot] ?: 0L) + 1L
+        val contentChanged = stateFingerprint != current.lastPublishedStateFingerprint ||
+            localShares.heldGenerations.keys.any { it !in current.localHeldSinceStateSeq }
+        val nextStateSeq = if (contentChanged) {
+            maxOf(current.localStateSeq, current.reportedStateSeqBySlot[ownSlot] ?: 0L) + 1L
+        } else {
+            current.localStateSeq
+        }
+        val prevOwnHoldings = current.reportedHoldingsBySlot[ownSlot].orEmpty()
+        val nextLocalHeldSince = linkedMapOf<HexKey, Long>()
+        localShares.heldGenerations.forEach { (keyId, heldGen) ->
+            val existingSince = current.localHeldSinceStateSeq[keyId]
+            nextLocalHeldSince[keyId] = if (existingSince == null || prevOwnHoldings[keyId] != heldGen) {
+                nextStateSeq
+            } else {
+                existingSince
+            }
+        }
+        // Monotonic sequence burn + self-yield/rank commitment: atomically persist `localSeq = nextSeq`,
+        // `localStateSeq = nextStateSeq`, `localHeldSinceStateSeq`, `selfYieldedGenerations`, and
+        // `selfYieldRankByKey` under `ceremonyLeadershipMutex` BEFORE enqueueing/publishing the
+        // outbound custody event (preserving any concurrently committed `pinnedDkgLeaderBySession`
+        // and keeping `lastPublishedFingerprint` / `lastPublishedStateFingerprint` unchanged until
+        // after outbox persistence). If the final config save fails after queueing, retries advance
+        // to `nextSeq + 1` instead of reusing `nextSeq` and getting dropped by siblings as stale.
+        stores.updateCeremonyLeadership { latest ->
+            val mergedYielded = latest.selfYieldedGenerations.toMutableMap()
+            nextSelfYielded.forEach { (keyId, gen) ->
+                val existing = mergedYielded[keyId]
+                if (existing == null || gen < existing) mergedYielded[keyId] = gen
+            }
+            val mergedRanks = latest.selfYieldRankByKey.toMutableMap()
+            nextSelfYieldRank.forEach { (keyId, rank) ->
+                val existing = mergedRanks[keyId]
+                if (existing == null || rank > existing) mergedRanks[keyId] = rank
+            }
+            val adjustedAnchorPending = if (
+                latest.localAnchorPendingStateSeq > 0L &&
+                latest.anchorSetBySlot.equals(ownSlot, ignoreCase = true) &&
+                latest.localAnchorPendingStateSeq > nextStateSeq
+            ) {
+                nextStateSeq
+            } else {
+                latest.localAnchorPendingStateSeq
+            }
+            val nextObservedEpoch = if (currentRosterEpoch > 0L) currentRosterEpoch else latest.observedRosterEpoch
+            val nextObservedEpochSince = if (currentRosterEpoch > 0L && latest.observedRosterEpoch != currentRosterEpoch) {
+                kotlin.time.Clock.System.now().epochSeconds
+            } else {
+                latest.observedRosterEpochSinceEpochSeconds
+            }
+            latest.copy(
+                observedRosterEpoch = nextObservedEpoch,
+                observedRosterEpochSinceEpochSeconds = nextObservedEpochSince,
+                localSeq = maxOf(latest.localSeq, nextSeq),
+                localStateSeq = maxOf(latest.localStateSeq, nextStateSeq),
+                localAnchorPendingStateSeq = adjustedAnchorPending,
+                localHeldSinceStateSeq = nextLocalHeldSince,
+                selfYieldedGenerations = mergedYielded,
+                selfYieldRankByKey = mergedRanks,
+            )
+        }
+        val payload = CeremonyCustodyPayloadV1(
+            seq = nextSeq,
+            heldGenerations = localShares.heldGenerations,
+            nonHolderGenerations = localShares.nonHolderGenerations,
+            anchorSlot = current.anchorSlot,
+            anchorVersion = current.anchorVersion,
+            anchorSetBySlot = current.anchorSetBySlot,
+            yieldedGenerations = nextSelfYielded,
+            yieldRanks = nextSelfYieldRank,
+            pinnedDkgLeaders = activePinnedForWire,
+            stateSeq = nextStateSeq,
+            observedStateSeqBySlot = observedStateSeqBySlot,
+            rosterEpoch = currentRosterEpoch,
+        )
+        val signedEvent = engine.withStateTransition {
+            val rumor = RumorAssembler.assembleRumor<Event>(
+                pubKey = manager.signer.pubKey,
+                ev = eventTemplate<Event>(
+                    kind = DeviceCeremonyLeadership.CUSTODY_SYNC_KIND,
+                    description = payload.encode(),
+                    createdAt = now,
+                ) {},
+            )
+            manager.buildGroupMessage(deviceGroupId, rumor).signedEvent
+        }
+        if (!enqueueOutboundAppEventLocked(logicalKey, signedEvent)) {
+            return false
+        }
+        // Crash-safe ordering: durably persist the queued outbound event BEFORE advancing
+        // `lastPublishedFingerprint` in the ceremony_leadership blob.
+        persistPendingOutboundAppEventsLocked()
+        beforeFinalCeremonyLeadershipSaveForTest?.invoke()
+        stores.updateCeremonyLeadership { latest ->
+            val pruned = DeviceCeremonyLeadership.pruneDepartedSlots(latest, rosterSlots)
+            val nextHoldings = pruned.reportedHoldingsBySlot.toMutableMap()
+            if (localShares.heldGenerations.isEmpty()) {
+                nextHoldings.remove(ownSlot)
+            } else {
+                nextHoldings[ownSlot] = localShares.heldGenerations
+            }
+            val nextNonHolders = pruned.reportedNonHolderBySlot.toMutableMap()
+            if (localShares.nonHolderGenerations.isEmpty()) {
+                nextNonHolders.remove(ownSlot)
+            } else {
+                nextNonHolders[ownSlot] = localShares.nonHolderGenerations
+            }
+            val mergedYielded = pruned.selfYieldedGenerations.toMutableMap()
+            nextSelfYielded.forEach { (keyId, gen) ->
+                val existing = mergedYielded[keyId]
+                if (existing == null || gen < existing) mergedYielded[keyId] = gen
+            }
+            val mergedRanks = pruned.selfYieldRankByKey.toMutableMap()
+            nextSelfYieldRank.forEach { (keyId, rank) ->
+                val existing = mergedRanks[keyId]
+                if (existing == null || rank > existing) mergedRanks[keyId] = rank
+            }
+            val nextYieldedBySlot = pruned.reportedYieldedBySlot.toMutableMap()
+            if (mergedYielded.isNotEmpty()) {
+                nextYieldedBySlot[ownSlot] = mergedYielded
+            }
+            val nextYieldRankBySlot = pruned.reportedYieldRankBySlot.toMutableMap()
+            if (mergedRanks.isNotEmpty()) {
+                nextYieldRankBySlot[ownSlot] = mergedRanks
+            }
+            val nextSeqs = pruned.reportedSeqBySlot.toMutableMap()
+            nextSeqs[ownSlot] = maxOf(nextSeqs[ownSlot] ?: 0L, nextSeq)
+            val nextStateSeqs = pruned.reportedStateSeqBySlot.toMutableMap()
+            if (nextStateSeq > 0L) {
+                nextStateSeqs[ownSlot] = maxOf(nextStateSeqs[ownSlot] ?: 0L, nextStateSeq)
+            }
+            // If a concurrent DKG pin committed between the snapshot read and this final save,
+            // preserve that pin and keep `lastPublishedFingerprint` dirty so the next sync
+            // immediately replicates the new pin.
+            val pinsUnchanged = pruned.pinnedDkgLeaderBySession == snapshotPinned
+            pruned.copy(
+                reportedHoldingsBySlot = nextHoldings,
+                reportedNonHolderBySlot = nextNonHolders,
+                reportedYieldedBySlot = nextYieldedBySlot,
+                reportedYieldRankBySlot = nextYieldRankBySlot,
+                selfYieldedGenerations = mergedYielded,
+                selfYieldRankByKey = mergedRanks,
+                reportedSeqBySlot = nextSeqs,
+                reportedStateSeqBySlot = nextStateSeqs,
+                localSeq = maxOf(pruned.localSeq, nextSeq),
+                localStateSeq = maxOf(pruned.localStateSeq, nextStateSeq),
+                localHeldSinceStateSeq = nextLocalHeldSince,
+                lastPublishedFingerprint = if (pinsUnchanged) fingerprint else pruned.lastPublishedFingerprint,
+                lastPublishedStateFingerprint = if (pinsUnchanged) stateFingerprint else pruned.lastPublishedStateFingerprint,
+            )
+        }
+        return true
     }
 
     /** Removes a sibling device from the device group (thin-device / default path). */
@@ -5983,6 +6338,7 @@ class DeviceGroupRouter(
         }
 
         var deferredFrostEvent: DeferredFrostAppEvent? = null
+        var pendingCustodyMerge: Triple<HexKey, CeremonyCustodyPayloadV1, Set<HexKey>>? = null
         val outcome = try {
             engine.withStateTransition(allowDuringDeferredConvergenceReset = false) {
                 if (!groups.isTrustedDeviceGroup(entry.groupId)) {
@@ -6033,6 +6389,24 @@ class DeviceGroupRouter(
                 val signerBucket = KEY_PACKAGE_ISSUE_SIGNER_BUCKET
                 if (isKeyPackageRequest && isBackgroundSignerCoolingDownLocked(signerBucket, clock())) {
                     return@withStateTransition AppEventDispatchOutcome.KEEP
+                }
+                if (inner.kind == DeviceCeremonyLeadership.CUSTODY_SYNC_KIND) {
+                    val senderEntry = roster.device(senderSlot)
+                    val removalDecisions = groups.trust().removalDecisions.mapTo(HashSet()) { it.slot.lowercase() }
+                    val senderEligible = senderEntry != null &&
+                        senderEntry.status != DeviceStatusV1.LEAVING &&
+                        senderEntry.status != DeviceStatusV1.MOVED &&
+                        senderSlot !in removalDecisions
+                    if (!senderEligible) {
+                        return@withStateTransition AppEventDispatchOutcome.DROP
+                    }
+                    val payload = CeremonyCustodyPayloadV1.decodeOrNull(inner.content)
+                        ?: return@withStateTransition AppEventDispatchOutcome.DROP
+                    val rosterSlots = roster.devices
+                        .filter { it.status != DeviceStatusV1.LEAVING && it.status != DeviceStatusV1.MOVED && it.slot.lowercase() !in removalDecisions }
+                        .mapTo(HashSet()) { it.slot.lowercase() }
+                    pendingCustodyMerge = Triple(senderSlot, payload, rosterSlots)
+                    return@withStateTransition AppEventDispatchOutcome.DROP
                 }
                 beforeAppEventDispatchForTest?.invoke(entry)
                 if (DeviceGroupSignedStateBridge.isSignedStateKind(inner.kind)) {
@@ -6114,6 +6488,54 @@ class DeviceGroupRouter(
                 throw e
             } catch (t: Throwable) {
                 logger.w("FROST device-group app event dispatch failed; retaining continuation ${entry.key}: ${t.message}", t)
+                return
+            }
+        }
+
+        if (pendingCustodyMerge != null && stores != null) {
+            val (senderSlot, payload, rosterSlots) = pendingCustodyMerge!!
+            try {
+                val ownSlot = groups.trust().ownSlot
+                val terminalPinnedSessions = if (payload.pinnedDkgLeaders.isNotEmpty()) {
+                    stores.loadCeremonyLeadership().pinnedDkgLeaderBySession.keys.filterTo(HashSet()) { sessionId ->
+                        DeviceCeremonyLeadership.isTerminalCeremonySession(database, sessionId) == true
+                    }
+                } else {
+                    emptySet()
+                }
+                var changed = false
+                stores.updateCeremonyLeadership { latest ->
+                    val merged = DeviceCeremonyLeadership.mergeRemoteCustody(
+                        current = latest,
+                        senderSlot = senderSlot,
+                        payload = payload,
+                        rosterSlots = rosterSlots,
+                        ownSlot = ownSlot,
+                        terminalPinnedSessions = terminalPinnedSessions,
+                    )
+                    changed = merged != latest
+                    merged
+                }
+                if (changed) {
+                    // If a sibling advertised a key generation that this device does not hold,
+                    // immediately enqueue our generation-pinned non-holder attestation so custody
+                    // converges in one round-trip without blocking leadership.
+                    ensurePendingOutboundAppEventsLoadedLocked()
+                    val enqueuedReply = maybeEnqueueCeremonyLeadershipLocked(clock())
+                    if (outboundAppEventsDirty) {
+                        persistPendingOutboundAppEventsLocked()
+                    }
+                    if (enqueuedReply) {
+                        engine.scheduleDeviceGroupRoomSyncPump()
+                    }
+                }
+            } catch (e: CancellationException) {
+                engine.schedulePendingDeviceGroupContinuationDrain()
+                throw e
+            } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
+                throw e
+            } catch (t: Throwable) {
+                logger.w("Failed persisting ceremony custody sync from ${senderSlot.take(8)}…; retaining continuation: ${t.message}", t)
                 return
             }
         }
@@ -7777,7 +8199,8 @@ class DeviceGroupRouter(
                     val event = Event.fromJsonOrNull(json) ?: return@mapNotNull null
                     val epoch = epochs[event.id] ?: return@mapNotNull null
                     if (MarmotDeviceGroupKinds.isDeviceGroupKind(event.kind) ||
-                        DeviceGroupSignedStateBridge.isSignedStateKind(event.kind)
+                        DeviceGroupSignedStateBridge.isSignedStateKind(event.kind) ||
+                        event.kind == DeviceCeremonyLeadership.CUSTODY_SYNC_KIND
                     ) {
                         return@mapNotNull null
                     }

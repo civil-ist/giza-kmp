@@ -1239,7 +1239,8 @@ data class ChatMessage(
 
                     // Device-group coordination is never an ordinary-room inner row or bubble.
                     if (MarmotDeviceGroupKinds.isDeviceGroupKind(event.kind) ||
-                        mobi.giza.compose.managers.DeviceGroupSignedStateBridge.isSignedStateKind(event.kind)
+                        mobi.giza.compose.managers.DeviceGroupSignedStateBridge.isSignedStateKind(event.kind) ||
+                        event.kind == mobi.giza.compose.managers.DeviceCeremonyLeadership.CUSTODY_SYNC_KIND
                     ) {
                         return null
                     }

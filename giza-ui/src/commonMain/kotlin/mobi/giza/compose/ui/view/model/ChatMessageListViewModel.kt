@@ -589,7 +589,10 @@ class ChatMessageListViewModel(
                     .mapNotNull { session ->
                         val ask = dkgRepository.pendingApproval(session)?.let { Ask.SharedKeyStep(it) }
                             ?: session
-                                .takeIf { it.coordinatorPublicKey == it.userPublicKey }
+                                .takeIf {
+                                    it.coordinatorPublicKey == it.userPublicKey &&
+                                        dkgRepository.ceremonyLeadership(it.userPublicKey, it.id).isLeader
+                                }
                                 ?.let { dkgRepository.roomAwaitingCreation(it) }
                                 ?.let { Ask.RoomCreation(it) }
                             ?: return@mapNotNull null
