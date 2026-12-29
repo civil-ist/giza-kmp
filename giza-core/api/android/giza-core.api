@@ -2885,6 +2885,81 @@ public abstract interface class mobi/giza/compose/database/dao/ZapDao {
 	public abstract fun upsert (Lmobi/giza/compose/database/model/Zap;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 }
 
+public final class mobi/giza/compose/database/importing/LegacyImportDrop {
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;JLmobi/giza/compose/database/importing/LegacyImportDrop$Reason;)V
+	public final fun getColumn ()Ljava/lang/String;
+	public final fun getReason ()Lmobi/giza/compose/database/importing/LegacyImportDrop$Reason;
+	public final fun getRows ()J
+	public final fun getTable ()Ljava/lang/String;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/database/importing/LegacyImportDrop$Reason : java/lang/Enum {
+	public static final field CONFLICT Lmobi/giza/compose/database/importing/LegacyImportDrop$Reason;
+	public static final field NOT_IN_PLAN Lmobi/giza/compose/database/importing/LegacyImportDrop$Reason;
+	public static final field NO_COLUMN Lmobi/giza/compose/database/importing/LegacyImportDrop$Reason;
+	public static final field NO_TABLE Lmobi/giza/compose/database/importing/LegacyImportDrop$Reason;
+	public static final field ORPHANED Lmobi/giza/compose/database/importing/LegacyImportDrop$Reason;
+	public static final field SEALED_ELSEWHERE Lmobi/giza/compose/database/importing/LegacyImportDrop$Reason;
+	public static final field UNKNOWN_VALUE Lmobi/giza/compose/database/importing/LegacyImportDrop$Reason;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lmobi/giza/compose/database/importing/LegacyImportDrop$Reason;
+	public static fun values ()[Lmobi/giza/compose/database/importing/LegacyImportDrop$Reason;
+}
+
+public final class mobi/giza/compose/database/importing/LegacyImportKt {
+	public static final fun importLegacy (Lmobi/giza/compose/database/GizaDatabase;Landroidx/sqlite/SQLiteConnection;Lmobi/giza/compose/database/importing/LegacyImportPlan;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun importLegacy$default (Lmobi/giza/compose/database/GizaDatabase;Landroidx/sqlite/SQLiteConnection;Lmobi/giza/compose/database/importing/LegacyImportPlan;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+	public static final fun isEmptyForLegacyImport (Lmobi/giza/compose/database/GizaDatabase;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static final fun openLegacyReadOnly (Ljava/lang/String;)Landroidx/sqlite/SQLiteConnection;
+}
+
+public final class mobi/giza/compose/database/importing/LegacyImportLedger {
+	public fun <init> (Lmobi/giza/compose/database/GizaDatabase;)V
+	public final fun onLaunch (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun retire (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
+public final class mobi/giza/compose/database/importing/LegacyImportLedger$State : java/lang/Enum {
+	public static final field IMPORTED Lmobi/giza/compose/database/importing/LegacyImportLedger$State;
+	public static final field NOT_IMPORTED Lmobi/giza/compose/database/importing/LegacyImportLedger$State;
+	public static final field READY_TO_RETIRE Lmobi/giza/compose/database/importing/LegacyImportLedger$State;
+	public static final field RETIRED Lmobi/giza/compose/database/importing/LegacyImportLedger$State;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lmobi/giza/compose/database/importing/LegacyImportLedger$State;
+	public static fun values ()[Lmobi/giza/compose/database/importing/LegacyImportLedger$State;
+}
+
+public final class mobi/giza/compose/database/importing/LegacyImportPlan {
+	public static final field Companion Lmobi/giza/compose/database/importing/LegacyImportPlan$Companion;
+	public fun <init> (Ljava/util/List;)V
+	public final fun getStages ()Ljava/util/List;
+}
+
+public final class mobi/giza/compose/database/importing/LegacyImportPlan$Companion {
+	public final fun getDefault ()Lmobi/giza/compose/database/importing/LegacyImportPlan;
+}
+
+public final class mobi/giza/compose/database/importing/LegacyImportRefusedException : java/lang/IllegalStateException {
+	public fun <init> (Ljava/lang/String;)V
+}
+
+public final class mobi/giza/compose/database/importing/LegacyImportReport {
+	public fun <init> (Ljava/util/Map;Ljava/util/List;I)V
+	public final fun getClosedSigningSessions ()I
+	public final fun getDropped ()Ljava/util/List;
+	public final fun getDroppedRows ()J
+	public final fun getImported ()Ljava/util/Map;
+	public final fun getImportedRows ()J
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/database/importing/LegacyImportStage {
+	public fun <init> (Ljava/lang/String;Ljava/util/List;)V
+	public final fun getName ()Ljava/lang/String;
+	public final fun getTables ()Ljava/util/List;
+}
+
 public final class mobi/giza/compose/database/migrations/ChronicleRenameMigrationKt {
 	public static final fun getMIGRATION_13_14 ()Landroidx/room3/migration/Migration;
 }
@@ -5084,6 +5159,33 @@ public final class mobi/giza/compose/database/model/KeyShareMember : mobi/giza/c
 	public fun getUpdatedAt ()Lkotlin/time/Instant;
 	public fun hashCode ()I
 	public fun toString ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/database/model/LegacyImportRecord {
+	public static final field Companion Lmobi/giza/compose/database/model/LegacyImportRecord$Companion;
+	public static final field SINGLETON_ID I
+	public fun <init> (IJLjava/lang/String;JJLjava/lang/Long;)V
+	public synthetic fun <init> (IJLjava/lang/String;JJLjava/lang/Long;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()I
+	public final fun component2 ()J
+	public final fun component3 ()Ljava/lang/String;
+	public final fun component4 ()J
+	public final fun component5 ()J
+	public final fun component6 ()Ljava/lang/Long;
+	public final fun copy (IJLjava/lang/String;JJLjava/lang/Long;)Lmobi/giza/compose/database/model/LegacyImportRecord;
+	public static synthetic fun copy$default (Lmobi/giza/compose/database/model/LegacyImportRecord;IJLjava/lang/String;JJLjava/lang/Long;ILjava/lang/Object;)Lmobi/giza/compose/database/model/LegacyImportRecord;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getDroppedRows ()J
+	public final fun getId ()I
+	public final fun getImportLaunch ()Ljava/lang/String;
+	public final fun getImportedAt ()J
+	public final fun getImportedRows ()J
+	public final fun getRetiredAt ()Ljava/lang/Long;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/database/model/LegacyImportRecord$Companion {
 }
 
 public final class mobi/giza/compose/database/model/MarmotCommitResult : mobi/giza/compose/database/model/traits/LocalStoreEntity, mobi/giza/compose/database/model/traits/SoftDeletableEntity, mobi/giza/compose/database/model/traits/TimestampedEntity, mobi/giza/compose/database/model/traits/UserViewableEntity {
