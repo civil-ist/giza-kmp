@@ -867,6 +867,15 @@ data class ChatMessage(
         const val TYPE_FOUNDING_ADMINS_MISSING = "foundingAdminsMissing"
 
         /**
+         * A Welcome for a group this device already holds under another of its profiles, refused
+         * (docs/two-profiles-in-one-group.md, slice 0). Written into the room the other profile
+         * holds, the only room the device has for the group. The inviter's device sees nothing of
+         * this and believes the invite landed, so the line names the inviter, the invitee and the
+         * holder. Mantra's value, so its imported lines keep rendering as notices.
+         */
+        const val TYPE_WELCOME_REFUSED_OTHER_PROFILE = "welcomeRefusedOtherProfile"
+
+        /**
          * Every membership line, for the one check the transcript dispatches on.
          *
          * A type missing from here renders as a chat bubble -- silently, and looking
@@ -885,6 +894,7 @@ data class ChatMessage(
             TYPE_CHANGE_NOT_APPLIED,
             TYPE_CHANGE_REJECTED,
             TYPE_FOUNDING_ADMINS_MISSING,
+            TYPE_WELCOME_REFUSED_OTHER_PROFILE,
         )
 
         const val TYPE_UNDECRYPTABLE_OUTER_LAYER = "undecryptableOuterLayer"

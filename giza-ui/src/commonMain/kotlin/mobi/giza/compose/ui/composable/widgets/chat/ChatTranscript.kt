@@ -83,6 +83,7 @@ import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.PanTool
 import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.PersonOff
 import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material.icons.filled.WorkspacePremium
@@ -1781,6 +1782,8 @@ internal fun RitualNotice(
         ChatMessage.TYPE_MEMBER_INVITED -> Icons.Default.PersonAdd
         ChatMessage.TYPE_MEMBER_INVITE_SENT -> Icons.Default.Upload
         ChatMessage.TYPE_MEMBER_INVITE_FAILED -> Icons.Default.ErrorOutline
+        // About a person, not an invite: the profile this device could not let in.
+        ChatMessage.TYPE_WELCOME_REFUSED_OTHER_PROFILE -> Icons.Default.PersonOff
         ChatMessage.TYPE_CHANGE_REJECTED -> Icons.Default.ErrorOutline
         ChatMessage.TYPE_ADMIN_ADDED -> Icons.Default.AdminPanelSettings
         ChatMessage.TYPE_ADMIN_REMOVED -> Icons.Default.RemoveModerator
@@ -1827,6 +1830,7 @@ internal fun RitualNotice(
         chatMessage.messageType == ChatMessage.TYPE_DKG_FAILED ||
             chatMessage.messageType == ChatMessage.TYPE_FROST_FAILED ||
             chatMessage.messageType == ChatMessage.TYPE_MEMBER_INVITE_FAILED ||
+            chatMessage.messageType == ChatMessage.TYPE_WELCOME_REFUSED_OTHER_PROFILE ||
             chatMessage.messageType == ChatMessage.TYPE_CHANGE_REJECTED ||
             chatMessage.messageType == ChatMessage.TYPE_CHANGE_NOT_APPLIED ->
             MaterialTheme.colorScheme.error
