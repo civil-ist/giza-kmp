@@ -237,6 +237,7 @@ class ChatRoomDetailViewModel(
                             ?: publicKey.take(SHORTENED_PUBLIC_KEY_LENGTH)
                     },
                     multiDeviceStatus = multiDeviceStatus,
+                    canSign = canSign,
                 )
             }
             localChatRoom?.let { observeShares(it.chatRoom.id) }

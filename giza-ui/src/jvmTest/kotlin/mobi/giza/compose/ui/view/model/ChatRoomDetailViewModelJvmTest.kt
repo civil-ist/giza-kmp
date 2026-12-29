@@ -4,15 +4,20 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
+import kotlin.time.Instant
 import mobi.giza.compose.database.model.ChatRoom
+import mobi.giza.compose.database.model.GroupKeyState
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.repository.ChatRepository
 import mobi.giza.compose.repository.NostrRepository
@@ -72,5 +77,49 @@ class ChatRoomDetailViewModelJvmTest {
 
         assertEquals(refusal, withTimeout(5_000) { reported.await() })
         assertEquals(false, poppedBack, "the screen was left although nothing left the group")
+    }
+
+    @Test
+    fun `adopted groupKeyState without local signing share unblocks canInvite and marks read-only`() = runBlocking {
+        val marmotRoom = LocalChatRoom(
+            chatRoom = ChatRoom(id = "room", userPublicKey = "me", subject = "Governed", description = null, mlsGroupState = "00"),
+            localParticipants = emptyList(),
+        )
+        val keyState = GroupKeyState(
+            chatRoomId = "room",
+            dkgSessionId = "d".repeat(64),
+            thresholdPublicKey = "02" + "a".repeat(64),
+            derivationPath = "m/9420/0/0",
+            announcedBy = "room",
+            announcedAt = Instant.fromEpochSeconds(1_700_000_000L),
+        )
+
+        suspend fun loadWith(canSignLocally: Boolean): ChatRoomDetailUIState.Loaded {
+            val repository = object : ChatRepository by ChatRepository.NO_OP_CHAT_REPOSITORY {
+                override suspend fun getChatRoomByIdentifier(id: String): LocalChatRoom = marmotRoom
+                override suspend fun groupKeyState(chatRoomId: String): GroupKeyState = keyState
+                override suspend fun canSign(chatRoomId: String): Boolean = canSignLocally
+            }
+            val vm = viewModel(repository)
+            vm.initiateChatRoomDetail()
+            return withTimeout(5_000) {
+                while (vm.chatRoomDetailUIState !is ChatRoomDetailUIState.Loaded) delay(10)
+                vm.chatRoomDetailUIState as ChatRoomDetailUIState.Loaded
+            }
+        }
+
+        val readOnlyDevice = loadWith(canSignLocally = false)
+        assertTrue(readOnlyDevice.canInvite)
+        assertFalse(readOnlyDevice.canSign)
+        assertTrue(readOnlyDevice.isReadOnlySigningDevice)
+        assertFalse(readOnlyDevice.canProposeAsGroup)
+        assertFalse(readOnlyDevice.canAddSubgroup)
+
+        val signingDevice = loadWith(canSignLocally = true)
+        assertTrue(signingDevice.canInvite)
+        assertTrue(signingDevice.canSign)
+        assertFalse(signingDevice.isReadOnlySigningDevice)
+        assertTrue(signingDevice.canProposeAsGroup)
+        assertTrue(signingDevice.canAddSubgroup)
     }
 }

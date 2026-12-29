@@ -113,6 +113,16 @@ internal data class PersistedOutboundAppEvent(
     val ackTimestamp: Long = 0L,
 )
 
+internal data class PendingSignedStateWork(
+    val kind: Int,
+    val chatRoomId: HexKey,
+    val targetSlot: HexKey,
+    val createdAt: Long,
+) {
+    val key: String
+        get() = "$kind:${chatRoomId.lowercase()}:${targetSlot.lowercase()}"
+}
+
 internal data class PendingSiblingAdd(
     val obligationId: HexKey,
     val carrierId: HexKey,
@@ -201,6 +211,7 @@ class DeviceGroupStores(
     private val pendingAppEventMutex = Mutex()
     private val pendingSiblingAddsMutex = Mutex()
     private val pendingOutboundAppEventsMutex = Mutex()
+    private val pendingSignedStateWorkMutex = Mutex()
     private val inventoryRevisionsMutex = Mutex()
     private val workWriteMutex = Mutex()
     private val epochLeafSlotsMutex = Mutex()
@@ -247,6 +258,10 @@ class DeviceGroupStores(
     internal var beforePendingSiblingWelcomeSaveForTest: ((PendingSiblingWelcome) -> Unit)? = null
     @kotlin.concurrent.Volatile
     internal var beforePendingAppEventSaveForTest: (suspend (PendingDeviceGroupAppEvent) -> Unit)? = null
+    @kotlin.concurrent.Volatile
+    internal var beforePendingSignedStateWorkSaveForTest: (suspend (PendingSignedStateWork) -> Unit)? = null
+    @kotlin.concurrent.Volatile
+    internal var beforePendingOutboundAppEventsSaveForTest: (suspend () -> Unit)? = null
     @kotlin.concurrent.Volatile
     internal var beforeLoadEpochLeafSlotsForTest: (() -> Unit)? = null
 
@@ -1368,6 +1383,7 @@ class DeviceGroupStores(
         blobDao.deleteIgnoringOwnerCase(owner, PENDING_HISTORY_DELIVERIES)
         blobDao.deleteIgnoringOwnerCase(owner, PENDING_SIBLING_ADDS)
         blobDao.deleteIgnoringOwnerCase(owner, PENDING_OUTBOUND_APP_EVENTS)
+        blobDao.deleteIgnoringOwnerCase(owner, PENDING_SIGNED_STATE_WORK)
         blobDao.deleteIgnoringOwnerCase(owner, INVENTORY_REVISIONS)
         pendingShards.forEach { blob -> blobDao.deleteIgnoringOwnerCase(owner, blob.name) }
         overflowBlobs.forEach { blob -> blobDao.deleteIgnoringOwnerCase(owner, blob.name) }
@@ -1914,6 +1930,7 @@ class DeviceGroupStores(
         ) {
             pendingOutboundAppEventsMutex.withLock {
                 checkActive()
+                beforePendingOutboundAppEventsSaveForTest?.invoke()
                 val blobDao = database.marmotDeviceGroupBlobDao()
                 if (entries.isEmpty()) {
                     if (loadBlob(PENDING_OUTBOUND_APP_EVENTS) == null) return@withLock false
@@ -1943,6 +1960,77 @@ class DeviceGroupStores(
                 checkActive()
                 if (loadBlob(PENDING_OUTBOUND_APP_EVENTS) == null) return@withLock false
                 database.marmotDeviceGroupBlobDao().deleteIgnoringOwnerCase(owner, PENDING_OUTBOUND_APP_EVENTS)
+                true
+            }
+        }
+    }
+
+    internal suspend fun loadPendingSignedStateWork(): List<PendingSignedStateWork> =
+        loadBlob(PENDING_SIGNED_STATE_WORK)?.let(::decodePendingSignedStateWork).orEmpty()
+
+    internal suspend fun savePendingSignedStateWork(entry: PendingSignedStateWork) {
+        checkActive()
+        val normalized = entry.copy(
+            chatRoomId = entry.chatRoomId.lowercase(),
+            targetSlot = entry.targetSlot.lowercase(),
+        )
+        database.withMonotonicStateAdvance {
+            pendingSignedStateWorkMutex.withLock {
+                checkActive()
+                beforePendingSignedStateWorkSaveForTest?.invoke(normalized)
+                val existing = loadPendingSignedStateWork()
+                val updated = existing.filterNot { it.key == normalized.key } + normalized
+                require(updated.size <= MAX_SNAPSHOT_ITEMS) {
+                    "Too many pending signed-state work items: ${updated.size}"
+                }
+                database.marmotDeviceGroupBlobDao().upsert(
+                    MarmotDeviceGroupBlob(
+                        owner,
+                        PENDING_SIGNED_STATE_WORK,
+                        encodePendingSignedStateWork(updated),
+                    ),
+                )
+            }
+        }
+    }
+
+    internal suspend fun removePendingSignedStateWork(key: String) {
+        checkActive()
+        database.withMonotonicStateAdvance(
+            shouldAdvance = { it },
+        ) {
+            pendingSignedStateWorkMutex.withLock {
+                checkActive()
+                val current = loadPendingSignedStateWork()
+                val remaining = current.filterNot { it.key == key }
+                if (remaining.size == current.size) return@withLock false
+                val blobDao = database.marmotDeviceGroupBlobDao()
+                if (remaining.isEmpty()) {
+                    blobDao.deleteIgnoringOwnerCase(owner, PENDING_SIGNED_STATE_WORK)
+                } else {
+                    blobDao.upsert(
+                        MarmotDeviceGroupBlob(
+                            owner,
+                            PENDING_SIGNED_STATE_WORK,
+                            encodePendingSignedStateWork(remaining),
+                        ),
+                    )
+                }
+                true
+            }
+        }
+    }
+
+    internal suspend fun clearPendingSignedStateWork() {
+        checkActive()
+        database.withMonotonicStateAdvance(
+            shouldAdvance = { it },
+            requireVerifiedScrubBeforeFinalize = true,
+        ) {
+            pendingSignedStateWorkMutex.withLock {
+                checkActive()
+                if (loadBlob(PENDING_SIGNED_STATE_WORK) == null) return@withLock false
+                database.marmotDeviceGroupBlobDao().deleteIgnoringOwnerCase(owner, PENDING_SIGNED_STATE_WORK)
                 true
             }
         }
@@ -2124,6 +2212,7 @@ class DeviceGroupStores(
             PENDING_APP_EVENTS to { decodePendingAppEvents(it) },
             PENDING_SIBLING_ADDS to { decodePendingSiblingAdds(it) },
             PENDING_OUTBOUND_APP_EVENTS to { decodePendingOutboundAppEvents(it) },
+            PENDING_SIGNED_STATE_WORK to { decodePendingSignedStateWork(it) },
             INVENTORY_REVISIONS to { decodeInventoryRevisions(it) },
             EPOCH_LEAF_SLOTS to { decodeEpochLeafSlots(it) },
             TRUST to { DeviceGroupTrust.decode(it) },
@@ -2618,9 +2707,12 @@ class DeviceGroupStores(
         internal const val OUTBOUND_APP_ACK_NONE = 0
         internal const val OUTBOUND_APP_ACK_HEARTBEAT = 1
         internal const val OUTBOUND_APP_ACK_PQ_SEED = 2
+        internal const val SIGNED_STATE_WORK_PUSH = 1
+        internal const val SIGNED_STATE_WORK_REQUEST = 2
         private const val PENDING_APP_EVENTS = "pending_app_events"
         private const val PENDING_SIBLING_ADDS = "pending_sibling_adds"
         private const val PENDING_OUTBOUND_APP_EVENTS = "pending_outbound_app_events"
+        private const val PENDING_SIGNED_STATE_WORK = "pending_signed_state_work"
         private const val INVENTORY_REVISIONS = "inventory_revisions"
         private const val EPOCH_LEAF_SLOTS = "epoch_leaf_slots"
         private const val PENDING_HISTORY_DELIVERIES = "pending_history_deliveries"
@@ -2646,6 +2738,7 @@ class DeviceGroupStores(
         private const val PENDING_APP_EVENTS_VERSION = 2
         private const val PENDING_SIBLING_ADDS_VERSION = 1
         private const val PENDING_OUTBOUND_APP_EVENTS_VERSION = 1
+        private const val PENDING_SIGNED_STATE_WORK_VERSION = 1
         private const val INVENTORY_REVISIONS_VERSION = 1
         private const val EPOCH_LEAF_SLOTS_VERSION = 1
         private const val QUARANTINED_MISFILED_VERSION = 1
@@ -3966,6 +4059,67 @@ class DeviceGroupStores(
             }
             require(!reader.hasRemaining) { "Trailing data in inventory revision snapshot" }
             return result
+        }
+
+        private fun encodePendingSignedStateWork(entries: List<PendingSignedStateWork>): ByteArray {
+            require(entries.size <= MAX_SNAPSHOT_ITEMS) {
+                "Too many pending signed-state work items: ${entries.size}"
+            }
+            val writer = TlsWriter()
+            writer.putUint16(PENDING_SIGNED_STATE_WORK_VERSION)
+            writer.putUint32(entries.size.toLong())
+            entries.forEach { entry ->
+                require(entry.kind == SIGNED_STATE_WORK_PUSH || entry.kind == SIGNED_STATE_WORK_REQUEST) {
+                    "Invalid pending signed-state work kind: ${entry.kind}"
+                }
+                require(entry.chatRoomId.isNotEmpty() && entry.targetSlot.isNotEmpty()) {
+                    "Pending signed-state work missing required identifiers"
+                }
+                writer.putUint8(entry.kind)
+                writer.putOpaque2(entry.chatRoomId.lowercase().encodeToByteArray())
+                writer.putOpaque2(entry.targetSlot.lowercase().encodeToByteArray())
+                writer.putUint64(entry.createdAt)
+            }
+            return writer.toByteArray().also {
+                require(it.size <= MAX_SNAPSHOT_BYTES) {
+                    "Pending signed-state work snapshot exceeds maximum size: ${it.size}"
+                }
+            }
+        }
+
+        private fun decodePendingSignedStateWork(bytes: ByteArray): List<PendingSignedStateWork> {
+            require(bytes.size <= MAX_SNAPSHOT_BYTES) {
+                "Pending signed-state work snapshot exceeds maximum size: ${bytes.size}"
+            }
+            val reader = TlsReader(bytes)
+            val version = reader.readUint16()
+            require(version == PENDING_SIGNED_STATE_WORK_VERSION) {
+                "Unsupported pending signed-state work snapshot: $version"
+            }
+            val count = reader.readUint32().toInt()
+            require(count in 0..MAX_SNAPSHOT_ITEMS) {
+                "Invalid pending signed-state work count: $count"
+            }
+            val entries = List(count) {
+                val kind = reader.readUint8()
+                val chatRoomId = reader.readOpaque2().decodeToString().lowercase()
+                val targetSlot = reader.readOpaque2().decodeToString().lowercase()
+                val createdAt = reader.readUint64()
+                require(kind == SIGNED_STATE_WORK_PUSH || kind == SIGNED_STATE_WORK_REQUEST) {
+                    "Invalid pending signed-state work kind: $kind"
+                }
+                require(chatRoomId.isNotEmpty() && targetSlot.isNotEmpty()) {
+                    "Pending signed-state work missing required identifiers"
+                }
+                PendingSignedStateWork(
+                    kind = kind,
+                    chatRoomId = chatRoomId,
+                    targetSlot = targetSlot,
+                    createdAt = createdAt,
+                )
+            }
+            require(!reader.hasRemaining) { "Trailing data in pending signed-state work snapshot" }
+            return entries
         }
     }
 }

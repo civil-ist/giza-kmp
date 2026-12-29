@@ -208,7 +208,19 @@ sealed interface ChatRoomDetailUIState {
          * to turn it on, or why it cannot synchronize across linked devices.
          */
         val multiDeviceStatus: MultiDeviceRoomStatus = MultiDeviceRoomStatus.NotApplicable,
-    ): ChatRoomDetailUIState
+        /**
+         * Whether this device holds a live FROST signing share for this room's key.
+         * False on a linked sibling device that only holds read-only group-signed metadata.
+         */
+        val canSign: Boolean = false,
+    ): ChatRoomDetailUIState {
+        /**
+         * True when the room has a verified [groupKeyState] but this device holds no signing share
+         * for it (e.g. a linked device showing read-only group-signed state).
+         */
+        val isReadOnlySigningDevice: Boolean
+            get() = groupKeyState != null && !canSign
+    }
 
     data class Error(
         val message: String
