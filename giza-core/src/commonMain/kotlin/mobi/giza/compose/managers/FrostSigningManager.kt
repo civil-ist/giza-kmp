@@ -2191,6 +2191,11 @@ object FrostSigningManager {
         signedEvents: List<Event>,
     ) {
         val unmatched = database.chatMessageDao().getLinesForSigningSession(session.id).toMutableList()
+        // A wave of one kind -- three posts, a host's batch of dialects -- is one line in the
+        // transcript, the session's own "the group signed N events", not N identical lines under it
+        // (Mantra, 226653d2). Each event is still applied; only its line is left out. A kind that
+        // appears once in the batch keeps its line, as a profile beside its relay lists does.
+        val kindCounts = signedEvents.groupingBy { it.kind }.eachCount()
         signedEvents.forEach { signedEvent ->
             if (signedEvent.kind == ChatEvent.KIND) return@forEach
             try {
@@ -2203,7 +2208,7 @@ object FrostSigningManager {
                     senderPublicKey = session.coordinatorPublicKey,
                     isUserMessage = session.isCoordinator(),
                     createdAt = Clock.System.now(),
-                )?.let { message ->
+                )?.takeIf { kindCounts[signedEvent.kind] == 1 }?.let { message ->
                     val tagged = message.copy(frostSigningSessionId = session.id)
                     val known = unmatched.indexOfFirst {
                         it.chatRoomId == tagged.chatRoomId && it.messageType == tagged.messageType &&
