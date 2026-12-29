@@ -388,6 +388,22 @@ class LegacyImportJvmTest {
     }
 
     @Test
+    fun `half a legacy parent is reported under the half that was lost`(): Unit = runBlocking {
+        seedLegacy()
+        create("GroupKeyState")
+        keyState(", `birthCertificateJson`", ", '$certificate'")
+
+        val report = target.importLegacy(source)
+
+        assertEquals(1, report.imported["GroupKeyState"])
+        assertEquals(null, report.imported["GroupKeyStateParent"])
+        val drop = report.drop("GroupKeyState", LegacyImportDrop.Reason.NO_COLUMN)
+        assertEquals("birthCertificateJson", drop.column)
+        assertEquals(1, drop.rows)
+        assertTrue(target.groupKeyStateDao().getParentsByChatRoomId(roomId).isEmpty())
+    }
+
+    @Test
     fun `a host's GroupKeyStateParent is copied as it is`(): Unit = runBlocking {
         seedLegacy()
         create("GroupKeyState", "GroupKeyStateParent")

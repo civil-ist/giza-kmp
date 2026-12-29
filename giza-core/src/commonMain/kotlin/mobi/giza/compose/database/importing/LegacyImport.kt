@@ -330,10 +330,13 @@ internal class LegacyImport(
         }
 
         dropped.removeAll { it.table == "GroupKeyState" && it.reason == LegacyImportDrop.Reason.NO_COLUMN && it.column in legacyColumns }
-        val halves = source.prepare(
-            "SELECT COUNT(*) FROM `GroupKeyState` WHERE (`parentChatRoomId` IS NULL) != (`birthCertificateJson` IS NULL)",
-        ).use { it.step(); it.getLong(0) }
-        if (halves > 0) dropped += LegacyImportDrop("GroupKeyState", "parentChatRoomId", halves, LegacyImportDrop.Reason.NO_COLUMN)
+        // Half a pair cannot be a lineage row: report each under the column whose value is lost.
+        for ((kept, missing) in listOf("parentChatRoomId" to "birthCertificateJson", "birthCertificateJson" to "parentChatRoomId")) {
+            val halves = source.prepare(
+                "SELECT COUNT(*) FROM `GroupKeyState` WHERE `$kept` IS NOT NULL AND `$missing` IS NULL",
+            ).use { it.step(); it.getLong(0) }
+            if (halves > 0) dropped += LegacyImportDrop("GroupKeyState", kept, halves, LegacyImportDrop.Reason.NO_COLUMN)
+        }
         val conflicts = attempted - (target.count("GroupKeyStateParent") - before)
         if (conflicts > 0) dropped += LegacyImportDrop("GroupKeyStateParent", null, conflicts, LegacyImportDrop.Reason.CONFLICT)
         if (attempted > 0) copied += "GroupKeyStateParent"

@@ -1130,4 +1130,3 @@ class GroupKeyStateTest {
         assertNull(GroupKeyStateEvent.parseLineage(broken))
     }
 }
-
