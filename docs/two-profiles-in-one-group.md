@@ -1,6 +1,6 @@
 # Two of the device's profiles in one group
 
-**Proposed, for the owners' decision.** Not built. The largest port in
+**Agreed 2026-12-29: the split (D1), with slice 0 now.** Slice 0 is on `lib/welcome-other-profile`; slices 1–5 are not built. The largest port in
 [giza-library.md](./giza-library.md) Phase 9a (row 1), from Mantra, which built it at its schema
 24 → 26. Written against `origin/giza` 9562ba1a (schema 74) and Mantra `mantra` 314eed6d.
 
