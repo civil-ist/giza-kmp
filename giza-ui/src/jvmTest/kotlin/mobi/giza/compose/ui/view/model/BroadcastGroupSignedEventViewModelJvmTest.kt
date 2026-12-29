@@ -28,6 +28,10 @@ import mobi.giza.compose.nostr.Relays
 import mobi.giza.compose.repository.ChatRepository
 import mobi.giza.compose.ui.view.model.BroadcastGroupSignedEventViewModel.RelayOutcome
 import mobi.giza.compose.ui.view.state.BroadcastGroupSignedEventUIState
+import mobi.giza.compose.extension.GizaExtensions
+import mobi.giza.compose.extension.HostKind
+import mobi.giza.compose.ui.composable.GroupSignedWorkFixtures
+import kotlinx.coroutines.test.runTest
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -191,6 +195,75 @@ class BroadcastGroupSignedEventViewModelJvmTest {
     @Test
     fun `the group's relay lists can be broadcast`() {
         assertTrue(GroupRelaySet.KINDS.all { it in BroadcastGroupSignedEventViewModel.BROADCASTABLE_KINDS })
+    }
+
+    // -- a host's own kinds ------------------------------------------------------
+
+    private val hostKind = 31888
+
+    /** A group that signed one event of the host's kind, which names [three] as where it belongs. */
+    private fun repositoryWith(event: GroupSignedEvent, lists: List<GroupRelayList> = nothingAgreed()) =
+        object : ChatRepository by ChatRepository.NO_OP_CHAT_REPOSITORY {
+            override suspend fun getChatRoomByIdentifier(id: String) =
+                GroupSignedWorkFixtures.localChatRoom("state")
+
+            override suspend fun groupSignedEvent(chatRoomId: String, id: String) = event.takeIf { it.id == id }
+
+            override suspend fun groupSignedEvents(chatRoomId: String, kind: Int) =
+                listOf(event).filter { it.kind == kind }
+
+            override suspend fun groupRelayLists(chatRoomId: String) = lists
+        }
+
+    private fun hostViewModel(repository: ChatRepository, extensions: GizaExtensions) = BroadcastGroupSignedEventViewModel(
+        chatRoomId = chatRoomId,
+        signedEventId = "b".repeat(64),
+        activeUserPublicKey = "a".repeat(64),
+        relayHint = null,
+        initialBroadcastGroupSignedEventUIState = BroadcastGroupSignedEventUIState.Loading,
+        chatRepository = repository,
+        publishTransport = FakeTransport(emptyMap()),
+        extensions = extensions,
+    )
+
+    /** Curare's schemas name the relays their entries live on; the host reads them off what the group signed. */
+    private val curatedLists = GizaExtensions(
+        kinds = listOf(
+            HostKind(
+                kind = hostKind,
+                broadcast = { _, room -> room.signedEvents(hostKind).map { "wss://relay.three.example" } + "not a relay" },
+            ),
+        ),
+    )
+
+    @Test
+    fun `a host's kind it says publicly is sent from here, to its relays as well as the group's`() = runTest {
+        val event = signedEvent(kind = hostKind)
+
+        val state = hostViewModel(repositoryWith(event), curatedLists).load()
+
+        val loaded = state as BroadcastGroupSignedEventUIState.Loaded
+        assertEquals(listOf(three), loaded.hostRelays, "the host's relay, and nothing for a URL that is not one")
+        assertEquals(
+            Relays.eventPublishRelaySet.toList() + three,
+            BroadcastGroupSignedEventViewModel.defaultRelaysFor(loaded.relayLists, hostKind, loaded.hostRelays),
+        )
+    }
+
+    @Test
+    fun `a host's kind it does not mark as public is refused, as any other kind is`() = runTest {
+        val event = signedEvent(kind = hostKind)
+        val claimedOnly = GizaExtensions(kinds = listOf(HostKind(kind = hostKind)))
+
+        assertTrue(hostViewModel(repositoryWith(event), claimedOnly).load() is BroadcastGroupSignedEventUIState.Error)
+        assertTrue(hostViewModel(repositoryWith(event), GizaExtensions.NONE).load() is BroadcastGroupSignedEventUIState.Error)
+    }
+
+    @Test
+    fun `a host's relay the group blocked is dropped all the same`() {
+        val lists = agreed(GroupRelaySet.General to listOf(GroupRelay(one)), GroupRelaySet.Blocked to listOf(GroupRelay(three)))
+
+        assertEquals(listOf(one), BroadcastGroupSignedEventViewModel.defaultRelaysFor(lists, hostKind, listOf(three)))
     }
 
     @Test

@@ -117,7 +117,9 @@ GizaApp(navController, runtime, ui = GizaUiExtensions(colorSchemes = CivilistCol
   the device runs before signing, an expiry class for wrapped events, the words a proposal of it is
   shown in (`describe`, in place of "Event of kind N"), and the room's line when the group's own
   signature on one arrives (`line`, a system line in the host's words; asked only for an event the
-  group's key verifies). Curare's curated lists use the last two.
+  group's key verifies), and whether the group says it publicly (`broadcast`: a member may send it
+  from the broadcast screen, which sends nothing else it does not know is public, to relays the host
+  names beside the group's own). Curare's curated lists use the last three.
 - **Screens and items:** `GizaUiExtensions.destinations` adds the host's routes to the graph, and
   `topLevelDestinations` adds items after Messages, Search and Profile.
 - **Colours:** `GizaColorSchemes`, the six schemes and the brand pair. Spacing, type, shape and motion

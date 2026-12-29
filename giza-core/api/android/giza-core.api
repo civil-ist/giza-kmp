@@ -7090,6 +7090,7 @@ public final class mobi/giza/compose/database/repository/DatabaseChatRepository 
 	public fun groupPosts (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun groupRelayLists (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun groupSignedEvent (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun groupSignedEvents (Ljava/lang/String;ILkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun groupsMadeIn (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun holdsShare (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun inboxSummary (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -7654,6 +7655,10 @@ public final class mobi/giza/compose/extension/GizaExtensions$Companion {
 	public final fun getNONE ()Lmobi/giza/compose/extension/GizaExtensions;
 }
 
+public abstract interface class mobi/giza/compose/extension/HostBroadcast {
+	public abstract fun relays (Lcom/vitorpamplona/quartz/nip01Core/core/Event;Lmobi/giza/compose/extension/HostChatRoom;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
 public abstract interface class mobi/giza/compose/extension/HostChatLine {
 	public abstract fun line (Lcom/vitorpamplona/quartz/nip01Core/core/Event;Lmobi/giza/compose/extension/HostChatRoom;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 }
@@ -7670,17 +7675,19 @@ public final class mobi/giza/compose/extension/HostExtensions {
 }
 
 public final class mobi/giza/compose/extension/HostKind {
-	public fun <init> (ILmobi/giza/compose/extension/ProposalCheck;Lmobi/giza/compose/nostr/DisappearingMessages$ExpiryClass;ZLmobi/giza/compose/extension/ProposalDescription;Lmobi/giza/compose/extension/HostChatLine;)V
-	public synthetic fun <init> (ILmobi/giza/compose/extension/ProposalCheck;Lmobi/giza/compose/nostr/DisappearingMessages$ExpiryClass;ZLmobi/giza/compose/extension/ProposalDescription;Lmobi/giza/compose/extension/HostChatLine;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (ILmobi/giza/compose/extension/ProposalCheck;Lmobi/giza/compose/nostr/DisappearingMessages$ExpiryClass;ZLmobi/giza/compose/extension/ProposalDescription;Lmobi/giza/compose/extension/HostChatLine;Lmobi/giza/compose/extension/HostBroadcast;)V
+	public synthetic fun <init> (ILmobi/giza/compose/extension/ProposalCheck;Lmobi/giza/compose/nostr/DisappearingMessages$ExpiryClass;ZLmobi/giza/compose/extension/ProposalDescription;Lmobi/giza/compose/extension/HostChatLine;Lmobi/giza/compose/extension/HostBroadcast;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun component1 ()I
 	public final fun component2 ()Lmobi/giza/compose/extension/ProposalCheck;
 	public final fun component3 ()Lmobi/giza/compose/nostr/DisappearingMessages$ExpiryClass;
 	public final fun component4 ()Z
 	public final fun component5 ()Lmobi/giza/compose/extension/ProposalDescription;
 	public final fun component6 ()Lmobi/giza/compose/extension/HostChatLine;
-	public final fun copy (ILmobi/giza/compose/extension/ProposalCheck;Lmobi/giza/compose/nostr/DisappearingMessages$ExpiryClass;ZLmobi/giza/compose/extension/ProposalDescription;Lmobi/giza/compose/extension/HostChatLine;)Lmobi/giza/compose/extension/HostKind;
-	public static synthetic fun copy$default (Lmobi/giza/compose/extension/HostKind;ILmobi/giza/compose/extension/ProposalCheck;Lmobi/giza/compose/nostr/DisappearingMessages$ExpiryClass;ZLmobi/giza/compose/extension/ProposalDescription;Lmobi/giza/compose/extension/HostChatLine;ILjava/lang/Object;)Lmobi/giza/compose/extension/HostKind;
+	public final fun component7 ()Lmobi/giza/compose/extension/HostBroadcast;
+	public final fun copy (ILmobi/giza/compose/extension/ProposalCheck;Lmobi/giza/compose/nostr/DisappearingMessages$ExpiryClass;ZLmobi/giza/compose/extension/ProposalDescription;Lmobi/giza/compose/extension/HostChatLine;Lmobi/giza/compose/extension/HostBroadcast;)Lmobi/giza/compose/extension/HostKind;
+	public static synthetic fun copy$default (Lmobi/giza/compose/extension/HostKind;ILmobi/giza/compose/extension/ProposalCheck;Lmobi/giza/compose/nostr/DisappearingMessages$ExpiryClass;ZLmobi/giza/compose/extension/ProposalDescription;Lmobi/giza/compose/extension/HostChatLine;Lmobi/giza/compose/extension/HostBroadcast;ILjava/lang/Object;)Lmobi/giza/compose/extension/HostKind;
 	public fun equals (Ljava/lang/Object;)Z
+	public final fun getBroadcast ()Lmobi/giza/compose/extension/HostBroadcast;
 	public final fun getCheck ()Lmobi/giza/compose/extension/ProposalCheck;
 	public final fun getDescribe ()Lmobi/giza/compose/extension/ProposalDescription;
 	public final fun getExpiry ()Lmobi/giza/compose/nostr/DisappearingMessages$ExpiryClass;
@@ -16513,6 +16520,7 @@ public abstract interface class mobi/giza/compose/repository/ChatRepository {
 	public abstract fun groupPosts (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun groupRelayLists (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun groupSignedEvent (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun groupSignedEvents (Ljava/lang/String;ILkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun groupsMadeIn (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun holdsShare (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun inboxSummary (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -16604,6 +16612,7 @@ public final class mobi/giza/compose/repository/ChatRepository$DefaultImpls {
 	public static synthetic fun getPublicKeysWithMarmotKeyPackage$default (Lmobi/giza/compose/repository/ChatRepository;Lmobi/giza/compose/nostr/MarmotProfile;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public static fun groupDmRow (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static fun groupRelayLists (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static fun groupSignedEvents (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;ILkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static fun inboxSummary (Lmobi/giza/compose/repository/ChatRepository;Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static fun markChatRoomRead (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static fun memberConfederations (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;

@@ -5484,7 +5484,8 @@ public final class mobi/giza/compose/ui/view/model/AddMemberToChatRoomConfirmati
 public final class mobi/giza/compose/ui/view/model/BroadcastGroupSignedEventViewModel : androidx/lifecycle/ViewModel {
 	public static final field $stable I
 	public static final field Companion Lmobi/giza/compose/ui/view/model/BroadcastGroupSignedEventViewModel$Companion;
-	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lmobi/giza/compose/ui/view/state/BroadcastGroupSignedEventUIState;Lmobi/giza/compose/repository/ChatRepository;Lmobi/giza/compose/network/relays/EventPublishTransport;)V
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lmobi/giza/compose/ui/view/state/BroadcastGroupSignedEventUIState;Lmobi/giza/compose/repository/ChatRepository;Lmobi/giza/compose/network/relays/EventPublishTransport;Lmobi/giza/compose/extension/GizaExtensions;)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lmobi/giza/compose/ui/view/state/BroadcastGroupSignedEventUIState;Lmobi/giza/compose/repository/ChatRepository;Lmobi/giza/compose/network/relays/EventPublishTransport;Lmobi/giza/compose/extension/GizaExtensions;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun addRelay (Ljava/lang/String;)Z
 	public final fun broadcast (Lmobi/giza/compose/database/model/GroupSignedEvent;Lkotlin/jvm/functions/Function0;)Lkotlinx/coroutines/Job;
 	public final fun clearAddFailure ()V
@@ -5502,7 +5503,8 @@ public final class mobi/giza/compose/ui/view/model/BroadcastGroupSignedEventView
 	public final fun initiateBroadcastGroupSignedEvent ()V
 	public final fun isActionPending ()Landroidx/compose/runtime/MutableState;
 	public final fun removeRelay (Lcom/vitorpamplona/quartz/nip01Core/relay/normalizer/NormalizedRelayUrl;)V
-	public final fun seedRelays (Ljava/util/List;I)V
+	public final fun seedRelays (Ljava/util/List;ILjava/util/List;)V
+	public static synthetic fun seedRelays$default (Lmobi/giza/compose/ui/view/model/BroadcastGroupSignedEventViewModel;Ljava/util/List;ILjava/util/List;ILjava/lang/Object;)V
 }
 
 public final class mobi/giza/compose/ui/view/model/BroadcastGroupSignedEventViewModel$AddFailure : java/lang/Enum {
@@ -5528,7 +5530,8 @@ public final class mobi/giza/compose/ui/view/model/BroadcastGroupSignedEventView
 }
 
 public final class mobi/giza/compose/ui/view/model/BroadcastGroupSignedEventViewModel$Companion {
-	public final fun defaultRelaysFor (Ljava/util/List;I)Ljava/util/List;
+	public final fun defaultRelaysFor (Ljava/util/List;ILjava/util/List;)Ljava/util/List;
+	public static synthetic fun defaultRelaysFor$default (Lmobi/giza/compose/ui/view/model/BroadcastGroupSignedEventViewModel$Companion;Ljava/util/List;ILjava/util/List;ILjava/lang/Object;)Ljava/util/List;
 	public final fun factory (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lmobi/giza/compose/ui/view/state/BroadcastGroupSignedEventUIState;Lmobi/giza/compose/repository/ChatRepository;Lmobi/giza/compose/network/relays/EventPublishTransport;)Landroidx/lifecycle/ViewModelProvider$Factory;
 	public static synthetic fun factory$default (Lmobi/giza/compose/ui/view/model/BroadcastGroupSignedEventViewModel$Companion;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lmobi/giza/compose/ui/view/state/BroadcastGroupSignedEventUIState;Lmobi/giza/compose/repository/ChatRepository;Lmobi/giza/compose/network/relays/EventPublishTransport;ILjava/lang/Object;)Landroidx/lifecycle/ViewModelProvider$Factory;
 	public final fun getBROADCASTABLE_KINDS ()Ljava/util/Set;
@@ -7575,14 +7578,16 @@ public final class mobi/giza/compose/ui/view/state/BroadcastGroupSignedEventUISt
 
 public final class mobi/giza/compose/ui/view/state/BroadcastGroupSignedEventUIState$Loaded : mobi/giza/compose/ui/view/state/BroadcastGroupSignedEventUIState {
 	public static final field $stable I
-	public fun <init> (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lmobi/giza/compose/database/model/GroupSignedEvent;Ljava/util/List;)V
-	public synthetic fun <init> (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lmobi/giza/compose/database/model/GroupSignedEvent;Ljava/util/List;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lmobi/giza/compose/database/model/GroupSignedEvent;Ljava/util/List;Ljava/util/List;)V
+	public synthetic fun <init> (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lmobi/giza/compose/database/model/GroupSignedEvent;Ljava/util/List;Ljava/util/List;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun component1 ()Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;
 	public final fun component2 ()Lmobi/giza/compose/database/model/GroupSignedEvent;
 	public final fun component3 ()Ljava/util/List;
-	public final fun copy (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lmobi/giza/compose/database/model/GroupSignedEvent;Ljava/util/List;)Lmobi/giza/compose/ui/view/state/BroadcastGroupSignedEventUIState$Loaded;
-	public static synthetic fun copy$default (Lmobi/giza/compose/ui/view/state/BroadcastGroupSignedEventUIState$Loaded;Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lmobi/giza/compose/database/model/GroupSignedEvent;Ljava/util/List;ILjava/lang/Object;)Lmobi/giza/compose/ui/view/state/BroadcastGroupSignedEventUIState$Loaded;
+	public final fun component4 ()Ljava/util/List;
+	public final fun copy (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lmobi/giza/compose/database/model/GroupSignedEvent;Ljava/util/List;Ljava/util/List;)Lmobi/giza/compose/ui/view/state/BroadcastGroupSignedEventUIState$Loaded;
+	public static synthetic fun copy$default (Lmobi/giza/compose/ui/view/state/BroadcastGroupSignedEventUIState$Loaded;Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lmobi/giza/compose/database/model/GroupSignedEvent;Ljava/util/List;Ljava/util/List;ILjava/lang/Object;)Lmobi/giza/compose/ui/view/state/BroadcastGroupSignedEventUIState$Loaded;
 	public fun equals (Ljava/lang/Object;)Z
+	public final fun getHostRelays ()Ljava/util/List;
 	public final fun getLocalChatRoom ()Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;
 	public final fun getRelayLists ()Ljava/util/List;
 	public final fun getSignedEvent ()Lmobi/giza/compose/database/model/GroupSignedEvent;

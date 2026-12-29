@@ -48,6 +48,13 @@ data class HostKind(
      * Without one, the event shows as an unsupported one.
      */
     val line: HostChatLine? = null,
+    /**
+     * That an event of [kind] the group signed is something it says publicly, so a member may send
+     * it to relays from the broadcast screen, and the relays it should go to beside the group's own
+     * lists. Without one it is never sent from there: the library sends only what it knows is
+     * public (docs/group-nostr-profile-and-posts.md, D7).
+     */
+    val broadcast: HostBroadcast? = null,
 )
 
 /** A host's words for a proposal of a kind it claims. */
@@ -65,6 +72,16 @@ fun interface ProposalDescription {
 fun interface HostChatLine {
     /** The line for [event], signed by the group of [room]; null for no line at all. */
     suspend fun line(event: Event, room: HostChatRoom): String?
+}
+
+/** A host's say in where an event of a kind it claims is sent, when a member sends it. */
+fun interface HostBroadcast {
+    /**
+     * Relays, as `wss://` URLs, to send [event] to beside the group's General list; empty for none.
+     * The member sees them before sending, and a relay the group blocked is dropped whatever this
+     * says. A URL that is not a relay is ignored.
+     */
+    suspend fun relays(event: Event, room: HostChatRoom): List<String>
 }
 
 /** The room a [HostChatLine] is asked about, and what the group has already signed in it. */

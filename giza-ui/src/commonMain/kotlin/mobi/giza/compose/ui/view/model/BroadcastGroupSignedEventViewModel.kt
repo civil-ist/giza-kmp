@@ -1,5 +1,11 @@
 package mobi.giza.compose.ui.view.model
 
+import mobi.giza.compose.extension.HostExtensions
+
+import mobi.giza.compose.extension.HostChatRoom
+
+import mobi.giza.compose.extension.GizaExtensions
+
 import com.vitorpamplona.quartz.nip10Notes.TextNoteEvent
 import com.vitorpamplona.quartz.nip01Core.metadata.MetadataEvent
 import androidx.compose.runtime.MutableState
@@ -83,6 +89,8 @@ class BroadcastGroupSignedEventViewModel(
     initialBroadcastGroupSignedEventUIState: BroadcastGroupSignedEventUIState,
     val chatRepository: ChatRepository,
     val publishTransport: EventPublishTransport,
+    /** The host's kinds: one it marks as said publicly is sent from here too, to its relays as well. */
+    private val extensions: GizaExtensions = HostExtensions.current,
 ): ViewModel() {
 
     var broadcastGroupSignedEventUIState: BroadcastGroupSignedEventUIState by mutableStateOf(
@@ -187,7 +195,7 @@ class BroadcastGroupSignedEventViewModel(
             // the group's whole history on chain to anyone. Curare's screen
             // refused the wallet's kind; this refuses everything not on the
             // list. docs/group-nostr-profile-and-posts.md, D7.
-            signedEvent.kind !in BROADCASTABLE_KINDS ->
+            signedEvent.kind !in BROADCASTABLE_KINDS && extensions.kinds[signedEvent.kind]?.broadcast == null ->
                 BroadcastGroupSignedEventUIState.Error(
                     "Only what the group says publicly is sent from here"
                 )
@@ -204,9 +212,22 @@ class BroadcastGroupSignedEventViewModel(
                     localChatRoom = localChatRoom,
                     signedEvent = signedEvent,
                     relayLists = relayLists,
+                    hostRelays = hostRelaysFor(signedEvent),
                 )
             }
         }
+    }
+
+    /** Where the host asks for an event of a kind it claims to go, as relays; empty for any other. */
+    private suspend fun hostRelaysFor(signedEvent: GroupSignedEvent): List<NormalizedRelayUrl> {
+        val broadcast = extensions.kinds[signedEvent.kind]?.broadcast ?: return emptyList()
+        val room = object : HostChatRoom {
+            override val chatRoomId: String = this@BroadcastGroupSignedEventViewModel.chatRoomId
+
+            override suspend fun signedEvents(kind: Kind): List<GroupSignedEvent> =
+                chatRepository.groupSignedEvents(chatRoomId, kind)
+        }
+        return broadcast.relays(signedEvent.toEvent(), room).mapNotNull { GroupRelaySet.relayUrlOrNull(it) }
     }
 
     private suspend fun readRelayLists(): List<GroupRelayList>? = try {
@@ -226,11 +247,11 @@ class BroadcastGroupSignedEventViewModel(
      * loaded state straight in. Once and only once, so a member who emptied the
      * list on purpose does not find it refilled by a state the view model re-emits.
      */
-    fun seedRelays(relayLists: List<GroupRelayList>, kind: Kind) {
+    fun seedRelays(relayLists: List<GroupRelayList>, kind: Kind, hostRelays: List<NormalizedRelayUrl> = emptyList()) {
         if (isSeeded) return
         isSeeded = true
 
-        relays.addAll(defaultRelaysFor(relayLists, kind))
+        relays.addAll(defaultRelaysFor(relayLists, kind, hostRelays))
     }
 
     fun clearAddFailure() {
@@ -459,9 +480,13 @@ class BroadcastGroupSignedEventViewModel(
          * group has blocked, whatever the other lists say; that is what a blocked
          * list is for.
          *
-         * Curare's, less its curated schemas' relays, which are Curare's own.
+         * Curare's, with its curated schemas' relays coming in as [hostRelays] (`HostKind.broadcast`).
          */
-        fun defaultRelaysFor(relayLists: List<GroupRelayList>, kind: Kind): List<NormalizedRelayUrl> {
+        fun defaultRelaysFor(
+            relayLists: List<GroupRelayList>,
+            kind: Kind,
+            hostRelays: List<NormalizedRelayUrl> = emptyList(),
+        ): List<NormalizedRelayUrl> {
             val general = relayLists.firstOrNull { it.set == GroupRelaySet.General }
                 ?.relays.orEmpty()
                 .filter { it.write }
@@ -476,7 +501,7 @@ class BroadcastGroupSignedEventViewModel(
                 .map { it.url }
                 .toSet()
 
-            return (where + indexers).distinct().filterNot { it in blocked }
+            return (where + indexers + hostRelays).distinct().filterNot { it in blocked }
         }
 
         fun factory(
