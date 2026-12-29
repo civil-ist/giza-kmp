@@ -17,12 +17,12 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import mobi.giza.compose.HostLegacyNames
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.LinkPreviewRevokedException
 import mobi.giza.compose.database.builder.getRoomDatabase
+import mobi.giza.compose.database.cancelAndJoin
 import mobi.giza.compose.database.model.BroadcastNostrEventRequest
 import mobi.giza.compose.database.model.BroadcastStatus
 import mobi.giza.compose.database.model.MarmotDeviceGroupBlob
@@ -53,7 +53,7 @@ class HostLegacyMarkersJvmTest {
      */
     @AfterTest
     fun cleanUp() {
-        scope.cancel()
+        runBlocking { scope.cancelAndJoin() }
         databases.forEach { runCatching { it.close() } }
         databases.clear()
     }

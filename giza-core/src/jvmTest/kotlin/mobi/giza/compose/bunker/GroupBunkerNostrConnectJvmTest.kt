@@ -48,7 +48,6 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -57,6 +56,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
+import mobi.giza.compose.database.cancelAndJoin
 import mobi.giza.compose.database.model.ChatRoom
 import mobi.giza.compose.database.model.DkgParticipantMessage
 import mobi.giza.compose.database.model.DkgSession
@@ -452,7 +452,7 @@ class GroupBunkerNostrConnectJvmTest {
             assertTrue(GroupKeyStateEvent.isSignedByRoom(signed, groupSigningPubKey))
         } finally {
             manager.stopAll()
-            scope.cancel()
+            scope.cancelAndJoin()
         }
     }
 
@@ -489,7 +489,7 @@ class GroupBunkerNostrConnectJvmTest {
             assertEquals(BunkerRequestProcessor.ACK, ackResponse.result)
         } finally {
             manager.stopAll()
-            scope.cancel()
+            scope.cancelAndJoin()
         }
     }
 
@@ -568,7 +568,7 @@ class GroupBunkerNostrConnectJvmTest {
             assertEquals(2, manager.activeBunkers.value.getValue(groupSigningPubKey).pairedClientCount)
         } finally {
             manager.stopAll()
-            scope.cancel()
+            scope.cancelAndJoin()
         }
     }
 
@@ -602,7 +602,7 @@ class GroupBunkerNostrConnectJvmTest {
             assertEquals(0, client.activeSubscriptionCount)
         } finally {
             manager.stopAll()
-            scope.cancel()
+            scope.cancelAndJoin()
         }
     }
 
@@ -737,7 +737,7 @@ class GroupBunkerNostrConnectJvmTest {
             assertEquals("ping-sibling", pongB.id)
         } finally {
             manager.stopAll()
-            scope.cancel()
+            scope.cancelAndJoin()
         }
     }
 
@@ -783,7 +783,7 @@ class GroupBunkerNostrConnectJvmTest {
             assertEquals(listOf("wss://relay.twentyone.ist/"), active.relays, "capacity failure must not mutate relays")
         } finally {
             manager.stopAll()
-            scope.cancel()
+            scope.cancelAndJoin()
         }
     }
 

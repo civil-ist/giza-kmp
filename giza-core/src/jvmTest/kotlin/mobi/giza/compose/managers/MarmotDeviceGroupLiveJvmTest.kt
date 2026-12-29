@@ -40,7 +40,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -53,6 +52,7 @@ import kotlinx.coroutines.withTimeout
 import mobi.giza.compose.bunker.GroupBunkerWebsocketBuilder
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
+import mobi.giza.compose.database.cancelAndJoin
 import mobi.giza.compose.database.model.NostrEvent
 import mobi.giza.compose.database.repository.DatabaseNostrRepository
 import mobi.giza.compose.network.dto.RelayDTO
@@ -276,8 +276,8 @@ class MarmotDeviceGroupLiveJvmTest {
             worker = null
             client.close()
             engine.cancelForWipe()
+            scope.cancelAndJoin()
             db.close()
-            scope.cancel()
         }
     }
 
