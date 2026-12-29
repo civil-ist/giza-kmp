@@ -162,7 +162,7 @@ class SessionsPerProfileMigrationJvmTest {
         val db = getRoomDatabase(Room.databaseBuilder<GizaDatabase>(name = file.absolutePath))
         try {
             // Room validates every rebuilt table against its entity on the first use.
-            assertNotNull(db.dkgSessionDao().getOwnersOf(ceremony).singleOrNull(), "the ceremony survived, one owner")
+            assertEquals(listOf(alice), db.dkgSessionDao().getOwnersOf(ceremony), "the ceremony survived, with its owner")
             also(db)
         } finally {
             db.close()

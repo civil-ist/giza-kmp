@@ -58,7 +58,8 @@ profiles. It becomes `senderIdentity`, backfilled from the membership, as Mantra
 `KeyShareGeneration`, `FrostSigningItem`, `FrostSignerMessage` and the ceremony messages each gain the
 owner in their key and a composite foreign key. Every DAO read by session id takes the profile. The
 one exception, as in Mantra, is a public value that is the same on every row (a ceremony's
-threshold key). `StoredSecret` and `InboxKey` already carry the owner in their keys.
+threshold key). `InboxKey` already carries the owner in its key; `StoredSecret` and `InboxSigning`
+do not, and are listed under slice 1 as built.
 
 ## D4 — the crypto state is a membership's
 
@@ -87,7 +88,7 @@ each lands.
 | 1 | **Built** (`lib/sessions-per-profile`, schema 75). The sessions are a profile's (D3), with a two-profiles-in-one-session test for each kind | +1 |
 | 2 | The membership row (D1, D2, D5): one table rebuild with foreign keys off, through-Room migration tests on a real v74 file, and `ChatRoomDao` reads that hand back a member's state | +1 |
 | 3 | The engine and screens read the membership: `RoomMlsGroupStateStore` by owner, the ratchet (D4), about 113 `findChatRoomById` callers and 65 `.mlsGroupState` reads | +1 |
-| 4 | The second profile joins: the Welcome branch asks for this profile's membership, not whether the room exists, and `SiblingRoomMaterializer`'s two refusals do the same | none |
+| 4 | The second profile joins: the Welcome branch asks for this profile's membership, not whether the room exists, and `SiblingRoomMaterializer`'s two refusals do the same. First `StoredSecret` and `InboxSigning` take the owner (see slice 1 as built) | +1 |
 | 5 | `senderIdentity` (D2) | +1 |
 
 ### Slice 1 as built
@@ -108,6 +109,13 @@ each lands.
   session was already gone keeps `''`, so it still diverges. Sealed secrets keep their AAD.
 - **The ledger digest** stays over (`sessionId`, `stateAuthMac`), ordered by both, so a migrated
   file's epoch MAC still verifies; the cold-open check compares sessions and ledger owner included.
+- **Not yet the profile's.** `StoredSecret` is keyed by its id alone, so a second profile in the
+  same deal finds the first one's row and stores no share of its own, and an acknowledgement pairs
+  the caller's holder row with the row owner's share. `InboxSigning` is keyed by its session alone.
+  Sealed-secret AADs name a row by its old wire identity, without the owner. `rotationsOwed` is not
+  scoped by profile, so another profile's owed rotation waits for that profile. None of this is
+  reachable while a room has one local profile; all of it must be the profile's before slice 4 lets a
+  second one join.
 - **Import.** `LegacyImportPlan.Default` is unchanged: no column changes meaning. A source whose
   session children carry no owner (every Bennu-family v74) has each take its imported parent's.
 
