@@ -133,12 +133,12 @@ class CeremonyFollowThroughJvmTest {
 
             assertEquals(CeremonyFollowThrough.Step.Proposed("key state"), next(finished, coordinator.db))
             assertEquals(CeremonyFollowThrough.Step.Waiting, next(finished, coordinator.db), "and asks once")
-            assertEquals(1, keyStateSessions(coordinator.db, network.roomId, session.id).size)
+            assertEquals(1, keyStateSessions(coordinator.db, network.roomId, session.id, coordinator.publicKey).size)
 
             network.devices.drop(1).forEach { member ->
                 val theirs = assertNotNull(network.session(member, session.id))
                 assertEquals(CeremonyFollowThrough.Step.NothingToDo, next(theirs, member.db))
-                assertTrue(keyStateSessions(member.db, network.roomId, session.id).isEmpty())
+                assertTrue(keyStateSessions(member.db, network.roomId, session.id, member.publicKey).isEmpty())
             }
         }
     }
@@ -156,11 +156,11 @@ class CeremonyFollowThroughJvmTest {
             val finished = assertNotNull(network.session(coordinator, session.id))
             next(finished, coordinator.db)
 
-            val asked = keyStateSessions(coordinator.db, network.roomId, session.id).single()
+            val asked = keyStateSessions(coordinator.db, network.roomId, session.id, coordinator.publicKey).single()
             coordinator.db.frostSigningSessionDao().upsert(asked.copy(stage = FrostSigningStage.FAILED))
 
             assertIs<CeremonyFollowThrough.Step.Stuck>(next(finished, coordinator.db))
-            assertEquals(1, keyStateSessions(coordinator.db, network.roomId, session.id).size)
+            assertEquals(1, keyStateSessions(coordinator.db, network.roomId, session.id, coordinator.publicKey).size)
         }
     }
 
@@ -261,24 +261,25 @@ class CeremonyFollowThroughJvmTest {
         assertEquals(CeremonyFollowThrough.Step.Proposed("birth certificate"), next(session))
         assertEquals(CeremonyFollowThrough.Step.Waiting, next(session), "and waits on the parent")
 
-        val certificates = sessionsCarrying(db, parentRoomId, SubgroupBirthCertificateEvent.KIND)
+        val certificates = sessionsCarrying(db, parentRoomId, owner, SubgroupBirthCertificateEvent.KIND)
         assertEquals(1, certificates.size)
-        assertTrue(keyStateSessions(db, parentRoomId, session.id).isEmpty(), "no key state before it")
+        assertTrue(keyStateSessions(db, parentRoomId, session.id, owner).isEmpty(), "no key state before it")
         assertTrue(created.isEmpty())
     }
 
-    private suspend fun keyStateSessions(database: GizaDatabase, roomId: String, dkgSessionId: String) =
-        sessionsCarrying(database, roomId, GroupKeyStateEvent.KIND) {
+    private suspend fun keyStateSessions(database: GizaDatabase, roomId: String, dkgSessionId: String, userPublicKey: HexKey) =
+        sessionsCarrying(database, roomId, userPublicKey, GroupKeyStateEvent.KIND) {
             GroupKeyStateEvent.parseDkgSessionId(it.tags) == dkgSessionId
         }
 
     private suspend fun sessionsCarrying(
         database: GizaDatabase,
         roomId: String,
+        userPublicKey: HexKey,
         kind: Int,
         about: (Event) -> Boolean = { true },
-    ) = database.frostSigningSessionDao().getSessionsForChatRoom(roomId).filter { session ->
-        database.frostSigningSessionDao().getItems(session.id).any { item ->
+    ) = database.frostSigningSessionDao().getSessionsForChatRoom(roomId, userPublicKey).filter { session ->
+        database.frostSigningSessionDao().getItems(session.id, session.userPublicKey).any { item ->
             Event.fromJsonOrNull(item.unsignedEventJson)?.let { it.kind == kind && about(it) } == true
         }
     }

@@ -101,6 +101,9 @@ class FrostSigningResendJvmTest {
     private lateinit var db: GizaDatabase
     private lateinit var room: LocalChatRoom
 
+    /** The device's own profile: every session row on it is this one's. */
+    private val me: HexKey get() = room.chatRoom.userPublicKey
+
     @AfterTest
     fun closeDatabase() {
         FrostSigningManager.beforeCompleteCommitForTest = null
@@ -170,6 +173,7 @@ class FrostSigningResendJvmTest {
             db.dkgSessionDao().upsert(
                 DkgParticipantMessage(
                     sessionId = ceremonyId,
+                    userPublicKey = owner,
                     participantPublicKey = member,
                     kind = DkgRitualEvents.HOST_KEY,
                     payload = hostKeys[i]
@@ -228,6 +232,7 @@ class FrostSigningResendJvmTest {
             listOf(
                 FrostSigningItem(
                     sessionId = session.id,
+                    userPublicKey = session.userPublicKey,
                     itemIndex = 0,
                     unsignedEventJson = unsignedEvent().toJson(),
                     eventId = unsignedEvent().id,
@@ -284,7 +289,7 @@ class FrostSigningResendJvmTest {
     }
 
     private suspend fun resend(sessionId: String) =
-        FrostSigningManager.resend(database = db, localChatRoom = room, sessionId = sessionId)
+        FrostSigningManager.resend(database = db, localChatRoom = room, sessionId = sessionId, userPublicKey = me)
 
     /**
      * A public nonce as [member]'s own device would have published it.
@@ -341,6 +346,7 @@ class FrostSigningResendJvmTest {
         db.frostSigningSessionDao().upsert(
             FrostSignerMessage(
                 sessionId = sessionId,
+                userPublicKey = me,
                 signerPublicKey = member,
                 kind = kind,
                 payload = payload
@@ -348,7 +354,7 @@ class FrostSigningResendJvmTest {
         )
     }
 
-    private suspend fun session(id: String) = db.frostSigningSessionDao().getSessionById(id)!!
+    private suspend fun session(id: String) = db.frostSigningSessionDao().getSessionById(id, me)!!
 
     private suspend fun transcript(type: String) = db.chatMessageDao()
         .getChatMessagesByChatRoomId(roomId)
@@ -404,7 +410,7 @@ class FrostSigningResendJvmTest {
     }
 
     private suspend fun signStoredItem(sessionId: String) {
-        val item = db.frostSigningSessionDao().getItems(sessionId).single()
+        val item = db.frostSigningSessionDao().getItems(sessionId, me).single()
         db.frostSigningSessionDao().upsertItems(listOf(item.copy(signature = validSignature(item.eventId))))
     }
 
@@ -452,7 +458,7 @@ class FrostSigningResendJvmTest {
     fun `a resend repeats the same events, not new ones`() = runBlocking {
         openDevice()
         val session = propose()
-        val signing = db.frostSigningSessionDao().getItems(session.id).map { it.eventId }
+        val signing = db.frostSigningSessionDao().getItems(session.id, session.userPublicKey).map { it.eventId }
 
         val resent = queuedBy(FrostSigningEvents.PROPOSAL) { assertTrue(resend(session.id)) }
         val proposed = FrostSigningEvents.decodeProposal(resent.content)
@@ -462,7 +468,7 @@ class FrostSigningResendJvmTest {
         // nonce, which `acceptProposal` refuses -- so it would be a resend that
         // repairs nothing while looking like it worked.
         assertEquals(signing, proposed?.map { it.id })
-        assertEquals(signing, db.frostSigningSessionDao().getItems(session.id).map { it.eventId })
+        assertEquals(signing, db.frostSigningSessionDao().getItems(session.id, session.userPublicKey).map { it.eventId })
     }
 
     @Test
@@ -520,6 +526,7 @@ class FrostSigningResendJvmTest {
         db.frostSigningSessionDao().upsert(
             FrostSignerMessage(
                 sessionId = session.id,
+                userPublicKey = session.userPublicKey,
                 signerPublicKey = carol,
                 kind = FrostSigningEvents.NONCE,
                 payload = "c".repeat(132)
@@ -671,7 +678,7 @@ class FrostSigningResendJvmTest {
         openDevice(bob)
         val session = proposalArrivedAt(bob)
 
-        FrostSigningManager.approve(database = db, localChatRoom = room, sessionId = session.id)
+        FrostSigningManager.approve(database = db, localChatRoom = room, sessionId = session.id, userPublicKey = me)
 
         val first = queued(FrostSigningEvents.NONCE)
         assertEquals(1, first.size)
@@ -694,7 +701,7 @@ class FrostSigningResendJvmTest {
         openDevice(bob)
         val session = proposalArrivedAt(bob)
 
-        FrostSigningManager.approve(database = db, localChatRoom = room, sessionId = session.id)
+        FrostSigningManager.approve(database = db, localChatRoom = room, sessionId = session.id, userPublicKey = me)
         val first = queued(FrostSigningEvents.NONCE).single()
 
         val resent = queuedBy(FrostSigningEvents.NONCE) {
@@ -726,7 +733,7 @@ class FrostSigningResendJvmTest {
         assertTrue(
             FrostSigningManager.isAwaitingApproval(
                 session(session.id),
-                db.frostSigningSessionDao().getItems(session.id)
+                db.frostSigningSessionDao().getItems(session.id, session.userPublicKey)
             )
         )
     }
@@ -736,7 +743,7 @@ class FrostSigningResendJvmTest {
         openDevice(bob)
         val session = proposalArrivedAt(bob)
 
-        FrostSigningManager.decline(database = db, localChatRoom = room, sessionId = session.id)
+        FrostSigningManager.decline(database = db, localChatRoom = room, sessionId = session.id, userPublicKey = me)
         val first = queued(FrostSigningEvents.DECLINE)
         assertEquals(1, first.size)
 
@@ -753,7 +760,7 @@ class FrostSigningResendJvmTest {
         openDevice(bob)
         val session = proposalArrivedAt(bob)
 
-        FrostSigningManager.approve(database = db, localChatRoom = room, sessionId = session.id)
+        FrostSigningManager.approve(database = db, localChatRoom = room, sessionId = session.id, userPublicKey = me)
         assertEquals(1, queued(FrostSigningEvents.NONCE).size)
 
         receive(session.id, FrostSigningEvents.PROPOSAL, alice, proposalContent(), silent = listOf(carol))
@@ -766,7 +773,7 @@ class FrostSigningResendJvmTest {
         openDevice(bob)
         val session = proposalArrivedAt(bob)
 
-        FrostSigningManager.approve(database = db, localChatRoom = room, sessionId = session.id)
+        FrostSigningManager.approve(database = db, localChatRoom = room, sessionId = session.id, userPublicKey = me)
         assertEquals(1, queued(FrostSigningEvents.NONCE).size)
 
         // Carol naming Bob as silent. The bytes Bob would send are ones he has
@@ -781,11 +788,11 @@ class FrostSigningResendJvmTest {
     fun `a resent proposal for a session already held changes nothing about it`() = runBlocking {
         openDevice(bob)
         val session = proposalArrivedAt(bob)
-        val before = db.frostSigningSessionDao().getItems(session.id)
+        val before = db.frostSigningSessionDao().getItems(session.id, session.userPublicKey)
 
         receive(session.id, FrostSigningEvents.PROPOSAL, alice, proposalContent(), silent = listOf(bob))
 
-        val after = db.frostSigningSessionDao().getItems(session.id)
+        val after = db.frostSigningSessionDao().getItems(session.id, session.userPublicKey)
         assertEquals(before.map { it.eventId }, after.map { it.eventId })
         assertEquals(before.map { it.nonceRandom }, after.map { it.nonceRandom })
         // `acceptProposal` returns the session it already holds before it
@@ -827,7 +834,7 @@ class FrostSigningResendJvmTest {
         openDevice(bob, marmot = true)
         val session = proposalArrivedAt(bob)
 
-        FrostSigningManager.approve(database = db, localChatRoom = room, sessionId = session.id)
+        FrostSigningManager.approve(database = db, localChatRoom = room, sessionId = session.id, userPublicKey = me)
         val first = queuedInner(FrostSigningEvents.NONCE)
         assertEquals(1, first.size)
 
@@ -867,7 +874,7 @@ class FrostSigningResendJvmTest {
         // The middle branch of the stage table, and the one a member stalls on:
         // they have the proposal and their nonce is in, but the signer set that
         // tells them what to sign against never arrived.
-        val aggregated = db.frostSigningSessionDao().getItems(session.id).single().aggregatedNonce
+        val aggregated = db.frostSigningSessionDao().getItems(session.id, session.userPublicKey).single().aggregatedNonce
 
         assertTrue(resend(session.id))
 
@@ -966,6 +973,7 @@ class FrostSigningResendJvmTest {
         db.frostSigningSessionDao().upsert(
             FrostSignerMessage(
                 sessionId = session.id,
+                userPublicKey = session.userPublicKey,
                 signerPublicKey = bob,
                 kind = FrostSigningEvents.PARTIAL_SIGNATURE,
                 payload = "9".repeat(64)
@@ -987,7 +995,7 @@ class FrostSigningResendJvmTest {
         val session = propose()
 
         db.frostSigningSessionDao().upsertItems(
-            db.frostSigningSessionDao().getItems(session.id).map {
+            db.frostSigningSessionDao().getItems(session.id, session.userPublicKey).map {
                 it.copy(unsignedEventJson = "not an event")
             }
         )
@@ -1005,7 +1013,7 @@ class FrostSigningResendJvmTest {
         openDevice(bob)
         val session = proposalArrivedAt(bob)
 
-        FrostSigningManager.approve(database = db, localChatRoom = room, sessionId = session.id)
+        FrostSigningManager.approve(database = db, localChatRoom = room, sessionId = session.id, userPublicKey = me)
         assertEquals(1, queued(FrostSigningEvents.NONCE).size)
 
         // The nudge rides a proposal because a device with no session has
@@ -1055,7 +1063,7 @@ class FrostSigningResendJvmTest {
         openDevice(alice)
         val session = propose()
         val resent = queuedBy(FrostSigningEvents.PROPOSAL) {
-            assertTrue(FrostSigningManager.resend(db, room, session.id))
+            assertTrue(FrostSigningManager.resend(db, room, session.id, me))
         }
         val content = resent.content
         db.close()
@@ -1072,22 +1080,22 @@ class FrostSigningResendJvmTest {
         // proposal decrypted to nothing -- MLS had moved its ratchet past the
         // generation it arrived at, which is terminal and which the sender
         // cannot see (docs/mls-skipped-keys.md). He has no session at all.
-        assertNull(db.frostSigningSessionDao().getSessionById(sessionId))
+        assertNull(db.frostSigningSessionDao().getSessionById(sessionId, me))
 
         receive(sessionId, FrostSigningEvents.PROPOSAL, alice, content, silent = listOf(bob), includeKey = true)
 
-        val session = db.frostSigningSessionDao().getSessionById(sessionId)
+        val session = db.frostSigningSessionDao().getSessionById(sessionId, me)
         assertNotNull(session, "the resent proposal opens the session Bob was missing")
         assertEquals(alice, session.coordinatorPublicKey)
         assertEquals(bob, session.userPublicKey)
-        assertEquals(1, db.frostSigningSessionDao().getItems(sessionId).size)
+        assertEquals(1, db.frostSigningSessionDao().getItems(sessionId, me).size)
 
         // And he is asked, rather than signed for. A relay delivering an event
         // to a phone in a pocket must not be enough to make a signature happen.
         assertTrue(
             FrostSigningManager.isAwaitingApproval(
                 session,
-                db.frostSigningSessionDao().getItems(sessionId)
+                db.frostSigningSessionDao().getItems(sessionId, me)
             )
         )
         assertTrue(queued(FrostSigningEvents.NONCE).isEmpty())
@@ -1106,7 +1114,7 @@ class FrostSigningResendJvmTest {
             // could generate instead.
             assertTrue(queued(FrostSigningEvents.NONCE).isEmpty())
             assertTrue(queued(FrostSigningEvents.DECLINE).isEmpty())
-            assertNull(db.frostSigningSessionDao().getSessionById(sessionId)!!.signApprovedAt)
+            assertNull(db.frostSigningSessionDao().getSessionById(sessionId, me)!!.signApprovedAt)
         }
 
     @Test
@@ -1114,7 +1122,7 @@ class FrostSigningResendJvmTest {
         val (sessionId, content) = resentProposalFor(bob)
 
         receive(sessionId, FrostSigningEvents.PROPOSAL, alice, content, silent = listOf(bob), includeKey = true)
-        val items = db.frostSigningSessionDao().getItems(sessionId)
+        val items = db.frostSigningSessionDao().getItems(sessionId, me)
 
         // Relays redeliver, and a resend makes duplicates routine rather than
         // exceptional. A second copy must not mint new nonce seeds: that is one
@@ -1122,7 +1130,7 @@ class FrostSigningResendJvmTest {
         // the stall the write-once rule exists to prevent.
         receive(sessionId, FrostSigningEvents.PROPOSAL, alice, content, silent = listOf(bob), includeKey = true)
 
-        val after = db.frostSigningSessionDao().getItems(sessionId)
+        val after = db.frostSigningSessionDao().getItems(sessionId, me)
         assertEquals(items.map { it.nonceRandom }, after.map { it.nonceRandom })
         assertEquals(items.map { it.eventId }, after.map { it.eventId })
         assertEquals(1, transcript(ChatMessage.TYPE_FROST_STARTED).size)
@@ -1145,7 +1153,7 @@ class FrostSigningResendJvmTest {
         assertEquals(
             1,
             db.frostSigningSessionDao()
-                .getMessagesByKind(session.id, FrostSigningEvents.DECLINE)
+                .getMessagesByKind(session.id, session.userPublicKey, FrostSigningEvents.DECLINE)
                 .size
         )
     }
@@ -1162,7 +1170,7 @@ class FrostSigningResendJvmTest {
             session(session.id).copy(stage = FrostSigningStage.COMPLETE)
         )
         db.frostSigningSessionDao().upsertItems(
-            db.frostSigningSessionDao().getItems(session.id).map {
+            db.frostSigningSessionDao().getItems(session.id, session.userPublicKey).map {
                 it.copy(signature = "d".repeat(128))
             }
         )
@@ -1186,13 +1194,13 @@ class FrostSigningResendJvmTest {
     private suspend fun killedBeforeSigning(): FrostSigningSession {
         val session = proposalArrivedAt(bob)
 
-        FrostSigningManager.approve(database = db, localChatRoom = room, sessionId = session.id)
+        FrostSigningManager.approve(database = db, localChatRoom = room, sessionId = session.id, userPublicKey = me)
 
         // The aggregate the coordinator would have sent: Alice's nonce and the
         // one Bob's device published from the seed on its item row.
-        val stored = db.frostSigningSessionDao().getItems(session.id).single()
+        val stored = db.frostSigningSessionDao().getItems(session.id, session.userPublicKey).single()
         val bobsNonce = db.frostSigningSessionDao()
-            .getMessage(session.id, FrostSigningEvents.NONCE, bob)!!
+            .getMessage(session.id, session.userPublicKey, FrostSigningEvents.NONCE, bob)!!
             .payload
 
         val aggregated = IndividualNonce.aggregate(
@@ -1222,12 +1230,12 @@ class FrostSigningResendJvmTest {
 
         assertTrue(queued(FrostSigningEvents.PARTIAL_SIGNATURE).isEmpty())
 
-        FrostSigningManager.resumeAnswered(database = db, localChatRoom = room)
+        FrostSigningManager.resumeAnswered(database = db, localChatRoom = room, userPublicKey = me)
 
         // The step the session had everything for and no way to reach.
         val part = queued(FrostSigningEvents.PARTIAL_SIGNATURE).single()
         val filed = db.frostSigningSessionDao()
-            .getMessage(session.id, FrostSigningEvents.PARTIAL_SIGNATURE, bob)
+            .getMessage(session.id, session.userPublicKey, FrostSigningEvents.PARTIAL_SIGNATURE, bob)
 
         assertEquals(64, part.content.length)
         assertEquals(part.content, filed?.payload)
@@ -1238,8 +1246,8 @@ class FrostSigningResendJvmTest {
         openDevice(bob)
         killedBeforeSigning()
 
-        FrostSigningManager.resumeAnswered(database = db, localChatRoom = room)
-        FrostSigningManager.resumeAnswered(database = db, localChatRoom = room)
+        FrostSigningManager.resumeAnswered(database = db, localChatRoom = room, userPublicKey = me)
+        FrostSigningManager.resumeAnswered(database = db, localChatRoom = room, userPublicKey = me)
 
         // Every step asks whether its output exists rather than whether a stage
         // says it ran, which is what makes a sweep safe to call on every open.
@@ -1261,7 +1269,7 @@ class FrostSigningResendJvmTest {
             )
         )
 
-        FrostSigningManager.resumeAnswered(database = db, localChatRoom = room)
+        FrostSigningManager.resumeAnswered(database = db, localChatRoom = room, userPublicKey = me)
 
         assertTrue(queued(FrostSigningEvents.NONCE).isEmpty())
         assertTrue(queued(FrostSigningEvents.PARTIAL_SIGNATURE).isEmpty())
@@ -1279,7 +1287,7 @@ class FrostSigningResendJvmTest {
             session(session.id).copy(signDeclinedAt = Clock.System.now())
         )
 
-        FrostSigningManager.resumeAnswered(database = db, localChatRoom = room)
+        FrostSigningManager.resumeAnswered(database = db, localChatRoom = room, userPublicKey = me)
 
         assertEquals(1, queued(FrostSigningEvents.DECLINE).size)
         assertTrue(queued(FrostSigningEvents.NONCE).isEmpty())
@@ -1290,14 +1298,14 @@ class FrostSigningResendJvmTest {
         openDevice(bob)
         val session = proposalArrivedAt(bob)
 
-        FrostSigningManager.approve(database = db, localChatRoom = room, sessionId = session.id)
+        FrostSigningManager.approve(database = db, localChatRoom = room, sessionId = session.id, userPublicKey = me)
         db.frostSigningSessionDao().upsert(
             session(session.id).copy(stage = FrostSigningStage.FAILED)
         )
 
         val before = queued(FrostSigningEvents.NONCE).size
 
-        FrostSigningManager.resumeAnswered(database = db, localChatRoom = room)
+        FrostSigningManager.resumeAnswered(database = db, localChatRoom = room, userPublicKey = me)
 
         assertEquals(before, queued(FrostSigningEvents.NONCE).size)
     }
@@ -1308,7 +1316,8 @@ class FrostSigningResendJvmTest {
         FrostSigningManager.resendAll(
             database = db,
             localChatRoom = room,
-            sessionIds = sessionIds.toList()
+            sessionIds = sessionIds.toList(),
+            userPublicKey = me,
         )
 
     @Test
@@ -1411,6 +1420,7 @@ class FrostSigningResendJvmTest {
         db.frostSigningSessionDao().upsert(
             FrostSignerMessage(
                 sessionId = s.id,
+                userPublicKey = s.userPublicKey,
                 signerPublicKey = bob,
                 kind = FrostSigningEvents.NONCE,
                 payload = publicNonceOf(bob),
@@ -1419,6 +1429,7 @@ class FrostSigningResendJvmTest {
         db.frostSigningSessionDao().upsert(
             FrostSignerMessage(
                 sessionId = s.id,
+                userPublicKey = s.userPublicKey,
                 signerPublicKey = carol,
                 kind = FrostSigningEvents.NONCE,
                 payload = publicNonceOf(carol),
@@ -1428,7 +1439,7 @@ class FrostSigningResendJvmTest {
         // Race 8 concurrent callers on Dispatchers.Default.
         (1..8).map {
             async(Dispatchers.Default) {
-                FrostSigningManager.resumeAnswered(db, room)
+                FrostSigningManager.resumeAnswered(db, room, me)
             }
         }.awaitAll()
 
@@ -1437,7 +1448,7 @@ class FrostSigningResendJvmTest {
         val after = session(s.id)
         assertNotNull(after.ownPartialSignedAt, "ownPartialSignedAt latch must be recorded")
         assertTrue(
-            db.frostSigningSessionDao().getItems(s.id).all { it.nonceRandom.isEmpty() },
+            db.frostSigningSessionDao().getItems(s.id, s.userPublicKey).all { it.nonceRandom.isEmpty() },
             "nonceRandom must be wiped after partial signing",
         )
     }
@@ -1453,6 +1464,7 @@ class FrostSigningResendJvmTest {
             db.frostSigningSessionDao().upsert(
                 FrostSignerMessage(
                     sessionId = sid,
+                    userPublicKey = me,
                     signerPublicKey = bob,
                     kind = FrostSigningEvents.NONCE,
                     payload = publicNonceOf(bob),
@@ -1461,6 +1473,7 @@ class FrostSigningResendJvmTest {
             db.frostSigningSessionDao().upsert(
                 FrostSignerMessage(
                     sessionId = sid,
+                    userPublicKey = me,
                     signerPublicKey = carol,
                     kind = FrostSigningEvents.NONCE,
                     payload = publicNonceOf(carol),
@@ -1469,16 +1482,16 @@ class FrostSigningResendJvmTest {
         }
 
         // Tamper poisoned session's stateAuthMac directly via raw DAO so its authentication fails.
-        val rawPoisoned = assertNotNull(db.rawFrostSigningSessionDao().getSessionById(poisoned.id))
+        val rawPoisoned = assertNotNull(db.rawFrostSigningSessionDao().getSessionById(poisoned.id, poisoned.userPublicKey))
         db.rawFrostSigningSessionDao().upsert(rawPoisoned.copy(stateAuthMac = "00".repeat(32)))
 
         // resumeAnswered MUST NOT throw: poisoned fails closed, while healthy still settles & signs.
-        FrostSigningManager.resumeAnswered(db, room)
+        FrostSigningManager.resumeAnswered(db, room, me)
 
         val healthyAfter = session(healthy.id)
         assertNotNull(healthyAfter.ownPartialSignedAt, "Healthy session must resume and sign despite a poisoned sibling")
         assertTrue(
-            db.frostSigningSessionDao().getItems(healthy.id).all { it.nonceRandom.isEmpty() },
+            db.frostSigningSessionDao().getItems(healthy.id, healthy.userPublicKey).all { it.nonceRandom.isEmpty() },
             "Healthy session must wipe its nonce seed after partial signing",
         )
         assertEquals(
@@ -1487,7 +1500,7 @@ class FrostSigningResendJvmTest {
             "Only the healthy session may emit a PARTIAL_SIGNATURE",
         )
         assertNull(
-            db.frostSigningSessionDao().getMessage(poisoned.id, FrostSigningEvents.PARTIAL_SIGNATURE, alice),
+            db.frostSigningSessionDao().getMessage(poisoned.id, poisoned.userPublicKey, FrostSigningEvents.PARTIAL_SIGNATURE, alice),
             "Poisoned session must fail closed and never emit a PARTIAL_SIGNATURE",
         )
     }
@@ -1512,7 +1525,7 @@ class FrostSigningResendJvmTest {
                 ),
             )
         }
-        assertEquals(emptyList(), db.frostSigningSessionDao().getSessionIdsForChatRoom(roomId))
+        assertEquals(emptyList(), db.frostSigningSessionDao().getSessionIdsForChatRoom(roomId, me))
         assertTrue(queued(FrostSigningEvents.PROPOSAL).isEmpty())
         db.useWriterConnection { conn -> conn.usePrepared("DROP TRIGGER temp.fail_second_signing_item") { it.step() } }
     }
@@ -1523,26 +1536,26 @@ class FrostSigningResendJvmTest {
         val proposed = propose()
         signStoredItem(proposed.id)
         FrostSigningManager.afterCompletionCommitForTest = { throw IllegalStateException("death after COMPLETE") }
-        FrostSigningManager.resumeAnswered(db, room)
+        FrostSigningManager.resumeAnswered(db, room, me)
 
         assertEquals(FrostSigningStage.COMPLETE, session(proposed.id).stage)
-        val signed = db.frostSigningSessionDao().getItems(proposed.id).single().signature
+        val signed = db.frostSigningSessionDao().getItems(proposed.id, proposed.userPublicKey).single().signature
         assertNotNull(signed)
         assertEquals(1, db.groupSignedEventDao().getByFrostSigningSessionId(proposed.id).size)
         assertTrue(transcript(ChatMessage.TYPE_GROUP_POST_SIGNED).isEmpty())
         assertTrue(transcript(ChatMessage.TYPE_FROST_COMPLETE).isEmpty())
 
         FrostSigningManager.afterCompletionCommitForTest = null
-        repeat(2) { FrostSigningManager.resumeAnswered(db, room) }
+        repeat(2) { FrostSigningManager.resumeAnswered(db, room, me) }
         assertEquals(1, db.groupSignedEventDao().getByFrostSigningSessionId(proposed.id).size)
         assertEquals(1, transcript(ChatMessage.TYPE_GROUP_POST_SIGNED).size)
         assertEquals(1, transcript(ChatMessage.TYPE_FROST_COMPLETE).size)
-        assertEquals(signed, db.frostSigningSessionDao().getItems(proposed.id).single().signature)
+        assertEquals(signed, db.frostSigningSessionDao().getItems(proposed.id, proposed.userPublicKey).single().signature)
 
         db.useWriterConnection { conn ->
             conn.usePrepared("DELETE FROM GroupSignedEvent WHERE frostSigningSessionId = '${proposed.id}'") { it.step() }
         }
-        FrostSigningManager.resumeAnswered(db, room)
+        FrostSigningManager.resumeAnswered(db, room, me)
         assertEquals(1, db.groupSignedEventDao().getByFrostSigningSessionId(proposed.id).size)
         assertEquals(1, transcript(ChatMessage.TYPE_GROUP_POST_SIGNED).size)
         assertEquals(1, transcript(ChatMessage.TYPE_FROST_COMPLETE).size)
@@ -1558,7 +1571,7 @@ class FrostSigningResendJvmTest {
                 db.frostSigningSessionDao().upsert(target.copy(stage = FrostSigningStage.FAILED, failureReason = "racing abort"))
             }
         }
-        FrostSigningManager.resumeAnswered(db, room)
+        FrostSigningManager.resumeAnswered(db, room, me)
 
         assertEquals(FrostSigningStage.FAILED, session(proposed.id).stage)
         assertTrue(db.groupSignedEventDao().getByFrostSigningSessionId(proposed.id).isEmpty())
@@ -1573,7 +1586,7 @@ class FrostSigningResendJvmTest {
         FrostSigningManager.beforeFailureCommitForTest = { target ->
             if (target.id == proposed.id) {
                 signStoredItem(proposed.id)
-                FrostSigningManager.resumeAnswered(db, room)
+                FrostSigningManager.resumeAnswered(db, room, me)
             }
         }
         receive(proposed.id, FrostSigningEvents.FAILURE, bob, "racing abort")
@@ -1596,7 +1609,7 @@ class FrostSigningResendJvmTest {
         assertTrue(transcript(ChatMessage.TYPE_FROST_FAILED).isEmpty())
 
         FrostSigningManager.afterFailurePersistForTest = null
-        repeat(2) { FrostSigningManager.resumeAnswered(db, room) }
+        repeat(2) { FrostSigningManager.resumeAnswered(db, room, me) }
         assertEquals(FrostSigningStage.FAILED, session(proposed.id).stage)
         assertEquals(1, queued(FrostSigningEvents.FAILURE).size)
         assertEquals(1, transcript(ChatMessage.TYPE_FROST_FAILED).size)

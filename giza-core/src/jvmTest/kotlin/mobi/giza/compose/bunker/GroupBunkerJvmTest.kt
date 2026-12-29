@@ -1,5 +1,6 @@
 package mobi.giza.compose.bunker
 
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.room3.Room
 import androidx.room3.useWriterConnection
 import com.vitorpamplona.marmot.foundation.appEvents.MarmotAppEvent
@@ -7,12 +8,11 @@ import com.vitorpamplona.quartz.marmot.mip00KeyPackages.KeyPackageEvent
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
-import com.vitorpamplona.quartz.nipC7Chats.ChatEvent
 import com.vitorpamplona.quartz.nip01Core.crypto.EventHasher
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
 import com.vitorpamplona.quartz.nip01Core.crypto.verify
-import com.vitorpamplona.quartz.nip01Core.signers.EventTemplate
 import com.vitorpamplona.quartz.nip01Core.relay.normalizer.NormalizedRelayUrl
+import com.vitorpamplona.quartz.nip01Core.signers.EventTemplate
 import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerInternal
 import com.vitorpamplona.quartz.nip46RemoteSigner.BunkerRequest
 import com.vitorpamplona.quartz.nip46RemoteSigner.BunkerRequestConnect
@@ -33,10 +33,16 @@ import com.vitorpamplona.quartz.nip46RemoteSigner.BunkerResponsePublicKey
 import com.vitorpamplona.quartz.nip46RemoteSigner.NostrConnectEvent
 import com.vitorpamplona.quartz.nip46RemoteSigner.NostrConnectURI
 import com.vitorpamplona.quartz.nip46RemoteSigner.server.BunkerRequestProcessor
+import com.vitorpamplona.quartz.nipC7Chats.ChatEvent
 import fr.acinq.bitcoin.ByteVector32
 import fr.acinq.bitcoin.PrivateKey
+import fr.acinq.bitcoin.XonlyPublicKey
 import fr.acinq.bitcoin.crypto.frost.Frost
 import fr.acinq.bitcoin.crypto.frost.KeyMaterial
+import fr.acinq.phoenix.utils.preferences.InternalPrefs
+import fr.acinq.phoenix.utils.preferences.UserPrefs
+import java.io.File
+import kotlin.io.path.createTempDirectory
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -57,6 +63,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -75,6 +82,8 @@ import mobi.giza.compose.database.model.types.FrostSigningStage
 import mobi.giza.compose.database.repository.DatabaseFrostSigningRepository
 import mobi.giza.compose.database.repository.DisappearingSettingsStore
 import mobi.giza.compose.extensions.toHex
+import mobi.giza.compose.identity.Identity
+import mobi.giza.compose.identity.toWalletId
 import mobi.giza.compose.managers.FrostSigningManager
 import mobi.giza.compose.managers.ProtocolRetention
 import mobi.giza.compose.managers.SharedKeyDerivation
@@ -90,6 +99,7 @@ import mobi.giza.compose.nostr.inbox.InboxKeyRitualEvents
 import mobi.giza.compose.nostr.subgroup.SubgroupBirthCertificateEvent
 import mobi.giza.compose.repository.ChatRepository
 import mobi.giza.compose.text.ProposedEvent
+import okio.Path.Companion.toPath
 
 /**
  * End-to-end validation of Spike 1: a Giza 2-of-3 FROST group acting as a standard
@@ -127,6 +137,25 @@ class GroupBunkerJvmTest {
         FrostSigningManager.applySignaturesInterceptorForTest = null
         openDbs.forEach { it.close() }
         openDbs.clear()
+        prefsDirs.forEach { it.deleteRecursively() }
+        prefsDirs.clear()
+    }
+
+    private val prefsDirs = mutableListOf<File>()
+
+    /**
+     * A signing repository reading as [device]'s profile, which is what the app's reads as: its
+     * active identity (docs/two-profiles-in-one-group.md, D3). Without one it reads no rows.
+     */
+    private fun frostRepository(device: Device, scope: CoroutineScope): DatabaseFrostSigningRepository {
+        val prefsDir = createTempDirectory("group-bunker-prefs").toFile().also { prefsDirs += it }
+        val identity = Identity.readOnly(
+            id = XonlyPublicKey(ByteVector32(device.publicKey)).toWalletId(),
+            nostrPublicKey = device.publicKey,
+            userPrefs = UserPrefs(PreferenceDataStoreFactory.createWithPath { prefsDir.resolve("u.preferences_pb").path.toPath() }),
+            internalPrefs = InternalPrefs(PreferenceDataStoreFactory.createWithPath { prefsDir.resolve("i.preferences_pb").path.toPath() }),
+        )
+        return DatabaseFrostSigningRepository(device.db, scope, MutableStateFlow<Identity?>(identity))
     }
 
     private data class Device(
@@ -134,7 +163,10 @@ class GroupBunkerJvmTest {
         val db: GizaDatabase,
         val room: LocalChatRoom,
         val seenPayloadIds: MutableSet<String> = mutableSetOf(),
-    )
+    ) {
+        /** The profile on this device: whose session and ceremony rows it holds. */
+        val publicKey: HexKey get() = owner
+    }
 
     private suspend fun createDevice(owner: HexKey): Device {
         val db = getRoomDatabase(Room.inMemoryDatabaseBuilder<GizaDatabase>())
@@ -184,6 +216,7 @@ class GroupBunkerJvmTest {
             db.dkgSessionDao().upsert(
                 DkgParticipantMessage(
                     sessionId = ceremonyId,
+                    userPublicKey = owner,
                     participantPublicKey = member,
                     kind = DkgRitualEvents.HOST_KEY,
                     payload = hostKeys[i],
@@ -254,8 +287,8 @@ class GroupBunkerJvmTest {
     ): PreparedSignatureDelivery {
         val aliceDev = createDevice(alice)
         val bobDev = createDevice(bob)
-        val aliceRepository = DatabaseFrostSigningRepository(aliceDev.db, scope)
-        val bobRepository = DatabaseFrostSigningRepository(bobDev.db, scope)
+        val aliceRepository = frostRepository(aliceDev, scope)
+        val bobRepository = frostRepository(bobDev, scope)
         val session = checkNotNull(
             aliceRepository.proposeExternalSigning(
                 aliceDev.room,
@@ -267,8 +300,8 @@ class GroupBunkerJvmTest {
             )
         )
         deliverKinds(aliceDev, listOf(bobDev), listOf(FrostSigningEvents.PROPOSAL))
-        FrostSigningManager.approve(aliceDev.db, aliceDev.room, session.id)
-        FrostSigningManager.approve(bobDev.db, bobDev.room, session.id)
+        FrostSigningManager.approve(aliceDev.db, aliceDev.room, session.id, aliceDev.publicKey)
+        FrostSigningManager.approve(bobDev.db, bobDev.room, session.id, bobDev.publicKey)
         deliverKinds(bobDev, listOf(aliceDev), listOf(FrostSigningEvents.NONCE), seqStart = 200)
         deliverKinds(aliceDev, listOf(bobDev), listOf(FrostSigningEvents.SIGNER_SET), seqStart = 300)
         deliverKinds(bobDev, listOf(aliceDev), listOf(FrostSigningEvents.PARTIAL_SIGNATURE), seqStart = 400)
@@ -277,9 +310,9 @@ class GroupBunkerJvmTest {
             .single { FrostSigningEvents.parseSessionId(it.tags) == session.id }
         assertEquals(
             FrostSigningStage.COLLECTING_PARTIAL_SIGNATURES,
-            bobDev.db.frostSigningSessionDao().getSessionById(session.id)?.stage,
+            bobDev.db.frostSigningSessionDao().getSessionById(session.id, bobDev.publicKey)?.stage,
         )
-        assertTrue(bobDev.db.frostSigningSessionDao().getItems(session.id).none { it.isSigned() })
+        assertTrue(bobDev.db.frostSigningSessionDao().getItems(session.id, bobDev.publicKey).none { it.isSigned() })
         return PreparedSignatureDelivery(aliceDev, bobDev, bobRepository, session.id, payload)
     }
 
@@ -305,7 +338,7 @@ class GroupBunkerJvmTest {
     }
 
     private suspend fun blockFailureBroadcast(device: Device, sessionId: String, reason: String) {
-        val session = checkNotNull(device.db.frostSigningSessionDao().getSessionById(sessionId))
+        val session = checkNotNull(device.db.frostSigningSessionDao().getSessionById(sessionId, device.publicKey))
         val store = DisappearingSettingsStore(device.db)
         val baseTags = FrostSigningEvents.assembleTags(sessionId = sessionId, generation = session.generation)
         val firstCreatedAt = Clock.System.now().epochSeconds
@@ -372,7 +405,7 @@ class GroupBunkerJvmTest {
     fun `external NIP-46 client signs a NIP-34 Git repo announcement through a 2-of-3 FROST quorum`() = runBlocking {
         val aliceDev = createDevice(alice)
         val bobDev = createDevice(bob)
-        val frostRepo = DatabaseFrostSigningRepository(aliceDev.db, this)
+        val frostRepo = frostRepository(aliceDev, this)
 
         val transportKeyPair = KeyPair()
         val transportSigner = NostrSignerInternal(transportKeyPair)
@@ -459,7 +492,7 @@ class GroupBunkerJvmTest {
         }
 
         val sessionId = sessionCreated.await()
-        val initialAliceSession = aliceDev.db.frostSigningSessionDao().getSessionById(sessionId)
+        val initialAliceSession = aliceDev.db.frostSigningSessionDao().getSessionById(sessionId, aliceDev.publicKey)
         assertNull(
             initialAliceSession?.signApprovedAt,
             "Host admin must NOT be auto-approved for external NIP-46 requests",
@@ -475,8 +508,8 @@ class GroupBunkerJvmTest {
 
         // Deliver proposal to Bob, then both Alice and Bob explicitly approve (2-of-3 quorum).
         pumpFrostPayloads(aliceDev, bobDev)
-        FrostSigningManager.approve(aliceDev.db, aliceDev.room, sessionId)
-        FrostSigningManager.approve(bobDev.db, bobDev.room, sessionId)
+        FrostSigningManager.approve(aliceDev.db, aliceDev.room, sessionId, aliceDev.publicKey)
+        FrostSigningManager.approve(bobDev.db, bobDev.room, sessionId, bobDev.publicKey)
         pumpFrostPayloads(aliceDev, bobDev)
 
         val signResp = assertIs<BunkerResponseEvent>(responseDeferred.await())
@@ -493,7 +526,7 @@ class GroupBunkerJvmTest {
         val wrongRoom = LocalChatRoom(aliceDev.room.chatRoom.copy(id = "f".repeat(64)))
         assertFalse(frostRepo.abortExternalSigning(wrongRoom, sessionId, "cross-room abort"))
         assertFalse(frostRepo.abortExternalSigning(aliceDev.room, sessionId, "late client timeout"))
-        assertEquals(FrostSigningStage.COMPLETE, aliceDev.db.frostSigningSessionDao().getSessionById(sessionId)?.stage)
+        assertEquals(FrostSigningStage.COMPLETE, aliceDev.db.frostSigningSessionDao().getSessionById(sessionId, aliceDev.publicKey)?.stage)
         assertTrue(aliceDev.db.giftWrapPayloadDao().getByChatRoomAndKinds(
             groupSigningPubKey,
             listOf(FrostSigningEvents.FAILURE),
@@ -505,7 +538,7 @@ class GroupBunkerJvmTest {
     fun `quorum decline propagates cleanly back to the external NIP-46 client as an error`() = runBlocking {
         val aliceDev = createDevice(alice)
         val bobDev = createDevice(bob)
-        val frostRepo = DatabaseFrostSigningRepository(aliceDev.db, this)
+        val frostRepo = frostRepository(aliceDev, this)
         val sessionCreated = CompletableDeferred<String>()
 
         val authorizer = GroupBunkerAuthorizer(initialSecret = "s3cr3t")
@@ -541,8 +574,8 @@ class GroupBunkerJvmTest {
         pumpFrostPayloads(aliceDev, bobDev)
 
         // Two declines in a 2-of-3 group abandon the session -> FAILED.
-        FrostSigningManager.decline(aliceDev.db, aliceDev.room, sessionId)
-        FrostSigningManager.decline(bobDev.db, bobDev.room, sessionId)
+        FrostSigningManager.decline(aliceDev.db, aliceDev.room, sessionId, aliceDev.publicKey)
+        FrostSigningManager.decline(bobDev.db, bobDev.room, sessionId, bobDev.publicKey)
         pumpFrostPayloads(aliceDev, bobDev)
 
         val response = assertIs<BunkerResponseError>(responseDeferred.await())
@@ -552,7 +585,7 @@ class GroupBunkerJvmTest {
     @Test
     fun `bad pairing secret, ECDH methods, and internal Giza kinds are rejected fail-closed`() = runBlocking {
         val aliceDev = createDevice(alice)
-        val frostRepo = DatabaseFrostSigningRepository(aliceDev.db, this)
+        val frostRepo = frostRepository(aliceDev, this)
         val authorizer = GroupBunkerAuthorizer(initialSecret = "correct-secret")
         val groupSigner = FrostGroupNostrSigner(
             groupSigningPubKey = groupSigningPubKey,
@@ -647,7 +680,7 @@ class GroupBunkerJvmTest {
 
         // Confirm zero FROST sessions were ever created for any blocked kind.
         delay(50)
-        assertEquals(0, aliceDev.db.frostSigningSessionDao().getSessionsForChatRoom(groupSigningPubKey).size)
+        assertEquals(0, aliceDev.db.frostSigningSessionDao().getSessionsForChatRoom(groupSigningPubKey, aliceDev.publicKey).size)
     }
 
     @Test
@@ -762,7 +795,7 @@ class GroupBunkerJvmTest {
     @Test
     fun `invalid kinds and oversized tags are refused before any FROST state is persisted`() = runBlocking {
         val aliceDev = createDevice(alice)
-        val frostRepo = DatabaseFrostSigningRepository(aliceDev.db, this)
+        val frostRepo = frostRepository(aliceDev, this)
         val authorizer = GroupBunkerAuthorizer(initialSecret = "s", rotateSecretOnPair = false)
         val groupSigner = FrostGroupNostrSigner(
             groupSigningPubKey = groupSigningPubKey,
@@ -805,7 +838,7 @@ class GroupBunkerJvmTest {
                 "request $index must be rejected",
             )
         }
-        assertEquals(0, aliceDev.db.frostSigningSessionDao().getSessionsForChatRoom(groupSigningPubKey).size)
+        assertEquals(0, aliceDev.db.frostSigningSessionDao().getSessionsForChatRoom(groupSigningPubKey, aliceDev.publicKey).size)
     }
 
     @Test
@@ -850,7 +883,7 @@ class GroupBunkerJvmTest {
     fun `repeated bunker timeouts terminally fail ceremonies and late approvals cannot sign`() = runBlocking {
         val aliceDev = createDevice(alice)
         val bobDev = createDevice(bob)
-        val frostRepo = DatabaseFrostSigningRepository(aliceDev.db, this)
+        val frostRepo = frostRepository(aliceDev, this)
         val createdSessions = Channel<String>(Channel.UNLIMITED)
         val authorizer = GroupBunkerAuthorizer(initialSecret = "s", rotateSecretOnPair = false)
         val groupSigner = FrostGroupNostrSigner(
@@ -889,12 +922,12 @@ class GroupBunkerJvmTest {
             if (index == 0) {
                 val wrongRoom = LocalChatRoom(aliceDev.room.chatRoom.copy(id = "f".repeat(64)))
                 assertFalse(frostRepo.abortExternalSigning(wrongRoom, sessionId, "cross-room abort"))
-                assertTrue(aliceDev.db.frostSigningSessionDao().getSessionById(sessionId)?.stage != FrostSigningStage.FAILED)
+                assertTrue(aliceDev.db.frostSigningSessionDao().getSessionById(sessionId, aliceDev.publicKey)?.stage != FrostSigningStage.FAILED)
             }
             pumpFrostPayloads(aliceDev, bobDev)
             val error = assertIs<BunkerResponseError>(withTimeout(10.seconds) { response.await() })
             assertTrue(error.error?.contains("Timed out", ignoreCase = true) == true)
-            val session = aliceDev.db.frostSigningSessionDao().getSessionById(sessionId)!!
+            val session = aliceDev.db.frostSigningSessionDao().getSessionById(sessionId, aliceDev.publicKey)!!
             val items = frostRepo.getItems(sessionId)
             assertEquals(FrostSigningStage.FAILED, session.stage)
             assertFalse(FrostSigningManager.isAwaitingApproval(session, items))
@@ -905,10 +938,10 @@ class GroupBunkerJvmTest {
             .getByChatRoomAndKinds(groupSigningPubKey, listOf(FrostSigningEvents.FAILURE))
         assertEquals(3, failures.size)
         sessionIds.forEach { id ->
-            assertEquals(1, aliceDev.db.frostSigningSessionDao().countMessagesByKind(id, FrostSigningEvents.FAILURE))
+            assertEquals(1, aliceDev.db.frostSigningSessionDao().countMessagesByKind(id, aliceDev.publicKey, FrostSigningEvents.FAILURE))
             assertFalse(frostRepo.abortExternalSigning(aliceDev.room, id, "duplicate timeout cleanup"))
         }
-        FrostSigningManager.resumeAnswered(aliceDev.db, aliceDev.room)
+        FrostSigningManager.resumeAnswered(aliceDev.db, aliceDev.room, aliceDev.publicKey)
         assertEquals(3, aliceDev.db.giftWrapPayloadDao().getByChatRoomAndKinds(
             groupSigningPubKey,
             listOf(FrostSigningEvents.FAILURE),
@@ -916,13 +949,13 @@ class GroupBunkerJvmTest {
 
         pumpFrostPayloads(aliceDev, bobDev)
         sessionIds.forEach { id ->
-            FrostSigningManager.approve(aliceDev.db, aliceDev.room, id)
-            FrostSigningManager.approve(bobDev.db, bobDev.room, id)
+            FrostSigningManager.approve(aliceDev.db, aliceDev.room, id, aliceDev.publicKey)
+            FrostSigningManager.approve(bobDev.db, bobDev.room, id, bobDev.publicKey)
         }
         pumpFrostPayloads(aliceDev, bobDev)
         sessionIds.forEach { id ->
-            assertEquals(FrostSigningStage.FAILED, aliceDev.db.frostSigningSessionDao().getSessionById(id)?.stage)
-            assertEquals(FrostSigningStage.FAILED, bobDev.db.frostSigningSessionDao().getSessionById(id)?.stage)
+            assertEquals(FrostSigningStage.FAILED, aliceDev.db.frostSigningSessionDao().getSessionById(id, aliceDev.publicKey)?.stage)
+            assertEquals(FrostSigningStage.FAILED, bobDev.db.frostSigningSessionDao().getSessionById(id, bobDev.publicKey)?.stage)
             assertTrue(frostRepo.signedEvents(frostRepo.getItems(id)).isEmpty())
         }
         assertTrue(aliceDev.db.frostSigningSessionDao().getOpenUnansweredSessionsFor(alice).isEmpty())
@@ -935,7 +968,7 @@ class GroupBunkerJvmTest {
     fun `internal signing errors publish one durable FAILURE when bunker cleanup follows`() = runBlocking {
         val aliceDev = createDevice(alice)
         val bobDev = createDevice(bob)
-        val frostRepo = DatabaseFrostSigningRepository(aliceDev.db, this)
+        val frostRepo = frostRepository(aliceDev, this)
         val sessionCreated = CompletableDeferred<String>()
         val authorizer = GroupBunkerAuthorizer(initialSecret = "s", rotateSecretOnPair = false)
         val groupSigner = FrostGroupNostrSigner(
@@ -968,8 +1001,8 @@ class GroupBunkerJvmTest {
         }
         val sessionId = withTimeout(10.seconds) { sessionCreated.await() }
         deliverKinds(aliceDev, listOf(bobDev), listOf(FrostSigningEvents.PROPOSAL), seqStart = 100)
-        FrostSigningManager.approve(aliceDev.db, aliceDev.room, sessionId)
-        FrostSigningManager.approve(bobDev.db, bobDev.room, sessionId)
+        FrostSigningManager.approve(aliceDev.db, aliceDev.room, sessionId, aliceDev.publicKey)
+        FrostSigningManager.approve(bobDev.db, bobDev.room, sessionId, bobDev.publicKey)
         deliverKinds(bobDev, listOf(aliceDev), listOf(FrostSigningEvents.NONCE), seqStart = 200)
         deliverKinds(aliceDev, listOf(bobDev), listOf(FrostSigningEvents.SIGNER_SET), seqStart = 300)
         deliverKinds(
@@ -981,14 +1014,14 @@ class GroupBunkerJvmTest {
         )
 
         assertIs<BunkerResponseError>(withTimeout(10.seconds) { response.await() })
-        assertEquals(FrostSigningStage.FAILED, aliceDev.db.frostSigningSessionDao().getSessionById(sessionId)?.stage)
+        assertEquals(FrostSigningStage.FAILED, aliceDev.db.frostSigningSessionDao().getSessionById(sessionId, aliceDev.publicKey)?.stage)
         assertEquals(
             1,
             aliceDev.db.giftWrapPayloadDao()
                 .getByChatRoomAndKinds(groupSigningPubKey, listOf(FrostSigningEvents.FAILURE)).size,
         )
-        assertEquals(1, aliceDev.db.frostSigningSessionDao().countMessagesByKind(sessionId, FrostSigningEvents.FAILURE))
-        FrostSigningManager.resumeAnswered(aliceDev.db, aliceDev.room)
+        assertEquals(1, aliceDev.db.frostSigningSessionDao().countMessagesByKind(sessionId, aliceDev.publicKey, FrostSigningEvents.FAILURE))
+        FrostSigningManager.resumeAnswered(aliceDev.db, aliceDev.room, aliceDev.publicKey)
         assertFalse(frostRepo.abortExternalSigning(aliceDev.room, sessionId, "duplicate cleanup"))
         assertEquals(
             1,
@@ -1000,7 +1033,7 @@ class GroupBunkerJvmTest {
     @Test
     fun `refused FAILURE broadcast rolls back and a retry publishes exactly once`() = runBlocking {
         val aliceDev = createDevice(alice)
-        val repository = DatabaseFrostSigningRepository(aliceDev.db, this)
+        val repository = frostRepository(aliceDev, this)
         val session = checkNotNull(
             repository.proposeExternalSigning(
                 aliceDev.room,
@@ -1012,19 +1045,19 @@ class GroupBunkerJvmTest {
             )
         )
         val reason = "client withdrew"
-        val beforeSession = checkNotNull(aliceDev.db.frostSigningSessionDao().getSessionById(session.id))
-        val beforeItems = aliceDev.db.frostSigningSessionDao().getItems(session.id)
+        val beforeSession = checkNotNull(aliceDev.db.frostSigningSessionDao().getSessionById(session.id, aliceDev.publicKey))
+        val beforeItems = aliceDev.db.frostSigningSessionDao().getItems(session.id, aliceDev.publicKey)
         blockFailureBroadcast(aliceDev, session.id, reason)
 
         assertFalse(repository.abortExternalSigning(aliceDev.room, session.id, reason))
-        assertEquals(beforeSession, aliceDev.db.frostSigningSessionDao().getSessionById(session.id))
-        assertEquals(beforeItems, aliceDev.db.frostSigningSessionDao().getItems(session.id))
-        assertEquals(0, aliceDev.db.frostSigningSessionDao().countMessagesByKind(session.id, FrostSigningEvents.FAILURE))
+        assertEquals(beforeSession, aliceDev.db.frostSigningSessionDao().getSessionById(session.id, aliceDev.publicKey))
+        assertEquals(beforeItems, aliceDev.db.frostSigningSessionDao().getItems(session.id, aliceDev.publicKey))
+        assertEquals(0, aliceDev.db.frostSigningSessionDao().countMessagesByKind(session.id, aliceDev.publicKey, FrostSigningEvents.FAILURE))
 
         deleteQueuedKind(aliceDev, FrostSigningEvents.FAILURE)
         assertTrue(repository.abortExternalSigning(aliceDev.room, session.id, reason))
-        assertEquals(FrostSigningStage.FAILED, aliceDev.db.frostSigningSessionDao().getSessionById(session.id)?.stage)
-        assertEquals(1, aliceDev.db.frostSigningSessionDao().countMessagesByKind(session.id, FrostSigningEvents.FAILURE))
+        assertEquals(FrostSigningStage.FAILED, aliceDev.db.frostSigningSessionDao().getSessionById(session.id, aliceDev.publicKey)?.stage)
+        assertEquals(1, aliceDev.db.frostSigningSessionDao().countMessagesByKind(session.id, aliceDev.publicKey, FrostSigningEvents.FAILURE))
         assertEquals(
             1,
             aliceDev.db.giftWrapPayloadDao()
@@ -1033,7 +1066,7 @@ class GroupBunkerJvmTest {
         )
 
         assertFalse(repository.abortExternalSigning(aliceDev.room, session.id, "duplicate cleanup"))
-        assertEquals(1, aliceDev.db.frostSigningSessionDao().countMessagesByKind(session.id, FrostSigningEvents.FAILURE))
+        assertEquals(1, aliceDev.db.frostSigningSessionDao().countMessagesByKind(session.id, aliceDev.publicKey, FrostSigningEvents.FAILURE))
         assertEquals(
             1,
             aliceDev.db.giftWrapPayloadDao()
@@ -1085,9 +1118,9 @@ class GroupBunkerJvmTest {
 
         assertEquals(
             FrostSigningStage.COMPLETE,
-            prepared.recipient.db.frostSigningSessionDao().getSessionById(prepared.sessionId)?.stage,
+            prepared.recipient.db.frostSigningSessionDao().getSessionById(prepared.sessionId, prepared.recipient.publicKey)?.stage,
         )
-        val items = prepared.recipient.db.frostSigningSessionDao().getItems(prepared.sessionId)
+        val items = prepared.recipient.db.frostSigningSessionDao().getItems(prepared.sessionId, prepared.recipient.publicKey)
         assertEquals(prepared.payload.content, items.single().signature)
         assertTrue(prepared.recipientRepository.signedEvents(items).single().verify())
     }
@@ -1130,15 +1163,15 @@ class GroupBunkerJvmTest {
 
         assertEquals(
             FrostSigningStage.FAILED,
-            prepared.recipient.db.frostSigningSessionDao().getSessionById(prepared.sessionId)?.stage,
+            prepared.recipient.db.frostSigningSessionDao().getSessionById(prepared.sessionId, prepared.recipient.publicKey)?.stage,
         )
-        val items = prepared.recipient.db.frostSigningSessionDao().getItems(prepared.sessionId)
+        val items = prepared.recipient.db.frostSigningSessionDao().getItems(prepared.sessionId, prepared.recipient.publicKey)
         assertTrue(items.none { it.isSigned() })
         assertTrue(prepared.recipientRepository.signedEvents(items).isEmpty())
         assertEquals(
             1,
             prepared.recipient.db.frostSigningSessionDao()
-                .countMessagesByKind(prepared.sessionId, FrostSigningEvents.FAILURE),
+                .countMessagesByKind(prepared.sessionId, prepared.recipient.publicKey, FrostSigningEvents.FAILURE),
         )
     }
 
@@ -1146,8 +1179,8 @@ class GroupBunkerJvmTest {
     fun `signature and abort races never leave signed items in a FAILED session`() = runBlocking {
         val aliceDev = createDevice(alice)
         val bobDev = createDevice(bob)
-        val aliceRepo = DatabaseFrostSigningRepository(aliceDev.db, this)
-        val bobRepo = DatabaseFrostSigningRepository(bobDev.db, this)
+        val aliceRepo = frostRepository(aliceDev, this)
+        val bobRepo = frostRepository(bobDev, this)
 
         repeat(8) { index ->
             val session = aliceRepo.proposeExternalSigning(
@@ -1160,8 +1193,8 @@ class GroupBunkerJvmTest {
             )!!
             val sessionId = session.id
             deliverKinds(aliceDev, listOf(bobDev), listOf(FrostSigningEvents.PROPOSAL), seqStart = 1_000 + index * 100)
-            FrostSigningManager.approve(aliceDev.db, aliceDev.room, sessionId)
-            FrostSigningManager.approve(bobDev.db, bobDev.room, sessionId)
+            FrostSigningManager.approve(aliceDev.db, aliceDev.room, sessionId, aliceDev.publicKey)
+            FrostSigningManager.approve(bobDev.db, bobDev.room, sessionId, bobDev.publicKey)
             deliverKinds(bobDev, listOf(aliceDev), listOf(FrostSigningEvents.NONCE), seqStart = 2_000 + index * 100)
             deliverKinds(aliceDev, listOf(bobDev), listOf(FrostSigningEvents.SIGNER_SET), seqStart = 3_000 + index * 100)
             deliverKinds(bobDev, listOf(aliceDev), listOf(FrostSigningEvents.PARTIAL_SIGNATURE), seqStart = 4_000 + index * 100)
@@ -1178,10 +1211,10 @@ class GroupBunkerJvmTest {
             gate.complete(Unit)
             incoming.await()
             abort.await()
-            FrostSigningManager.resumeAnswered(bobDev.db, bobDev.room)
+            FrostSigningManager.resumeAnswered(bobDev.db, bobDev.room, bobDev.publicKey)
 
-            val terminal = bobDev.db.frostSigningSessionDao().getSessionById(sessionId)!!
-            val items = bobDev.db.frostSigningSessionDao().getItems(sessionId)
+            val terminal = bobDev.db.frostSigningSessionDao().getSessionById(sessionId, bobDev.publicKey)!!
+            val items = bobDev.db.frostSigningSessionDao().getItems(sessionId, bobDev.publicKey)
             when (terminal.stage) {
                 FrostSigningStage.COMPLETE -> {
                     assertTrue(items.all { it.isSigned() })
@@ -1205,7 +1238,7 @@ class GroupBunkerJvmTest {
     @Test
     fun `stopping a running bunker aborts its in-flight external ceremony`() = runBlocking {
         val aliceDev = createDevice(alice)
-        val frostRepo = DatabaseFrostSigningRepository(aliceDev.db, this)
+        val frostRepo = frostRepository(aliceDev, this)
         val chatRepository = object : ChatRepository by ChatRepository.NO_OP_CHAT_REPOSITORY {
             override suspend fun getChatRoomByIdentifier(id: HexKey): LocalChatRoom? =
                 aliceDev.room.takeIf { id == groupSigningPubKey }
@@ -1270,7 +1303,7 @@ class GroupBunkerJvmTest {
     fun `concurrent session cap and post-quorum revocation fail closed`() = runBlocking {
         val aliceDev = createDevice(alice)
         val bobDev = createDevice(bob)
-        val frostRepo = DatabaseFrostSigningRepository(aliceDev.db, this)
+        val frostRepo = frostRepository(aliceDev, this)
 
         var authorized = true
         val firstSessionId = CompletableDeferred<String>()
@@ -1313,13 +1346,13 @@ class GroupBunkerJvmTest {
         // Second concurrent sign request must fail closed while maxConcurrentSessions=1 is occupied.
         val overflowResp = processor.process(appPubKey, BunkerRequestSign(id = "s2", event = template2))
         assertIs<BunkerResponseError>(overflowResp)
-        assertEquals(1, aliceDev.db.frostSigningSessionDao().getSessionsForChatRoom(groupSigningPubKey).size)
+        assertEquals(1, aliceDev.db.frostSigningSessionDao().getSessionsForChatRoom(groupSigningPubKey, aliceDev.publicKey).size)
 
         // Revoke authorization mid-ceremony BEFORE quorum finishes.
         authorized = false
         pumpFrostPayloads(aliceDev, bobDev)
-        FrostSigningManager.approve(aliceDev.db, aliceDev.room, sessionId)
-        FrostSigningManager.approve(bobDev.db, bobDev.room, sessionId)
+        FrostSigningManager.approve(aliceDev.db, aliceDev.room, sessionId, aliceDev.publicKey)
+        FrostSigningManager.approve(bobDev.db, bobDev.room, sessionId, bobDev.publicKey)
         pumpFrostPayloads(aliceDev, bobDev)
 
         val revokedResp = assertIs<BunkerResponseError>(firstDeferred.await())
@@ -1330,7 +1363,7 @@ class GroupBunkerJvmTest {
     fun `per-client ceremony slots prevent starvation and cancellation releases only that client's allocation`() = runBlocking {
         val aliceDev = createDevice(alice)
         val bobDev = createDevice(bob)
-        val frostRepo = DatabaseFrostSigningRepository(aliceDev.db, this)
+        val frostRepo = frostRepository(aliceDev, this)
         val createdSessions = Channel<String>(Channel.UNLIMITED)
         val authorizer = GroupBunkerAuthorizer(initialSecret = "s", rotateSecretOnPair = false)
         val groupSigner = FrostGroupNostrSigner(
@@ -1376,14 +1409,14 @@ class GroupBunkerJvmTest {
         )
         val overflow = assertIs<BunkerResponseError>(processor.process(clientA, request("a3", "A overflow")))
         assertTrue(overflow.error?.contains("client", ignoreCase = true) == true)
-        assertEquals(2, aliceDev.db.frostSigningSessionDao().getSessionsForChatRoom(groupSigningPubKey).size)
+        assertEquals(2, aliceDev.db.frostSigningSessionDao().getSessionsForChatRoom(groupSigningPubKey, aliceDev.publicKey).size)
 
         val b1 = async(Dispatchers.IO) { processor.process(clientB, request("b1", "B must not starve")) }
         val bSessionId = withTimeout(10.seconds) { createdSessions.receive() }
-        assertEquals(3, aliceDev.db.frostSigningSessionDao().getSessionsForChatRoom(groupSigningPubKey).size)
+        assertEquals(3, aliceDev.db.frostSigningSessionDao().getSessionsForChatRoom(groupSigningPubKey, aliceDev.publicKey).size)
         pumpFrostPayloads(aliceDev, bobDev)
-        FrostSigningManager.approve(aliceDev.db, aliceDev.room, bSessionId)
-        FrostSigningManager.approve(bobDev.db, bobDev.room, bSessionId)
+        FrostSigningManager.approve(aliceDev.db, aliceDev.room, bSessionId, aliceDev.publicKey)
+        FrostSigningManager.approve(bobDev.db, bobDev.room, bSessionId, bobDev.publicKey)
         pumpFrostPayloads(aliceDev, bobDev)
         assertTrue(assertIs<BunkerResponseEvent>(b1.await()).event.verify())
 
@@ -1392,12 +1425,12 @@ class GroupBunkerJvmTest {
         a1.join()
         a2.join()
         aSessionIds.forEach { id ->
-            assertEquals(FrostSigningStage.FAILED, aliceDev.db.frostSigningSessionDao().getSessionById(id)?.stage)
+            assertEquals(FrostSigningStage.FAILED, aliceDev.db.frostSigningSessionDao().getSessionById(id, aliceDev.publicKey)?.stage)
         }
 
         val a4 = async(Dispatchers.IO) { processor.process(clientA, request("a4", "A after cleanup")) }
         withTimeout(10.seconds) { createdSessions.receive() }
-        assertEquals(4, aliceDev.db.frostSigningSessionDao().getSessionsForChatRoom(groupSigningPubKey).size)
+        assertEquals(4, aliceDev.db.frostSigningSessionDao().getSessionsForChatRoom(groupSigningPubKey, aliceDev.publicKey).size)
         a4.cancel()
         a4.join()
         createdSessions.close()
@@ -1562,7 +1595,7 @@ class GroupBunkerJvmTest {
     fun `revoking one paired client mid-quorum rejects its signature even when another client stays paired`() = runBlocking {
         val aliceDev = createDevice(alice)
         val bobDev = createDevice(bob)
-        val frostRepo = DatabaseFrostSigningRepository(aliceDev.db, this)
+        val frostRepo = frostRepository(aliceDev, this)
         val sessionCreated = CompletableDeferred<String>()
 
         lateinit var groupSigner: FrostGroupNostrSigner
@@ -1639,7 +1672,7 @@ class GroupBunkerJvmTest {
 
         val respA = assertIs<BunkerResponseError>(deferredA.await())
         assertTrue(respA.error?.contains("revoked", ignoreCase = true) == true)
-        assertEquals(FrostSigningStage.FAILED, aliceDev.db.frostSigningSessionDao().getSessionById(sessionId)?.stage)
+        assertEquals(FrostSigningStage.FAILED, aliceDev.db.frostSigningSessionDao().getSessionById(sessionId, aliceDev.publicKey)?.stage)
         assertEquals(
             1,
             aliceDev.db.giftWrapPayloadDao()
@@ -1648,11 +1681,11 @@ class GroupBunkerJvmTest {
 
         // Late quorum attempts cannot approve or sign the revoked request.
         pumpFrostPayloads(aliceDev, bobDev)
-        FrostSigningManager.approve(aliceDev.db, aliceDev.room, sessionId)
-        FrostSigningManager.approve(bobDev.db, bobDev.room, sessionId)
+        FrostSigningManager.approve(aliceDev.db, aliceDev.room, sessionId, aliceDev.publicKey)
+        FrostSigningManager.approve(bobDev.db, bobDev.room, sessionId, bobDev.publicKey)
         pumpFrostPayloads(aliceDev, bobDev)
         assertTrue(frostRepo.signedEvents(frostRepo.getItems(sessionId)).isEmpty())
-        assertEquals(FrostSigningStage.FAILED, bobDev.db.frostSigningSessionDao().getSessionById(sessionId)?.stage)
+        assertEquals(FrostSigningStage.FAILED, bobDev.db.frostSigningSessionDao().getSessionById(sessionId, bobDev.publicKey)?.stage)
 
         // Client B stays paired and functional.
         assertIs<BunkerResponsePong>(processor.process(clientB, BunkerRequestPing(id = "ping-b")))
@@ -1667,7 +1700,7 @@ class GroupBunkerJvmTest {
         val aliceDev = createDevice(alice)
         val bobDev = createDevice(bob)
         val carolDev = createDevice(carol)
-        val frostRepo = DatabaseFrostSigningRepository(aliceDev.db, this)
+        val frostRepo = frostRepository(aliceDev, this)
 
         val secret = "host-decline-secret"
         val authorizer = GroupBunkerAuthorizer(initialSecret = secret)
@@ -1715,28 +1748,28 @@ class GroupBunkerJvmTest {
 
         // Deliver the proposal to Bob and Carol, then have the host (Alice) explicitly decline.
         pumpFrostPayloads(aliceDev, bobDev, carolDev)
-        FrostSigningManager.decline(aliceDev.db, aliceDev.room, sessionId)
+        FrostSigningManager.decline(aliceDev.db, aliceDev.room, sessionId, aliceDev.publicKey)
         pumpFrostPayloads(aliceDev, bobDev, carolDev)
 
         // Bob and Carol approve; coordinator Alice must still aggregate nonces and partials.
-        FrostSigningManager.approve(bobDev.db, bobDev.room, sessionId)
-        FrostSigningManager.approve(carolDev.db, carolDev.room, sessionId)
+        FrostSigningManager.approve(bobDev.db, bobDev.room, sessionId, bobDev.publicKey)
+        FrostSigningManager.approve(carolDev.db, carolDev.room, sessionId, carolDev.publicKey)
         pumpFrostPayloads(aliceDev, bobDev, carolDev)
 
         val signResp = assertIs<BunkerResponseEvent>(withTimeout(10.seconds) { responseDeferred.await() })
         assertEquals(groupSigningPubKey, signResp.event.pubKey)
         assertTrue(signResp.event.verify(), "Signed event must verify when non-host 2-of-3 quorum completes")
 
-        val aliceSession = aliceDev.db.frostSigningSessionDao().getSessionById(sessionId)
+        val aliceSession = aliceDev.db.frostSigningSessionDao().getSessionById(sessionId, aliceDev.publicKey)
         assertEquals(FrostSigningStage.COMPLETE, aliceSession?.stage)
         assertNull(aliceSession?.signApprovedAt)
         assertTrue(aliceSession?.signDeclinedAt != null)
         assertNull(aliceSession?.ownPartialSignedAt)
 
         val sessionDao = aliceDev.db.frostSigningSessionDao()
-        assertTrue(sessionDao.getMessage(sessionId, FrostSigningEvents.DECLINE, alice) != null)
-        assertNull(sessionDao.getMessage(sessionId, FrostSigningEvents.NONCE, alice))
-        assertNull(sessionDao.getMessage(sessionId, FrostSigningEvents.PARTIAL_SIGNATURE, alice))
+        assertTrue(sessionDao.getMessage(sessionId, aliceDev.publicKey, FrostSigningEvents.DECLINE, alice) != null)
+        assertNull(sessionDao.getMessage(sessionId, aliceDev.publicKey, FrostSigningEvents.NONCE, alice))
+        assertNull(sessionDao.getMessage(sessionId, aliceDev.publicKey, FrostSigningEvents.PARTIAL_SIGNATURE, alice))
     }
 
     @Test
@@ -1744,7 +1777,7 @@ class GroupBunkerJvmTest {
         val aliceDev = createDevice(alice)
         val bobDev = createDevice(bob)
         val carolDev = createDevice(carol)
-        val frostRepo = DatabaseFrostSigningRepository(aliceDev.db, this)
+        val frostRepo = frostRepository(aliceDev, this)
 
         val secret = "crash-after-agg"
         val authorizer = GroupBunkerAuthorizer(initialSecret = secret)
@@ -1790,27 +1823,27 @@ class GroupBunkerJvmTest {
         val sessionId = withTimeout(10.seconds) { sessionCreated.await() }
 
         deliverKinds(aliceDev, listOf(bobDev, carolDev), listOf(FrostSigningEvents.PROPOSAL), seqStart = 100)
-        FrostSigningManager.decline(aliceDev.db, aliceDev.room, sessionId)
+        FrostSigningManager.decline(aliceDev.db, aliceDev.room, sessionId, aliceDev.publicKey)
         deliverKinds(aliceDev, listOf(bobDev, carolDev), listOf(FrostSigningEvents.DECLINE), seqStart = 200)
 
-        FrostSigningManager.approve(bobDev.db, bobDev.room, sessionId)
-        FrostSigningManager.approve(carolDev.db, carolDev.room, sessionId)
+        FrostSigningManager.approve(bobDev.db, bobDev.room, sessionId, bobDev.publicKey)
+        FrostSigningManager.approve(carolDev.db, carolDev.room, sessionId, carolDev.publicKey)
         deliverKinds(bobDev, listOf(aliceDev), listOf(FrostSigningEvents.NONCE), seqStart = 300)
         deliverKinds(carolDev, listOf(aliceDev), listOf(FrostSigningEvents.NONCE), seqStart = 400)
 
         // Simulate crash right after applyAggregate persisted signerIds/aggregatedNonce before SIGNER_SET broadcast.
         deleteQueuedKind(aliceDev, FrostSigningEvents.SIGNER_SET)
         deleteMarker(aliceDev, sessionId, FrostSigningEvents.SIGNER_SET)
-        val aliceMid = aliceDev.db.frostSigningSessionDao().getSessionById(sessionId)!!
+        val aliceMid = aliceDev.db.frostSigningSessionDao().getSessionById(sessionId, aliceDev.publicKey)!!
         assertTrue(aliceMid.signerIds != null)
-        assertTrue(aliceDev.db.frostSigningSessionDao().getItems(sessionId).all { it.aggregatedNonce != null })
+        assertTrue(aliceDev.db.frostSigningSessionDao().getItems(sessionId, aliceDev.publicKey).all { it.aggregatedNonce != null })
         assertTrue(
             aliceDev.db.giftWrapPayloadDao().getByChatRoomAndKinds(groupSigningPubKey, listOf(FrostSigningEvents.SIGNER_SET)).isEmpty(),
         )
 
         // Re-entry must repair the missing SIGNER_SET broadcast exactly once.
-        FrostSigningManager.resumeAnswered(aliceDev.db, aliceDev.room)
-        FrostSigningManager.resumeAnswered(aliceDev.db, aliceDev.room)
+        FrostSigningManager.resumeAnswered(aliceDev.db, aliceDev.room, aliceDev.publicKey)
+        FrostSigningManager.resumeAnswered(aliceDev.db, aliceDev.room, aliceDev.publicKey)
         assertEquals(
             1,
             aliceDev.db.giftWrapPayloadDao().getByChatRoomAndKinds(groupSigningPubKey, listOf(FrostSigningEvents.SIGNER_SET)).size,
@@ -1819,8 +1852,8 @@ class GroupBunkerJvmTest {
         pumpFrostPayloads(aliceDev, bobDev, carolDev)
         val signResp = assertIs<BunkerResponseEvent>(withTimeout(10.seconds) { responseDeferred.await() })
         assertTrue(signResp.event.verify())
-        assertEquals(FrostSigningStage.COMPLETE, bobDev.db.frostSigningSessionDao().getSessionById(sessionId)?.stage)
-        assertEquals(FrostSigningStage.COMPLETE, carolDev.db.frostSigningSessionDao().getSessionById(sessionId)?.stage)
+        assertEquals(FrostSigningStage.COMPLETE, bobDev.db.frostSigningSessionDao().getSessionById(sessionId, bobDev.publicKey)?.stage)
+        assertEquals(FrostSigningStage.COMPLETE, carolDev.db.frostSigningSessionDao().getSessionById(sessionId, carolDev.publicKey)?.stage)
     }
 
     @Test
@@ -1828,7 +1861,7 @@ class GroupBunkerJvmTest {
         val aliceDev = createDevice(alice)
         val bobDev = createDevice(bob)
         val carolDev = createDevice(carol)
-        val frostRepo = DatabaseFrostSigningRepository(aliceDev.db, this)
+        val frostRepo = frostRepository(aliceDev, this)
 
         val secret = "crash-after-sigs"
         val authorizer = GroupBunkerAuthorizer(initialSecret = secret)
@@ -1874,11 +1907,11 @@ class GroupBunkerJvmTest {
         val sessionId = withTimeout(10.seconds) { sessionCreated.await() }
 
         deliverKinds(aliceDev, listOf(bobDev, carolDev), listOf(FrostSigningEvents.PROPOSAL), seqStart = 500)
-        FrostSigningManager.decline(aliceDev.db, aliceDev.room, sessionId)
+        FrostSigningManager.decline(aliceDev.db, aliceDev.room, sessionId, aliceDev.publicKey)
         deliverKinds(aliceDev, listOf(bobDev, carolDev), listOf(FrostSigningEvents.DECLINE), seqStart = 600)
 
-        FrostSigningManager.approve(bobDev.db, bobDev.room, sessionId)
-        FrostSigningManager.approve(carolDev.db, carolDev.room, sessionId)
+        FrostSigningManager.approve(bobDev.db, bobDev.room, sessionId, bobDev.publicKey)
+        FrostSigningManager.approve(carolDev.db, carolDev.room, sessionId, carolDev.publicKey)
         deliverKinds(bobDev, listOf(aliceDev), listOf(FrostSigningEvents.NONCE), seqStart = 700)
         deliverKinds(carolDev, listOf(aliceDev), listOf(FrostSigningEvents.NONCE), seqStart = 800)
         deliverKinds(aliceDev, listOf(bobDev, carolDev), listOf(FrostSigningEvents.SIGNER_SET), seqStart = 900)
@@ -1888,34 +1921,34 @@ class GroupBunkerJvmTest {
         // Simulate crash right after applySignatures saved signatures, before SIGNATURE broadcast or COMPLETE transition.
         deleteQueuedKind(aliceDev, FrostSigningEvents.SIGNATURE)
         deleteMarker(aliceDev, sessionId, FrostSigningEvents.SIGNATURE)
-        val postSigSession = aliceDev.db.frostSigningSessionDao().getSessionById(sessionId)!!
+        val postSigSession = aliceDev.db.frostSigningSessionDao().getSessionById(sessionId, aliceDev.publicKey)!!
         aliceDev.db.frostSigningSessionDao().upsert(postSigSession.copy(stage = FrostSigningStage.COLLECTING_PARTIAL_SIGNATURES))
-        assertTrue(aliceDev.db.frostSigningSessionDao().getItems(sessionId).all { it.isSigned() })
+        assertTrue(aliceDev.db.frostSigningSessionDao().getItems(sessionId, aliceDev.publicKey).all { it.isSigned() })
         assertTrue(
             aliceDev.db.giftWrapPayloadDao().getByChatRoomAndKinds(groupSigningPubKey, listOf(FrostSigningEvents.SIGNATURE)).isEmpty(),
         )
-        assertEquals(FrostSigningStage.COLLECTING_PARTIAL_SIGNATURES, bobDev.db.frostSigningSessionDao().getSessionById(sessionId)?.stage)
+        assertEquals(FrostSigningStage.COLLECTING_PARTIAL_SIGNATURES, bobDev.db.frostSigningSessionDao().getSessionById(sessionId, bobDev.publicKey)?.stage)
 
         // Pre-COMPLETE resume repairs missing SIGNATURE and completes.
-        FrostSigningManager.resumeAnswered(aliceDev.db, aliceDev.room)
-        assertEquals(FrostSigningStage.COMPLETE, aliceDev.db.frostSigningSessionDao().getSessionById(sessionId)?.stage)
+        FrostSigningManager.resumeAnswered(aliceDev.db, aliceDev.room, aliceDev.publicKey)
+        assertEquals(FrostSigningStage.COMPLETE, aliceDev.db.frostSigningSessionDao().getSessionById(sessionId, aliceDev.publicKey)?.stage)
         assertEquals(
             1,
             aliceDev.db.giftWrapPayloadDao().getByChatRoomAndKinds(groupSigningPubKey, listOf(FrostSigningEvents.SIGNATURE)).size,
         )
         assertTrue(
-            aliceDev.db.frostSigningSessionDao().getMessage(sessionId, FrostSigningEvents.SIGNATURE, alice) != null,
+            aliceDev.db.frostSigningSessionDao().getMessage(sessionId, aliceDev.publicKey, FrostSigningEvents.SIGNATURE, alice) != null,
         )
 
         // Crash-prefix regression: crash AFTER atomic SIGNATURE + marker write, BEFORE stage = COMPLETE,
         // followed by expiry sweep removing the payload while keeping the durable marker intact.
         deleteQueuedKind(aliceDev, FrostSigningEvents.SIGNATURE)
         aliceDev.db.frostSigningSessionDao().upsert(
-            aliceDev.db.frostSigningSessionDao().getSessionById(sessionId)!!
+            aliceDev.db.frostSigningSessionDao().getSessionById(sessionId, aliceDev.publicKey)!!
                 .copy(stage = FrostSigningStage.COLLECTING_PARTIAL_SIGNATURES),
         )
-        FrostSigningManager.resumeAnswered(aliceDev.db, aliceDev.room)
-        assertEquals(FrostSigningStage.COMPLETE, aliceDev.db.frostSigningSessionDao().getSessionById(sessionId)?.stage)
+        FrostSigningManager.resumeAnswered(aliceDev.db, aliceDev.room, aliceDev.publicKey)
+        assertEquals(FrostSigningStage.COMPLETE, aliceDev.db.frostSigningSessionDao().getSessionById(sessionId, aliceDev.publicKey)?.stage)
         assertTrue(
             aliceDev.db.giftWrapPayloadDao().getByChatRoomAndKinds(groupSigningPubKey, listOf(FrostSigningEvents.SIGNATURE)).isEmpty(),
             "Durable marker written atomically must prevent duplicate SIGNATURE after pre-COMPLETE crash + expiry",
@@ -1923,7 +1956,7 @@ class GroupBunkerJvmTest {
 
         // Restore SIGNATURE payload to finish peer delivery.
         deleteMarker(aliceDev, sessionId, FrostSigningEvents.SIGNATURE)
-        FrostSigningManager.broadcastCompletedSignatureIfMissing(aliceDev.db, sessionId)
+        FrostSigningManager.broadcastCompletedSignatureIfMissing(aliceDev.db, sessionId, aliceDev.publicKey)
         assertEquals(
             1,
             aliceDev.db.giftWrapPayloadDao().getByChatRoomAndKinds(groupSigningPubKey, listOf(FrostSigningEvents.SIGNATURE)).size,
@@ -1932,8 +1965,8 @@ class GroupBunkerJvmTest {
         pumpFrostPayloads(aliceDev, bobDev, carolDev)
         val signResp = assertIs<BunkerResponseEvent>(withTimeout(10.seconds) { responseDeferred.await() })
         assertTrue(signResp.event.verify())
-        assertEquals(FrostSigningStage.COMPLETE, bobDev.db.frostSigningSessionDao().getSessionById(sessionId)?.stage)
-        assertEquals(FrostSigningStage.COMPLETE, carolDev.db.frostSigningSessionDao().getSessionById(sessionId)?.stage)
+        assertEquals(FrostSigningStage.COMPLETE, bobDev.db.frostSigningSessionDao().getSessionById(sessionId, bobDev.publicKey)?.stage)
+        assertEquals(FrostSigningStage.COMPLETE, carolDev.db.frostSigningSessionDao().getSessionById(sessionId, carolDev.publicKey)?.stage)
     }
 
     @Test
@@ -1941,7 +1974,7 @@ class GroupBunkerJvmTest {
         val aliceDev = createDevice(alice)
         val bobDev = createDevice(bob)
         val carolDev = createDevice(carol)
-        val frostRepo = DatabaseFrostSigningRepository(aliceDev.db, this)
+        val frostRepo = frostRepository(aliceDev, this)
 
         val secret = "retention-expiry-secret"
         val authorizer = GroupBunkerAuthorizer(initialSecret = secret)
@@ -1987,14 +2020,14 @@ class GroupBunkerJvmTest {
         val sessionId = withTimeout(10.seconds) { sessionCreated.await() }
 
         pumpFrostPayloads(aliceDev, bobDev, carolDev)
-        FrostSigningManager.decline(aliceDev.db, aliceDev.room, sessionId)
-        FrostSigningManager.approve(bobDev.db, bobDev.room, sessionId)
-        FrostSigningManager.approve(carolDev.db, carolDev.room, sessionId)
+        FrostSigningManager.decline(aliceDev.db, aliceDev.room, sessionId, aliceDev.publicKey)
+        FrostSigningManager.approve(bobDev.db, bobDev.room, sessionId, bobDev.publicKey)
+        FrostSigningManager.approve(carolDev.db, carolDev.room, sessionId, carolDev.publicKey)
         pumpFrostPayloads(aliceDev, bobDev, carolDev)
 
         val signResp = assertIs<BunkerResponseEvent>(withTimeout(10.seconds) { responseDeferred.await() })
         assertTrue(signResp.event.verify())
-        assertEquals(FrostSigningStage.COMPLETE, aliceDev.db.frostSigningSessionDao().getSessionById(sessionId)?.stage)
+        assertEquals(FrostSigningStage.COMPLETE, aliceDev.db.frostSigningSessionDao().getSessionById(sessionId, aliceDev.publicKey)?.stage)
 
         // Verify ProtocolRetention releases completed SIGNATURE payloads and durable marker exists.
         val sigPayload = aliceDev.db.giftWrapPayloadDao()
@@ -2002,7 +2035,7 @@ class GroupBunkerJvmTest {
             .single()
         assertTrue(ProtocolRetention.isReleased(aliceDev.db, sigPayload))
         val marker = aliceDev.db.frostSigningSessionDao()
-            .getMessage(sessionId, FrostSigningEvents.SIGNATURE, alice)
+            .getMessage(sessionId, aliceDev.publicKey, FrostSigningEvents.SIGNATURE, alice)
         assertTrue(marker != null)
 
         val initialTranscriptSigs = aliceDev.db.chatMessageDao()
@@ -2016,8 +2049,8 @@ class GroupBunkerJvmTest {
         )
 
         // Opening the room multiple times calls resumeAnswered: must NOT re-queue SIGNATURE or duplicate transcript lines.
-        FrostSigningManager.resumeAnswered(aliceDev.db, aliceDev.room)
-        FrostSigningManager.resumeAnswered(aliceDev.db, aliceDev.room)
+        FrostSigningManager.resumeAnswered(aliceDev.db, aliceDev.room, aliceDev.publicKey)
+        FrostSigningManager.resumeAnswered(aliceDev.db, aliceDev.room, aliceDev.publicKey)
 
         assertTrue(
             aliceDev.db.giftWrapPayloadDao().getByChatRoomAndKinds(groupSigningPubKey, listOf(FrostSigningEvents.SIGNATURE)).isEmpty(),
@@ -2026,8 +2059,8 @@ class GroupBunkerJvmTest {
 
         // Legacy/markerless COMPLETE session whose payload already expired must ALSO not be resurrected on room resume.
         deleteMarker(aliceDev, sessionId, FrostSigningEvents.SIGNATURE)
-        FrostSigningManager.resumeAnswered(aliceDev.db, aliceDev.room)
-        FrostSigningManager.resumeAnswered(aliceDev.db, aliceDev.room)
+        FrostSigningManager.resumeAnswered(aliceDev.db, aliceDev.room, aliceDev.publicKey)
+        FrostSigningManager.resumeAnswered(aliceDev.db, aliceDev.room, aliceDev.publicKey)
         assertTrue(
             aliceDev.db.giftWrapPayloadDao().getByChatRoomAndKinds(groupSigningPubKey, listOf(FrostSigningEvents.SIGNATURE)).isEmpty(),
             "Legacy markerless COMPLETE session must not resurrect expired SIGNATURE on resumeAnswered",

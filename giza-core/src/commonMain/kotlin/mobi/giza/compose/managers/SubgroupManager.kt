@@ -95,7 +95,7 @@ object SubgroupManager {
         // `FrostSigningManager.proposeSigningBatch` throws outright, and throwing
         // at a button is not a UI. Checked before the size rules because it is the
         // one refusal the user cannot fix by picking differently.
-        if (!FrostSigningManager.canSign(database, parentChatRoomId)) {
+        if (!FrostSigningManager.canSign(database, parentChatRoomId, coordinatorPublicKey)) {
             return "Only a member who holds a share of this group's key can make a subgroup."
         }
 
@@ -164,6 +164,7 @@ object SubgroupManager {
         // subgroup was the old one renamed. Moving the ceremony into the parent's
         // room is what retired that, and this is the whole of what is left.
         val running = database.dkgSessionDao().getLatestSubgroupSessionFor(
+            userPublicKey = coordinatorPublicKey,
             chatRoomId = parentChatRoomId,
             parentChatRoomId = parentChatRoomId,
             participantPublicKeys = DkgSession.formatParticipants(admins).orEmpty()

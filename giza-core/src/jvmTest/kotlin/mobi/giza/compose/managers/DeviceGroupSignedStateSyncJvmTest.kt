@@ -125,6 +125,7 @@ class DeviceGroupSignedStateSyncJvmTest {
             if (it !in databases) databases += it
         }
         val owner = keys.pubKey.toHexKey()
+        val publicKey: String get() = owner
         private val eventsLock = Any()
         val acked = mutableListOf<Event>()
         @Volatile
@@ -582,8 +583,8 @@ class DeviceGroupSignedStateSyncJvmTest {
         assertEquals("Atlas Confederation", ConfederationProfileManager.membership(b.db, confedFixture.chatRoomId)?.name)
 
         // Strictly read-only: Device B holds ZERO DkgSession rows and cannot sign.
-        assertNull(b.db.dkgSessionDao().getSessionById(seeded.dkgSessionId))
-        assertFalse(FrostSigningManager.canSign(b.db, fixture.chatRoomId))
+        assertTrue(b.db.dkgSessionDao().getOwnersOf(seeded.dkgSessionId).isEmpty())
+        assertFalse(FrostSigningManager.canSign(b.db, fixture.chatRoomId, b.publicKey))
     }
 
     @Test
@@ -633,7 +634,7 @@ class DeviceGroupSignedStateSyncJvmTest {
         aCursor = drainDeviceGroupEventsBetween(a, aCursor, b)
 
         assertNotNull(GroupKeyStateManager.keyStateFor(b.db, fixture.chatRoomId))
-        assertFalse(FrostSigningManager.canSign(b.db, fixture.chatRoomId))
+        assertFalse(FrostSigningManager.canSign(b.db, fixture.chatRoomId, b.publicKey))
     }
 
     @Test
@@ -985,7 +986,7 @@ class DeviceGroupSignedStateSyncJvmTest {
         )
         assertEquals(seeded.inboxKeyHex, InboxAnnouncements.announcedKey(b3.db, fixture.chatRoomId))
         assertEquals(listOf(confedFixture.chatRoomId), ConfederationProfileManager.confederationsOf(b3.db, fixture.chatRoomId))
-        assertFalse(FrostSigningManager.canSign(b3.db, fixture.chatRoomId))
+        assertFalse(FrostSigningManager.canSign(b3.db, fixture.chatRoomId, b3.publicKey))
     }
 
     @Test
@@ -1214,7 +1215,7 @@ class DeviceGroupSignedStateSyncJvmTest {
         drainDeviceGroupEventsBetween(a3, a3Cursor, b)
         val adopted = assertNotNull(GroupKeyStateManager.keyStateFor(b.db, fixture.chatRoomId))
         assertEquals(seeded.thresholdPubKey, adopted.thresholdPublicKey)
-        assertFalse(FrostSigningManager.canSign(b.db, fixture.chatRoomId))
+        assertFalse(FrostSigningManager.canSign(b.db, fixture.chatRoomId, b.publicKey))
     }
 
     @Test
@@ -1295,7 +1296,7 @@ class DeviceGroupSignedStateSyncJvmTest {
 
         val adopted = assertNotNull(GroupKeyStateManager.keyStateFor(b3.db, fixture.chatRoomId))
         assertEquals(seeded.thresholdPubKey, adopted.thresholdPublicKey)
-        assertFalse(FrostSigningManager.canSign(b3.db, fixture.chatRoomId))
+        assertFalse(FrostSigningManager.canSign(b3.db, fixture.chatRoomId, b3.publicKey))
     }
 
     @Test

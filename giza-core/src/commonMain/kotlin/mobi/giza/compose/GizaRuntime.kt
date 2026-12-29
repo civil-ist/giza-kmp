@@ -272,7 +272,7 @@ class GizaRuntime(
     }
 
     val dkgRepository: DatabaseDkgRepository by lazy {
-        DatabaseDkgRepository(database = auxDatabaseManager.auxDatabase, ioScope)
+        DatabaseDkgRepository(database = auxDatabaseManager.auxDatabase, ioScope, activeIdentity = activeIdentity)
     }
 
     val frostSigningRepository: DatabaseFrostSigningRepository by lazy {

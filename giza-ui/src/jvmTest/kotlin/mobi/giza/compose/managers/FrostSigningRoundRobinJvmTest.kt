@@ -245,7 +245,7 @@ class FrostSigningRoundRobinJvmTest {
 
         // Fifty sessions made back to back is exactly where a shared seed would
         // show up, and a shared seed is the one mistake here that leaks a share.
-        val seeds = sessions.flatMap { alice.db.frostSigningSessionDao().getItems(it.id) }.map { it.nonceRandom }
+        val seeds = sessions.flatMap { alice.db.frostSigningSessionDao().getItems(it.id, alice.publicKey) }.map { it.nonceRandom }
         assertEquals(50, seeds.toSet().size, "every proposal has its own nonce seed")
         val nonces = relay.log.filter { it.kind == nonce }.map { it.content }
         assertEquals(50, nonces.toSet().size, "every proposal has its own nonce")

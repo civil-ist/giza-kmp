@@ -50,10 +50,17 @@ class CeremonyNetwork private constructor(
 
     enum class Transport { NIP17, MARMOT }
 
-    class Device(val keys: KeyPair) {
+    /**
+     * One member, signed in on a database. Two members may be signed in on the same
+     * one -- two profiles on one phone (docs/two-profiles-in-one-group.md) -- in which
+     * case each is still a participant of its own and [db] is shared between them.
+     */
+    class Device(
+        val keys: KeyPair,
+        val db: GizaDatabase = getRoomDatabase(Room.inMemoryDatabaseBuilder<GizaDatabase>()),
+    ) {
         val publicKey: HexKey = keys.pubKey.toHexKey()
         val privateKey: ByteArray get() = keys.privKey!!
-        val db: GizaDatabase = getRoomDatabase(Room.inMemoryDatabaseBuilder<GizaDatabase>())
 
         override fun toString() = publicKey.take(8)
     }
@@ -81,9 +88,9 @@ class CeremonyNetwork private constructor(
             "$device has no room $roomId"
         }
 
-    /** The ceremony as this device has it, or null if it never recorded one. */
+    /** The ceremony as this member has it, or null if it never recorded one. */
     suspend fun session(device: Device, sessionId: String): DkgSession? =
-        device.db.dkgSessionDao().getSessionById(sessionId)
+        device.db.dkgSessionDao().getSessionById(sessionId, device.publicKey)
 
     suspend fun pendingApproval(device: Device, sessionId: String): DkgApprovalStep? =
         session(device, sessionId)?.let { ChillDkgRitualManager.pendingApproval(device.db, it) }
@@ -111,6 +118,7 @@ class CeremonyNetwork private constructor(
             database = device.db,
             localChatRoom = room(device),
             sessionId = sessionId,
+            userPublicKey = device.publicKey,
             step = step,
             nostrPrivateKey = device.privateKey,
         )
@@ -223,7 +231,7 @@ class CeremonyNetwork private constructor(
         }
     }
 
-    override fun close() = devices.forEach { it.db.close() }
+    override fun close() = devices.map { it.db }.distinct().forEach { it.close() }
 
     companion object {
         private const val MAX_PASSES = 50
@@ -233,8 +241,21 @@ class CeremonyNetwork private constructor(
          * ceremony. The room's id is derived from its members, so every device
          * standing up its own copy lands on the same one.
          */
-        suspend fun nip17(size: Int, subject: String = "Robust group"): CeremonyNetwork {
-            val devices = List(size) { Device(KeyPair()) }
+        suspend fun nip17(
+            size: Int,
+            subject: String = "Robust group",
+            /**
+             * How many of the members, from the first, are profiles signed in on one
+             * phone and so share a database. One means every member has a phone of
+             * their own.
+             */
+            onOneDevice: Int = 1,
+        ): CeremonyNetwork {
+            require(onOneDevice in 1..size)
+            val shared = if (onOneDevice > 1) getRoomDatabase(Room.inMemoryDatabaseBuilder<GizaDatabase>()) else null
+            val devices = List(size) { index ->
+                if (shared != null && index < onOneDevice) Device(KeyPair(), shared) else Device(KeyPair())
+            }
             val everyone = devices.map { it.publicKey }
 
             val rooms = devices.map { device ->

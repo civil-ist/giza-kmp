@@ -1,8 +1,15 @@
 package mobi.giza.compose.ui.view.model
 
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.lifecycle.ViewModelStore
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
+import fr.acinq.bitcoin.ByteVector32
+import fr.acinq.bitcoin.PrivateKey
+import fr.acinq.phoenix.utils.preferences.InternalPrefs
+import fr.acinq.phoenix.utils.preferences.UserPrefs
+import java.io.File
+import java.nio.file.Files
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -18,6 +25,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -28,6 +36,9 @@ import mobi.giza.compose.database.model.types.StoredSecretRecoveryState
 import mobi.giza.compose.database.repository.DatabaseFrostSigningRepository
 import mobi.giza.compose.database.repository.DatabaseStoredSecretRepository
 import mobi.giza.compose.extensions.toHex
+import mobi.giza.compose.identity.Identity
+import mobi.giza.compose.identity.IdentityKind
+import mobi.giza.compose.identity.toWalletId
 import mobi.giza.compose.managers.FrostSigningManager
 import mobi.giza.compose.managers.StoredSecretManager
 import mobi.giza.compose.managers.StoredSecretNetwork
@@ -41,6 +52,7 @@ import mobi.giza.compose.ui.view.state.FrostSigningUIState
 import mobi.giza.compose.ui.view.state.GroupSecretUIState
 import mobi.giza.compose.ui.view.state.GroupSecretsUIState
 import mobi.giza.compose.ui.view.state.ProposalListUIState
+import okio.Path.Companion.toPath
 
 /**
  * Phase 9 of docs/group-stored-secrets.md, on real devices' databases: a proposal made as a
@@ -63,6 +75,27 @@ class StoredSecretScreensJvmTest {
         Dispatchers.resetMain()
         StoredSecretRecoveryManager.beforeRevealCommitForTest = null
         network.close()
+        prefsDirs.forEach { it.deleteRecursively() }
+    }
+
+    private val prefsDirs = mutableListOf<File>()
+
+    /**
+     * The device's own profile as the app would run it. A signing session is one row per
+     * profile (docs/two-profiles-in-one-group.md, D3), and the repository reads as this one.
+     */
+    private fun activeIdentity(device: StoredSecretNetwork.Device): StateFlow<Identity?> {
+        val dir = Files.createTempDirectory("stored-secret-screens-").toFile().also { prefsDirs += it }
+        val privateKey = PrivateKey(ByteVector32(device.privateKey))
+        return MutableStateFlow(
+            Identity.signing(
+                id = privateKey.publicKey().xOnly().toWalletId(),
+                kind = IdentityKind.NostrSecret,
+                nostrPrivateKey = privateKey,
+                userPrefs = UserPrefs(PreferenceDataStoreFactory.createWithPath { dir.resolve("user.preferences_pb").absolutePath.toPath() }),
+                internalPrefs = InternalPrefs(PreferenceDataStoreFactory.createWithPath { dir.resolve("internal.preferences_pb").absolutePath.toPath() }),
+            )
+        )
     }
 
     private fun chatRepository(room: LocalChatRoom) = object : ChatRepository by ChatRepository.NO_OP_CHAT_REPOSITORY {
@@ -116,7 +149,7 @@ class StoredSecretScreensJvmTest {
             GroupSecretUIState.Loading,
             chatRepository(device.room),
             nostrRepository(),
-            DatabaseFrostSigningRepository(device.db, scope),
+            DatabaseFrostSigningRepository(device.db, scope, activeIdentity(device)),
             recoveryRepository(device, reveal),
         ).also { it.initiate() }
         eventually({ vm.uiState as? GroupSecretUIState.Loaded }) { loaded ->
@@ -165,10 +198,10 @@ class StoredSecretScreensJvmTest {
 
         val session = FrostSigningManager.proposeSigning(
             bob.db, bob.room, bob.publicKey, kind = 1, tags = arrayOf(), content = "From the treasury",
-            key = bob.db.dkgSessionDao().getSessionById(treasury.id)!!,
+            key = bob.db.dkgSessionDao().getSessionById(treasury.id, bob.publicKey)!!,
         )
 
-        val frost = DatabaseFrostSigningRepository(bob.db, scope)
+        val frost = DatabaseFrostSigningRepository(bob.db, scope, activeIdentity(bob))
         val secrets = DatabaseStoredSecretRepository(bob.db, MutableStateFlow(null))
         val chat = chatRepository(bob.room)
         val nostr = object : NostrRepository by NostrRepository.NO_OP_NOSTR_REPOSITORY {
@@ -307,7 +340,7 @@ class StoredSecretScreensJvmTest {
         val nostr = object : NostrRepository by NostrRepository.NO_OP_NOSTR_REPOSITORY {
             override suspend fun getProfileWithPublicKey(publicKey: HexKey): mobi.giza.compose.database.model.Profile? = null
         }
-        val frost = DatabaseFrostSigningRepository(bob.db, scope)
+        val frost = DatabaseFrostSigningRepository(bob.db, scope, activeIdentity(bob))
         val vm = GroupSecretViewModel(network.roomId, "secret-1", GroupSecretUIState.Loading, chat, nostr, frost, repo)
 
         vm.reveal("req-1")
@@ -331,14 +364,14 @@ class StoredSecretScreensJvmTest {
 
         val session1 = FrostSigningManager.proposeSigning(
             bob.db, bob.room, bob.publicKey, kind = 1, tags = arrayOf(), content = "Post from treasury 1",
-            key = bob.db.dkgSessionDao().getSessionById(treasury1.id)!!,
+            key = bob.db.dkgSessionDao().getSessionById(treasury1.id, bob.publicKey)!!,
         )
         val session2 = FrostSigningManager.proposeSigning(
             bob.db, bob.room, bob.publicKey, kind = 1, tags = arrayOf(), content = "Post from treasury 2",
-            key = bob.db.dkgSessionDao().getSessionById(treasury2.id)!!,
+            key = bob.db.dkgSessionDao().getSessionById(treasury2.id, bob.publicKey)!!,
         )
 
-        val frost = DatabaseFrostSigningRepository(bob.db, scope)
+        val frost = DatabaseFrostSigningRepository(bob.db, scope, activeIdentity(bob))
         val chat = chatRepository(bob.room)
 
         val vm1 = FrostSigningViewModel(network.roomId, session1.id, bob.publicKey, FrostSigningUIState.Loading, chat, frost).also { it.initiate() }
@@ -387,7 +420,7 @@ class StoredSecretScreensJvmTest {
             GroupSecretUIState.Loading,
             chatRepository(bob.room),
             nostrRepository(),
-            DatabaseFrostSigningRepository(bob.db, scope),
+            DatabaseFrostSigningRepository(bob.db, scope, activeIdentity(bob)),
             recoveryRepository(bob),
         )
         assertTrue(vm.uiState is GroupSecretUIState.Loading)
@@ -430,7 +463,7 @@ class StoredSecretScreensJvmTest {
             GroupSecretUIState.Loading,
             chatRepository(bob.room),
             nostrRepository(),
-            DatabaseFrostSigningRepository(bob.db, scope),
+            DatabaseFrostSigningRepository(bob.db, scope, activeIdentity(bob)),
             repo,
         ).also { it.initiate() }
         eventually({ vm.uiState as? GroupSecretUIState.Loaded }) { it.secret.id == secret.id }

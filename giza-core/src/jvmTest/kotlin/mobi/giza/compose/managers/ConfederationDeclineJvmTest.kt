@@ -58,7 +58,7 @@ class ConfederationDeclineJvmTest {
     }
 
     private suspend fun at(device: GroupInboxHarness.Device, sessionId: String) =
-        assertNotNull(device.db.frostSigningSessionDao().getSessionById(sessionId), "the session reached ${device.name}")
+        assertNotNull(device.db.frostSigningSessionDao().getSessionById(sessionId, device.publicKey), "the session reached ${device.name}")
 
     private suspend fun declines(device: GroupInboxHarness.Device, roomId: HexKey) =
         device.db.marmotInnerEventDao().getByChatRoomAndKinds(roomId, listOf(FrostSigningEvents.DECLINE))
@@ -66,8 +66,8 @@ class ConfederationDeclineJvmTest {
 
     private suspend fun assertAsked(device: GroupInboxHarness.Device, sessionId: String) {
         val session = at(device, sessionId)
-        assertNull(session.signDeclinedAt, "not declined: ${ConfederationRefusal.reasonFor(device.db, sessionId)}")
-        assertTrue(FrostSigningManager.isAwaitingApproval(session, device.db.frostSigningSessionDao().getItems(sessionId)))
+        assertNull(session.signDeclinedAt, "not declined: ${ConfederationRefusal.reasonFor(device.db, sessionId, device.publicKey)}")
+        assertTrue(FrostSigningManager.isAwaitingApproval(session, device.db.frostSigningSessionDao().getItems(sessionId, device.publicKey)))
     }
 
     private suspend fun assertDeclined(device: GroupInboxHarness.Device, roomId: HexKey, sessionId: String, reason: String) {
@@ -83,7 +83,7 @@ class ConfederationDeclineJvmTest {
     fun `a proposal with the group's own admins is put to the member, who reads it`() = runBlocking {
         val session = proposeAtlas()
         assertAsked(signer, session.id)
-        val notes = ConfederationRefusal.notes(signer.db, agora.roomId, session.id, signer.db.frostSigningSessionDao().getItems(session.id).map { Event.fromJson(it.unsignedEventJson) })
+        val notes = ConfederationRefusal.notes(signer.db, agora.roomId, session.id, signer.publicKey, signer.db.frostSigningSessionDao().getItems(session.id, signer.publicKey).map { Event.fromJson(it.unsignedEventJson) })
         assertTrue(notes.any { it.startsWith("Groups: This group, Polis, Ekklesia") }, "$notes")
         assertTrue(notes.any { it.contains("to the admins of Polis, Ekklesia") }, "$notes")
     }
@@ -100,7 +100,7 @@ class ConfederationDeclineJvmTest {
         assertAsked(signer, session.id)
 
         agora.harness.admins = agora.members.take(2).toSet()
-        FrostSigningManager.approve(signer.db, signer.room(), session.id)
+        FrostSigningManager.approve(signer.db, signer.room(), session.id, signer.publicKey)
         assertDeclined(signer, agora.roomId, session.id, ConfederationRefusal.ADMINS)
     }
 
@@ -179,7 +179,7 @@ class ConfederationDeclineJvmTest {
     @Test
     fun `a resent proposal carries its statement and its manifest again`() = runBlocking {
         val session = proposeAtlas()
-        val tags = ConfederationRefusal.carriedTagsFor(proposer.db, session.id) + InboxRefusal.carriedTagsFor(proposer.db, session.id)
+        val tags = ConfederationRefusal.carriedTagsFor(proposer.db, session.id, proposer.publicKey) + InboxRefusal.carriedTagsFor(proposer.db, session.id)
         assertEquals(1, tags.count { it[0] == ConfederationRefusal.RUMOR_TAG })
         assertEquals(1, tags.count { it[0] == InboxReplyManifest.TAG_NAME })
     }

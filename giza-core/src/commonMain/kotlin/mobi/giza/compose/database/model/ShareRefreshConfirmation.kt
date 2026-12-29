@@ -17,9 +17,11 @@ import kotlin.time.Instant
  * It matters for the same reason the nonce rules on `FrostSigningSession` do:
  * it is the one way the whole thing is lost.
  */
-@Entity(primaryKeys = ["dkgSessionId", "baseGeneration"])
+@Entity(primaryKeys = ["dkgSessionId", "userPublicKey", "baseGeneration"])
 data class ShareRefreshConfirmation(
     val dkgSessionId: String,
+    /** The profile that confirmed: each is a recipient of its own (docs/two-profiles-in-one-group.md, D3). */
+    val userPublicKey: String,
     val baseGeneration: Int,
     val refreshSessionId: String,
     val confirmedAt: Instant = Clock.System.now(),

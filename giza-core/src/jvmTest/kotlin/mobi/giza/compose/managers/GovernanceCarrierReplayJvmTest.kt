@@ -181,6 +181,7 @@ class GovernanceCarrierReplayJvmTest {
             listOf(
                 FrostSigningItem(
                     sessionId = proposal.frostSigningSessionId,
+                    userPublicKey = userHex,
                     itemIndex = 0,
                     eventId = signed.id,
                     unsignedEventJson = Event(
@@ -282,14 +283,14 @@ class GovernanceCarrierReplayJvmTest {
         }
 
         try {
-            FrostSigningManager.resumeAnswered(db, room())
+            FrostSigningManager.resumeAnswered(db, room(), userHex)
         } finally {
             db.marmotEngine.beforeEnvelopePreparationRecheckForTest = null
         }
 
         assertTrue(hooked)
         assertEquals(stage, db.governanceProposalDao().getById(proposal.id)?.stage)
-        assertEquals(FrostSigningStage.COMPLETE, db.frostSigningSessionDao().getSessionById(proposal.frostSigningSessionId)?.stage)
+        assertEquals(FrostSigningStage.COMPLETE, db.frostSigningSessionDao().getSessionById(proposal.frostSigningSessionId, userHex)?.stage)
         assertEquals(expectedFallbacks, signatures(proposal.frostSigningSessionId).size)
         assertTrue(db.marmotPublishObligationDao().getAll().isEmpty())
         assertEquals(
@@ -299,7 +300,7 @@ class GovernanceCarrierReplayJvmTest {
 
         GovernanceFollowThrough.pass(db, user)
         if (expectedFallbacks > 0) {
-            FrostSigningManager.broadcastCompletedSignatureIfMissing(db, proposal.frostSigningSessionId)
+            FrostSigningManager.broadcastCompletedSignatureIfMissing(db, proposal.frostSigningSessionId, userHex)
         }
 
         assertEquals(expectedFallbacks, signatures(proposal.frostSigningSessionId).size)

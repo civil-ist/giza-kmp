@@ -72,7 +72,7 @@ object GovernanceFollowThrough {
                         } == true))
         }.forEach { proposal ->
             runCatching {
-                FrostSigningManager.broadcastCompletedSignatureIfMissing(database, proposal.frostSigningSessionId)
+                FrostSigningManager.broadcastCompletedSignaturesIfMissing(database, proposal.frostSigningSessionId)
             }.onFailure {
                 if (it is CancellationException) throw it
                 logger.w("Couldn't backfill signature for ${proposal.frostSigningSessionId.take(8)}…: ${it.message}")
@@ -182,7 +182,7 @@ object GovernanceFollowThrough {
             // the change and deals to the member, it is not the one owed: it would
             // leave them a live share of the next generation
             // (docs/admin-change-rotation.md, H1).
-            val id = ShareGenerations.at(database, database.dkgSessionDao().getSessionById(rotation.dkgSessionId)!!, rotation.baseGeneration)
+            val id = ShareGenerations.at(database, database.dkgSessionDao().getSessionById(rotation.dkgSessionId, rotation.userPublicKey)!!, rotation.baseGeneration)
                 ?.signerIds?.get(member)
             check(id == null || rotation.withheldStandings()[id] == ShareStanding.RETIRED) {
                 "a rotation that still deals to them was already running"

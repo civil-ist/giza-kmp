@@ -19,6 +19,7 @@ import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import mobi.giza.compose.identity.readingAs
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
 import mobi.giza.compose.database.model.ChatMessage
@@ -148,6 +149,7 @@ class FrostSigningDeclineJvmTest {
             db.dkgSessionDao().upsert(
                 DkgParticipantMessage(
                     sessionId = ceremonyId,
+                    userPublicKey = owner,
                     participantPublicKey = member,
                     kind = DkgRitualEvents.HOST_KEY,
                     payload = hostKeys[i]
@@ -191,6 +193,7 @@ class FrostSigningDeclineJvmTest {
             listOf(
                 FrostSigningItem(
                     sessionId = session.id,
+                    userPublicKey = session.userPublicKey,
                     itemIndex = 0,
                     unsignedEventJson = "{}",
                     eventId = "e".repeat(64),
@@ -224,7 +227,7 @@ class FrostSigningDeclineJvmTest {
     private suspend fun refusalFrom(sessionId: String, member: HexKey) =
         receive(sessionId, FrostSigningEvents.DECLINE, member, "Declined to sign")
 
-    private suspend fun session(id: String) = db.frostSigningSessionDao().getSessionById(id)!!
+    private suspend fun session(id: String) = db.frostSigningSessionDao().getSessionById(id, room.chatRoom.userPublicKey)!!
 
     private suspend fun transcript(type: String) = db.chatMessageDao()
         .getChatMessagesByChatRoomId(roomId)
@@ -251,7 +254,7 @@ class FrostSigningDeclineJvmTest {
 
         // It is on file, counted, and said in the room -- with the arithmetic,
         // so the group can see how close to ending the session now is.
-        assertNotNull(db.frostSigningSessionDao().getMessage(session.id, FrostSigningEvents.DECLINE, bob))
+        assertNotNull(db.frostSigningSessionDao().getMessage(session.id, session.userPublicKey, FrostSigningEvents.DECLINE, bob))
         val declined = transcript(ChatMessage.TYPE_FROST_DECLINED)
         assertEquals(1, declined.size)
         assertEquals(bob, declined.single().senderPublicKey)
@@ -316,7 +319,7 @@ class FrostSigningDeclineJvmTest {
         refusalFrom(session.id, stranger)
 
         assertEquals(FrostSigningStage.COLLECTING_NONCES, session(session.id).stage)
-        assertNull(db.frostSigningSessionDao().getMessage(session.id, FrostSigningEvents.DECLINE, stranger))
+        assertNull(db.frostSigningSessionDao().getMessage(session.id, session.userPublicKey, FrostSigningEvents.DECLINE, stranger))
         assertEquals(listOf(bob), transcript(ChatMessage.TYPE_FROST_DECLINED).map { it.senderPublicKey })
     }
 
@@ -372,7 +375,7 @@ class FrostSigningDeclineJvmTest {
         openDevice(owner = bob)
         val session = proposalArrivedAt(bob)
 
-        FrostSigningManager.decline(db, room, session.id)
+        FrostSigningManager.decline(db, room, session.id, bob)
 
         // Bob's answer is on his row, published to the group, and counted on
         // his own device the way it will be on every other. The session is
@@ -381,13 +384,13 @@ class FrostSigningDeclineJvmTest {
         assertNotNull(after.signDeclinedAt)
         assertNull(after.signApprovedAt)
         assertEquals(FrostSigningStage.COLLECTING_NONCES, after.stage)
-        assertNotNull(db.frostSigningSessionDao().getMessage(session.id, FrostSigningEvents.DECLINE, bob))
+        assertNotNull(db.frostSigningSessionDao().getMessage(session.id, session.userPublicKey, FrostSigningEvents.DECLINE, bob))
         assertEquals(1, queued(FrostSigningEvents.DECLINE).size)
         assertEquals(emptyList(), queued(FrostSigningEvents.NONCE))
         assertEquals(emptyList(), queued(FrostSigningEvents.FAILURE))
 
         // He is not asked again: the decision was his to make once.
-        assertFalse(FrostSigningManager.isAwaitingApproval(after, db.frostSigningSessionDao().getItems(session.id)))
+        assertFalse(FrostSigningManager.isAwaitingApproval(after, db.frostSigningSessionDao().getItems(session.id, session.userPublicKey)))
 
         val declined = transcript(ChatMessage.TYPE_FROST_DECLINED).single()
         assertTrue(declined.isUserMessage)
@@ -407,7 +410,7 @@ class FrostSigningDeclineJvmTest {
         refusalFrom(session.id, carol)
         assertEquals(FrostSigningStage.COLLECTING_NONCES, session(session.id).stage)
 
-        FrostSigningManager.decline(db, room, session.id)
+        FrostSigningManager.decline(db, room, session.id, bob)
 
         // The refusal still goes out -- the others count it the same way -- and
         // the ending is written in Bob's own name, since his was the answer that
@@ -433,7 +436,7 @@ class FrostSigningDeclineJvmTest {
         receive(session.id, FrostSigningEvents.NONCE, carol, "00".repeat(66))
 
         assertEquals(1, queued(FrostSigningEvents.DECLINE).size)
-        assertNotNull(db.frostSigningSessionDao().getMessage(session.id, FrostSigningEvents.DECLINE, bob))
+        assertNotNull(db.frostSigningSessionDao().getMessage(session.id, session.userPublicKey, FrostSigningEvents.DECLINE, bob))
         assertEquals(FrostSigningStage.COLLECTING_NONCES, session(session.id).stage)
     }
 
@@ -447,7 +450,7 @@ class FrostSigningDeclineJvmTest {
         // and no refusal or nonce of theirs would count. What the screen lists
         // is who put a host key into the ceremony -- the same rows the manager
         // places signer ids over -- and the room's roster is never consulted.
-        val shareHolders = DatabaseFrostSigningRepository(db, this)
+        val shareHolders = DatabaseFrostSigningRepository(db, this, readingAs(room.chatRoom.userPublicKey))
             .observeShareHolders(session.dkgSessionId)
             .first()
 
@@ -459,8 +462,8 @@ class FrostSigningDeclineJvmTest {
         openDevice(owner = bob)
         val session = proposalArrivedAt(bob)
 
-        FrostSigningManager.approve(db, room, session.id)
-        FrostSigningManager.decline(db, room, session.id)
+        FrostSigningManager.approve(db, room, session.id, bob)
+        FrostSigningManager.decline(db, room, session.id, bob)
 
         // A stale screen cannot take back a nonce that has gone out. The session
         // holds one answer from this device, and it is the first one.
@@ -481,8 +484,8 @@ class FrostSigningDeclineJvmTest {
 
         assertEquals(FrostSigningStage.COLLECTING_NONCES, session(session.id).stage)
         assertNull(session(session.id).failureReason)
-        assertNull(db.frostSigningSessionDao().getMessage(session.id, FrostSigningEvents.NONCE, stranger))
-        assertNull(db.frostSigningSessionDao().getMessage(session.id, FrostSigningEvents.PARTIAL_SIGNATURE, stranger))
+        assertNull(db.frostSigningSessionDao().getMessage(session.id, session.userPublicKey, FrostSigningEvents.NONCE, stranger))
+        assertNull(db.frostSigningSessionDao().getMessage(session.id, session.userPublicKey, FrostSigningEvents.PARTIAL_SIGNATURE, stranger))
         assertTrue(transcript(ChatMessage.TYPE_FROST_FAILED).isEmpty())
     }
 
@@ -523,18 +526,18 @@ class FrostSigningDeclineJvmTest {
                 nostrPrivateKey = aliceSecret,
             )
             assertNull(
-                db.dkgSessionDao().getMessage(dkgId, kind, stranger),
+                db.dkgSessionDao().getMessage(dkgId, alice, kind, stranger),
                 "nonparticipant DKG message kind $kind should not be stored",
             )
         }
-        assertEquals(DkgRitualStage.COLLECTING_HOST_KEYS, db.dkgSessionDao().getSessionById(dkgId)!!.stage)
+        assertEquals(DkgRitualStage.COLLECTING_HOST_KEYS, db.dkgSessionDao().getSessionById(dkgId, alice)!!.stage)
     }
 
     @Test
     fun `M3 - late FAILURE or DECLINE cannot override an open FROST session with verified signatures`() = runBlocking {
         openDevice()
         val session = propose()
-        val item = db.frostSigningSessionDao().getItems(session.id).single()
+        val item = db.frostSigningSessionDao().getItems(session.id, session.userPublicKey).single()
 
         // Produce a valid Schnorr signature under the room's derived threshold key and store it
         // on the item while the session row is still in COLLECTING_NONCES (before advance/complete).
@@ -581,7 +584,7 @@ class FrostSigningDeclineJvmTest {
             data = unsignedId.hexToByteArray(),
             privKey = tweakedSecret.value.toByteArray(),
         ).toHex()
-        val item = db.frostSigningSessionDao().getItems(session.id).single()
+        val item = db.frostSigningSessionDao().getItems(session.id, session.userPublicKey).single()
         db.frostSigningSessionDao().upsertItems(
             listOf(
                 item.copy(
@@ -594,11 +597,11 @@ class FrostSigningDeclineJvmTest {
 
         assertNull(session(session.id).signApprovedAt)
         assertNull(session(session.id).signDeclinedAt)
-        assertFalse(FrostSigningManager.isAwaitingApproval(session(session.id), db.frostSigningSessionDao().getItems(session.id)))
+        assertFalse(FrostSigningManager.isAwaitingApproval(session(session.id), db.frostSigningSessionDao().getItems(session.id, session.userPublicKey)))
 
         // Share rotation calls failRotated() for older-generation sessions before wiping shares.
         // Instead of failing or leaving the signed session stranded open, it must complete and apply it.
-        FrostSigningManager.failRotated(db, session.dkgSessionId, (session.generation ?: 0) + 1)
+        FrostSigningManager.failRotated(db, session.dkgSessionId, session.userPublicKey, (session.generation ?: 0) + 1)
 
         val after = session(session.id)
         assertEquals(FrostSigningStage.COMPLETE, after.stage, "rotation must complete an already-signed session")
@@ -610,7 +613,7 @@ class FrostSigningDeclineJvmTest {
     @Test
     fun `M3 - generation-0 ceremony with unauthorized legacy HOST_KEY row does not shift signerIds or authorize stranger FAILURE`() = runBlocking {
         openDevice(owner = alice)
-        val key = db.dkgSessionDao().getSessionById(ceremonyId)!!
+        val key = db.dkgSessionDao().getSessionById(ceremonyId, alice)!!
         db.dkgSessionDao().upsert(
             key.copy(participantPublicKeys = DkgSession.formatParticipants(setOf(alice, bob, carol)))
         )
@@ -618,13 +621,14 @@ class FrostSigningDeclineJvmTest {
         db.dkgSessionDao().upsert(
             DkgParticipantMessage(
                 sessionId = ceremonyId,
+                userPublicKey = alice,
                 participantPublicKey = stranger,
                 kind = DkgRitualEvents.HOST_KEY,
                 payload = "00".padEnd(66, '0'),
             )
         )
 
-        val updatedKey = db.dkgSessionDao().getSessionById(ceremonyId)!!
+        val updatedKey = db.dkgSessionDao().getSessionById(ceremonyId, alice)!!
         val shares = assertNotNull(ShareGenerations.at(db, updatedKey, 0))
         assertEquals(mapOf(alice to 0, bob to 1, carol to 2), shares.signerIds)
         assertEquals(mapOf(alice to 0, bob to 1, carol to 2), shares.participantIds)
@@ -657,16 +661,16 @@ class FrostSigningDeclineJvmTest {
             data = id1.hexToByteArray(),
             privKey = tweakedSecret.value.toByteArray(),
         ).toHex()
-        val item1 = db.frostSigningSessionDao().getItems(session1.id).single()
+        val item1 = db.frostSigningSessionDao().getItems(session1.id, session1.userPublicKey).single()
         db.frostSigningSessionDao().upsertItems(
             listOf(item1.copy(unsignedEventJson = event1.toJson(), eventId = id1, signature = sig1))
         )
 
         assertNull(session(session1.id).signApprovedAt)
         assertNull(session(session1.id).signDeclinedAt)
-        assertFalse(FrostSigningManager.isAwaitingApproval(session(session1.id), db.frostSigningSessionDao().getItems(session1.id)))
+        assertFalse(FrostSigningManager.isAwaitingApproval(session(session1.id), db.frostSigningSessionDao().getItems(session1.id, session1.userPublicKey)))
 
-        FrostSigningManager.resumeAnswered(db, room)
+        FrostSigningManager.resumeAnswered(db, room, bob)
         assertEquals(FrostSigningStage.COMPLETE, session(session1.id).stage, "resumeAnswered must complete unanswered signed sessions")
         assertTrue(transcript(ChatMessage.TYPE_FROST_FAILED).isEmpty())
         assertEquals(1, transcript(ChatMessage.TYPE_FROST_COMPLETE).size)
@@ -697,6 +701,7 @@ class FrostSigningDeclineJvmTest {
             listOf(
                 FrostSigningItem(
                     sessionId = session2.id,
+                    userPublicKey = session2.userPublicKey,
                     itemIndex = 0,
                     unsignedEventJson = event2.toJson(),
                     eventId = id2,

@@ -176,6 +176,7 @@ internal class OneOnlineGroup(
             db.dkgSessionDao().upsert(
                 DkgParticipantMessage(
                     sessionId = ceremonyId,
+                    userPublicKey = members[index],
                     participantPublicKey = member,
                     kind = DkgRitualEvents.HOST_KEY,
                     payload = hostKeys[memberIndex]
@@ -255,7 +256,7 @@ internal class OneOnlineGroup(
      */
     private suspend fun fingerprint(device: Device): List<String> =
         outbox(device).map { it.id } +
-            device.db.frostSigningSessionDao().getSessionsForChatRoom(roomId)
+            device.db.frostSigningSessionDao().getSessionsForChatRoom(roomId, device.publicKey)
                 .sortedBy { it.id }
                 .map { "${it.id}:${it.stage}:${it.signerIds}:${it.signApprovedAt != null}" }
 
@@ -331,7 +332,7 @@ internal class OneOnlineGroup(
         // nothing killed mid-step, is exactly as far as catching up already did.
         // With something killed, it is where the rest goes out.
         val caughtUp = unpublished(device).map { it.id }
-        asOnline(device) { FrostSigningManager.resumeAnswered(device.db, device.room) }
+        asOnline(device) { FrostSigningManager.resumeAnswered(device.db, device.room, device.publicKey) }
         if (unread.none(storeOnly)) {
             assertEquals(
                 caughtUp,
@@ -397,7 +398,7 @@ internal class OneOnlineGroup(
                 createdAt = template.createdAt
             )
         }
-        device.db.frostSigningSessionDao().getItems(session.id).forEach { labelOfEvent[it.eventId] = n }
+        device.db.frostSigningSessionDao().getItems(session.id, device.publicKey).forEach { labelOfEvent[it.eventId] = n }
         session
     }
 
@@ -412,7 +413,7 @@ internal class OneOnlineGroup(
                     events = labels.map(::dialect)
                 )
             }
-            device.db.frostSigningSessionDao().getItems(session.id).forEachIndexed { index, item ->
+            device.db.frostSigningSessionDao().getItems(session.id, device.publicKey).forEachIndexed { index, item ->
                 labelOfEvent[item.eventId] = labels.first + index
             }
             session
@@ -436,11 +437,11 @@ internal class OneOnlineGroup(
     // ---- What a member sees, and does -------------------------------------
 
     suspend fun sessions(device: Device) =
-        device.db.frostSigningSessionDao().getSessionsForChatRoom(roomId)
+        device.db.frostSigningSessionDao().getSessionsForChatRoom(roomId, device.publicKey)
 
     /** The labels a session signs, in item order. */
     suspend fun labelsOf(device: Device, session: FrostSigningSession): List<Int> =
-        device.db.frostSigningSessionDao().getItems(session.id).map { item ->
+        device.db.frostSigningSessionDao().getItems(session.id, device.publicKey).map { item ->
             assertNotNull(labelOfEvent[item.eventId], "${device.name} holds a session nobody proposed")
         }
 
@@ -460,6 +461,7 @@ internal class OneOnlineGroup(
         val tallies = device.db.frostSigningSessionDao()
             .observeSignerTalliesForChatRoom(
                 chatRoomId = roomId,
+                userPublicKey = device.publicKey,
                 kinds = listOf(FrostSigningEvents.NONCE, FrostSigningEvents.PARTIAL_SIGNATURE),
                 hostKeyKind = DkgRitualEvents.HOST_KEY
             )
@@ -467,7 +469,7 @@ internal class OneOnlineGroup(
             .groupBy { it.sessionId }
 
         return sessions(device).associate { session ->
-            val items = device.db.frostSigningSessionDao().getItems(session.id)
+            val items = device.db.frostSigningSessionDao().getItems(session.id, device.publicKey)
             fun counted(kind: Kind) =
                 tallies[session.id].orEmpty().firstOrNull { it.kind == kind }?.members ?: 0
 
@@ -498,7 +500,7 @@ internal class OneOnlineGroup(
 
         batch.forEach { label ->
             val session = sessionFor(device, label)
-            asOnline(device) { FrostSigningManager.approve(device.db, device.room, session.id) }
+            asOnline(device) { FrostSigningManager.approve(device.db, device.room, session.id, device.publicKey) }
         }
 
         return batch
@@ -507,13 +509,13 @@ internal class OneOnlineGroup(
     /** "Don't sign" on one row. */
     suspend fun decline(device: Device, label: Int) {
         val session = sessionFor(device, label)
-        asOnline(device) { FrostSigningManager.decline(device.db, device.room, session.id) }
+        asOnline(device) { FrostSigningManager.decline(device.db, device.room, session.id, device.publicKey) }
     }
 
     /** The proposer's *Ask again* on one row; whether anything went out. */
     suspend fun askAgain(device: Device, label: Int): Boolean {
         val session = sessionFor(device, label)
-        return asOnline(device) { FrostSigningManager.resend(device.db, device.room, session.id) }
+        return asOnline(device) { FrostSigningManager.resend(device.db, device.room, session.id, device.publicKey) }
     }
 
     // ---- Reading the finished wire -----------------------------------------
@@ -521,7 +523,7 @@ internal class OneOnlineGroup(
     /** Nonces [coordinator] holds from members the session's signer set then left out. */
     suspend fun unusedNonces(coordinator: Device): Int = sessions(coordinator).sumOf { session ->
         val chosen = session.signerIdList() ?: return@sumOf 0
-        coordinator.db.frostSigningSessionDao().getMessagesByKind(session.id, FrostSigningEvents.NONCE)
+        coordinator.db.frostSigningSessionDao().getMessagesByKind(session.id, coordinator.publicKey, FrostSigningEvents.NONCE)
             .count { signerIdOf(it.signerPublicKey) !in chosen }
     }
 
@@ -533,13 +535,13 @@ internal class OneOnlineGroup(
      */
     suspend fun isPartFor(coordinator: Device, queued: Queued): Boolean {
         val sessionId = assertNotNull(queued.sessionId)
-        val session = assertNotNull(coordinator.db.frostSigningSessionDao().getSessionById(sessionId))
-        val items = coordinator.db.frostSigningSessionDao().getItems(sessionId)
+        val session = assertNotNull(coordinator.db.frostSigningSessionDao().getSessionById(sessionId, coordinator.publicKey))
+        val items = coordinator.db.frostSigningSessionDao().getItems(sessionId, coordinator.publicKey)
         val signerIds = assertNotNull(session.signerIdList())
         val signerId = signerIdOf(queued.publicKey)
 
         val theirNonces = assertNotNull(
-            coordinator.db.frostSigningSessionDao().getMessage(sessionId, FrostSigningEvents.NONCE, queued.publicKey)
+            coordinator.db.frostSigningSessionDao().getMessage(sessionId, coordinator.publicKey, FrostSigningEvents.NONCE, queued.publicKey)
         ).payload.split(",")
         val parts = queued.content.split(",")
         val tweakCache = SharedKeyDerivation.derive(thresholdPublicKey, session.pathIndices()).cache

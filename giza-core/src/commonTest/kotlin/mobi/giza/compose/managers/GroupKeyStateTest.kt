@@ -294,6 +294,7 @@ class GroupKeyStateTest {
 
     private fun itemOver(unsignedEvent: Event) = FrostSigningItem(
         sessionId = "s".repeat(64),
+        userPublicKey = "u".repeat(64),
         itemIndex = 0,
         unsignedEventJson = unsignedEvent.toJson(),
         eventId = unsignedEvent.id,

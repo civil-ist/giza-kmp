@@ -151,7 +151,7 @@ internal object GroupFixtures {
         )
         (members + owner).forEachIndexed { index, member ->
             db.dkgSessionDao().upsert(
-                DkgParticipantMessage(sessionId = ceremonyId, participantPublicKey = member, kind = DkgRitualEvents.HOST_KEY, payload = "0${index + 1}".repeat(33))
+                DkgParticipantMessage(sessionId = ceremonyId, userPublicKey = owner, participantPublicKey = member, kind = DkgRitualEvents.HOST_KEY, payload = "0${index + 1}".repeat(33))
             )
         }
         return requireNotNull(db.chatRoomDao().findChatRoomById(roomId))

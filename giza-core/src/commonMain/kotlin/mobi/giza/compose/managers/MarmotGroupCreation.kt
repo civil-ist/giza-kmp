@@ -302,7 +302,7 @@ object MarmotGroupCreation {
             keyPackageLookupTimeout = keyPackageLookupTimeout,
             profile = profile,
             signer = signer,
-            pinnedKeyPackageIds = pinnedKeyPackageIdsFor(database, ceremony.id),
+            pinnedKeyPackageIds = pinnedKeyPackageIdsFor(database, ceremony.id, ceremony.userPublicKey),
         )
     }
 
@@ -353,9 +353,9 @@ object MarmotGroupCreation {
      * room it ran in -- or null where this device holds no key state for the room,
      * no record of that ceremony, or no longer the room it ran in.
      */
-    suspend fun ceremonyOf(database: GizaDatabase, chatRoomId: String): Pair<DkgSession, LocalChatRoom>? {
+    suspend fun ceremonyOf(database: GizaDatabase, chatRoomId: String, userPublicKey: HexKey): Pair<DkgSession, LocalChatRoom>? {
         val state = database.groupKeyStateDao().getByChatRoomId(chatRoomId) ?: return null
-        val ceremony = database.dkgSessionDao().getSessionById(state.dkgSessionId) ?: return null
+        val ceremony = database.dkgSessionDao().getSessionById(state.dkgSessionId, userPublicKey) ?: return null
         val ceremonyRoom = database.chatRoomDao().findChatRoomById(ceremony.chatRoomId) ?: return null
         return ceremony to ceremonyRoom
     }
@@ -387,7 +387,7 @@ object MarmotGroupCreation {
             publicKeys = uninvited.toList(),
             timeout = keyPackageLookupTimeout,
             profile = room.chatRoom.marmotProfile(),
-            pinnedKeyPackageIds = pinnedKeyPackageIdsFor(database, ceremony.id),
+            pinnedKeyPackageIds = pinnedKeyPackageIdsFor(database, ceremony.id, ceremony.userPublicKey),
             ownerPublicKey = ceremony.userPublicKey,
         )
         val missing = keyPackages.filter { it.second == null }.map { it.first }
@@ -447,9 +447,9 @@ object MarmotGroupCreation {
      * Exact `kind:30443` KeyPackage event IDs pinned on each participant's `HOST_KEY` message
      * (`dkg_kp` tag) for [ceremonyId], keyed by lowercase participant public key.
      */
-    suspend fun pinnedKeyPackageIdsFor(database: GizaDatabase, ceremonyId: String): Map<HexKey, HexKey> =
+    suspend fun pinnedKeyPackageIdsFor(database: GizaDatabase, ceremonyId: String, userPublicKey: HexKey): Map<HexKey, HexKey> =
         database.dkgSessionDao()
-            .getMessagesByKind(ceremonyId, DkgRitualEvents.HOST_KEY)
+            .getMessagesByKind(ceremonyId, userPublicKey, DkgRitualEvents.HOST_KEY)
             .mapNotNull { message ->
                 message.keyPackageEventId?.lowercase()?.let { kpId ->
                     message.participantPublicKey.lowercase() to kpId

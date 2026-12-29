@@ -152,7 +152,7 @@ class FrostSigningNip34JvmTest {
             activeUserPublicKey = proposedAuthor,
             initialFrostSigningUIState = FrostSigningUIState.Loaded(
                 localChatRoom = room,
-                items = listOf(FrostSigningItem(sessionId, 0, event.toJson(), event.id, "f".repeat(64))),
+                items = listOf(FrostSigningItem(sessionId, proposedAuthor, 0, event.toJson(), event.id, "f".repeat(64))),
             ),
             chatRepository = chatRepository,
             frostSigningRepository = FrostSigningRepository.NO_OP_FROST_SIGNING_REPOSITORY,

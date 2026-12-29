@@ -93,7 +93,7 @@ class DkgKeyPackagePinningJvmTest {
             assertEquals(signedKp.id.lowercase(), DkgRitualEvents.parseKeyPackageEventId(hostKeyEvent.tags))
 
             val participantOwnRow = assertNotNull(
-                participant.db.dkgSessionDao().getMessage(session.id, DkgRitualEvents.HOST_KEY, participant.publicKey)
+                participant.db.dkgSessionDao().getMessage(session.id, participant.publicKey, DkgRitualEvents.HOST_KEY, participant.publicKey)
             )
             assertEquals(signedKp.id.lowercase(), participantOwnRow.keyPackageEventId)
 
@@ -110,12 +110,12 @@ class DkgKeyPackagePinningJvmTest {
             network.deliverUntilQuiet()
 
             val coordRow = assertNotNull(
-                coordinator.db.dkgSessionDao().getMessage(session.id, DkgRitualEvents.HOST_KEY, participant.publicKey)
+                coordinator.db.dkgSessionDao().getMessage(session.id, coordinator.publicKey, DkgRitualEvents.HOST_KEY, participant.publicKey)
             )
             assertEquals(signedKp.id.lowercase(), coordRow.keyPackageEventId)
             assertEquals(
                 mapOf(participant.publicKey.lowercase() to signedKp.id.lowercase()),
-                MarmotGroupCreation.pinnedKeyPackageIdsFor(coordinator.db, session.id),
+                MarmotGroupCreation.pinnedKeyPackageIdsFor(coordinator.db, session.id, coordinator.publicKey),
             )
 
             val coordSyncs = coordinator.db.synchronizeNostrEventRequestDao().getAll()

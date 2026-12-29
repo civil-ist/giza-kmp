@@ -532,7 +532,7 @@ class SubgroupManagerJvmTest {
             )
 
             val proposed = Event.fromJson(
-                assertNotNull(db.frostSigningSessionDao().getItems(session.id).firstOrNull())
+                assertNotNull(db.frostSigningSessionDao().getItems(session.id, session.userPublicKey).firstOrNull())
                     .unsignedEventJson
             )
 
@@ -610,7 +610,7 @@ class SubgroupManagerJvmTest {
 
         assertTrue(refused.exceptionOrNull() is IllegalStateException)
         assertTrue("guarded wallets" in refused.exceptionOrNull()?.message.orEmpty(), "the reason says why")
-        assertTrue(db.frostSigningSessionDao().getSessionsForChatRoom(parentRoomId).isEmpty())
+        assertTrue(db.frostSigningSessionDao().getSessionsForChatRoom(parentRoomId, user).isEmpty())
     }
 
     // ---- fixtures ----------------------------------------------------------
@@ -628,7 +628,7 @@ class SubgroupManagerJvmTest {
             adminPublicKeys = listOf(user, alice, bob),
             name = "Translation team",
         )
-        return Event.fromJson(assertNotNull(db.frostSigningSessionDao().getItems(session.id).firstOrNull()).unsignedEventJson)
+        return Event.fromJson(assertNotNull(db.frostSigningSessionDao().getItems(session.id, session.userPublicKey).firstOrNull()).unsignedEventJson)
     }
 
     /**
@@ -820,6 +820,7 @@ class SubgroupManagerJvmTest {
                 db.dkgSessionDao().upsert(
                     DkgParticipantMessage(
                         sessionId = "parent-ceremony",
+                        userPublicKey = user,
                         participantPublicKey = member,
                         kind = DkgRitualEvents.HOST_KEY,
                         payload = "0${index + 1}".repeat(33)

@@ -673,7 +673,7 @@ class GovernanceGateJvmTest {
         holders.forEachIndexed { i, holder ->
             db.dkgSessionDao().upsert(
                 mobi.giza.compose.database.model.DkgParticipantMessage(
-                    sessionId = ceremonyId, participantPublicKey = holder,
+                    sessionId = ceremonyId, userPublicKey = userHex, participantPublicKey = holder,
                     kind = mobi.giza.compose.nostr.dkg.DkgRitualEvents.HOST_KEY, payload = hosts[i],
                 )
             )
@@ -708,10 +708,10 @@ class GovernanceGateJvmTest {
         roomKeyHeldBy(listOf(dana.hex, userHex))
         val refused = assertFailsWith<IllegalStateException> { PromotionManager.offer(db, room(), userHex, erin.hex) }
         assertTrue("Rotate the group's shares once" in refused.message.orEmpty(), refused.message)
-        assertTrue(db.shareRefreshDao().getSessionsForKey(ceremonyId).isEmpty())
+        assertTrue(db.shareRefreshDao().getSessionsForKey(ceremonyId, userHex).isEmpty())
 
         PromotionManager.offer(db, room(), userHex, erin.hex, user.privKey!!)
-        val rotation = db.shareRefreshDao().getSessionsForKey(ceremonyId).single()
+        val rotation = db.shareRefreshDao().getSessionsForKey(ceremonyId, userHex).single()
         assertEquals(0, rotation.baseGeneration)
         assertEquals(emptyMap(), rotation.withheldStandings(), "the rotation before a promotion left someone out")
         assertEquals(listOf(erin.hex), db.marmotInnerEventDao().getByChatRoomAndKinds(roomId, listOf(PromotionEvents.OFFER))
@@ -736,8 +736,8 @@ class GovernanceGateJvmTest {
         assertFalse(PromotionManager.readyToPropose(db, room(), userHex, offer), "proposed while its rotation ran")
         assertTrue(lines(ChatMessage.TYPE_CHANGE_NOT_APPLIED).isEmpty())
 
-        val rotation = db.shareRefreshDao().getSessionsForKey(ceremonyId).single()
-        ShareRefreshManager.abandon(db, room(), rotation.id)
+        val rotation = db.shareRefreshDao().getSessionsForKey(ceremonyId, userHex).single()
+        ShareRefreshManager.abandon(db, room(), rotation.id, userHex)
         assertFalse(PromotionManager.readyToPropose(db, room(), userHex, offer))
         assertTrue(lines(ChatMessage.TYPE_CHANGE_NOT_APPLIED).single().content.startsWith("Couldn't make Erin an admin"))
         assertTrue(db.marmotInnerEventDao().getByChatRoomAndKinds(roomId, listOf(PromotionEvents.OFFER)).isEmpty(), "the offer stayed")
@@ -777,7 +777,7 @@ class GovernanceGateJvmTest {
         }
         assertEquals(AdminGovernance.ROTATION_PENDING_REFUSAL, refused.message)
         assertTrue(db.governanceProposalDao().getAll().isEmpty())
-        assertTrue(db.frostSigningSessionDao().getSessionsForChatRoom(roomId).isEmpty(), "a signature was asked for")
+        assertTrue(db.frostSigningSessionDao().getSessionsForChatRoom(roomId, userHex).isEmpty(), "a signature was asked for")
     }
 
     @Test
@@ -1133,21 +1133,23 @@ class GovernanceGateJvmTest {
         erinAddedSigned()
         roomKeyHeldBy(listOf(dana.hex, userHex))
         // Move key to generation 1 with a matching signed GroupKeyState so no rotation is pending.
-        val keyRow = db.dkgSessionDao().getSessionById(ceremonyId)!!
+        val keyRow = db.dkgSessionDao().getSessionById(ceremonyId, userHex)!!
         val gen1 = mobi.giza.compose.database.model.KeyShareGeneration(
             dkgSessionId = ceremonyId,
+            userPublicKey = userHex,
             generation = 1,
             secretShare = keyRow.secretShare,
             publicShares = keyRow.publicShares!!,
             state = mobi.giza.compose.database.model.types.ShareGenerationState.ACTIVE,
         )
         db.keyShareDao().upsert(gen1)
-        val hosts = db.dkgSessionDao().getMessagesByKind(ceremonyId, mobi.giza.compose.nostr.dkg.DkgRitualEvents.HOST_KEY)
+        val hosts = db.dkgSessionDao().getMessagesByKind(ceremonyId, userHex, mobi.giza.compose.nostr.dkg.DkgRitualEvents.HOST_KEY)
             .sortedBy { it.payload.lowercase() }
         db.keyShareDao().upsert(
             hosts.mapIndexed { idx, row ->
                 mobi.giza.compose.database.model.KeyShareMember(
                     dkgSessionId = ceremonyId,
+                    userPublicKey = userHex,
                     generation = 1,
                     participantId = idx,
                     memberPublicKey = row.participantPublicKey,
@@ -1201,21 +1203,23 @@ class GovernanceGateJvmTest {
         erinAddedSigned()
         roomKeyHeldBy(listOf(dana.hex, userHex))
         // Move key to generation 1 with a matching signed GroupKeyState so no rotation is pending.
-        val keyRow = db.dkgSessionDao().getSessionById(ceremonyId)!!
+        val keyRow = db.dkgSessionDao().getSessionById(ceremonyId, userHex)!!
         val gen1 = mobi.giza.compose.database.model.KeyShareGeneration(
             dkgSessionId = ceremonyId,
+            userPublicKey = userHex,
             generation = 1,
             secretShare = keyRow.secretShare,
             publicShares = keyRow.publicShares!!,
             state = mobi.giza.compose.database.model.types.ShareGenerationState.ACTIVE,
         )
         db.keyShareDao().upsert(gen1)
-        val hosts = db.dkgSessionDao().getMessagesByKind(ceremonyId, mobi.giza.compose.nostr.dkg.DkgRitualEvents.HOST_KEY)
+        val hosts = db.dkgSessionDao().getMessagesByKind(ceremonyId, userHex, mobi.giza.compose.nostr.dkg.DkgRitualEvents.HOST_KEY)
             .sortedBy { it.payload.lowercase() }
         db.keyShareDao().upsert(
             hosts.mapIndexed { idx, row ->
                 mobi.giza.compose.database.model.KeyShareMember(
                     dkgSessionId = ceremonyId,
+                    userPublicKey = userHex,
                     generation = 1,
                     participantId = idx,
                     memberPublicKey = row.participantPublicKey,
@@ -1296,21 +1300,23 @@ class GovernanceGateJvmTest {
         appIsAdmin()
         erinAddedSigned()
         roomKeyHeldBy(listOf(dana.hex, userHex))
-        val keyRow = db.dkgSessionDao().getSessionById(ceremonyId)!!
+        val keyRow = db.dkgSessionDao().getSessionById(ceremonyId, userHex)!!
         val gen1 = mobi.giza.compose.database.model.KeyShareGeneration(
             dkgSessionId = ceremonyId,
+            userPublicKey = userHex,
             generation = 1,
             secretShare = keyRow.secretShare,
             publicShares = keyRow.publicShares!!,
             state = mobi.giza.compose.database.model.types.ShareGenerationState.ACTIVE,
         )
         db.keyShareDao().upsert(gen1)
-        val hosts = db.dkgSessionDao().getMessagesByKind(ceremonyId, mobi.giza.compose.nostr.dkg.DkgRitualEvents.HOST_KEY)
+        val hosts = db.dkgSessionDao().getMessagesByKind(ceremonyId, userHex, mobi.giza.compose.nostr.dkg.DkgRitualEvents.HOST_KEY)
             .sortedBy { it.payload.lowercase() }
         db.keyShareDao().upsert(
             hosts.mapIndexed { idx, row ->
                 mobi.giza.compose.database.model.KeyShareMember(
                     dkgSessionId = ceremonyId,
+                    userPublicKey = userHex,
                     generation = 1,
                     participantId = idx,
                     memberPublicKey = row.participantPublicKey,
@@ -2823,7 +2829,7 @@ class GovernanceGateJvmTest {
             roomKeyHeldBy(listOf(dana.hex, userHex, erin.hex))
 
             db.marmotOutboundDao().removeMember(room(), dana.hex)
-            val session = assertNotNull(db.frostSigningSessionDao().getLatestSessionForChatRoom(roomId)).id
+            val session = assertNotNull(db.frostSigningSessionDao().getLatestSessionForChatRoom(roomId, userHex)).id
             val proposal = db.governanceProposalDao().getBySession(session).single()
             val pending = com.vitorpamplona.mls.group.MlsGroup.restore(
                 MlsGroupState.decodeTls(proposal.pendingStateHex.hexToByteArray()),

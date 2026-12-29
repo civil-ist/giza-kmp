@@ -42,6 +42,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
+import mobi.giza.compose.identity.readingAs
 import mobi.giza.compose.database.model.DkgSession
 import mobi.giza.compose.database.model.FrostSigningItem
 import mobi.giza.compose.database.model.FrostSigningSession
@@ -135,7 +136,7 @@ class GroupBunkerStoredSecretJvmTest {
         val (dealt, storedNpub) = dealAndHold(StoredSecretType.NSEC, "Treasury")
 
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        val aliceFrost = DatabaseFrostSigningRepository(alice.db, scope)
+        val aliceFrost = DatabaseFrostSigningRepository(alice.db, scope, readingAs(alice.publicKey))
         val client = LoopbackClient()
         val manager = GroupBunkerManager(
             chatRepository = chatRepoFor(alice),
@@ -200,7 +201,7 @@ class GroupBunkerStoredSecretJvmTest {
                 }
             }
             val sessionId = pending.getValue(bunkerKey).pendingSessionIds.single()
-            val session = assertNotNull(alice.db.frostSigningSessionDao().getSessionById(sessionId))
+            val session = assertNotNull(alice.db.frostSigningSessionDao().getSessionById(sessionId, alice.publicKey))
             assertEquals(dealt.id, session.dkgSessionId)
 
             // Holders approve 2-of-3 signing
@@ -227,7 +228,7 @@ class GroupBunkerStoredSecretJvmTest {
         val (secretB, pubB) = dealAndHold(StoredSecretType.NSEC, "KeyB")
 
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        val aliceFrost = DatabaseFrostSigningRepository(alice.db, scope)
+        val aliceFrost = DatabaseFrostSigningRepository(alice.db, scope, readingAs(alice.publicKey))
         val manager = GroupBunkerManager(
             chatRepository = chatRepoFor(alice),
             frostSigningRepository = aliceFrost,
@@ -268,8 +269,8 @@ class GroupBunkerStoredSecretJvmTest {
         val (nsec, _) = dealAndHold(StoredSecretType.NSEC, "Treasury")
 
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        val aliceFrost = DatabaseFrostSigningRepository(alice.db, scope)
-        val daveFrost = DatabaseFrostSigningRepository(dave.db, scope)
+        val aliceFrost = DatabaseFrostSigningRepository(alice.db, scope, readingAs(alice.publicKey))
+        val daveFrost = DatabaseFrostSigningRepository(dave.db, scope, readingAs(dave.publicKey))
         val aliceManager = GroupBunkerManager(
             chatRepository = chatRepoFor(alice),
             frostSigningRepository = aliceFrost,

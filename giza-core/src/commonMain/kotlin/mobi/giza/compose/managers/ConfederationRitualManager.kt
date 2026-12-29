@@ -169,10 +169,10 @@ object ConfederationRitualManager {
 
     private suspend fun adminChange(database: GizaDatabase, plan: Plan): String? {
         plan.groups.forEach { group ->
-            if (database.chatRoomDao().findChatRoomById(group) == null) return@forEach
+            val room = database.chatRoomDao().findChatRoomById(group) ?: return@forEach
             val listed = plan.adminLists.getValue(group)
             val admins = RoomAdmins.of(database, group)?.admins ?: return@forEach
-            val threshold = FrostSigningManager.completedKey(database, group)?.threshold
+            val threshold = FrostSigningManager.completedKey(database, group, room.chatRoom.userPublicKey)?.threshold
             if (admins.map { it.lowercase() }.sorted() != listed.admins || (threshold != null && threshold != listed.threshold)) {
                 return "The admins of ${ConfederationManager.nameOf(database, group)} have changed since it accepted"
             }

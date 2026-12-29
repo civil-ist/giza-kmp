@@ -73,8 +73,8 @@ class ConfederationTestGroups(
             val first = group.devices[0]
             InboxKeyRitualManager.propose(first.db, first.room(), first.publicKey, first.secret)
             group.harness.pump()
-            val announcement = first.db.frostSigningSessionDao().getSessionsForChatRoom(group.roomId).single()
-            FrostSigningManager.approve(group.devices[1].db, group.devices[1].room(), announcement.id)
+            val announcement = first.db.frostSigningSessionDao().getSessionsForChatRoom(group.roomId, first.publicKey).single()
+            FrostSigningManager.approve(group.devices[1].db, group.devices[1].room(), announcement.id, group.devices[1].publicKey)
             group.harness.pump()
         }
         groups.forEach { group ->
@@ -145,11 +145,11 @@ class ConfederationTestGroups(
         val sessionId = propose(group.devices[0])
         group.harness.pump()
         val second = group.devices[1]
-        FrostSigningManager.approve(second.db, second.room(), sessionId)
+        FrostSigningManager.approve(second.db, second.room(), sessionId, second.publicKey)
         group.harness.pump()
         group.devices.forEach { device ->
             assertEquals(
-                FrostSigningStage.COMPLETE, device.db.frostSigningSessionDao().getSessionById(sessionId)?.stage,
+                FrostSigningStage.COMPLETE, device.db.frostSigningSessionDao().getSessionById(sessionId, device.publicKey)?.stage,
                 "${group.name} signed on ${device.name}",
             )
         }

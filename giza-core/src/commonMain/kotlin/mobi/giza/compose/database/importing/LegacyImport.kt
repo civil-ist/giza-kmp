@@ -328,6 +328,16 @@ internal class LegacyImport(
             return false
         }
 
+        // A source from before the sessions were a profile's (docs/two-profiles-in-one-group.md,
+        // D3) has no owner on a session's children. Each takes its parent's, already copied: one
+        // parent row per id in such a source, so there is one answer. None, or two, and the row
+        // is dropped as an orphan rather than handed to somebody.
+        val ownerFrom = OWNER_FROM_PARENT[table]?.takeIf { (_, foreignKey) ->
+            OWNER !in sourceColumns && OWNER in targetColumns && foreignKey in columns
+        }
+        val insertColumns = if (ownerFrom != null) columns + OWNER else columns
+        var unowned = 0L
+
         val enumColumns = ENUM_COLUMNS[table].orEmpty().filterKeys { it in columns }
         val unknownValues = mutableMapOf<String, Long>()
         val lowercased = LOWERCASE_COLUMNS[table].orEmpty().map { columns.indexOf(it) }.filter { it >= 0 }
@@ -336,8 +346,9 @@ internal class LegacyImport(
         var attempted = 0L
         var sealedElsewhere = 0L
         val columnList = columns.joinToString(", ") { "`$it`" }
-        val placeholders = columns.joinToString(", ") { "?" }
-        val insertSql = "INSERT OR IGNORE INTO `$table` ($columnList) VALUES ($placeholders)"
+        val insertList = insertColumns.joinToString(", ") { "`$it`" }
+        val placeholders = insertColumns.joinToString(", ") { "?" }
+        val insertSql = "INSERT OR IGNORE INTO `$table` ($insertList) VALUES ($placeholders)"
 
         source.prepare("SELECT $columnList FROM `$table`").use { read ->
             while (read.step()) {
@@ -355,14 +366,25 @@ internal class LegacyImport(
                     sealedElsewhere++
                     continue
                 }
+                val row: Array<Any?> = if (ownerFrom != null) {
+                    val owner = target.soleOwner(ownerFrom.first, values[columns.indexOf(ownerFrom.second)])
+                    if (owner == null) {
+                        unowned++
+                        continue
+                    }
+                    values + owner
+                } else {
+                    values
+                }
                 attempted++
                 target.usePrepared(insertSql) { insert ->
-                    values.forEachIndexed { index, value -> insert.bind(index + 1, value) }
+                    row.forEachIndexed { index, value -> insert.bind(index + 1, value) }
                     insert.step()
                 }
             }
         }
 
+        if (unowned > 0) dropped += LegacyImportDrop(table, null, unowned, LegacyImportDrop.Reason.ORPHANED)
         val conflicts = attempted - (target.count(table) - before)
         if (conflicts > 0) dropped += LegacyImportDrop(table, null, conflicts, LegacyImportDrop.Reason.CONFLICT)
         if (sealedElsewhere > 0) {
@@ -499,9 +521,10 @@ internal class LegacyImport(
             val items = buildList {
                 target.usePrepared(
                     "SELECT `itemIndex`, `eventId`, `unsignedEventJson`, `aggregatedNonce`, `signature` " +
-                        "FROM `FrostSigningItem` WHERE `sessionId` = ? ORDER BY `itemIndex`",
+                        "FROM `FrostSigningItem` WHERE `sessionId` = ? AND `userPublicKey` = ? ORDER BY `itemIndex`",
                 ) { stmt ->
                     stmt.bindText(1, row.view.id)
+                    stmt.bindText(2, row.view.userPublicKey)
                     while (stmt.step()) {
                         add(
                             FrostSigningStateAuth.ItemAuthView(
@@ -519,26 +542,32 @@ internal class LegacyImport(
             val mac = FrostSigningStateAuth.computeMac(cipher, row.view, items)
             if (row.closes) {
                 target.usePrepared(
-                    "UPDATE `FrostSigningSession` SET `stage` = ?, `failureReason` = ?, `stateAuthMac` = ? WHERE `id` = ?",
+                    "UPDATE `FrostSigningSession` SET `stage` = ?, `failureReason` = ?, `stateAuthMac` = ? " +
+                        "WHERE `id` = ? AND `userPublicKey` = ?",
                 ) { update ->
                     update.bindText(1, FrostSigningStage.FAILED.name)
                     update.bindText(2, CLOSED_ON_IMPORT)
                     update.bindText(3, mac)
                     update.bindText(4, row.view.id)
+                    update.bindText(5, row.view.userPublicKey)
                     update.step()
                 }
             } else {
-                target.usePrepared("UPDATE `FrostSigningSession` SET `stateAuthMac` = ? WHERE `id` = ?") { update ->
+                target.usePrepared(
+                    "UPDATE `FrostSigningSession` SET `stateAuthMac` = ? WHERE `id` = ? AND `userPublicKey` = ?",
+                ) { update ->
                     update.bindText(1, mac)
                     update.bindText(2, row.view.id)
+                    update.bindText(3, row.view.userPublicKey)
                     update.step()
                 }
             }
             target.usePrepared(
-                "INSERT OR REPLACE INTO `FrostSigningSessionLedger` (`sessionId`, `stateAuthMac`) VALUES (?, ?)",
+                "INSERT OR REPLACE INTO `FrostSigningSessionLedger` (`sessionId`, `userPublicKey`, `stateAuthMac`) VALUES (?, ?, ?)",
             ) { ledger ->
                 ledger.bindText(1, row.view.id)
-                ledger.bindText(2, mac)
+                ledger.bindText(2, row.view.userPublicKey)
+                ledger.bindText(3, mac)
                 ledger.step()
             }
         }
@@ -582,6 +611,20 @@ internal class LegacyImport(
             "KeyShareGeneration" to mapOf("state" to ShareGenerationState.entries.names()),
             "KeyShareMember" to mapOf("standing" to ShareStanding.entries.names()),
             "FrostSigningSession" to mapOf("subject" to FrostSigningSubject.entries.names()),
+        )
+
+        private const val OWNER = "userPublicKey"
+
+        /**
+         * A session's children, by the parent each takes its owner from and the column naming
+         * it, for a source from before the owner was part of their key.
+         */
+        val OWNER_FROM_PARENT: Map<String, Pair<String, String>> = mapOf(
+            "DkgParticipantMessage" to ("DkgSession" to "sessionId"),
+            "KeyShareGeneration" to ("DkgSession" to "dkgSessionId"),
+            "KeyShareMember" to ("DkgSession" to "dkgSessionId"),
+            "FrostSigningItem" to ("FrostSigningSession" to "sessionId"),
+            "FrostSignerMessage" to ("FrostSigningSession" to "sessionId"),
         )
 
         /** Keys the library's device-group codec lowercases before it writes or seals a row. */
@@ -659,6 +702,16 @@ private suspend fun androidx.room3.Transactor.columnNames(table: String): List<S
     usePrepared("PRAGMA table_info(`${requireSafeName(table)}`)") { stmt ->
         buildList { while (stmt.step()) add(stmt.getText(1)) }
     }
+
+/** The owner of the one row of [parent] with this id, or null if there is none, or more than one. */
+private suspend fun androidx.room3.Transactor.soleOwner(parent: String, id: Any?): String? {
+    if (id == null) return null
+    return usePrepared("SELECT `userPublicKey` FROM `${requireSafeName(parent)}` WHERE `id` = ? LIMIT 2") { stmt ->
+        stmt.bind(1, id)
+        val owners = buildList { while (stmt.step()) add(stmt.getText(0)) }
+        owners.singleOrNull()
+    }
+}
 
 private suspend fun androidx.room3.Transactor.count(table: String): Long =
     usePrepared("SELECT COUNT(*) FROM `${requireSafeName(table)}`") { it.step(); it.getLong(0) }

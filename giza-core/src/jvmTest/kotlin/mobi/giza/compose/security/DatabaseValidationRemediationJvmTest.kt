@@ -139,6 +139,7 @@ class DatabaseValidationRemediationJvmTest {
             )
             val item = FrostSigningItem(
                 sessionId = sessionId,
+                userPublicKey = user,
                 itemIndex = 0,
                 unsignedEventJson = """{"id":"$eventId","pubkey":"$user","created_at":1700000000,"kind":1,"tags":[],"content":"hi"}""",
                 eventId = eventId,
@@ -147,31 +148,31 @@ class DatabaseValidationRemediationJvmTest {
             )
             db.frostSigningSessionDao().upsertSessionAndItems(session, listOf(item))
 
-            val storedSession = assertNotNull(db.frostSigningSessionDao().getSessionById(sessionId))
+            val storedSession = assertNotNull(db.frostSigningSessionDao().getSessionById(sessionId, user))
             assertNotNull(storedSession.stateAuthMac, "v57 FROST session must store stateAuthMac")
 
             // 1. Tamper clear-field aggregatedNonce directly in SQLite (preserving eventId & encrypted nonceRandom).
-            val rawItem = assertNotNull(db.rawFrostSigningSessionDao().getItem(sessionId, 0))
+            val rawItem = assertNotNull(db.rawFrostSigningSessionDao().getItem(sessionId, user, 0))
             db.rawFrostSigningSessionDao().upsert(rawItem.copy(aggregatedNonce = evilAgg))
             assertFailsWith<DatabaseSecretDecryptionException> {
-                db.frostSigningSessionDao().getSessionById(sessionId)
+                db.frostSigningSessionDao().getSessionById(sessionId, user)
             }
             assertFailsWith<DatabaseSecretDecryptionException> {
-                db.frostSigningSessionDao().getItems(sessionId)
+                db.frostSigningSessionDao().getItems(sessionId, user)
             }
             // Restore authentic aggregatedNonce.
             db.rawFrostSigningSessionDao().upsert(rawItem)
-            assertNotNull(db.frostSigningSessionDao().getSessionById(sessionId))
+            assertNotNull(db.frostSigningSessionDao().getSessionById(sessionId, user))
 
             // 2. Tamper signerIds or clear stateAuthMac to NULL directly in SQLite -> fails closed.
-            val rawSession = assertNotNull(db.rawFrostSigningSessionDao().getSessionById(sessionId))
+            val rawSession = assertNotNull(db.rawFrostSigningSessionDao().getSessionById(sessionId, user))
             db.rawFrostSigningSessionDao().upsert(rawSession.copy(signerIds = "0,2"))
             assertFailsWith<DatabaseSecretDecryptionException> {
-                db.frostSigningSessionDao().getSessionById(sessionId)
+                db.frostSigningSessionDao().getSessionById(sessionId, user)
             }
             db.rawFrostSigningSessionDao().upsert(rawSession.copy(stateAuthMac = null))
             assertFailsWith<DatabaseSecretDecryptionException> {
-                db.frostSigningSessionDao().getSessionById(sessionId)
+                db.frostSigningSessionDao().getSessionById(sessionId, user)
             }
             // Restore authentic session row.
             db.rawFrostSigningSessionDao().upsert(rawSession)
@@ -185,6 +186,7 @@ class DatabaseValidationRemediationJvmTest {
                 wipedItems = listOf(wipedItem),
                 message = FrostSignerMessage(
                     sessionId = sessionId,
+                    userPublicKey = user,
                     signerPublicKey = user,
                     kind = FrostSigningEvents.PARTIAL_SIGNATURE,
                     payload = "ee".repeat(32),
@@ -192,8 +194,8 @@ class DatabaseValidationRemediationJvmTest {
             )
             db.scrubFreedPages()
 
-            val afterPartialSession = assertNotNull(db.frostSigningSessionDao().getSessionById(sessionId))
-            val afterPartialItem = assertNotNull(db.frostSigningSessionDao().getItem(sessionId, 0))
+            val afterPartialSession = assertNotNull(db.frostSigningSessionDao().getSessionById(sessionId, user))
+            val afterPartialItem = assertNotNull(db.frostSigningSessionDao().getItem(sessionId, user, 0))
             assertEquals(signedAt, afterPartialSession.ownPartialSignedAt)
             assertEquals("", afterPartialItem.nonceRandom, "nonceRandom must be wiped immediately upon partial signing")
 
@@ -205,9 +207,9 @@ class DatabaseValidationRemediationJvmTest {
                     stmt.step()
                 }
             }
-            val postDeleteSession = assertNotNull(db.frostSigningSessionDao().getSessionById(sessionId))
+            val postDeleteSession = assertNotNull(db.frostSigningSessionDao().getSessionById(sessionId, user))
             assertEquals(signedAt, postDeleteSession.ownPartialSignedAt)
-            assertEquals("", db.frostSigningSessionDao().getItems(sessionId).single().nonceRandom)
+            assertEquals("", db.frostSigningSessionDao().getItems(sessionId, user).single().nonceRandom)
         } finally {
             db.close()
         }
@@ -260,6 +262,7 @@ class DatabaseValidationRemediationJvmTest {
             )
             val legacyItem = FrostSigningItem(
                 sessionId = sessionId,
+                userPublicKey = user,
                 itemIndex = 0,
                 unsignedEventJson = """{"id":"${"66".repeat(32)}"}""",
                 eventId = "66".repeat(32),
@@ -269,6 +272,7 @@ class DatabaseValidationRemediationJvmTest {
             db.frostSigningSessionDao().upsert(
                 FrostSignerMessage(
                     sessionId = sessionId,
+                    userPublicKey = user,
                     signerPublicKey = user,
                     kind = FrostSigningEvents.PARTIAL_SIGNATURE,
                     payload = "88".repeat(32),
@@ -277,7 +281,7 @@ class DatabaseValidationRemediationJvmTest {
             // Downgrade raw columns to exact pre-v57 v56 (GZE1) state.
             val rawCommit = assertNotNull(db.rawMarmotCommitResultDao().getMarmotCommitRequestById(commitId))
             db.rawMarmotCommitResultDao().upsert(rawCommit.copy(framedCommitBytes = leakedExporterSecret))
-            val rawLegacySession = assertNotNull(db.rawFrostSigningSessionDao().getSessionById(sessionId))
+            val rawLegacySession = assertNotNull(db.rawFrostSigningSessionDao().getSessionById(sessionId, user))
             db.rawFrostSigningSessionDao().upsert(rawLegacySession.copy(stateAuthMac = null, ownPartialSignedAt = null))
             db.useWriterConnection { tx ->
                 tx.usePrepared("PRAGMA application_id = ${DatabaseSecretMigration.COMPLETE_APPLICATION_ID_V1}") { it.step() }
@@ -317,12 +321,12 @@ class DatabaseValidationRemediationJvmTest {
                 "framedCommitBytes must be encrypted at rest after v57 upgrade",
             )
 
-            val upgradedSession = assertNotNull(upgraded.frostSigningSessionDao().getSessionById(sessionId))
+            val upgradedSession = assertNotNull(upgraded.frostSigningSessionDao().getSessionById(sessionId, user))
             assertNotNull(upgradedSession.stateAuthMac, "Legacy FROST session must be backfilled with stateAuthMac")
             assertNotNull(upgradedSession.ownPartialSignedAt, "Legacy signed FROST session must latch ownPartialSignedAt")
             assertEquals(
                 "",
-                upgraded.frostSigningSessionDao().getItems(sessionId).single().nonceRandom,
+                upgraded.frostSigningSessionDao().getItems(sessionId, user).single().nonceRandom,
                 "Legacy already-signed FROST session must wipe nonceRandom on upgrade",
             )
 
@@ -484,6 +488,7 @@ class DatabaseValidationRemediationJvmTest {
                 listOf(
                     FrostSigningItem(
                         sessionId = sessionId,
+                        userPublicKey = user,
                         itemIndex = 0,
                         eventId = "88".repeat(32),
                         unsignedEventJson = """{"kind":1,"content":"authentic"}""",
@@ -506,8 +511,8 @@ class DatabaseValidationRemediationJvmTest {
         val rawConn: SQLiteConnection = BundledSQLiteDriver().open(File(appDir, "aux.db").absolutePath)
         try {
             rawConn.execSQL("PRAGMA application_id = ${DatabaseSecretMigration.COMPLETE_APPLICATION_ID_V1}")
-            rawConn.execSQL("UPDATE FrostSigningItem SET aggregatedNonce = '${"bb".repeat(66)}' WHERE sessionId = '$sessionId'")
-            rawConn.execSQL("UPDATE FrostSigningSession SET stateAuthMac = NULL WHERE id = '$sessionId'")
+            rawConn.execSQL("UPDATE FrostSigningItem SET aggregatedNonce = '${"bb".repeat(66)}' WHERE sessionId = '$sessionId' AND userPublicKey = '$user'")
+            rawConn.execSQL("UPDATE FrostSigningSession SET stateAuthMac = NULL WHERE id = '$sessionId' AND userPublicKey = '$user'")
             rawConn.prepare(
                 "INSERT INTO MarmotCommitResult " +
                     "(id, userPublicKey, peerKeyPackageEventId, chatRoomId, isOneMemberInitialGroupCreation, " +
@@ -536,7 +541,7 @@ class DatabaseValidationRemediationJvmTest {
         val reopenedA = openPersistent(appDir)
         try {
             assertFailsWith<DatabaseSecretDecryptionException> {
-                reopenedA.frostSigningSessionDao().getSessionById(sessionId)
+                reopenedA.frostSigningSessionDao().getSessionById(sessionId, user)
             }
         } finally {
             reopenedA.close()
@@ -553,7 +558,7 @@ class DatabaseValidationRemediationJvmTest {
         val reopenedB = openPersistent(appDir)
         try {
             assertFailsWith<DatabaseSecretKeyException> {
-                reopenedB.frostSigningSessionDao().getSessionById(sessionId)
+                reopenedB.frostSigningSessionDao().getSessionById(sessionId, user)
             }
         } finally {
             reopenedB.close()
@@ -716,6 +721,7 @@ class DatabaseValidationRemediationJvmTest {
                 listOf(
                     FrostSigningItem(
                         sessionId = sessionId,
+                        userPublicKey = user,
                         itemIndex = 0,
                         eventId = "d4".repeat(32),
                         unsignedEventJson = """{"kind":1,"content":"authentic"}""",
@@ -736,8 +742,8 @@ class DatabaseValidationRemediationJvmTest {
         // and inject ZERO plaintext rows. Must fail closed without re-sealing stateAuthMac!
         val rawConn: SQLiteConnection = BundledSQLiteDriver().open(File(appDir, "aux.db").absolutePath)
         try {
-            rawConn.execSQL("UPDATE FrostSigningItem SET aggregatedNonce = '${"cc".repeat(66)}' WHERE sessionId = '$sessionId'")
-            rawConn.execSQL("UPDATE FrostSigningSession SET stateAuthMac = NULL WHERE id = '$sessionId'")
+            rawConn.execSQL("UPDATE FrostSigningItem SET aggregatedNonce = '${"cc".repeat(66)}' WHERE sessionId = '$sessionId' AND userPublicKey = '$user'")
+            rawConn.execSQL("UPDATE FrostSigningSession SET stateAuthMac = NULL WHERE id = '$sessionId' AND userPublicKey = '$user'")
         } finally {
             rawConn.close()
         }
@@ -752,7 +758,7 @@ class DatabaseValidationRemediationJvmTest {
         val reopened = openPersistent(appDir)
         try {
             assertFailsWith<DatabaseSecretKeyException> {
-                reopened.frostSigningSessionDao().getSessionById(sessionId)
+                reopened.frostSigningSessionDao().getSessionById(sessionId, user)
             }
         } finally {
             reopened.close()
@@ -790,6 +796,7 @@ class DatabaseValidationRemediationJvmTest {
                 listOf(
                     FrostSigningItem(
                         sessionId = sessionId,
+                        userPublicKey = user,
                         itemIndex = 0,
                         eventId = "e4".repeat(32),
                         unsignedEventJson = """{"kind":1,"content":"sealed"}""",
@@ -815,7 +822,7 @@ class DatabaseValidationRemediationJvmTest {
         )
         val recovered = openPersistent(appDir)
         try {
-            assertNotNull(recovered.frostSigningSessionDao().getSessionById(sessionId))
+            assertNotNull(recovered.frostSigningSessionDao().getSessionById(sessionId, user))
             val after = assertNotNull(DatabaseSecretKeyStore.loadExisting(dirPath, KeyStoreNames.KEY_NO_AUTH))
             assertEquals(DatabaseSecretMigrationState.COMPLETE_V2, after.migrationState)
             after.dek.fill(0)
@@ -826,7 +833,7 @@ class DatabaseValidationRemediationJvmTest {
         // 2. Non-coherent tampered state: COMPLETE(v1) + v2 anchor + cleared stateAuthMac (still GZE2) MUST fail closed!
         val rawConn: SQLiteConnection = BundledSQLiteDriver().open(File(appDir, "aux.db").absolutePath)
         try {
-            rawConn.execSQL("UPDATE FrostSigningSession SET stateAuthMac = NULL WHERE id = '$sessionId'")
+            rawConn.execSQL("UPDATE FrostSigningSession SET stateAuthMac = NULL WHERE id = '$sessionId' AND userPublicKey = '$user'")
         } finally {
             rawConn.close()
         }
@@ -840,7 +847,7 @@ class DatabaseValidationRemediationJvmTest {
         val blocked = openPersistent(appDir)
         try {
             assertFailsWith<DatabaseSecretKeyException> {
-                blocked.frostSigningSessionDao().getSessionById(sessionId)
+                blocked.frostSigningSessionDao().getSessionById(sessionId, user)
             }
         } finally {
             blocked.close()
