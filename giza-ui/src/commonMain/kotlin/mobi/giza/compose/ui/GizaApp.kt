@@ -1,6 +1,7 @@
 package mobi.giza.compose.ui
 
 import mobi.giza.compose.ui.extension.GizaUiExtensions
+import mobi.giza.compose.ui.extension.LocalHostRoomDetailRows
 import mobi.giza.compose.ui.extension.LocalQrLogo
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
@@ -42,7 +43,11 @@ fun GizaApp(
     }
 
     // Whose app this is, for every sentence in the catalogue that names it (docs/giza-library.md, Phase 3).
-    CompositionLocalProvider(LocalGizaHost provides runtime.host, LocalQrLogo provides ui.qrLogo) {
+    CompositionLocalProvider(
+        LocalGizaHost provides runtime.host,
+        LocalQrLogo provides ui.qrLogo,
+        LocalHostRoomDetailRows provides ui.roomDetailRows,
+    ) {
         GizaTheme(colorSchemes = ui.colorSchemes) {
             Surface(
                 modifier = Modifier.fillMaxSize()
