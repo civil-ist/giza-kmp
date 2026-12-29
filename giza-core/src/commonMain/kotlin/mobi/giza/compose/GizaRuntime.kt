@@ -162,7 +162,7 @@ class GizaRuntime(
                                 chatRepository.getDmRelaysForPublicKey(owner).map { it.url }
                                     .ifEmpty { Relays.DefaultDMRelayList.map { relay -> relay.url } }
                             },
-                            workStore = stores.work,
+                            workStore = stores.marmotWork,
                             outboxStore = stores.outbox,
                             client = host.clientTag,
                             platform = platform.devicePlatformLabel,

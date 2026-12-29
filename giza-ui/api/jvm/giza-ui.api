@@ -146,6 +146,9 @@ public final class mobi/giza/compose/resources/String0_commonMainKt {
 }
 
 public final class mobi/giza/compose/resources/String10_commonMainKt {
+	public static final fun getNotifications_not_allowed (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getNotifications_start_after_first_sync (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getNpub_copied (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getObject_to_the_change (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getOf (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getOf_members_have_offered_to_sign (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
@@ -243,12 +246,12 @@ public final class mobi/giza/compose/resources/String10_commonMainKt {
 	public static final fun getPropose_confederation (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getPropose_declining (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getPropose_event (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-	public static final fun getPropose_from (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-	public static final fun getPropose_nostr_profile (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-	public static final fun getPropose_post (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 }
 
 public final class mobi/giza/compose/resources/String11_commonMainKt {
+	public static final fun getPropose_from (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getPropose_nostr_profile (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getPropose_post (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getPropose_relays (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getPropose_the_charter (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getPropose_to_the_groups (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
@@ -346,12 +349,12 @@ public final class mobi/giza/compose/resources/String11_commonMainKt {
 	public static final fun getRotation_held_awaiting_signatures (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getRotation_held_behind (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getRotation_held_enrolling (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-	public static final fun getRotation_held_running (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-	public static final fun getRotation_left_out_for_good (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-	public static final fun getRotation_left_out_until_brought_back (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 }
 
 public final class mobi/giza/compose/resources/String12_commonMainKt {
+	public static final fun getRotation_held_running (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getRotation_left_out_for_good (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getRotation_left_out_until_brought_back (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getRotation_no_key (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getRotation_proposing_is_taking_part (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getRotation_running (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
@@ -449,12 +452,12 @@ public final class mobi/giza/compose/resources/String12_commonMainKt {
 	public static final fun getSigned_their_part (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getSigners_have_not_signed (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getSigning_key (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-	public static final fun getSigning_you_in (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-	public static final fun getSkip_for_now (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-	public static final fun getSome_proposals_had_already_settled (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 }
 
 public final class mobi/giza/compose/resources/String13_commonMainKt {
+	public static final fun getSigning_you_in (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getSkip_for_now (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getSome_proposals_had_already_settled (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getSomething_went_wrong (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getSomething_went_wrong_and_we_were_unable_to (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getSomething_went_wrong_and_we_were_unable_to_2 (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
@@ -552,12 +555,12 @@ public final class mobi/giza/compose/resources/String13_commonMainKt {
 	public static final fun getStored_secret_see_all_proposals (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getStored_secret_signed (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getStored_secret_signing_footer_many (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-	public static final fun getStored_secret_signing_footer_one (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-	public static final fun getStored_secret_signs_as (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-	public static final fun getStored_secret_state_awaiting_record (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 }
 
 public final class mobi/giza/compose/resources/String14_commonMainKt {
+	public static final fun getStored_secret_signing_footer_one (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getStored_secret_signs_as (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getStored_secret_state_awaiting_record (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getStored_secret_state_dealing (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getStored_secret_state_failed (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getStored_secret_state_held (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
@@ -655,12 +658,12 @@ public final class mobi/giza/compose/resources/String14_commonMainKt {
 	public static final fun getThis_device_holds_no_profile_for_this_group (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getThis_device_knows_nothing_of_that_confederation (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getThis_group (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-	public static final fun getThis_group_cannot_take_part_in_a_confederation (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-	public static final fun getThis_group_discloses_its_admins (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-	public static final fun getThis_group_has_no_inbox (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 }
 
 public final class mobi/giza/compose/resources/String15_commonMainKt {
+	public static final fun getThis_group_cannot_take_part_in_a_confederation (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getThis_group_discloses_its_admins (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getThis_group_has_no_inbox (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getThis_group_has_no_public_profile (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getThis_group_has_no_shared_key_to_sign_a_post (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getThis_group_has_no_shared_key_to_sign_a_profile (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
@@ -758,12 +761,12 @@ public final class mobi/giza/compose/resources/String15_commonMainKt {
 	public static final fun getWhat_the_group_would_sign (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getWhat_vibrations_do_you_want_to_send_out (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getWhat_will_be_discussed_in_this_chat_room (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-	public static final fun getWhere_mail_should_arrive (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-	public static final fun getWhere_the_group_has_said_it_lives_is_filled_in (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-	public static final fun getWhere_the_group_lives_on_nostr (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 }
 
 public final class mobi/giza/compose/resources/String16_commonMainKt {
+	public static final fun getWhere_mail_should_arrive (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getWhere_the_group_has_said_it_lives_is_filled_in (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getWhere_the_group_lives_on_nostr (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getWho_runs_the_subgroup (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getWho_will_you_be_passing_the_aux_to (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getWhy_a_message_can_t_be_opened (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
@@ -1139,6 +1142,9 @@ public final class mobi/giza/compose/resources/String4_commonMainKt {
 	public static final fun getDevice_share_rotation_rotate_now (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getDevice_share_rotation_rotate_optional (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getDevice_share_rotation_urgent_body (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getDevice_signer_rejected (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getDevice_signer_timed_out (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getDevice_signer_unavailable (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getDirect_message_detail (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getDirect_message_functionality_will_be_here (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getDirect_message_via_npub (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
@@ -1214,12 +1220,12 @@ public final class mobi/giza/compose/resources/String4_commonMainKt {
 	public static final fun getEndorsing_lets_the_confederation_sign (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getEnough_members_took_part_without_you (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getEnter_a_name_for_the_profile (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-	public static final fun getEnter_a_recovery_phrase_or_an_nsec_to_sign_in (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-	public static final fun getEnter_the_name_you_want_to_use_for_your (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-	public static final fun getEnter_the_name_you_want_to_use_for_your_2 (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 }
 
 public final class mobi/giza/compose/resources/String5_commonMainKt {
+	public static final fun getEnter_a_recovery_phrase_or_an_nsec_to_sign_in (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getEnter_the_name_you_want_to_use_for_your (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getEnter_the_name_you_want_to_use_for_your_2 (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getEvent_s_still_unreadable (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getEvents_are_indexed_so_that_we_can_deliver_a (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getEvents_signed_together (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
@@ -1317,12 +1323,12 @@ public final class mobi/giza/compose/resources/String5_commonMainKt {
 	public static final fun getGroup_bunker_paste_label (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getGroup_bunker_paste_title (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getGroup_bunker_qr_scan_prompt (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-	public static final fun getGroup_bunker_revoke_app (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-	public static final fun getGroup_bunker_scan_qr (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-	public static final fun getGroup_bunker_scanner_close (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 }
 
 public final class mobi/giza/compose/resources/String6_commonMainKt {
+	public static final fun getGroup_bunker_revoke_app (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getGroup_bunker_scan_qr (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getGroup_bunker_scanner_close (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getGroup_bunker_signing_as_label (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getGroup_bunker_start (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getGroup_bunker_stop (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
@@ -1420,12 +1426,12 @@ public final class mobi/giza/compose/resources/String6_commonMainKt {
 	public static final fun getIt_ends_for_everyone_in_it_no_key_is_created (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getIt_is_cryptographical_secure_and (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getIt_may_be_new_or_it_may_live_on_relays_we (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-	public static final fun getJoin_the_ceremony (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-	public static final fun getJoin_the_ceremony_by_publishing_your_key (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-	public static final fun getJoin_the_key_ceremony (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 }
 
 public final class mobi/giza/compose/resources/String7_commonMainKt {
+	public static final fun getJoin_the_ceremony (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getJoin_the_ceremony_by_publishing_your_key (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getJoin_the_key_ceremony (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getJoin_the_key_ceremony_question (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getJoining_gives_you_a_share (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getKeep_the_feed_alive (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
@@ -1523,12 +1529,12 @@ public final class mobi/giza/compose/resources/String7_commonMainKt {
 	public static final fun getMember_action_below_floor_body (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getMember_action_below_floor_title (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getMember_action_change_pending_body (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-	public static final fun getMember_action_change_pending_title (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-	public static final fun getMember_action_disbanded_body (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-	public static final fun getMember_action_disbanded_title (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 }
 
 public final class mobi/giza/compose/resources/String8_commonMainKt {
+	public static final fun getMember_action_change_pending_title (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getMember_action_disbanded_body (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getMember_action_disbanded_title (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getMember_action_legacy_body (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getMember_action_legacy_title (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getMember_action_no_admins_body (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
@@ -1626,12 +1632,12 @@ public final class mobi/giza/compose/resources/String8_commonMainKt {
 	public static final fun getNip34_matched_attestations (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getNip34_matched_patches (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getNip34_matched_prs (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-	public static final fun getNip34_no_previous_state (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-	public static final fun getNip34_open_commit (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-	public static final fun getNip34_open_repo (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 }
 
 public final class mobi/giza/compose/resources/String9_commonMainKt {
+	public static final fun getNip34_no_previous_state (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getNip34_open_commit (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
+	public static final fun getNip34_open_repo (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getNip34_partial_direct_push_warning (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getNip34_ref_added (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getNip34_ref_changes (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
@@ -1729,9 +1735,6 @@ public final class mobi/giza/compose/resources/String9_commonMainKt {
 	public static final fun getNotifications_master_supporting (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getNotifications_messages_supporting (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 	public static final fun getNotifications_needs_you_supporting (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-	public static final fun getNotifications_not_allowed (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-	public static final fun getNotifications_start_after_first_sync (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
-	public static final fun getNpub_copied (Lmobi/giza/compose/resources/Res$string;)Lorg/jetbrains/compose/resources/StringResource;
 }
 
 public final class mobi/giza/compose/ui/BlurHashDecoder {
@@ -8429,6 +8432,9 @@ public final class mobi/giza/compose/ui/view/state/DeviceActionFeedback : java/l
 	public static final field AUTH_CONTEXT_CHANGED Lmobi/giza/compose/ui/view/state/DeviceActionFeedback;
 	public static final field AUTH_FAILED Lmobi/giza/compose/ui/view/state/DeviceActionFeedback;
 	public static final field AUTH_UNAVAILABLE Lmobi/giza/compose/ui/view/state/DeviceActionFeedback;
+	public static final field SIGNER_REJECTED Lmobi/giza/compose/ui/view/state/DeviceActionFeedback;
+	public static final field SIGNER_TIMED_OUT Lmobi/giza/compose/ui/view/state/DeviceActionFeedback;
+	public static final field SIGNER_UNAVAILABLE Lmobi/giza/compose/ui/view/state/DeviceActionFeedback;
 	public static fun getEntries ()Lkotlin/enums/EnumEntries;
 	public static fun valueOf (Ljava/lang/String;)Lmobi/giza/compose/ui/view/state/DeviceActionFeedback;
 	public static fun values ()[Lmobi/giza/compose/ui/view/state/DeviceActionFeedback;

@@ -30,7 +30,6 @@ import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.quartz.nip01Core.relay.normalizer.RelayUrlNormalizer
 import com.vitorpamplona.quartz.nip59Giftwrap.wraps.GiftWrapEvent
-import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
@@ -222,6 +221,8 @@ class DeviceGroupStores(
     @kotlin.concurrent.Volatile
     private var pendingFailedWorkSave: DeviceGroupWork? = null
     @kotlin.concurrent.Volatile
+    private var pendingFailedWorkPreservesDeferredKpRequests: Boolean = false
+    @kotlin.concurrent.Volatile
     private var lastFailedCapKept: List<DeviceGroupWork.KeptDelivery>? = null
     @kotlin.concurrent.Volatile
     private var lastWorkSaveFailure: Throwable? = null
@@ -254,6 +255,7 @@ class DeviceGroupStores(
     internal var beforeTrustSaveHookForTest: (() -> Unit)? = null
     internal var beforeHistoryMetaWriteHookForTest: (suspend () -> Unit)? = null
     internal var beforeWorkSaveHookForTest: (() -> Unit)? = null
+    internal var beforeCommitKeyPackageIssuanceHookForTest: (() -> Unit)? = null
     internal var beforeInboundWelcomeSaveHookForTest: (() -> Unit)? = null
     internal var beforeAtomicDeliveryCommitHookForTest: (() -> Unit)? = null
     internal var beforeCompleteRelinkHookForTest: (() -> Unit)? = null
@@ -495,90 +497,200 @@ class DeviceGroupStores(
         }
     }
 
-    private object MaskDeferredKeyPackageRequestsContext : CoroutineContext.Element {
-        override val key: CoroutineContext.Key<*> = Key
-        object Key : CoroutineContext.Key<MaskDeferredKeyPackageRequestsContext>
+    private fun mergeDeferredKeyPackageRequests(
+        existing: List<DeviceGroupWork.PendingKeyPackageRequest>,
+        incoming: List<DeviceGroupWork.PendingKeyPackageRequest>,
+    ): List<DeviceGroupWork.PendingKeyPackageRequest> {
+        if (existing.isEmpty()) return incoming
+        if (incoming.isEmpty()) return existing
+        val merged = LinkedHashMap<Pair<String, String>, DeviceGroupWork.PendingKeyPackageRequest>(
+            existing.size + incoming.size,
+        )
+        for (req in existing) {
+            merged[req.requestEventId to req.senderSlot.lowercase()] = req
+        }
+        for (req in incoming) {
+            val key = req.requestEventId to req.senderSlot.lowercase()
+            if (key !in merged) {
+                merged[key] = req
+            }
+        }
+        return merged.values.toList()
     }
 
-    /**
-     * Runs [block] while hiding `pendingKeyPackageRequests` from [work] loads and preserving any
-     * durable `pendingKeyPackageRequests` on [work] saves, so locked `MarmotDeviceGroupManager.refresh`
-     * / `applyStaged` calls never invoke NIP-46 `kind:450` signing while holding locks.
-     */
-    internal suspend fun <T> withMaskedPendingKeyPackageRequests(block: suspend () -> T): T =
-        withContext(MaskDeferredKeyPackageRequestsContext) { block() }
+    private suspend fun saveWorkInternal(
+        work: DeviceGroupWork,
+        preserveDurableDeferredKpRequests: Boolean,
+    ) {
+        workWriteMutex.withLock {
+            var snapshotToRecord = work
+            try {
+                checkActive()
+                beforeWorkSaveHookForTest?.invoke()
+                val effectiveWork = if (preserveDurableDeferredKpRequests) {
+                    val existingPending = loadBlob(WORK)
+                        ?.let { DeviceGroupWork.decode(it) }
+                        ?.pendingKeyPackageRequests
+                        .orEmpty()
+                    val mergedPending = mergeDeferredKeyPackageRequests(existingPending, work.pendingKeyPackageRequests)
+                    if (mergedPending != work.pendingKeyPackageRequests) {
+                        work.withDeferredOutbox(
+                            pendingKeyPackageRequests = mergedPending,
+                            rewindBroadcastPending = work.rewindBroadcastPending,
+                            broadcastRequestPending = work.broadcastRequestPending,
+                        )
+                    } else {
+                        work
+                    }
+                } else {
+                    work
+                }
+                snapshotToRecord = effectiveWork
+                database.withMonotonicStateAdvance {
+                    persistWorkWithOverflowLocked(effectiveWork)
+                }
+                workStateLock.withLock {
+                    pendingEvictedKeptDeliveries.clear()
+                }
+                pendingFailedWorkSave = null
+                pendingFailedWorkPreservesDeferredKpRequests = false
+                lastFailedCapKept = null
+                lastWorkSaveFailure = null
+            } catch (t: Throwable) {
+                val previousPending = pendingFailedWorkSave
+                if (snapshotToRecord.kept.size >= MarmotDeviceGroupManager.MAX_KEPT_DELIVERIES) {
+                    val incomingHashes = snapshotToRecord.kept.mapTo(HashSet()) { it.hash.toHexKey() }
+                    workStateLock.withLock {
+                        listOfNotNull(
+                            previousPending?.kept?.takeIf { it.size >= MarmotDeviceGroupManager.MAX_KEPT_DELIVERIES },
+                            lastFailedCapKept,
+                        ).forEach { priorKept ->
+                            priorKept.forEach { entry ->
+                                val hashHex = entry.hash.toHexKey()
+                                if (hashHex !in incomingHashes && hashHex !in scrubbedPreUnlinkKeptHashes) {
+                                    pendingEvictedKeptDeliveries[hashHex] = entry
+                                }
+                            }
+                        }
+                    }
+                    lastFailedCapKept = snapshotToRecord.kept
+                }
+                pendingFailedWorkSave = snapshotToRecord
+                pendingFailedWorkPreservesDeferredKpRequests = preserveDurableDeferredKpRequests
+                lastWorkSaveFailure = t
+                throw t
+            }
+        }
+    }
 
     val work = object : DeviceGroupWorkStore {
         override suspend fun load(): DeviceGroupWork? {
             if (isWorkScrubbed()) return null
-            val loaded = loadBlob(WORK)?.let { DeviceGroupWork.decode(it) } ?: return null
-            if (coroutineContext[MaskDeferredKeyPackageRequestsContext.Key] != null &&
-                loaded.pendingKeyPackageRequests.isNotEmpty()
-            ) {
-                return loaded.withDeferredOutbox(
-                    pendingKeyPackageRequests = emptyList(),
-                    rewindBroadcastPending = loaded.rewindBroadcastPending,
-                    broadcastRequestPending = loaded.broadcastRequestPending,
-                )
-            }
-            return loaded
+            return loadBlob(WORK)?.let { DeviceGroupWork.decode(it) }
         }
 
         override suspend fun save(work: DeviceGroupWork) {
-            workWriteMutex.withLock {
-                try {
-                    checkActive()
-                    beforeWorkSaveHookForTest?.invoke()
-                    val effectiveWork = if (coroutineContext[MaskDeferredKeyPackageRequestsContext.Key] != null &&
-                        work.pendingKeyPackageRequests.isEmpty()
-                    ) {
-                        val existingPending = loadBlob(WORK)
-                            ?.let { DeviceGroupWork.decode(it) }
-                            ?.pendingKeyPackageRequests
-                            .orEmpty()
-                        if (existingPending.isNotEmpty()) {
-                            work.withDeferredOutbox(
-                                pendingKeyPackageRequests = existingPending,
-                                rewindBroadcastPending = work.rewindBroadcastPending,
-                                broadcastRequestPending = work.broadcastRequestPending,
+            saveWorkInternal(work, preserveDurableDeferredKpRequests = false)
+        }
+    }
+
+    /**
+     * Adapter passed to `MarmotDeviceGroupConfig` so `MarmotDeviceGroupManager` never caches
+     * durable `pendingKeyPackageRequests` in RAM during `start()`/`refresh()`/`applyStaged()`
+     * (which would trigger unbounded NIP-46 `kind:450` signing under locks), while preserving
+     * any persisted `pendingKeyPackageRequests` across `marmotWork.save()` and retry flushes.
+     */
+    internal val marmotWork = object : DeviceGroupWorkStore {
+        override suspend fun load(): DeviceGroupWork? {
+            if (isWorkScrubbed()) return null
+            val loaded = loadBlob(WORK)?.let { DeviceGroupWork.decode(it) } ?: return null
+            if (loaded.pendingKeyPackageRequests.isEmpty()) return loaded
+            return loaded.withDeferredOutbox(
+                pendingKeyPackageRequests = emptyList(),
+                rewindBroadcastPending = loaded.rewindBroadcastPending,
+                broadcastRequestPending = loaded.broadcastRequestPending,
+            )
+        }
+
+        override suspend fun save(work: DeviceGroupWork) {
+            saveWorkInternal(work, preserveDurableDeferredKpRequests = true)
+        }
+    }
+
+    /**
+     * Atomically commits private KeyPackage issuance state (`PrivateKeyPackages`, queued
+     * `kind:460` outbound app events, optional removal of a `PendingDeviceGroupAppEvent`, and
+     * optional update of durable `DeviceGroupWork.pendingKeyPackageRequests`) inside a single
+     * monotonic database transaction so `answeredRequests` is never durable without its
+     * corresponding `kind:460` hand-offs.
+     */
+    internal suspend fun commitKeyPackageIssuance(
+        updatedPrivateKeyPackages: PrivateKeyPackages?,
+        updatedOutboundAppEvents: List<PersistedOutboundAppEvent>?,
+        removePendingAppEventKey: String? = null,
+        deferredKpRequestsTransform: ((List<DeviceGroupWork.PendingKeyPackageRequest>) -> List<DeviceGroupWork.PendingKeyPackageRequest>)? = null,
+    ) {
+        workWriteMutex.withLock {
+            checkActive()
+            beforeCommitKeyPackageIssuanceHookForTest?.invoke()
+            database.withMonotonicStateAdvance {
+                pendingOutboundAppEventsMutex.withLock {
+                    pendingAppEventMutex.withLock {
+                        checkActive()
+                        val blobDao = database.marmotDeviceGroupBlobDao()
+                        if (updatedPrivateKeyPackages != null) {
+                            blobDao.upsert(
+                                MarmotDeviceGroupBlob(
+                                    owner,
+                                    PRIVATE_KEY_PACKAGES,
+                                    updatedPrivateKeyPackages.encode(),
+                                ),
                             )
-                        } else {
-                            work
                         }
-                    } else {
-                        work
-                    }
-                    database.withMonotonicStateAdvance {
-                        persistWorkWithOverflowLocked(effectiveWork)
-                    }
-                    workStateLock.withLock {
-                        pendingEvictedKeptDeliveries.clear()
-                    }
-                    pendingFailedWorkSave = null
-                    lastFailedCapKept = null
-                    lastWorkSaveFailure = null
-                } catch (t: Throwable) {
-                    val previousPending = pendingFailedWorkSave
-                    if (work.kept.size >= MarmotDeviceGroupManager.MAX_KEPT_DELIVERIES) {
-                        val incomingHashes = work.kept.mapTo(HashSet()) { it.hash.toHexKey() }
-                        workStateLock.withLock {
-                            listOfNotNull(
-                                previousPending?.kept?.takeIf { it.size >= MarmotDeviceGroupManager.MAX_KEPT_DELIVERIES },
-                                lastFailedCapKept,
-                            ).forEach { priorKept ->
-                                priorKept.forEach { entry ->
-                                    val hashHex = entry.hash.toHexKey()
-                                    if (hashHex !in incomingHashes && hashHex !in scrubbedPreUnlinkKeptHashes) {
-                                        pendingEvictedKeptDeliveries[hashHex] = entry
-                                    }
+                        if (updatedOutboundAppEvents != null) {
+                            if (updatedOutboundAppEvents.isEmpty()) {
+                                blobDao.deleteIgnoringOwnerCase(owner, PENDING_OUTBOUND_APP_EVENTS)
+                            } else {
+                                blobDao.upsert(
+                                    MarmotDeviceGroupBlob(
+                                        owner,
+                                        PENDING_OUTBOUND_APP_EVENTS,
+                                        encodePendingOutboundAppEvents(updatedOutboundAppEvents),
+                                    ),
+                                )
+                            }
+                        }
+                        if (removePendingAppEventKey != null) {
+                            val current = loadPendingAppEvents()
+                            val remaining = current.filterNot { it.key == removePendingAppEventKey }
+                            if (remaining.size != current.size) {
+                                if (remaining.isEmpty()) {
+                                    blobDao.deleteIgnoringOwnerCase(owner, PENDING_APP_EVENTS)
+                                } else {
+                                    blobDao.upsert(
+                                        MarmotDeviceGroupBlob(
+                                            owner,
+                                            PENDING_APP_EVENTS,
+                                            encodePendingAppEvents(remaining),
+                                        ),
+                                    )
                                 }
                             }
                         }
-                        lastFailedCapKept = work.kept
+                        if (deferredKpRequestsTransform != null && !isWorkScrubbed()) {
+                            val currentWork = loadBlob(WORK)?.let { DeviceGroupWork.decode(it) } ?: DeviceGroupWork()
+                            val nextPending = deferredKpRequestsTransform(currentWork.pendingKeyPackageRequests)
+                            if (nextPending != currentWork.pendingKeyPackageRequests) {
+                                persistWorkWithOverflowLocked(
+                                    currentWork.withDeferredOutbox(
+                                        pendingKeyPackageRequests = nextPending,
+                                        rewindBroadcastPending = currentWork.rewindBroadcastPending,
+                                        broadcastRequestPending = currentWork.broadcastRequestPending,
+                                    ),
+                                )
+                            }
+                        }
                     }
-                    pendingFailedWorkSave = work
-                    lastWorkSaveFailure = t
-                    throw t
                 }
             }
         }
@@ -736,13 +848,32 @@ class DeviceGroupStores(
             checkActive()
             val failedWork = pendingFailedWorkSave ?: return@withLock
             beforeWorkSaveHookForTest?.invoke()
+            val workToPersist = if (pendingFailedWorkPreservesDeferredKpRequests) {
+                val existingPending = loadBlob(WORK)
+                    ?.let { DeviceGroupWork.decode(it) }
+                    ?.pendingKeyPackageRequests
+                    .orEmpty()
+                val mergedPending = mergeDeferredKeyPackageRequests(existingPending, failedWork.pendingKeyPackageRequests)
+                if (mergedPending != failedWork.pendingKeyPackageRequests) {
+                    failedWork.withDeferredOutbox(
+                        pendingKeyPackageRequests = mergedPending,
+                        rewindBroadcastPending = failedWork.rewindBroadcastPending,
+                        broadcastRequestPending = failedWork.broadcastRequestPending,
+                    )
+                } else {
+                    failedWork
+                }
+            } else {
+                failedWork
+            }
             database.withMonotonicStateAdvance {
-                persistWorkWithOverflowLocked(failedWork)
+                persistWorkWithOverflowLocked(workToPersist)
             }
             workStateLock.withLock {
                 pendingEvictedKeptDeliveries.clear()
             }
             pendingFailedWorkSave = null
+            pendingFailedWorkPreservesDeferredKpRequests = false
             lastFailedCapKept = null
             lastWorkSaveFailure = null
         }
@@ -2906,7 +3037,7 @@ class DeviceGroupStores(
         privateKeyPackageStore = privateKeyPackages,
         relays = relays,
         relayProvider = relayProvider,
-        workStore = work,
+        workStore = marmotWork,
         outboxStore = outbox,
     )
 

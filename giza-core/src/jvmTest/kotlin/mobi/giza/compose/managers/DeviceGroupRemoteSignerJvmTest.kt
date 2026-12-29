@@ -7,6 +7,8 @@ import com.vitorpamplona.marmot.appComponents.AccountDevicesV1
 import com.vitorpamplona.marmot.client.MarmotManager
 import com.vitorpamplona.marmot.client.MarmotPublisher
 import com.vitorpamplona.marmot.features.deviceGroup.DeviceGroupWork
+import com.vitorpamplona.marmot.features.deviceGroup.PrivateKeyPackages
+import com.vitorpamplona.marmot.features.devicePairing.CancelReason
 import com.vitorpamplona.marmot.features.devicePairing.MarmotDevicePairingKinds
 import com.vitorpamplona.marmot.features.devicePairing.PairingMessage
 import com.vitorpamplona.marmot.mip00KeyPackages.KeyPackageUtils
@@ -19,6 +21,7 @@ import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.EventHasher
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
+import com.vitorpamplona.quartz.nip01Core.crypto.verify
 import com.vitorpamplona.quartz.nip01Core.signers.EventTemplate
 import com.vitorpamplona.quartz.nip01Core.signers.NostrSigner
 import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerInternal
@@ -225,8 +228,9 @@ class DeviceGroupRemoteSignerJvmTest {
         val isRemoteSigner: Boolean,
         var now: Long = TimeUtils.now(),
         defaultLabel: () -> String = { if (isRemoteSigner) "Amber Phone" else "Local Desktop" },
+        existingDb: GizaDatabase? = null,
     ) {
-        val db: GizaDatabase = getRoomDatabase(Room.inMemoryDatabaseBuilder<GizaDatabase>()).also { databases += it }
+        val db: GizaDatabase = existingDb ?: getRoomDatabase(Room.inMemoryDatabaseBuilder<GizaDatabase>()).also { databases += it }
         val owner: HexKey = accountKeys.pubKey.toHexKey()
         val remoteSigner: FakeRemoteNostrSigner? = if (isRemoteSigner) {
             FakeRemoteNostrSigner(NostrSignerInternal(accountKeys))
@@ -1541,5 +1545,417 @@ class DeviceGroupRemoteSignerJvmTest {
             a.remoteSigner.signCount.get(),
             "Ordinary NIP-17 DM unwrap must NOT clear unrelated background rejection cooldown",
         )
+    }
+
+    @Test
+    fun preRestartDeferredKeyPackageRequestAndWorkSaveFailureNeverBlockStartOrEraseRequests() = runBlocking<Unit> {
+        val account = KeyPair()
+        val a = TestDevice(account, isRemoteSigner = true, defaultLabel = { "Amber A" })
+        val b = TestDevice(account, isRemoteSigner = false, defaultLabel = { "Local B" })
+        a.engine.ensureRestored()
+        b.engine.ensureRestored()
+        pairDevicesOverSas(a, b, label = "Local B")
+
+        val bSlot = b.groups.trust().ownSlot
+        val existingWork = a.stores.work.load() ?: DeviceGroupWork()
+        val deferredReq = DeviceGroupWork.PendingKeyPackageRequest(
+            senderSlot = bSlot,
+            requestEventId = "8".repeat(64),
+            want = 1,
+            ciphersuite = MlsCiphersuite.DEFAULT.id,
+            requestedAt = a.now,
+        )
+        a.stores.work.save(
+            existingWork.withDeferredOutbox(
+                pendingKeyPackageRequests = listOf(deferredReq),
+                rewindBroadcastPending = existingWork.rewindBroadcastPending,
+                broadcastRequestPending = existingWork.broadcastRequestPending,
+            ),
+        )
+        // Retire engine A before restarting on the same database with a hung remote signer.
+        a.engine.awaitDrained()
+
+        val aRestarted = TestDevice(
+            accountKeys = account,
+            isRemoteSigner = true,
+            now = a.now + 5L,
+            defaultLabel = { "Amber A" },
+            existingDb = a.db,
+        )
+        aRestarted.router.signerBackgroundTimeoutMs = 200L
+        aRestarted.router.signerRetryInitialBackoffSecs = 10L
+
+        val kind450DuringStart = AtomicInteger(0)
+        aRestarted.remoteSigner!!.beforeCall = { op, kind ->
+            if (op == FakeRemoteNostrSigner.Op.SIGN && kind == 450) {
+                kind450DuringStart.incrementAndGet()
+                CompletableDeferred<Unit>().await()
+            }
+        }
+
+        // ensureRestored() -> deviceGroups.start() MUST NOT load pendingKeyPackageRequests into RAM
+        // or invoke kind:450 signing under locks!
+        withTimeout(2_000L) {
+            aRestarted.engine.ensureRestored()
+        }
+        assertEquals(
+            0,
+            kind450DuringStart.get(),
+            "deviceGroups.start() must NEVER invoke kind:450 remote signing under locks",
+        )
+
+        // Simulate a marmotWork.save() failure followed by flushPendingWorkSaveIfNeeded() —
+        // persisted pendingKeyPackageRequests MUST survive intact!
+        var failOnce = true
+        aRestarted.stores.beforeWorkSaveHookForTest = {
+            if (failOnce) {
+                failOnce = false
+                throw IllegalStateException("simulated transient work save failure")
+            }
+        }
+        val marmotSnapshot = aRestarted.stores.marmotWork.load() ?: DeviceGroupWork()
+        assertTrue(marmotSnapshot.pendingKeyPackageRequests.isEmpty(), "marmotWork.load() must hide deferred KP requests")
+        assertFailsWith<IllegalStateException> {
+            aRestarted.stores.marmotWork.save(marmotSnapshot)
+        }
+        aRestarted.stores.beforeWorkSaveHookForTest = null
+        aRestarted.stores.flushPendingWorkSaveIfNeeded()
+        assertEquals(
+            listOf(deferredReq),
+            aRestarted.stores.work.load()?.pendingKeyPackageRequests,
+            "flushPendingWorkSaveIfNeeded() must preserve persisted pendingKeyPackageRequests",
+        )
+
+        // Recover signer -> refresh() drains the persisted request cleanly outside locks.
+        aRestarted.remoteSigner.recover()
+        val ackedBefore = aRestarted.acked.size
+        assertTrue(aRestarted.router.refresh())
+        assertTrue(
+            aRestarted.stores.work.load()?.pendingKeyPackageRequests.orEmpty().isEmpty(),
+            "Recovered refresh() must drain persisted pre-restart deferred KeyPackage request",
+        )
+        assertTrue(
+            aRestarted.ackedSlice(ackedBefore).any { it is GroupEvent },
+            "Drained pre-restart deferred request must publish kind:460 hand-off",
+        )
+    }
+
+    @Test
+    fun approvePendingLinkSignsWelcomeExactlyOnceOutsideLocksAndApplyStagedNeverCallsSigner() = runBlocking<Unit> {
+        val account = KeyPair()
+        val a = TestDevice(account, isRemoteSigner = true, defaultLabel = { "Amber A" })
+        val b = TestDevice(account, isRemoteSigner = false, defaultLabel = { "Local B" })
+        a.engine.ensureRestored()
+        b.engine.ensureRestored()
+
+        val sessionId = b.router.startPairing()
+        recordPublishedKeyPackage(a, b.acked.filterIsInstance<KeyPackageEvent>().last())
+        assertTrue(a.router.onGiftWrap(b.acked.last { it is GiftWrapEvent } as GiftWrapEvent))
+        assertTrue(b.router.onGiftWrap(a.acked.last { it is GiftWrapEvent } as GiftWrapEvent))
+        val revealWrap = b.acked.last { it is GiftWrapEvent } as GiftWrapEvent
+        assertTrue(a.router.onGiftWrap(revealWrap))
+        assertTrue(a.router.confirmExistingDevice(sessionId, "Local B"))
+        assertTrue(b.router.onGiftWrap(a.acked.last { it is GiftWrapEvent } as GiftWrapEvent))
+        assertTrue(b.router.confirmNewDevice())
+        val confirmWrap = b.acked.last { it is GiftWrapEvent } as GiftWrapEvent
+
+        // During approvePendingLink (triggered by confirmWrap): Welcome wrap (1st kind:13)
+        // must be the ONLY kind:13 sign. Any 2nd kind:13 sign (e.g. from applyStaged re-wrapping
+        // Welcome under locks) hangs forever and would fail withTimeout!
+        val sealSignsDuringApproval = AtomicInteger(0)
+        a.remoteSigner!!.beforeCall = { op, kind ->
+            if (op == FakeRemoteNostrSigner.Op.SIGN && kind == SealEvent.KIND) {
+                val n = sealSignsDuringApproval.incrementAndGet()
+                if (n > 1) {
+                    CompletableDeferred<Unit>().await()
+                }
+            }
+        }
+
+        val aCursor = a.acked.size
+        withTimeout(5_000L) {
+            assertTrue(a.router.onGiftWrap(confirmWrap))
+        }
+        assertEquals(
+            1,
+            sealSignsDuringApproval.get(),
+            "approvePendingLink must sign the Welcome exactly once outside locks (never re-wrap inside applyStaged)",
+        )
+        val wraps = a.ackedSlice(aCursor).filterIsInstance<GiftWrapEvent>()
+        assertEquals(1, wraps.size, "Expected single Welcome GiftWrap")
+        assertTrue(b.router.onGiftWrap(wraps.single()))
+        assertTrue(b.router.hasTrustedDeviceGroup(), "B must join the device group using the single prebuilt verified Welcome")
+    }
+
+    @Test
+    fun keyPackageRequestMintsFreshPackagesPreservesPartialProgressOnTimeoutAndCommitsAtomically() = runBlocking<Unit> {
+        val account = KeyPair()
+        val a = TestDevice(account, isRemoteSigner = true, defaultLabel = { "Amber A" })
+        val b = TestDevice(account, isRemoteSigner = false, defaultLabel = { "Local B" })
+        a.engine.ensureRestored()
+        b.engine.ensureRestored()
+        pairDevicesOverSas(a, b, label = "Local B")
+
+        a.router.signerBackgroundTimeoutMs = 500L
+        a.router.signerRetryInitialBackoffSecs = 10L
+        val bSlot = b.groups.trust().ownSlot
+
+        // Ensure A already has unexpired issued KPs for B (via top-up), then capture their refs.
+        a.router.tick()
+        val initialIssuedRefs = (a.stores.privateKeyPackages.load()?.issued ?: emptyList())
+            .filter { it.toSlot == bSlot }
+            .map { it.ref }
+            .toSet()
+
+        // Enqueue a deferred request for 3 fresh KeyPackages from B.
+        val reqId = "7".repeat(64)
+        val existingWork = a.stores.work.load() ?: DeviceGroupWork()
+        a.stores.work.save(
+            existingWork.withDeferredOutbox(
+                pendingKeyPackageRequests = listOf(
+                    DeviceGroupWork.PendingKeyPackageRequest(
+                        senderSlot = bSlot,
+                        requestEventId = reqId,
+                        want = 3,
+                        ciphersuite = MlsCiphersuite.DEFAULT.id,
+                        requestedAt = a.now,
+                    ),
+                ),
+                rewindBroadcastPending = existingWork.rewindBroadcastPending,
+                broadcastRequestPending = existingWork.broadcastRequestPending,
+            ),
+        )
+
+        // Allow the 1st kind:450 KP to mint cleanly, then fail the 2nd with a signer timeout.
+        val kp450Calls = AtomicInteger(0)
+        a.remoteSigner!!.errorProvider = { op, kind ->
+            if (op == FakeRemoteNostrSigner.Op.SIGN && kind == 450 && kp450Calls.incrementAndGet() >= 2) {
+                SignerExceptions.TimedOutException("bunker timed out on 2nd KP")
+            } else {
+                null
+            }
+        }
+
+        val ackedBeforePartial = a.acked.size
+        assertTrue(a.router.refresh())
+
+        val afterPartialPkps = a.stores.privateKeyPackages.load() ?: PrivateKeyPackages()
+        val newlyIssued1 = afterPartialPkps.issued.filter { it.toSlot == bSlot && it.ref !in initialIssuedRefs }
+        assertEquals(
+            1,
+            newlyIssued1.size,
+            "Partial progress must commit the 1 freshly minted KP instead of discarding it or reusing old issued KPs",
+        )
+        assertFalse(
+            reqId in afterPartialPkps.answeredRequests,
+            "Partially answered request must NOT be marked in answeredRequests yet",
+        )
+        val remainingReqs1 = a.stores.work.load()?.pendingKeyPackageRequests.orEmpty()
+        assertEquals(1, remainingReqs1.size)
+        assertEquals(2, remainingReqs1.single().want, "Remaining request want must be durably decremented from 3 to 2")
+        assertTrue(
+            a.ackedSlice(ackedBeforePartial).any { it is GroupEvent },
+            "Partial progress must immediately flush kind:460 hand-off for the minted KP",
+        )
+
+        // Simulate atomic DB commit failure on retry -> answeredRequests & work must roll back cleanly.
+        a.remoteSigner.recover()
+        a.now += 15L
+        var failCommitOnce = true
+        a.stores.beforeCommitKeyPackageIssuanceHookForTest = {
+            if (failCommitOnce) {
+                failCommitOnce = false
+                throw IllegalStateException("simulated atomic KP commit failure")
+            }
+        }
+        assertFailsWith<IllegalStateException> {
+            a.router.refresh()
+        }
+        a.stores.beforeCommitKeyPackageIssuanceHookForTest = null
+        val afterFailedCommitPkps = a.stores.privateKeyPackages.load() ?: PrivateKeyPackages()
+        assertFalse(
+            reqId in afterFailedCommitPkps.answeredRequests,
+            "Failed atomic commit must NOT leave reqId marked in answeredRequests",
+        )
+        assertEquals(
+            2,
+            a.stores.work.load()?.pendingKeyPackageRequests?.singleOrNull()?.want,
+            "Failed atomic commit must leave remaining want=2 durable for retry",
+        )
+
+        // Now retry cleanly -> remaining 2 fresh KPs are minted, committed, and marked answered.
+        val ackedBeforeFinish = a.acked.size
+        assertTrue(a.router.refresh())
+        val finalPkps = a.stores.privateKeyPackages.load() ?: PrivateKeyPackages()
+        val allNewRefs = finalPkps.issued.filter { it.toSlot == bSlot && it.ref !in initialIssuedRefs }.map { it.ref }.toSet()
+        assertEquals(3, allNewRefs.size, "All 3 requested KeyPackages must be freshly minted with distinct refs")
+        assertTrue(reqId in finalPkps.answeredRequests, "Completed request must be marked in answeredRequests")
+        assertTrue(
+            a.stores.work.load()?.pendingKeyPackageRequests.orEmpty().isEmpty(),
+            "Completed deferred request must be removed from DeviceGroupWork",
+        )
+        assertTrue(
+            a.ackedSlice(ackedBeforeFinish).any { it is GroupEvent },
+            "Final retry must publish kind:460 hand-off for remaining 2 KPs",
+        )
+    }
+
+    @Test
+    fun unexpectedPairingPlaintextOnRetainedWelcomeReplayRetainsWelcomeAndRetryPumpDoesNotExitWithUnackedWrap() = runBlocking<Unit> {
+        val account = KeyPair()
+        val a = TestDevice(account, isRemoteSigner = true, defaultLabel = { "Amber A" })
+        val b = TestDevice(account, isRemoteSigner = true, defaultLabel = { "Regent B" })
+        a.engine.ensureRestored()
+        b.engine.ensureRestored()
+        a.router.signerRetryInitialBackoffSecs = 10L
+        b.router.signerRetryInitialBackoffSecs = 10L
+
+        // Part 1: Failed pairing wrap publish (ack = false) after signing MUST keep retry pump alive.
+        val sessionId = b.router.startPairing()
+        recordPublishedKeyPackage(a, b.acked.filterIsInstance<KeyPackageEvent>().last())
+        val requestWrap = b.acked.last { it is GiftWrapEvent } as GiftWrapEvent
+
+        a.allowAck = false
+        assertTrue(a.router.onGiftWrap(requestWrap))
+        assertTrue(a.acked.none { it is GiftWrapEvent }, "Publish was un-acked")
+        val retryDelayWhileUnacked = a.router.runRemoteSignerRetryPass()
+        assertNotNull(
+            retryDelayWhileUnacked,
+            "runRemoteSignerRetryPass() must NOT return null while pendingPairingWraps retains an un-acked wrap",
+        )
+        assertTrue(retryDelayWhileUnacked > 0L)
+
+        a.allowAck = true
+        val retryDelayAfterAck = a.router.runRemoteSignerRetryPass()
+        assertNull(retryDelayAfterAck, "Retry pass should return null once un-acked wrap publishes and no deferred work remains")
+        assertTrue(a.acked.any { it is GiftWrapEvent }, "Retained pairing wrap must publish once relay acks")
+
+        // Complete SAS and approval so A emits the link Welcome.
+        assertTrue(b.router.onGiftWrap(a.acked.last { it is GiftWrapEvent } as GiftWrapEvent))
+        assertTrue(a.router.onGiftWrap(b.acked.last { it is GiftWrapEvent } as GiftWrapEvent))
+        assertTrue(a.router.confirmExistingDevice(sessionId, "Regent B"))
+        assertTrue(b.router.onGiftWrap(a.acked.last { it is GiftWrapEvent } as GiftWrapEvent))
+        assertTrue(b.router.confirmNewDevice())
+        val aCursor = a.acked.size
+        assertTrue(a.router.onGiftWrap(b.acked.last { it is GiftWrapEvent } as GiftWrapEvent))
+        val welcomeWrap = a.ackedSlice(aCursor).filterIsInstance<GiftWrapEvent>().last()
+
+        // Part 2: Save the link Welcome into PendingInboundLinkWelcome, then simulate a remote signer
+        // returning an unexpected Pairing Cancel plaintext during replay — must NOT delete the Welcome
+        // or cancel the active pairing session!
+        val pendingLink = assertNotNull(b.groups.trust().pendingLink)
+        b.stores.savePendingInboundLinkWelcome(
+            PendingInboundLinkWelcome(
+                eventId = welcomeWrap.id,
+                keyPackageRef = pendingLink.link.keyPackageRef,
+                expiresAt = pendingLink.waitUntil,
+                eventJson = welcomeWrap.toJson(),
+            ),
+        )
+        val bogusCancel = PairingMessage.Cancel(sessionId, CancelReason.USER)
+        val bogusCancelRumor = RumorAssembler.assembleRumor<Event>(
+            b.owner,
+            EventTemplate(createdAt = b.now, kind = bogusCancel.kind, tags = emptyArray(), content = bogusCancel.content()),
+        )
+        val selfSigner = NostrSignerInternal(account)
+        val bogusSeal = SealEvent.create(rumor = Rumor.create(bogusCancelRumor), encryptTo = b.owner, signer = selfSigner)
+        var decryptStage = 0
+        b.remoteSigner!!.nip44DecryptOverride = { _, _, _ ->
+            decryptStage += 1
+            if (decryptStage % 2 == 1) bogusSeal.toJson() else bogusCancelRumor.toJson()
+        }
+
+        b.router.tick()
+        assertEquals(
+            1,
+            b.stores.loadPendingInboundLinkWelcomes().size,
+            "Unexpected Pairing plaintext during PendingInboundLinkWelcome replay must retain the Welcome row",
+        )
+        assertTrue(
+            b.router.state.value.newDevicePairing is NewDevicePairingPhase.WaitingForWelcome,
+            "Unexpected Pairing Cancel plaintext during Welcome replay must NOT cancel the pairing session",
+        )
+
+        // Recover B's signer and advance past backoff -> retained Welcome replays cleanly and links B!
+        b.remoteSigner.recover()
+        b.now += 15L
+        b.router.tick()
+        assertTrue(b.router.hasTrustedDeviceGroup(), "B must link once signer returns the genuine Welcome")
+        assertTrue(b.stores.loadPendingInboundLinkWelcomes().isEmpty())
+    }
+
+    @Test
+    fun signVerifiedSealRejectsTamperedFieldsAndMismatchedExpectedPubKey() = runBlocking<Unit> {
+        val account = KeyPair()
+        val other = KeyPair()
+        val realSigner = NostrSignerInternal(account)
+        val fake = FakeRemoteNostrSigner(realSigner)
+        val now = TimeUtils.now()
+        val payload = realSigner.nip44Encrypt("hello-confederation", account.pubKey.toHexKey())
+
+        // Valid seal passes.
+        val validSeal = DeviceGroupDelivery.signVerifiedSeal(
+            createdAt = now,
+            kind = SealEvent.KIND,
+            tags = emptyArray(),
+            content = payload,
+            signer = fake,
+            expectedPubKey = account.pubKey.toHexKey(),
+        )
+        assertTrue(validSeal.verify())
+
+        // Mismatched expectedPubKey fails closed.
+        assertFailsWith<SignerExceptions.CouldNotPerformException> {
+            DeviceGroupDelivery.signVerifiedSeal(
+                createdAt = now,
+                kind = SealEvent.KIND,
+                tags = emptyArray(),
+                content = payload,
+                signer = fake,
+                expectedPubKey = other.pubKey.toHexKey(),
+            )
+        }
+
+        // Tampered createdAt fails closed.
+        fake.signOverride = { createdAt, kind, tags, content ->
+            realSigner.sign<SealEvent>(createdAt + 1L, kind, tags, content)
+        }
+        assertFailsWith<SignerExceptions.CouldNotPerformException> {
+            DeviceGroupDelivery.signVerifiedSeal(
+                createdAt = now,
+                kind = SealEvent.KIND,
+                tags = emptyArray(),
+                content = payload,
+                signer = fake,
+            )
+        }
+
+        // Tampered tags fail closed.
+        fake.signOverride = { createdAt, kind, _, content ->
+            realSigner.sign<SealEvent>(createdAt, kind, arrayOf(arrayOf("p", other.pubKey.toHexKey())), content)
+        }
+        assertFailsWith<SignerExceptions.CouldNotPerformException> {
+            DeviceGroupDelivery.signVerifiedSeal(
+                createdAt = now,
+                kind = SealEvent.KIND,
+                tags = emptyArray(),
+                content = payload,
+                signer = fake,
+            )
+        }
+
+        // Tampered content fails closed.
+        fake.signOverride = { createdAt, kind, tags, _ ->
+            realSigner.sign<SealEvent>(createdAt, kind, tags, "tampered-ciphertext")
+        }
+        assertFailsWith<SignerExceptions.CouldNotPerformException> {
+            DeviceGroupDelivery.signVerifiedSeal(
+                createdAt = now,
+                kind = SealEvent.KIND,
+                tags = emptyArray(),
+                content = payload,
+                signer = fake,
+            )
+        }
     }
 }

@@ -32,6 +32,7 @@ import com.vitorpamplona.marmot.features.accountSync.HistoryDelivery
 import com.vitorpamplona.marmot.features.accountSync.HistoryEvent
 import com.vitorpamplona.marmot.features.accountSync.HistoryKeys
 import com.vitorpamplona.marmot.features.accountSync.SmallStateItem
+import com.vitorpamplona.marmot.features.deviceGroup.DeviceGroupOutbox
 import com.vitorpamplona.marmot.features.deviceGroup.DeviceGroupTrust
 import com.vitorpamplona.marmot.features.deviceGroup.DeviceGroupWork
 import com.vitorpamplona.marmot.features.deviceGroup.LinkChatInventory
@@ -134,6 +135,7 @@ private const val KEY_PACKAGE_TARGET_PER_SIBLING = 4
 private const val MAX_OWN_LEAF_RETAGS_PER_TICK = 2
 private const val MAX_PENDING_OUTBOUND_APP_EVENTS = 256
 private const val MAX_SIGNED_STATE_THROTTLE_ENTRIES = 256
+private const val MAX_ANSWERED_KP_REQUESTS = 512
 private const val DEFAULT_SIGNER_RETRY_INITIAL_BACKOFF_SECS = 15L
 private const val DEFAULT_SIGNER_RETRY_MAX_BACKOFF_SECS = 300L
 private const val DEFAULT_SIGNER_REJECTION_COOLDOWN_SECS = 60L
@@ -194,6 +196,7 @@ class DeviceGroupRouter(
     private val deprioritizedOutboundAppEventIds = LinkedHashSet<HexKey>()
     private var pendingOutboundAppEventsLoaded = false
     private var outboundAppEventsDirty = false
+    private var siblingTopUpDeferredForCapacity = false
     private val lastKeyPackageRequestAt = hashMapOf<Pair<HexKey, Int>, Long>()
     private val lastSignedStateRequestAt = hashMapOf<Pair<HexKey, HexKey>, Long>()
     private val lastSignedStateResponseAt = hashMapOf<Pair<HexKey, HexKey>, Long>()
@@ -359,60 +362,72 @@ class DeviceGroupRouter(
         return waitSecs * 1000L
     }
 
+    private fun fallbackRetryDelayMsLocked(): Long =
+        signerRetryInitialBackoffSecs.coerceAtLeast(1L) * 1000L
+
     private fun armRemoteSignerRetryPumpLocked(now: Long) {
         if (!engine.isActive) return
         val delayMs = earliestRemoteSignerRetryDelayMsLocked(now) ?: return
         engine.scheduleRemoteSignerRetryPump(this, delayMs)
     }
 
+    private fun armFallbackRetryPumpLocked(delayMs: Long = fallbackRetryDelayMsLocked()) {
+        if (!engine.isActive) return
+        engine.scheduleRemoteSignerRetryPump(this, delayMs.coerceAtLeast(1L))
+    }
+
     /**
      * Single pass invoked by [MarmotEngine.scheduleRemoteSignerRetryPump] when a remote-signer
      * backoff deadline expires, independent of whether the Devices UI is open.
      *
-     * Returns the next earliest backoff delay in milliseconds if deferred signer work remains,
+     * Returns the next earliest backoff delay in milliseconds if deferred work remains,
      * or `null` once all deferred work has completed or expired.
      */
     internal suspend fun runRemoteSignerRetryPass(): Long? {
         if (!engine.isActive) return null
         tickInternal(armRoomSyncPump = true)
         if (!engine.isActive) return null
-        runSiblingKeyPackageTopUpOutsideLocks(clock())
+        val topUpDeferred = runSiblingKeyPackageTopUpOutsideLocks(clock())
         return mutex.withLock {
             if (!engine.isActive) return@withLock null
             val now = clock()
             val hasDeferredWork = pendingPairingMessages.isNotEmpty() ||
+                pendingPairingWraps.isNotEmpty() ||
                 pendingApprovals.isNotEmpty() ||
                 (deviceStores?.loadPendingInboundLinkWelcomes()?.isNotEmpty() == true) ||
                 (deviceStores?.work?.load()?.pendingKeyPackageRequests?.isNotEmpty() == true) ||
                 hasPendingKeyPackageAppEventsLocked() ||
-                (KEY_PACKAGE_ISSUE_SIGNER_BUCKET in signerBackoffByBucket)
+                (KEY_PACKAGE_ISSUE_SIGNER_BUCKET in signerBackoffByBucket) ||
+                siblingTopUpDeferredForCapacity ||
+                topUpDeferred
             if (!hasDeferredWork) {
                 signerBackoffByBucket.clear()
                 null
             } else {
-                earliestRemoteSignerRetryDelayMsLocked(now)
+                earliestRemoteSignerRetryDelayMsLocked(now) ?: fallbackRetryDelayMsLocked()
             }
         }
     }
 
     private suspend fun refreshGroupsWithoutSignerLocked() {
-        val stores = deviceStores
-        if (stores != null) {
-            stores.withMaskedPendingKeyPackageRequests { groups.refresh() }
-        } else {
-            groups.refresh()
-        }
+        groups.refresh()
     }
 
     private suspend fun applyStagedWithoutSignerLocked(
         staged: MarmotDeviceGroupManager.Staged,
     ): MarmotDeviceGroupManager.Applied {
-        val stores = deviceStores
-        return if (stores != null) {
-            stores.withMaskedPendingKeyPackageRequests { groups.applyStaged(staged) }
+        val commitOnly = if (staged.linkKeyPackageEventId != null || staged.linkKeyPackage != null) {
+            MarmotDeviceGroupManager.Staged(
+                nostrGroupId = staged.nostrGroupId,
+                staged = staged.staged,
+                isFounding = staged.isFounding,
+                linkKeyPackageEventId = null,
+                linkKeyPackage = null,
+            )
         } else {
-            groups.applyStaged(staged)
+            staged
         }
+        return groups.applyStaged(commitOnly)
     }
 
     private fun encodeKeyPackageMlsMessage(keyPackageTlsBytes: ByteArray): ByteArray {
@@ -435,6 +450,68 @@ class DeviceGroupRouter(
         }.getOrDefault(false)
     }
 
+    private fun ownLeafTaggedLocked(
+        deviceGroupId: HexKey,
+        roster: DeviceRosterV1,
+        trust: DeviceGroupTrust,
+    ): Boolean {
+        val group = engine.groupManager.getGroup(deviceGroupId) ?: return false
+        val view = group.view()
+        val ownLeaf = view.leafNode(view.myLeafIndex) ?: return false
+        return DeviceTagV1.read(ownLeaf, roster, group.cipherSuite) == DeviceTagV1.Claim.Device(trust.ownSlot)
+    }
+
+    private fun madeSlotsAndSuitesLocked(
+        deviceGroupId: HexKey,
+        roster: DeviceRosterV1,
+    ): Pair<Set<HexKey>, Map<HexKey, Set<Int>>> {
+        val group = engine.groupManager.getGroup(deviceGroupId) ?: return emptySet<HexKey>() to emptyMap()
+        val view = group.view()
+        val madeSlots = HashSet<HexKey>()
+        val slotSuites = HashMap<HexKey, MutableSet<Int>>()
+        for (idx in 0 until view.leafCount) {
+            val leaf = view.leafNode(idx) ?: continue
+            val claim = DeviceTagV1.read(leaf, roster, group.cipherSuite) as? DeviceTagV1.Claim.Device ?: continue
+            madeSlots += claim.slot
+            slotSuites.getOrPut(claim.slot) { LinkedHashSet() }.addAll(leaf.capabilities.ciphersuites)
+        }
+        return madeSlots to slotSuites
+    }
+
+    private suspend fun hasDeviceGroupOutboxCapacityForHandOffsLocked(neededEvents: Int): Boolean {
+        if (neededEvents <= 0) return true
+        return hasOutboundAppEventCapacityLocked(neededEvents) &&
+            groups.peekOutbox().size + neededEvents <= DeviceGroupOutbox.MAX_EVENTS
+    }
+
+    private fun estimatedHandOffBatches(keyPackageCount: Int): Int {
+        if (keyPackageCount <= 0) return 0
+        val maxPerBatch = PrivateKeyPackageHandOff.MAX_KEY_PACKAGES.coerceAtLeast(1)
+        return ((keyPackageCount + maxPerBatch - 1) / maxPerBatch).coerceAtLeast(1)
+    }
+
+    private fun snapshotPendingOutboundAppEventsWithAddedLocked(
+        added: List<Pair<String, GroupEvent>>,
+    ): List<PersistedOutboundAppEvent> {
+        val merged = LinkedHashMap<String, PersistedOutboundAppEvent>(pendingOutboundAppEvents.size + added.size)
+        pendingOutboundAppEvents.values.forEach { entry ->
+            merged[entry.logicalKey] = PersistedOutboundAppEvent(
+                logicalKey = entry.logicalKey,
+                eventJson = entry.signedEvent.toJson(),
+                ackKind = entry.ackKind,
+                ackSlot = entry.ackSlot,
+                ackTimestamp = entry.ackTimestamp,
+            )
+        }
+        added.forEach { (logicalKey, signedEvent) ->
+            merged[logicalKey] = PersistedOutboundAppEvent(
+                logicalKey = logicalKey,
+                eventJson = signedEvent.toJson(),
+            )
+        }
+        return merged.values.toList()
+    }
+
     private suspend fun buildDeviceGroupAppEventLocked(
         deviceGroupId: HexKey,
         kind: Int,
@@ -445,7 +522,7 @@ class DeviceGroupRouter(
             manager.signer.pubKey,
             EventTemplate(createdAt = createdAt, kind = kind, tags = emptyArray(), content = content),
         )
-        return manager.outboundProcessor.buildGroupEvent(deviceGroupId, rumor)
+        return manager.buildGroupMessage(deviceGroupId, rumor)
     }
 
     private data class MintedPrivateKeyPackage(
@@ -453,46 +530,66 @@ class DeviceGroupRouter(
         val mlsMessageBytes: ByteArray,
     )
 
+    private data class MintPrivateKeyPackagesResult(
+        val minted: List<MintedPrivateKeyPackage>,
+        val failure: Throwable? = null,
+    )
+
+    /**
+     * Mints up to [count] `kind:450`-signed private KeyPackages OUTSIDE locks with a per-KeyPackage
+     * bounded timeout so slow or per-prompt remote signers preserve partial progress instead of
+     * discarding already-minted KeyPackages when a later RPC times out or is rejected.
+     */
     private suspend fun mintPrivateKeyPackagesOutsideLocks(
         toSlot: HexKey,
         suite: MlsCiphersuite,
         count: Int,
         now: Long,
         operation: String,
-    ): List<MintedPrivateKeyPackage> {
-        if (count <= 0) return emptyList()
+    ): MintPrivateKeyPackagesResult {
+        if (count <= 0) return MintPrivateKeyPackagesResult(emptyList(), null)
         val pqKeyPair = manager.pqIdentity?.keyPair()
-        return DeviceGroupDelivery.withSignerTimeout(signerBackgroundTimeoutMs, operation) {
-            val result = ArrayList<MintedPrivateKeyPackage>(count)
-            repeat(count) {
-                val bundle = CurrentProfileGroupFactory.createKeyPackage(
-                    signer = manager.signer,
-                    lastResort = false,
-                    ciphersuite = suite,
-                    supportedComponents = manager.supportedComponents,
-                    joinsFromTreeReference = false,
-                    welcomeWrapKey = null,
-                    supportedCiphersuites = manager.supportedCiphersuites,
-                    pqIdentity = pqKeyPair,
-                    leafComponents = { sigPubKey -> groups.ownTagComponents(sigPubKey) },
-                )
-                val kp = bundle.keyPackage
-                val lifetime = checkNotNull(kp.leafNode.lifetime) { "Issued KeyPackage missing lifetime" }
-                val issued = PrivateKeyPackages.Issued(
-                    toSlot = toSlot,
-                    ref = kp.reference().toHexKey(),
-                    notBefore = lifetime.notBefore,
-                    notAfter = lifetime.notAfter,
-                    handedAt = now,
-                    bundle = KeyPackageBundleCodec.encode(bundle),
-                )
-                result += MintedPrivateKeyPackage(
-                    issued = issued,
-                    mlsMessageBytes = encodeKeyPackageMlsMessage(kp.toTlsBytes()),
-                )
+        val result = ArrayList<MintedPrivateKeyPackage>(count)
+        for (i in 0 until count) {
+            if (!engine.isActive) break
+            try {
+                val mintedOne = DeviceGroupDelivery.withSignerTimeout(signerBackgroundTimeoutMs, operation) {
+                    val bundle = CurrentProfileGroupFactory.createKeyPackage(
+                        signer = manager.signer,
+                        lastResort = false,
+                        ciphersuite = suite,
+                        supportedComponents = manager.supportedComponents,
+                        joinsFromTreeReference = false,
+                        welcomeWrapKey = null,
+                        supportedCiphersuites = manager.supportedCiphersuites,
+                        pqIdentity = pqKeyPair,
+                        leafComponents = { sigPubKey -> groups.ownTagComponents(sigPubKey) },
+                    )
+                    val kp = bundle.keyPackage
+                    val lifetime = checkNotNull(kp.leafNode.lifetime) { "Issued KeyPackage missing lifetime" }
+                    val issued = PrivateKeyPackages.Issued(
+                        toSlot = toSlot,
+                        ref = kp.reference().toHexKey(),
+                        notBefore = lifetime.notBefore,
+                        notAfter = lifetime.notAfter,
+                        handedAt = now,
+                        bundle = KeyPackageBundleCodec.encode(bundle),
+                    )
+                    MintedPrivateKeyPackage(
+                        issued = issued,
+                        mlsMessageBytes = encodeKeyPackageMlsMessage(kp.toTlsBytes()),
+                    )
+                }
+                result += mintedOne
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
+                throw e
+            } catch (t: Throwable) {
+                return MintPrivateKeyPackagesResult(minted = result, failure = t)
             }
-            result
         }
+        return MintPrivateKeyPackagesResult(minted = result, failure = null)
     }
 
     private suspend fun hasPendingKeyPackageAppEventsLocked(): Boolean {
@@ -512,16 +609,15 @@ class DeviceGroupRouter(
         val deviceGroupId: HexKey,
         val ownSlot: HexKey,
         val suite: MlsCiphersuite,
-        val reusable: List<Pair<PrivateKeyPackages.Issued, ByteArray>>,
         val needFresh: Int,
         val now: Long,
         val bucket: String,
     )
 
     /**
-     * Drains persisted `DeviceGroupWork.pendingKeyPackageRequests` by minting `kind:450`-signed
+     * Drains persisted `DeviceGroupWork.pendingKeyPackageRequests` by minting fresh `kind:450`-signed
      * private KeyPackages OUTSIDE both [mutex] and [MarmotEngine.stateTransitionMutex], then
-     * committing [PrivateKeyPackages], `kind:460` hand-offs, and `DeviceGroupWork` under locks.
+     * atomically committing [PrivateKeyPackages], `kind:460` hand-offs, and `DeviceGroupWork` under locks.
      */
     private suspend fun drainDeferredKeyPackageRequestsOutsideLocks(): Boolean {
         val stores = deviceStores ?: return false
@@ -536,106 +632,106 @@ class DeviceGroupRouter(
                 val trust = groups.trust()
                 val roster = groups.roster() ?: return@withLock null
                 val now = clock()
+                if (groups.accountPqSeedHoldUntil(now) != null) {
+                    armFallbackRetryPumpLocked()
+                    return@withLock null
+                }
+                if (!ownLeafTaggedLocked(deviceGroupId, roster, trust)) return@withLock null
                 val pkps = stores.privateKeyPackages.load() ?: PrivateKeyPackages()
                 val ownPqPubKey = manager.pqIdentity?.loadedPublicKey()
                 val supportedSuites = manager.supportedCiphersuites
                     .mapNotNull { MlsCiphersuite.fromId(it) }
                     .ifEmpty { listOf(MlsCiphersuite.DEFAULT) }
-                val remaining = pending.toMutableList()
-                var workMutated = false
-                var pkpsMutated = false
-                var currentPkps = pkps
+                val dropKeys = HashSet<Pair<String, String>>()
+                val newlyAnswered = ArrayList<String>()
                 var chosen: DeferredKpPlan? = null
 
                 for (req in pending) {
+                    val reqKey = req.requestEventId to req.senderSlot.lowercase()
                     val reqBucket = KEY_PACKAGE_ISSUE_SIGNER_BUCKET
-                    if (req.requestEventId in currentPkps.answeredRequests) {
-                        remaining.remove(req)
-                        workMutated = true
+                    if (req.requestEventId in pkps.answeredRequests) {
+                        dropKeys += reqKey
                         continue
                     }
                     val targetDevice = roster.device(req.senderSlot)
                     if (targetDevice == null || targetDevice.slot == trust.ownSlot) {
-                        remaining.remove(req)
-                        workMutated = true
+                        dropKeys += reqKey
                         continue
                     }
                     val suite = MlsCiphersuite.fromId(req.ciphersuite)?.takeIf { s -> supportedSuites.any { it.id == s.id } }
                     if (suite == null) {
-                        currentPkps = currentPkps.copy(
-                            answeredRequests = (currentPkps.answeredRequests + req.requestEventId).takeLast(64),
-                        )
-                        pkpsMutated = true
-                        remaining.remove(req)
-                        workMutated = true
+                        newlyAnswered += req.requestEventId
+                        dropKeys += reqKey
                         continue
                     }
                     if (isBackgroundSignerCoolingDownLocked(reqBucket, now)) {
                         continue
                     }
                     val want = req.want.coerceIn(1, PrivateKeyPackageRequest.MAX_WANT)
-                    val unexpiredForSlotSuite = currentPkps.issued.filter { issued ->
-                        issued.toSlot == req.senderSlot &&
+                    val unexpiredCount = pkps.issued.count { issued ->
+                        issued.toSlot.equals(req.senderSlot, ignoreCase = true) &&
                             issued.notAfter > now &&
                             issuedCiphersuiteId(issued) == suite.id &&
                             issuedCarriesPqKey(issued, ownPqPubKey)
                     }
-                    val reusable = unexpiredForSlotSuite.take(want).mapNotNull { issued ->
-                        val msg = runCatching {
-                            encodeKeyPackageMlsMessage(KeyPackageBundleCodec.decode(issued.bundle).keyPackage.toTlsBytes())
-                        }.getOrNull() ?: return@mapNotNull null
-                        issued to msg
+                    val roomForFresh = (MarmotDeviceGroupManager.MAX_PRIVATE_PER_SIBLING - unexpiredCount).coerceAtLeast(0)
+                    val needFresh = want.coerceAtMost(roomForFresh)
+                    val neededBatches = estimatedHandOffBatches(needFresh)
+                    ensurePendingOutboundAppEventsLoadedLocked()
+                    if (neededBatches > 0 && !hasDeviceGroupOutboxCapacityForHandOffsLocked(neededBatches)) {
+                        armFallbackRetryPumpLocked()
+                        continue
                     }
-                    val roomForFresh = (MarmotDeviceGroupManager.MAX_PRIVATE_PER_SIBLING - unexpiredForSlotSuite.size).coerceAtLeast(0)
-                    val needFresh = (want - reusable.size).coerceAtLeast(0).coerceAtMost(roomForFresh)
                     chosen = DeferredKpPlan(
                         request = req,
                         deviceGroupId = deviceGroupId,
                         ownSlot = trust.ownSlot,
                         suite = suite,
-                        reusable = reusable,
                         needFresh = needFresh,
                         now = now,
                         bucket = reqBucket,
                     )
                     break
                 }
-                if (pkpsMutated) {
-                    stores.privateKeyPackages.save(currentPkps)
-                }
-                if (workMutated) {
-                    stores.work.save(
-                        work.withDeferredOutbox(
-                            pendingKeyPackageRequests = remaining,
-                            rewindBroadcastPending = work.rewindBroadcastPending,
-                            broadcastRequestPending = work.broadcastRequestPending,
-                        ),
+                if (dropKeys.isNotEmpty() || newlyAnswered.isNotEmpty()) {
+                    val updatedPkps = if (newlyAnswered.isNotEmpty()) {
+                        pkps.copy(
+                            answeredRequests = (pkps.answeredRequests + newlyAnswered).takeLast(MAX_ANSWERED_KP_REQUESTS),
+                        )
+                    } else {
+                        null
+                    }
+                    stores.commitKeyPackageIssuance(
+                        updatedPrivateKeyPackages = updatedPkps,
+                        updatedOutboundAppEvents = null,
+                        deferredKpRequestsTransform = { list ->
+                            list.filterNot { (it.requestEventId to it.senderSlot.lowercase()) in dropKeys }
+                        },
                     )
                 }
                 chosen
             } ?: break
 
-            val minted = try {
-                mintPrivateKeyPackagesOutsideLocks(
-                    toSlot = plan.request.senderSlot,
-                    suite = plan.suite,
-                    count = plan.needFresh,
-                    now = plan.now,
-                    operation = "issue deferred private key packages",
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
-                throw e
-            } catch (t: Throwable) {
-                val failureKind = DeviceGroupDelivery.classifyRemoteSignerFailure(t)
+            val mintResult = mintPrivateKeyPackagesOutsideLocks(
+                toSlot = plan.request.senderSlot,
+                suite = plan.suite,
+                count = plan.needFresh,
+                now = plan.now,
+                operation = "issue deferred private key packages",
+            )
+            val minted = mintResult.minted
+            val mintFailure = mintResult.failure
+
+            if (mintFailure != null && minted.isEmpty()) {
+                val failureKind = DeviceGroupDelivery.classifyRemoteSignerFailure(mintFailure)
                 mutex.withLock {
                     if (engine.isActive) {
                         if (failureKind != null) {
                             recordSignerFailureLocked(plan.bucket, failureKind, clock())
-                            logger.w("Deferring pending KeyPackage request ${plan.request.requestEventId.take(8)}… after remote signer $failureKind: ${t.message}")
+                            logger.w("Deferring pending KeyPackage request ${plan.request.requestEventId.take(8)}… after remote signer $failureKind: ${mintFailure.message}")
                         } else {
-                            logger.w("Deferring pending KeyPackage request ${plan.request.requestEventId.take(8)}… after error: ${t.message}", t)
+                            armFallbackRetryPumpLocked()
+                            logger.w("Deferring pending KeyPackage request ${plan.request.requestEventId.take(8)}… after error: ${mintFailure.message}", mintFailure)
                         }
                     }
                 }
@@ -651,49 +747,31 @@ class DeviceGroupRouter(
                         return@withStateTransition false
                     }
                     val currentPkps = stores.privateKeyPackages.load() ?: PrivateKeyPackages()
-                    val work = stores.work.load() ?: DeviceGroupWork()
-                    val remaining = work.pendingKeyPackageRequests.filterNot {
-                        it.requestEventId == plan.request.requestEventId && it.senderSlot == plan.request.senderSlot
-                    }
                     if (plan.request.requestEventId in currentPkps.answeredRequests) {
-                        stores.work.save(
-                            work.withDeferredOutbox(
-                                pendingKeyPackageRequests = remaining,
-                                rewindBroadcastPending = work.rewindBroadcastPending,
-                                broadcastRequestPending = work.broadcastRequestPending,
-                            ),
+                        stores.commitKeyPackageIssuance(
+                            updatedPrivateKeyPackages = null,
+                            updatedOutboundAppEvents = null,
+                            deferredKpRequestsTransform = { list ->
+                                list.filterNot {
+                                    it.requestEventId == plan.request.requestEventId &&
+                                        it.senderSlot.equals(plan.request.senderSlot, ignoreCase = true)
+                                }
+                            },
                         )
                         clearSignerBackoffLocked(plan.bucket)
                         return@withStateTransition true
                     }
-                    val messages = ArrayList<ByteArray>(plan.reusable.size + minted.size)
-                    val refreshedReusable = plan.reusable.map { (old, msg) ->
-                        messages += msg
-                        PrivateKeyPackages.Issued(
-                            toSlot = old.toSlot,
-                            ref = old.ref,
-                            notBefore = old.notBefore,
-                            notAfter = old.notAfter,
-                            handedAt = plan.now,
-                            bundle = old.bundle,
-                        )
+                    val batches = if (minted.isEmpty()) {
+                        emptyList()
+                    } else {
+                        PrivateKeyPackageHandOff.batches(minted.map { it.mlsMessageBytes })
                     }
-                    val newIssued = minted.map { m ->
-                        messages += m.mlsMessageBytes
-                        m.issued
-                    }
-                    val batches = if (messages.isEmpty()) emptyList() else PrivateKeyPackageHandOff.batches(messages)
                     ensurePendingOutboundAppEventsLoadedLocked()
-                    if (batches.isNotEmpty() && !hasOutboundAppEventCapacityLocked(batches.size)) {
+                    if (batches.isNotEmpty() && !hasDeviceGroupOutboxCapacityForHandOffsLocked(batches.size)) {
+                        armFallbackRetryPumpLocked()
                         return@withStateTransition false
                     }
-                    val replacedRefs = refreshedReusable.mapTo(HashSet()) { it.ref }
-                    val updatedIssued = currentPkps.issued.filterNot { it.ref in replacedRefs } + refreshedReusable + newIssued
-                    val updatedPkps = currentPkps.copy(
-                        issued = updatedIssued,
-                        answeredRequests = (currentPkps.answeredRequests + plan.request.requestEventId).takeLast(64),
-                    )
-                    stores.privateKeyPackages.save(updatedPkps)
+                    val builtEvents = ArrayList<Pair<String, GroupEvent>>(batches.size)
                     for (batch in batches) {
                         val handOff = PrivateKeyPackageHandOff(
                             from = plan.ownSlot,
@@ -706,21 +784,69 @@ class DeviceGroupRouter(
                             content = handOff.content(),
                             createdAt = plan.now,
                         )
-                        enqueueOutboundAppEventLocked("kp-handoff:${outbound.signedEvent.id.lowercase()}", outbound.signedEvent)
+                        builtEvents += "kp-handoff:${outbound.signedEvent.id.lowercase()}" to outbound.signedEvent
                     }
-                    if (batches.isNotEmpty()) {
-                        persistPendingOutboundAppEventsLocked()
+                    val completed = mintFailure == null
+                    val nextAnswered = if (completed) {
+                        (currentPkps.answeredRequests + plan.request.requestEventId).takeLast(MAX_ANSWERED_KP_REQUESTS)
+                    } else {
+                        currentPkps.answeredRequests
+                    }
+                    val updatedPkps = currentPkps.copy(
+                        issued = currentPkps.issued + minted.map { it.issued },
+                        answeredRequests = nextAnswered,
+                    )
+                    val remainingWant = (plan.needFresh - minted.size).coerceAtLeast(1)
+                    val updatedOutbound = if (builtEvents.isNotEmpty()) {
+                        snapshotPendingOutboundAppEventsWithAddedLocked(builtEvents)
+                    } else {
+                        null
+                    }
+                    stores.commitKeyPackageIssuance(
+                        updatedPrivateKeyPackages = updatedPkps,
+                        updatedOutboundAppEvents = updatedOutbound,
+                        deferredKpRequestsTransform = { list ->
+                            if (completed) {
+                                list.filterNot {
+                                    it.requestEventId == plan.request.requestEventId &&
+                                        it.senderSlot.equals(plan.request.senderSlot, ignoreCase = true)
+                                }
+                            } else {
+                                list.map { existingReq ->
+                                    if (existingReq.requestEventId == plan.request.requestEventId &&
+                                        existingReq.senderSlot.equals(plan.request.senderSlot, ignoreCase = true)
+                                    ) {
+                                        existingReq.copy(want = remainingWant)
+                                    } else {
+                                        existingReq
+                                    }
+                                }
+                            }
+                        },
+                    )
+                    builtEvents.forEach { (logicalKey, signedEvent) ->
+                        pendingOutboundAppEvents[logicalKey] = PendingOutboundAppEvent(
+                            logicalKey = logicalKey,
+                            signedEvent = signedEvent,
+                        )
+                    }
+                    if (builtEvents.isNotEmpty()) {
+                        outboundAppEventsDirty = false
                         shouldFlushOutbox = true
                     }
-                    stores.work.save(
-                        work.withDeferredOutbox(
-                            pendingKeyPackageRequests = remaining,
-                            rewindBroadcastPending = work.rewindBroadcastPending,
-                            broadcastRequestPending = work.broadcastRequestPending,
-                        ),
-                    )
-                    clearSignerBackoffLocked(plan.bucket)
-                    true
+                    if (completed) {
+                        clearSignerBackoffLocked(plan.bucket)
+                    } else if (mintFailure != null) {
+                        val failureKind = DeviceGroupDelivery.classifyRemoteSignerFailure(mintFailure)
+                        if (failureKind != null) {
+                            recordSignerFailureLocked(plan.bucket, failureKind, clock())
+                            logger.w("Committed ${minted.size}/${plan.needFresh} deferred KeyPackages for ${plan.request.requestEventId.take(8)}… before remote signer $failureKind; deferring remainder: ${mintFailure.message}")
+                        } else {
+                            armFallbackRetryPumpLocked()
+                            logger.w("Committed ${minted.size}/${plan.needFresh} deferred KeyPackages for ${plan.request.requestEventId.take(8)}… before error; deferring remainder: ${mintFailure.message}", mintFailure)
+                        }
+                    }
+                    completed
                 }
             }
             if (!committed) break
@@ -738,7 +864,6 @@ class DeviceGroupRouter(
         val deviceGroupId: HexKey,
         val ownSlot: HexKey,
         val suite: MlsCiphersuite,
-        val reusable: List<Pair<PrivateKeyPackages.Issued, ByteArray>>,
         val needFresh: Int,
         val now: Long,
         val bucket: String,
@@ -746,8 +871,9 @@ class DeviceGroupRouter(
 
     /**
      * Drains persisted [PendingDeviceGroupAppEvent] entries of kind `PRIVATE_KEY_PACKAGE_REQUEST`
-     * by minting `kind:450`-signed KeyPackages OUTSIDE both [mutex] and
-     * [MarmotEngine.stateTransitionMutex], leaving MLS/DB intact and backing off on signer errors.
+     * by minting fresh `kind:450`-signed KeyPackages OUTSIDE both [mutex] and
+     * [MarmotEngine.stateTransitionMutex], committing atomically, leaving MLS/DB intact, and
+     * backing off on signer errors while preserving partial progress.
      */
     private suspend fun drainPendingKeyPackageAppEventsOutsideLocks(
         onlyGroupId: HexKey? = null,
@@ -787,6 +913,15 @@ class DeviceGroupRouter(
                         continue
                     }
                     val trust = groups.trust()
+                    if (groups.accountPqSeedHoldUntil(now) != null) {
+                        armFallbackRetryPumpLocked()
+                        skippedKeys += entry.key
+                        continue
+                    }
+                    if (!ownLeafTaggedLocked(entry.groupId, roster, trust)) {
+                        skippedKeys += entry.key
+                        continue
+                    }
                     val senderSlot = entry.senderSlot.lowercase().ifBlank {
                         if (!hydrateEpochLeafSlotsLocked()) {
                             skippedKeys += entry.key
@@ -837,29 +972,51 @@ class DeviceGroupRouter(
                         .ifEmpty { listOf(MlsCiphersuite.DEFAULT) }
                     val suite = MlsCiphersuite.fromId(parsed.ciphersuite)?.takeIf { s -> supportedSuites.any { it.id == s.id } }
                     if (suite == null) {
-                        stores.privateKeyPackages.save(
-                            pkps.copy(answeredRequests = (pkps.answeredRequests + requestId).takeLast(64)),
+                        stores.commitKeyPackageIssuance(
+                            updatedPrivateKeyPackages = pkps.copy(
+                                answeredRequests = (pkps.answeredRequests + requestId).takeLast(MAX_ANSWERED_KP_REQUESTS),
+                            ),
+                            updatedOutboundAppEvents = null,
+                            removePendingAppEventKey = entry.key,
                         )
-                        stores.removePendingAppEvent(entry.key)
                         inMemoryPendingAppEvents.remove(entry.key)
                         continue
                     }
                     val ownPqPubKey = manager.pqIdentity?.loadedPublicKey()
                     val want = parsed.want.coerceIn(1, PrivateKeyPackageRequest.MAX_WANT)
-                    val unexpiredForSlotSuite = pkps.issued.filter { issued ->
+                    val unexpiredCount = pkps.issued.count { issued ->
                         issued.toSlot.equals(senderSlot, ignoreCase = true) &&
                             issued.notAfter > now &&
                             issuedCiphersuiteId(issued) == suite.id &&
                             issuedCarriesPqKey(issued, ownPqPubKey)
                     }
-                    val reusable = unexpiredForSlotSuite.take(want).mapNotNull { issued ->
-                        val msg = runCatching {
-                            encodeKeyPackageMlsMessage(KeyPackageBundleCodec.decode(issued.bundle).keyPackage.toTlsBytes())
-                        }.getOrNull() ?: return@mapNotNull null
-                        issued to msg
+                    val roomForFresh = (MarmotDeviceGroupManager.MAX_PRIVATE_PER_SIBLING - unexpiredCount).coerceAtLeast(0)
+                    val needFresh = want.coerceAtMost(roomForFresh)
+                    val neededBatches = estimatedHandOffBatches(needFresh)
+                    ensurePendingOutboundAppEventsLoadedLocked()
+                    if (neededBatches > 0 && !hasDeviceGroupOutboxCapacityForHandOffsLocked(neededBatches)) {
+                        val deferredReq = DeviceGroupWork.PendingKeyPackageRequest(
+                            senderSlot = senderSlot,
+                            requestEventId = requestId,
+                            want = needFresh,
+                            ciphersuite = suite.id,
+                            requestedAt = now,
+                        )
+                        stores.commitKeyPackageIssuance(
+                            updatedPrivateKeyPackages = null,
+                            updatedOutboundAppEvents = null,
+                            removePendingAppEventKey = entry.key,
+                            deferredKpRequestsTransform = { list ->
+                                list.filterNot {
+                                    it.requestEventId == deferredReq.requestEventId &&
+                                        it.senderSlot.equals(deferredReq.senderSlot, ignoreCase = true)
+                                } + deferredReq
+                            },
+                        )
+                        inMemoryPendingAppEvents.remove(entry.key)
+                        armFallbackRetryPumpLocked()
+                        continue
                     }
-                    val roomForFresh = (MarmotDeviceGroupManager.MAX_PRIVATE_PER_SIBLING - unexpiredForSlotSuite.size).coerceAtLeast(0)
-                    val needFresh = (want - reusable.size).coerceAtLeast(0).coerceAtMost(roomForFresh)
                     chosen = PendingKpAppEventPlan(
                         entry = entry,
                         requestEventId = requestId,
@@ -867,7 +1024,6 @@ class DeviceGroupRouter(
                         deviceGroupId = entry.groupId,
                         ownSlot = trust.ownSlot,
                         suite = suite,
-                        reusable = reusable,
                         needFresh = needFresh,
                         now = now,
                         bucket = bucket,
@@ -877,7 +1033,7 @@ class DeviceGroupRouter(
                 chosen
             } ?: break
 
-            val minted = try {
+            val mintResult = try {
                 beforeAppEventDispatchForTest?.invoke(plan.entry)
                 mintPrivateKeyPackagesOutsideLocks(
                     toSlot = plan.senderSlot,
@@ -892,14 +1048,20 @@ class DeviceGroupRouter(
             } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
                 throw e
             } catch (t: Throwable) {
-                val failureKind = DeviceGroupDelivery.classifyRemoteSignerFailure(t)
+                MintPrivateKeyPackagesResult(emptyList(), t)
+            }
+            val minted = mintResult.minted
+            val mintFailure = mintResult.failure
+
+            if (mintFailure != null && minted.isEmpty()) {
+                val failureKind = DeviceGroupDelivery.classifyRemoteSignerFailure(mintFailure)
                 mutex.withLock {
                     if (engine.isActive) {
                         if (failureKind != null) {
                             recordSignerFailureLocked(plan.bucket, failureKind, clock())
-                            logger.w("Deferring device-group app event continuation ${plan.entry.key} after remote signer $failureKind: ${t.message}")
+                            logger.w("Deferring device-group app event continuation ${plan.entry.key} after remote signer $failureKind: ${mintFailure.message}")
                         } else {
-                            logger.w("Deferring device-group app event continuation ${plan.entry.key} after error: ${t.message}", t)
+                            logger.w("Deferring device-group app event continuation ${plan.entry.key} after error: ${mintFailure.message}", mintFailure)
                             engine.schedulePendingDeviceGroupContinuationDrain()
                         }
                     }
@@ -926,35 +1088,17 @@ class DeviceGroupRouter(
                         clearSignerBackoffLocked(plan.bucket)
                         return@withStateTransition true
                     }
-                    val messages = ArrayList<ByteArray>(plan.reusable.size + minted.size)
-                    val refreshedReusable = plan.reusable.map { (old, msg) ->
-                        messages += msg
-                        PrivateKeyPackages.Issued(
-                            toSlot = old.toSlot,
-                            ref = old.ref,
-                            notBefore = old.notBefore,
-                            notAfter = old.notAfter,
-                            handedAt = plan.now,
-                            bundle = old.bundle,
-                        )
+                    val batches = if (minted.isEmpty()) {
+                        emptyList()
+                    } else {
+                        PrivateKeyPackageHandOff.batches(minted.map { it.mlsMessageBytes })
                     }
-                    val newIssued = minted.map { m ->
-                        messages += m.mlsMessageBytes
-                        m.issued
-                    }
-                    val batches = if (messages.isEmpty()) emptyList() else PrivateKeyPackageHandOff.batches(messages)
                     ensurePendingOutboundAppEventsLoadedLocked()
-                    if (batches.isNotEmpty() && !hasOutboundAppEventCapacityLocked(batches.size)) {
+                    if (batches.isNotEmpty() && !hasDeviceGroupOutboxCapacityForHandOffsLocked(batches.size)) {
+                        armFallbackRetryPumpLocked()
                         return@withStateTransition false
                     }
-                    val replacedRefs = refreshedReusable.mapTo(HashSet()) { it.ref }
-                    val updatedIssued = currentPkps.issued.filterNot { it.ref in replacedRefs } + refreshedReusable + newIssued
-                    stores.privateKeyPackages.save(
-                        currentPkps.copy(
-                            issued = updatedIssued,
-                            answeredRequests = (currentPkps.answeredRequests + plan.requestEventId).takeLast(64),
-                        ),
-                    )
+                    val builtEvents = ArrayList<Pair<String, GroupEvent>>(batches.size)
                     for (batch in batches) {
                         val handOff = PrivateKeyPackageHandOff(
                             from = plan.ownSlot,
@@ -967,17 +1111,72 @@ class DeviceGroupRouter(
                             content = handOff.content(),
                             createdAt = plan.now,
                         )
-                        enqueueOutboundAppEventLocked("kp-handoff:${outbound.signedEvent.id.lowercase()}", outbound.signedEvent)
+                        builtEvents += "kp-handoff:${outbound.signedEvent.id.lowercase()}" to outbound.signedEvent
                     }
-                    if (batches.isNotEmpty()) {
-                        persistPendingOutboundAppEventsLocked()
+                    val completed = mintFailure == null
+                    val updatedPkps = currentPkps.copy(
+                        issued = currentPkps.issued + minted.map { it.issued },
+                        answeredRequests = if (completed) {
+                            (currentPkps.answeredRequests + plan.requestEventId).takeLast(MAX_ANSWERED_KP_REQUESTS)
+                        } else {
+                            currentPkps.answeredRequests
+                        },
+                    )
+                    val remainingWant = (plan.needFresh - minted.size).coerceAtLeast(1)
+                    val updatedOutbound = if (builtEvents.isNotEmpty()) {
+                        snapshotPendingOutboundAppEventsWithAddedLocked(builtEvents)
+                    } else {
+                        null
+                    }
+                    val remainderReq = if (!completed) {
+                        DeviceGroupWork.PendingKeyPackageRequest(
+                            senderSlot = plan.senderSlot,
+                            requestEventId = plan.requestEventId,
+                            want = remainingWant,
+                            ciphersuite = plan.suite.id,
+                            requestedAt = plan.now,
+                        )
+                    } else {
+                        null
+                    }
+                    stores.commitKeyPackageIssuance(
+                        updatedPrivateKeyPackages = updatedPkps,
+                        updatedOutboundAppEvents = updatedOutbound,
+                        removePendingAppEventKey = plan.entry.key,
+                        deferredKpRequestsTransform = remainderReq?.let { rem ->
+                            { list ->
+                                list.filterNot {
+                                    it.requestEventId == rem.requestEventId &&
+                                        it.senderSlot.equals(rem.senderSlot, ignoreCase = true)
+                                } + rem
+                            }
+                        },
+                    )
+                    builtEvents.forEach { (logicalKey, signedEvent) ->
+                        pendingOutboundAppEvents[logicalKey] = PendingOutboundAppEvent(
+                            logicalKey = logicalKey,
+                            signedEvent = signedEvent,
+                        )
+                    }
+                    if (builtEvents.isNotEmpty()) {
+                        outboundAppEventsDirty = false
                         shouldFlushOutbox = true
                     }
-                    stores.removePendingAppEvent(plan.entry.key)
                     inMemoryPendingAppEvents.remove(plan.entry.key)
-                    clearSignerBackoffLocked(plan.bucket)
                     madeProgress = true
-                    true
+                    if (completed) {
+                        clearSignerBackoffLocked(plan.bucket)
+                    } else if (mintFailure != null) {
+                        val failureKind = DeviceGroupDelivery.classifyRemoteSignerFailure(mintFailure)
+                        if (failureKind != null) {
+                            recordSignerFailureLocked(plan.bucket, failureKind, clock())
+                            logger.w("Committed ${minted.size}/${plan.needFresh} KeyPackages for ${plan.entry.key} before remote signer $failureKind; deferring remainder: ${mintFailure.message}")
+                        } else {
+                            armFallbackRetryPumpLocked()
+                            logger.w("Committed ${minted.size}/${plan.needFresh} KeyPackages for ${plan.entry.key} before error; deferring remainder: ${mintFailure.message}", mintFailure)
+                        }
+                    }
+                    completed
                 }
             }
             if (!committed) {
@@ -999,6 +1198,7 @@ class DeviceGroupRouter(
     /**
      * Proactively tops up private KeyPackage stock for sibling devices OUTSIDE both [mutex] and
      * [MarmotEngine.stateTransitionMutex] so NIP-46 `kind:450` signing never stalls MLS transitions.
+     * Commits each minted batch incrementally so slow or per-prompt signers make forward progress.
      * Returns `true` if top-up work had to be deferred (cooldown/capacity/signer failure).
      */
     private suspend fun runSiblingKeyPackageTopUpOutsideLocks(now: Long): Boolean {
@@ -1008,14 +1208,22 @@ class DeviceGroupRouter(
             val deviceGroupId = groups.deviceGroupNostrId() ?: return@withLock null to false
             val trust = groups.trust()
             if (trust.unlinked || groups.firstCommitDue()) return@withLock null to false
+            if (groups.accountPqSeedHoldUntil(now) != null) {
+                armFallbackRetryPumpLocked()
+                return@withLock null to true
+            }
             val roster = groups.roster() ?: return@withLock null to false
+            if (!ownLeafTaggedLocked(deviceGroupId, roster, trust)) return@withLock null to false
             ensurePendingOutboundAppEventsLoadedLocked()
-            if (!hasOutboundAppEventCapacityLocked(roster.devices.size.coerceAtLeast(1))) {
+            if (!hasDeviceGroupOutboxCapacityForHandOffsLocked(roster.devices.size.coerceAtLeast(1))) {
+                siblingTopUpDeferredForCapacity = true
+                armFallbackRetryPumpLocked()
                 return@withLock null to true
             }
             if (isBackgroundSignerCoolingDownLocked(KEY_PACKAGE_ISSUE_SIGNER_BUCKET, now)) {
                 return@withLock null to true
             }
+            val (madeSlots, slotSuites) = madeSlotsAndSuitesLocked(deviceGroupId, roster)
             val pkps = stores.privateKeyPackages.load() ?: PrivateKeyPackages()
             val ownPqPubKey = manager.pqIdentity?.loadedPublicKey()
             val supportedSuites = manager.supportedCiphersuites
@@ -1024,8 +1232,12 @@ class DeviceGroupRouter(
             val items = ArrayList<Triple<HexKey, MlsCiphersuite, Int>>()
             for (device in roster.devices) {
                 if (device.slot == trust.ownSlot) continue
-                if (device.status != DeviceStatusV1.ACTIVE && device.status != DeviceStatusV1.INACTIVE) continue
-                for (suite in supportedSuites) {
+                if (device.slot !in madeSlots) continue
+                val advertised = slotSuites[device.slot].orEmpty()
+                val candidateSuites = supportedSuites.filter { s ->
+                    s.id == MlsCiphersuite.DEFAULT.id || s.id in advertised
+                }
+                for (suite in candidateSuites) {
                     val freshCount = pkps.issued.count { issued ->
                         issued.toSlot == device.slot &&
                             issued.halfway > now &&
@@ -1047,94 +1259,104 @@ class DeviceGroupRouter(
                     }
                 }
             }
-            if (items.isEmpty()) null to false
-            else SiblingTopUpPlan(deviceGroupId, trust.ownSlot, items) to false
+            if (items.isEmpty()) {
+                siblingTopUpDeferredForCapacity = false
+                null to false
+            } else {
+                SiblingTopUpPlan(deviceGroupId, trust.ownSlot, items) to false
+            }
         }
         if (plan == null) return earlyDeferred
 
-        val mintedBySlot = ArrayList<Pair<HexKey, List<MintedPrivateKeyPackage>>>(plan.items.size)
-        try {
-            for ((slot, suite, need) in plan.items) {
-                if (!engine.isActive) return true
-                val minted = mintPrivateKeyPackagesOutsideLocks(
-                    toSlot = slot,
-                    suite = suite,
-                    count = need,
-                    now = now,
-                    operation = "top up sibling key packages",
-                )
-                if (minted.isNotEmpty()) {
-                    mintedBySlot += slot to minted
-                }
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
-            throw e
-        } catch (t: Throwable) {
-            val failureKind = DeviceGroupDelivery.classifyRemoteSignerFailure(t)
-            mutex.withLock {
-                if (engine.isActive) {
-                    if (failureKind != null) {
-                        recordSignerFailureLocked(KEY_PACKAGE_ISSUE_SIGNER_BUCKET, failureKind, now)
-                        logger.w("Deferring sibling KeyPackage top-up after remote signer $failureKind: ${t.message}")
-                    } else {
-                        logger.w("Deferring sibling KeyPackage top-up after error: ${t.message}", t)
-                    }
-                }
-            }
-            return true
-        }
-
-        if (mintedBySlot.isEmpty()) return false
-        var outboxDeferred = false
+        var deferred = false
         var shouldFlushOutbox = false
-        mutex.withLock {
-            if (!engine.isActive) return@withLock
-            engine.withStateTransition(allowDuringDeferredConvergenceReset = false) {
-                if (groups.deviceGroupNostrId() != plan.deviceGroupId) return@withStateTransition
-                val roster = groups.roster() ?: return@withStateTransition
-                val currentPkps = stores.privateKeyPackages.load() ?: PrivateKeyPackages()
-                val addedIssued = ArrayList<PrivateKeyPackages.Issued>()
-                ensurePendingOutboundAppEventsLoadedLocked()
-                for ((slot, minted) in mintedBySlot) {
-                    if (roster.device(slot) == null) continue
-                    val batches = PrivateKeyPackageHandOff.batches(minted.map { it.mlsMessageBytes })
-                    if (!hasOutboundAppEventCapacityLocked(batches.size)) {
-                        outboxDeferred = true
-                        continue
+        for ((slot, suite, need) in plan.items) {
+            if (!engine.isActive) return true
+            val mintResult = mintPrivateKeyPackagesOutsideLocks(
+                toSlot = slot,
+                suite = suite,
+                count = need,
+                now = now,
+                operation = "top up sibling key packages",
+            )
+            val minted = mintResult.minted
+            val mintFailure = mintResult.failure
+            if (minted.isNotEmpty()) {
+                mutex.withLock {
+                    if (!engine.isActive) return@withLock
+                    engine.withStateTransition(allowDuringDeferredConvergenceReset = false) {
+                        if (groups.deviceGroupNostrId() != plan.deviceGroupId) return@withStateTransition
+                        val roster = groups.roster() ?: return@withStateTransition
+                        if (roster.device(slot) == null) return@withStateTransition
+                        val batches = PrivateKeyPackageHandOff.batches(minted.map { it.mlsMessageBytes })
+                        ensurePendingOutboundAppEventsLoadedLocked()
+                        if (!hasDeviceGroupOutboxCapacityForHandOffsLocked(batches.size)) {
+                            siblingTopUpDeferredForCapacity = true
+                            deferred = true
+                            armFallbackRetryPumpLocked()
+                            return@withStateTransition
+                        }
+                        val currentPkps = stores.privateKeyPackages.load() ?: PrivateKeyPackages()
+                        val builtEvents = ArrayList<Pair<String, GroupEvent>>(batches.size)
+                        for (batch in batches) {
+                            val handOff = PrivateKeyPackageHandOff(
+                                from = plan.ownSlot,
+                                to = slot,
+                                keyPackages = batch,
+                            )
+                            val outbound = buildDeviceGroupAppEventLocked(
+                                deviceGroupId = plan.deviceGroupId,
+                                kind = MarmotDeviceGroupKinds.PRIVATE_KEY_PACKAGE_HAND_OFF,
+                                content = handOff.content(),
+                                createdAt = now,
+                            )
+                            builtEvents += "topup:${outbound.signedEvent.id.lowercase()}" to outbound.signedEvent
+                        }
+                        val updatedOutbound = snapshotPendingOutboundAppEventsWithAddedLocked(builtEvents)
+                        stores.commitKeyPackageIssuance(
+                            updatedPrivateKeyPackages = currentPkps.copy(issued = currentPkps.issued + minted.map { it.issued }),
+                            updatedOutboundAppEvents = updatedOutbound,
+                        )
+                        builtEvents.forEach { (logicalKey, signedEvent) ->
+                            pendingOutboundAppEvents[logicalKey] = PendingOutboundAppEvent(
+                                logicalKey = logicalKey,
+                                signedEvent = signedEvent,
+                            )
+                        }
+                        outboundAppEventsDirty = false
+                        shouldFlushOutbox = true
                     }
-                    addedIssued += minted.map { it.issued }
-                    for (batch in batches) {
-                        val handOff = PrivateKeyPackageHandOff(
-                            from = plan.ownSlot,
-                            to = slot,
-                            keyPackages = batch,
-                        )
-                        val outbound = buildDeviceGroupAppEventLocked(
-                            deviceGroupId = plan.deviceGroupId,
-                            kind = MarmotDeviceGroupKinds.PRIVATE_KEY_PACKAGE_HAND_OFF,
-                            content = handOff.content(),
-                            createdAt = now,
-                        )
-                        if (!enqueueOutboundAppEventLocked("topup:${outbound.signedEvent.id.lowercase()}", outbound.signedEvent)) {
-                            outboxDeferred = true
+                }
+            }
+            if (mintFailure != null) {
+                val failureKind = DeviceGroupDelivery.classifyRemoteSignerFailure(mintFailure)
+                mutex.withLock {
+                    if (engine.isActive) {
+                        if (failureKind != null) {
+                            recordSignerFailureLocked(KEY_PACKAGE_ISSUE_SIGNER_BUCKET, failureKind, clock())
+                            logger.w("Committed ${minted.size}/$need top-up KeyPackages for ${slot.take(8)}… before remote signer $failureKind; deferring remainder: ${mintFailure.message}")
                         } else {
-                            shouldFlushOutbox = true
+                            armFallbackRetryPumpLocked()
+                            logger.w("Committed ${minted.size}/$need top-up KeyPackages for ${slot.take(8)}… before error; deferring remainder: ${mintFailure.message}", mintFailure)
                         }
                     }
                 }
-                if (addedIssued.isNotEmpty()) {
-                    stores.privateKeyPackages.save(currentPkps.copy(issued = currentPkps.issued + addedIssued))
-                    persistPendingOutboundAppEventsLocked()
+                deferred = true
+                break
+            }
+        }
+        if (!deferred) {
+            mutex.withLock {
+                if (engine.isActive) {
+                    siblingTopUpDeferredForCapacity = false
+                    clearSignerBackoffLocked(KEY_PACKAGE_ISSUE_SIGNER_BUCKET)
                 }
-                clearSignerBackoffLocked(KEY_PACKAGE_ISSUE_SIGNER_BUCKET)
             }
         }
         if (shouldFlushOutbox && engine.isActive) {
             flushDeviceGroupOutboxInternal()
         }
-        return outboxDeferred
+        return deferred
     }
 
     private fun clearSessionPairingStateLocked(sessionId: HexKey) {
@@ -1268,6 +1490,7 @@ class DeviceGroupRouter(
                 updatePairingPendingAckAfterPublishLocked(sessionId, phase)
             } else {
                 logger.w("$label was not acknowledged")
+                armFallbackRetryPumpLocked()
             }
             refreshSnapshotLocked()
         }
@@ -1995,9 +2218,8 @@ class DeviceGroupRouter(
                 val expiredSessionId = expired.event.link.sessionId
                 pendingApprovals.remove(expiredSessionId)
                 clearSessionPairingStateLocked(expiredSessionId)
-                pairing.cancel(expiredSessionId)?.let { cancel ->
-                    cancels += Triple(cancel, targetRelays(), now)
-                }
+                val cancel = pairing.cancel(expiredSessionId) ?: PairingMessage.Cancel(expiredSessionId, CancelReason.TIMEOUT)
+                cancels += Triple(cancel, targetRelays(), now)
                 incomingPrompts[expiredSessionId]?.state =
                     IncomingLinkRequestState.Ended(DeviceLinkEndReason.TIMED_OUT)
             }
@@ -4504,6 +4726,24 @@ class DeviceGroupRouter(
     suspend fun flushPendingAppEvents() {
         drainDeferredKeyPackageRequestsOutsideLocks()
         drainPendingKeyPackageAppEventsOutsideLocks()
+        flushNonSignerPendingAppEvents()
+    }
+
+    /**
+     * Startup-restore variant of [flushPendingAppEvents] that replays non-signer local app events
+     * immediately without blocking `MarmotEngine.ensureRestored()` on remote-signer `kind:450`
+     * RPCs. Returns `true` if deferred KeyPackage requests remain for background retry.
+     */
+    internal suspend fun flushPendingAppEventsForRestore(): Boolean {
+        flushNonSignerPendingAppEvents()
+        return mutex.withLock {
+            if (!engine.isActive) return@withLock false
+            (deviceStores?.work?.load()?.pendingKeyPackageRequests?.isNotEmpty() == true) ||
+                hasPendingKeyPackageAppEventsLocked()
+        }
+    }
+
+    private suspend fun flushNonSignerPendingAppEvents() {
         mutex.withLock {
             check(engine.isActive) { "The profile's Marmot engine has been retired" }
             try {
@@ -4887,6 +5127,7 @@ class DeviceGroupRouter(
                                 ),
                             )
                             logger.w("Retained device-link Welcome ${wrap.id.take(8)}… after retryable failure: ${result.message}")
+                            armFallbackRetryPumpLocked()
                             DeviceGroupRouteOutcome.CONSUMED
                         } catch (e: CancellationException) {
                             throw e
@@ -5006,21 +5247,14 @@ class DeviceGroupRouter(
                         }
                     }
                 }
-                is DeviceGroupDelivery.GiftWrapInspection.Pairing -> {
-                    val followUps = mutex.withLock {
-                        if (!engine.isActive) return
-                        clearSignerBackoffLocked(bucket)
-                        stores.removePendingInboundLinkWelcome(entry.eventId)
-                        onPairingLocked(inspection.received.message, inspection.received.createdAt)
-                    }
-                    executePairingFollowUps(followUps)
-                }
+                is DeviceGroupDelivery.GiftWrapInspection.Pairing,
                 DeviceGroupDelivery.GiftWrapInspection.NotForUsOrInvalid,
                 is DeviceGroupDelivery.GiftWrapInspection.Ordinary,
                 -> {
                     // PendingInboundLinkWelcome rows are only saved after validating a genuine pending-link
-                    // Welcome. Retain the durable copy with backoff rather than deleting it if a remote
-                    // signer returns malformed or wrong plaintext during replay; expiry/cancellation cleans it.
+                    // Welcome. Retain the durable copy with backoff rather than deleting it or dispatching
+                    // an unexpected message if a remote signer returns wrong/malformed plaintext during
+                    // replay; expiry/cancellation cleans it up.
                     mutex.withLock {
                         if (engine.isActive) {
                             recordSignerFailureLocked(bucket, RemoteSignerFailureKind.UNAVAILABLE, clock())
@@ -6100,6 +6334,13 @@ class DeviceGroupRouter(
                         deprioritizedOutboxEventIds.removeAll(ackedIds.toSet())
                         groups.ackOutbox(ackedIds)
                         refreshGroupsWithoutSignerLocked()
+                        val hasDeferredKpWork = siblingTopUpDeferredForCapacity ||
+                            (deviceStores?.work?.load()?.pendingKeyPackageRequests?.isNotEmpty() == true) ||
+                            hasPendingKeyPackageAppEventsLocked() ||
+                            (KEY_PACKAGE_ISSUE_SIGNER_BUCKET in signerBackoffByBucket)
+                        if (hasDeferredKpWork) {
+                            armFallbackRetryPumpLocked(earliestRemoteSignerRetryDelayMsLocked(clock()) ?: 1L)
+                        }
                         madeProgress = true
                     }
                 }
@@ -6208,6 +6449,13 @@ class DeviceGroupRouter(
                                 refreshGroupsWithoutSignerLocked()
                             }
                             persistPendingOutboundAppEventsLocked()
+                            val hasDeferredKpWork = siblingTopUpDeferredForCapacity ||
+                                (deviceStores?.work?.load()?.pendingKeyPackageRequests?.isNotEmpty() == true) ||
+                                hasPendingKeyPackageAppEventsLocked() ||
+                                (KEY_PACKAGE_ISSUE_SIGNER_BUCKET in signerBackoffByBucket)
+                            if (hasDeferredKpWork) {
+                                armFallbackRetryPumpLocked(earliestRemoteSignerRetryDelayMsLocked(clock()) ?: 1L)
+                            }
                         }
                         madeProgress = true
                     }
@@ -6470,9 +6718,8 @@ class DeviceGroupRouter(
                 if (now >= approval.expiresAt) {
                     pendingApprovals.remove(sessionId)
                     clearSessionPairingStateLocked(sessionId)
-                    existing?.cancel(sessionId)?.let { cancel ->
-                        expiredCancel = Triple(cancel, relays(), now)
-                    }
+                    val cancel = existing?.cancel(sessionId) ?: PairingMessage.Cancel(sessionId, CancelReason.TIMEOUT)
+                    expiredCancel = Triple(cancel, relays(), now)
                     incomingPrompts[sessionId]?.state = IncomingLinkRequestState.Ended(DeviceLinkEndReason.TIMED_OUT)
                     refreshSnapshotLocked()
                     return@withLock null
@@ -6606,18 +6853,35 @@ class DeviceGroupRouter(
                         ),
                     )
                 }
-                val applied = engine.withStateTransition(allowDuringDeferredConvergenceReset = false) {
-                    applyStagedWithoutSignerLocked(staged).also {
-                        if (staged.isFounding) {
-                            reconcileAuthoritativeRelinkSafelyLocked()
+                val applied = try {
+                    engine.withStateTransition(allowDuringDeferredConvergenceReset = false) {
+                        applyStagedWithoutSignerLocked(staged).also { applied ->
+                            if (staged.isFounding) {
+                                reconcileAuthoritativeRelinkSafelyLocked()
+                            } else if (applied.event == null && wrappedWelcome != null && deviceStores != null) {
+                                deviceStores.removePendingLinkWelcome(wrappedWelcome.giftWrapEvent.id)
+                            }
                         }
                     }
+                } catch (t: Throwable) {
+                    val stores = deviceStores
+                    if (wrappedWelcome != null && stores != null) {
+                        runCatching { stores.removePendingLinkWelcome(wrappedWelcome.giftWrapEvent.id) }
+                    }
+                    throw t
+                }
+                if (!staged.isFounding && applied.event == null) {
+                    approval.cachedStaged = null
+                    logger.w("Device-link commit for ${sessionId.take(8)}… was not confirmed; retaining approval for retry")
+                    armFallbackRetryPumpLocked()
+                    refreshSnapshotLocked()
+                    return false
                 }
                 pendingApprovals.remove(sessionId)
                 incomingPrompts[sessionId]?.state = IncomingLinkRequestState.WaitingForFirstCommit
                 if (deviceStores != null) {
                     flushPendingWelcomesLocked()
-                } else if (applied.welcome != null && wrappedWelcome != null) {
+                } else if (wrappedWelcome != null) {
                     if (!publisher.publish(wrappedWelcome.giftWrapEvent, stagedCtx.relaySet)) {
                         logger.w("Device-link Welcome was not acknowledged")
                     }

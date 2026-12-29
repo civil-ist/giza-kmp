@@ -185,20 +185,25 @@ object DeviceGroupDelivery {
         return GiftWrapInspection.Ordinary(seal = seal, rumor = rumor)
     }
 
-    private suspend fun createVerifiedSeal(
-        rumor: Event,
-        encryptTo: HexKey,
+    internal suspend fun signVerifiedSeal(
+        createdAt: Long,
+        kind: Int,
+        tags: Array<Array<String>>,
+        content: String,
         signer: NostrSigner,
+        expectedPubKey: HexKey = signer.pubKey,
     ): SealEvent {
-        val template = SealEvent.build(
-            rumor = Rumor.create(rumor),
-            encryptTo = encryptTo,
-            signer = signer,
+        val template = EventTemplate<SealEvent>(
+            createdAt = createdAt,
+            kind = kind,
+            tags = tags,
+            content = content,
         )
         val seal: SealEvent = signer.sign(template)
         val tagsMatch = seal.tags.size == template.tags.size &&
             seal.tags.indices.all { i -> seal.tags[i].contentEquals(template.tags[i]) }
         val valid = seal.pubKey == signer.pubKey &&
+            seal.pubKey == expectedPubKey &&
             seal.kind == template.kind &&
             seal.createdAt == template.createdAt &&
             seal.content == template.content &&
@@ -210,6 +215,25 @@ object DeviceGroupDelivery {
             )
         }
         return seal
+    }
+
+    private suspend fun createVerifiedSeal(
+        rumor: Event,
+        encryptTo: HexKey,
+        signer: NostrSigner,
+    ): SealEvent {
+        val template = SealEvent.build(
+            rumor = Rumor.create(rumor),
+            encryptTo = encryptTo,
+            signer = signer,
+        )
+        return signVerifiedSeal(
+            createdAt = template.createdAt,
+            kind = template.kind,
+            tags = template.tags,
+            content = template.content,
+            signer = signer,
+        )
     }
 
     suspend fun wrapPairing(
