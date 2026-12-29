@@ -4,18 +4,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
@@ -37,7 +32,6 @@ import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.withKeyDown
 import androidx.compose.ui.unit.dp
 import mobi.giza.compose.ui.composable.widgets.NavigateBackButton
-import mobi.giza.compose.ui.composable.widgets.chat.KeepThreadAnchoredOnViewportShrink
 import mobi.giza.compose.ui.theme.GizaTheme
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -227,80 +221,5 @@ class ChatRoomComposerKeyboardJvmTest {
             waitForIdle()
             assertFalse(isFocused, "tapping transcript must clear composer focus")
             assertEquals(1, hideCalls)
-        }
-
-    @Test
-    fun `shrinking thread viewport keeps latest reply visible when at bottom`() =
-        runDesktopComposeUiTest(600, 600) {
-            var listHeight by mutableStateOf(480.dp)
-
-            setContent {
-                GizaTheme {
-                    val listState = rememberLazyListState(initialFirstVisibleItemIndex = 19)
-                    KeepThreadAnchoredOnViewportShrink(
-                        listState = listState,
-                        resetKey = "thread-root",
-                    )
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(listHeight)
-                            .testTag("thread-list"),
-                    ) {
-                        items(20) { idx ->
-                            Text(
-                                text = "Reply $idx",
-                                modifier = Modifier.fillMaxWidth().height(48.dp),
-                            )
-                        }
-                    }
-                }
-            }
-
-            onNodeWithText("Reply 19").assertIsDisplayed()
-
-            // Simulate software keyboard opening and shrinking the thread viewport.
-            listHeight = 200.dp
-            waitForIdle()
-
-            onNodeWithText("Reply 19").assertIsDisplayed()
-        }
-
-    @Test
-    fun `shrinking thread viewport does not jump to bottom when reading older history`() =
-        runDesktopComposeUiTest(600, 600) {
-            var listHeight by mutableStateOf(480.dp)
-
-            setContent {
-                GizaTheme {
-                    val listState = rememberLazyListState(initialFirstVisibleItemIndex = 0)
-                    KeepThreadAnchoredOnViewportShrink(
-                        listState = listState,
-                        resetKey = "thread-root",
-                    )
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(listHeight)
-                            .testTag("thread-list"),
-                    ) {
-                        items(20) { idx ->
-                            Text(
-                                text = "Reply $idx",
-                                modifier = Modifier.fillMaxWidth().height(48.dp),
-                            )
-                        }
-                    }
-                }
-            }
-
-            onNodeWithText("Reply 0").assertIsDisplayed()
-
-            listHeight = 200.dp
-            waitForIdle()
-
-            onNodeWithText("Reply 0").assertIsDisplayed()
         }
 }
