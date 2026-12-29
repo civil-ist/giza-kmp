@@ -10,10 +10,10 @@ import fr.acinq.phoenix.utils.preferences.UserPrefs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import mobi.giza.compose.database.closeAfterJoining
 import okio.Path.Companion.toPath
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
@@ -53,8 +53,7 @@ class OwnedRequestQueueJvmTest {
 
     @AfterTest
     fun tearDown() {
-        scope.cancel()
-        db.close()
+        runBlocking { db.closeAfterJoining(scope) }
     }
 
     private fun sync(id: String, owner: String?, createdAt: Instant = at) = SynchronizeNostrEventRequest(
