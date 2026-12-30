@@ -15,6 +15,7 @@ import mobi.giza.compose.database.repository.DatabaseNostrRepository
 import mobi.giza.compose.mesh.identity.MeshBinding
 import mobi.giza.compose.mesh.identity.MeshPeerDirectory
 import mobi.giza.compose.mesh.wire.MeshId
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Instant
 
@@ -80,20 +81,46 @@ class MeshCarrier(
 
     /**
      * Sends what is owed to [npub] to each of [peers]. A row handed to a session is sent again only
-     * after [RESEND_AFTER], so a relink retries without a busy link repeating itself.
+     * after [RESEND_AFTER], so a relink retries without a busy link repeating itself. One row that
+     * fails is logged and passed over: it never holds up the rows behind it.
      */
     suspend fun deliverOwed(npub: HexKey, peers: Set<MeshId>) {
         if (peers.isEmpty()) return
         val at = now()
-        for (handoff in database.meshHandoffDao().owedTo(npub, at)) {
-            val lastTry = handoff.lastAttemptAt
-            if (handoff.state == MeshHandoff.SENT && lastTry != null && at - lastTry < RESEND_AFTER) continue
-            if (!repository.isMeshSendAuthorized(handoff.nostrEventId)) continue
-            val event = database.nostrEventDao().getNostrEventById(handoff.nostrEventId) ?: continue
-            val plaintext = GizaPayload.CarriedEvent(event.toEvent().toJson()).toPlaintext()
-            var sent = false
+        for (handoff in database.meshHandoffDao().owedTo(npub, at, at - RESEND_AFTER)) {
+            isolated(handoff) { deliverOne(handoff, npub, peers, at) }
+        }
+    }
+
+    private suspend fun deliverOne(handoff: MeshHandoff, npub: HexKey, peers: Set<MeshId>, at: Instant) {
+        val json = carriable(handoff, npub) ?: return
+        val plaintext = GizaPayload.CarriedEvent(json).toPlaintext()
+        var sent = false
+        val allowed = repository.guardMeshSend(handoff.nostrEventId) {
             for (peer in peers) sent = sender.sendPrivate(peer, plaintext) || sent
-            if (sent) database.meshHandoffDao().markSent(handoff.nostrEventId, npub, at)
+        }
+        if (allowed && sent) database.meshHandoffDao().markSent(handoff.nostrEventId, npub, at)
+    }
+
+    /**
+     * The event's JSON, or null. One past [GizaPayload.MAX_EVENT_JSON_BYTES] can never travel, since
+     * no peer would take it, so its handoff goes rather than sitting at the head of the queue.
+     */
+    private suspend fun carriable(handoff: MeshHandoff, npub: HexKey): String? {
+        val event = database.nostrEventDao().getNostrEventById(handoff.nostrEventId) ?: return null
+        val json = event.toEvent().toJson()
+        if (json.encodeToByteArray().size <= GizaPayload.MAX_EVENT_JSON_BYTES) return json
+        database.meshHandoffDao().delete(handoff.nostrEventId, npub)
+        return null
+    }
+
+    private suspend fun isolated(handoff: MeshHandoff, block: suspend () -> Unit) {
+        try {
+            block()
+        } catch (c: CancellationException) {
+            throw c
+        } catch (t: Throwable) {
+            logger.w(t) { "could not hand ${handoff.nostrEventId.take(8)}… to the mesh" }
         }
     }
 
@@ -109,6 +136,7 @@ class MeshCarrier(
             is GizaPayload.StoredAck -> onStoredAck(peerId, payload.eventId.toHexKey())
             GizaPayload.GatewayOffer -> if (directory.npubOf(peerId, now().epochSeconds) != null) gatewayPeers += peerId
             is GizaPayload.Uplink -> gateway?.onUplink(
+                from = peerId.hex,
                 fromBoundPeer = directory.npubOf(peerId, now().epochSeconds) != null,
                 json = payload.json,
                 relays = payload.relays,
@@ -128,17 +156,18 @@ class MeshCarrier(
         val gateways = gatewayPeers.filter { directory.npubOf(it, nowSeconds) != null }.toSet()
         if (gateways.isEmpty()) return
         val owedTo = database.meshHandoffDao().allOwed(at)
-        for (handoff in owedTo) {
+        for (handoff in owedTo) isolated(handoff) {
             val rows = database.broadcastNostrEventRequestDao().getBroadcastNostrEventRequestsByNostrEventId(handoff.nostrEventId)
-            if (rows.isEmpty() || rows.any { it.status == mobi.giza.compose.database.model.BroadcastStatus.PUBLISHED }) continue
-            if (at - rows.minOf { it.createdAt } < STUCK_AFTER) continue
-            if (!repository.isMeshSendAuthorized(handoff.nostrEventId)) continue
-            val event = database.nostrEventDao().getNostrEventById(handoff.nostrEventId) ?: continue
-            val payload = GizaPayload.Uplink(event.toEvent().toJson(), rows.map { it.relayURL }.distinct()).toPlaintext()
-            for (gatewayPeer in gateways) {
-                if (directory.npubOf(gatewayPeer, nowSeconds) == handoff.recipientPublicKey) continue
-                if (!uplinked.add(handoff.nostrEventId + gatewayPeer.hex)) continue
-                sender.sendPrivate(gatewayPeer, payload)
+            if (rows.isEmpty() || rows.any { it.status == mobi.giza.compose.database.model.BroadcastStatus.PUBLISHED }) return@isolated
+            if (at - rows.minOf { it.createdAt } < STUCK_AFTER) return@isolated
+            val json = carriable(handoff, handoff.recipientPublicKey) ?: return@isolated
+            val payload = GizaPayload.Uplink(json, rows.map { it.relayURL }.distinct()).toPlaintext()
+            repository.guardMeshSend(handoff.nostrEventId) {
+                for (gatewayPeer in gateways) {
+                    if (directory.npubOf(gatewayPeer, nowSeconds) == handoff.recipientPublicKey) continue
+                    if (!uplinked.add(handoff.nostrEventId + gatewayPeer.hex)) continue
+                    sender.sendPrivate(gatewayPeer, payload)
+                }
             }
         }
     }

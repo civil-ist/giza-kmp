@@ -37,6 +37,12 @@ object MeshHandoffPlanner {
         return if (nip40 == null) ceiling else minOf(nip40, ceiling)
     }
 
+    /**
+     * The handoffs for one event. None while the sender has the mesh off, since nothing would carry
+     * them and nothing but a running mesh sweeps them; none for an event whose JSON is past
+     * [GizaPayload.MAX_EVENT_JSON_BYTES], which no peer would accept and which would otherwise sit at
+     * the head of the queue for a day.
+     */
     fun plan(
         nostrEventId: HexKey,
         recipients: Collection<HexKey>,
@@ -45,8 +51,10 @@ object MeshHandoffPlanner {
         isUserMessage: Boolean,
         tags: Array<Array<String>>,
         nowSeconds: Long,
+        meshOn: Boolean,
+        eventJsonBytes: Int,
     ): List<MeshHandoff> {
-        if (!isUserMessage) return emptyList()
+        if (!isUserMessage || !meshOn || eventJsonBytes > GizaPayload.MAX_EVENT_JSON_BYTES) return emptyList()
         val expiresAt = expiresAt(tags, nowSeconds)
         if (expiresAt <= nowSeconds) return emptyList()
         val sender = senderPublicKey.lowercase()

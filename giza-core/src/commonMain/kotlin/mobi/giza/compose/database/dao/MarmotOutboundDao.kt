@@ -2268,6 +2268,8 @@ abstract class MarmotOutboundDao(
                         isUserMessage = true,
                         tags = groupEvent.tags,
                         nowSeconds = kotlin.time.Clock.System.now().epochSeconds,
+                        meshOn = database.meshPreferencesDao().get(sender)?.enabled == true,
+                        eventJsonBytes = groupEvent.toJson().encodeToByteArray().size,
                     )
                 )
             }

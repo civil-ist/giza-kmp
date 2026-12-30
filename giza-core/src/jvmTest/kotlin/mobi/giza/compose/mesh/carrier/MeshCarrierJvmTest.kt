@@ -88,8 +88,9 @@ class MeshCarrierJvmTest {
         db.chatMessageDao().getChatMessagesByChatRoomId(roomId).map { it.chatMessage.content }
 
     /** Alice writes [text] to bob and seals it, as the notary would. */
-    private suspend fun aliceWrites(text: String): Long {
+    private suspend fun aliceWrites(text: String, meshOn: Boolean = true): Long {
         seed(aliceDb, alice, bob)
+        aliceDb.meshPreferencesDao().upsert(mobi.giza.compose.database.model.MeshPreferences(alice, enabled = meshOn))
         val room = assertNotNull(aliceDb.nostrNip17Dao().createNip17ChatRoom(alice, listOf(bob)))
         roomId = room.chatRoom.id
         val chat = DatabaseChatRepository(database = aliceDb, scope = scope)
@@ -109,10 +110,10 @@ class MeshCarrierJvmTest {
         val lineId = aliceWrites("hello over bluetooth")
 
         // The send path owes bob the wrap, and only bob: alice's own copy is not handed off.
-        val owed = aliceDb.meshHandoffDao().owedTo(bob, now)
+        val owed = aliceDb.meshHandoffDao().owedTo(bob, now, now)
         assertEquals(1, owed.size)
         assertEquals(lineId, owed.single().chatMessageId)
-        assertTrue(aliceDb.meshHandoffDao().owedTo(alice, now).isEmpty())
+        assertTrue(aliceDb.meshHandoffDao().owedTo(alice, now, now).isEmpty())
         // The relay rows are untouched by it.
         assertTrue(aliceDb.broadcastNostrEventRequestDao().getBroadcastNostrEventRequestsByNostrEventId(owed.single().nostrEventId).isNotEmpty())
 
@@ -158,7 +159,7 @@ class MeshCarrierJvmTest {
         a.carrier.deliverOwed(bob, setOf(bobPeer))
         assertEquals(1, a.outbox.size, "resent inside the window")
 
-        val wrapId = aliceDb.meshHandoffDao().owedTo(bob, now).single().nostrEventId
+        val wrapId = aliceDb.meshHandoffDao().owedTo(bob, now, now).single().nostrEventId
         val stranger = MeshId.fit(byteArrayOf(0x55))
         a.carrier.onPayload(stranger, GizaPayload.StoredAck(wrapId.hexBytes()))
         assertEquals(MeshHandoff.SENT, aliceDb.meshHandoffDao().get(wrapId, bob)?.state)
@@ -171,7 +172,7 @@ class MeshCarrierJvmTest {
     @Test
     fun `a wrap for someone else is refused, unacked and unstored`() = runBlocking {
         aliceWrites("not yours")
-        val wrapId = aliceDb.meshHandoffDao().owedTo(bob, now).single().nostrEventId
+        val wrapId = aliceDb.meshHandoffDao().owedTo(bob, now, now).single().nostrEventId
         val wrap = assertNotNull(aliceDb.nostrEventDao().getNostrEventById(wrapId))
         val carol = Side(getRoomDatabase(Room.inMemoryDatabaseBuilder<GizaDatabase>()), KeyPair())
         try {
@@ -186,7 +187,7 @@ class MeshCarrierJvmTest {
     @Test
     fun `the inbound policy refuses the expired, the forged, the oversized and the uncarried`() = runBlocking {
         aliceWrites("policy")
-        val wrapId = aliceDb.meshHandoffDao().owedTo(bob, now).single().nostrEventId
+        val wrapId = aliceDb.meshHandoffDao().owedTo(bob, now, now).single().nostrEventId
         val wrap = assertNotNull(aliceDb.nostrEventDao().getNostrEventById(wrapId)).toEvent()
         val none: suspend (HexKey) -> Boolean = { false }
         assertIs<MeshInboundPolicy.Verdict.Accepted>(MeshInboundPolicy.judge(wrap.toJson(), bob, now.epochSeconds, none))
@@ -202,11 +203,11 @@ class MeshCarrierJvmTest {
     @Test
     fun `the planner hands off only what a person wrote, never to its sender, never past its expiry`() {
         val tags = arrayOf(arrayOf("expiration", "2000"))
-        assertTrue(MeshHandoffPlanner.plan("e", listOf(bob), alice, 1, isUserMessage = false, tags, 1000).isEmpty(), "protocol traffic")
-        assertEquals(listOf(bob), MeshHandoffPlanner.plan("e", listOf(bob, alice, bob.uppercase()), alice, 1, true, tags, 1000).map { it.recipientPublicKey })
-        assertEquals(Instant.fromEpochSeconds(2000), MeshHandoffPlanner.plan("e", listOf(bob), alice, 1, true, tags, 1000).single().expiresAt)
-        assertEquals(Instant.fromEpochSeconds(1000 + 86_400), MeshHandoffPlanner.plan("e", listOf(bob), alice, 1, true, emptyArray(), 1000).single().expiresAt)
-        assertTrue(MeshHandoffPlanner.plan("e", listOf(bob), alice, 1, true, tags, 2000).isEmpty(), "already expired")
+        assertTrue(MeshHandoffPlanner.plan("e", listOf(bob), alice, 1, isUserMessage = false, tags, 1000, meshOn = true, eventJsonBytes = 100).isEmpty(), "protocol traffic")
+        assertEquals(listOf(bob), MeshHandoffPlanner.plan("e", listOf(bob, alice, bob.uppercase()), alice, 1, true, tags, 1000, meshOn = true, eventJsonBytes = 100).map { it.recipientPublicKey })
+        assertEquals(Instant.fromEpochSeconds(2000), MeshHandoffPlanner.plan("e", listOf(bob), alice, 1, true, tags, 1000, meshOn = true, eventJsonBytes = 100).single().expiresAt)
+        assertEquals(Instant.fromEpochSeconds(1000 + 86_400), MeshHandoffPlanner.plan("e", listOf(bob), alice, 1, true, emptyArray(), 1000, meshOn = true, eventJsonBytes = 100).single().expiresAt)
+        assertTrue(MeshHandoffPlanner.plan("e", listOf(bob), alice, 1, true, tags, 2000, meshOn = true, eventJsonBytes = 100).isEmpty(), "already expired")
         assertEquals("ab", MeshSource.peerOf(MeshSource.relayUrlFor(MeshId.fit(byteArrayOf(0xAB.toByte()))))?.take(2))
         assertNull(MeshSource.peerOf("wss://relay.example"))
     }

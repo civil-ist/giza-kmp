@@ -15,12 +15,17 @@ interface MeshHandoffDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertAll(handoffs: List<MeshHandoff>)
 
-    /** What is still owed to [recipientPublicKey] and has not expired, oldest first. */
+    /**
+     * What is still owed to [recipientPublicKey] and has not expired, oldest first, leaving out what
+     * was handed to a session since [resendAfter]: those wait anyway, and in the window they would
+     * hide newer rows behind them.
+     */
     @Query(
         "SELECT * FROM MeshHandoff WHERE recipientPublicKey = :recipientPublicKey AND state != 'delivered' " +
-            "AND expiresAt > :now ORDER BY createdAt ASC LIMIT :limit"
+            "AND expiresAt > :now AND NOT (state = 'sent' AND lastAttemptAt IS NOT NULL AND lastAttemptAt > :resendAfter) " +
+            "ORDER BY createdAt ASC LIMIT :limit"
     )
-    suspend fun owedTo(recipientPublicKey: HexKey, now: Instant, limit: Int = 64): List<MeshHandoff>
+    suspend fun owedTo(recipientPublicKey: HexKey, now: Instant, resendAfter: Instant, limit: Int = 64): List<MeshHandoff>
 
     /** Everything still owed to anyone, oldest first: the gateway's candidates (D10). */
     @Query("SELECT * FROM MeshHandoff WHERE state != 'delivered' AND expiresAt > :now ORDER BY createdAt ASC LIMIT :limit")
@@ -48,6 +53,10 @@ interface MeshHandoffDao {
 
     @Query("SELECT * FROM MeshHandoff WHERE chatMessageId = :chatMessageId")
     suspend fun forChatMessage(chatMessageId: Long): List<MeshHandoff>
+
+    /** A handoff that can never travel, such as one too large for any peer to take. */
+    @Query("DELETE FROM MeshHandoff WHERE nostrEventId = :nostrEventId AND recipientPublicKey = :recipientPublicKey")
+    suspend fun delete(nostrEventId: HexKey, recipientPublicKey: HexKey): Int
 
     /** The sweeper's: what can no longer be delivered goes. */
     @Query("DELETE FROM MeshHandoff WHERE expiresAt <= :now")

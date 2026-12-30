@@ -63,8 +63,9 @@ data class MeshKeyState(
     /** Whether the current key has been in a public `0x53` (D13): turning that off rotates it. */
     val announcedPublicly: Boolean = false,
     /**
-     * The device's nearby Nostr key, hex (D14): what bitchat favourites know this phone by. One per
-     * device, never a profile's key, and kept when the mesh keys rotate.
+     * The profile's nearby Nostr key on this device, hex (D14): what bitchat favourites know it by.
+     * Never the profile's own key, never shared with another profile, and kept when the mesh keys
+     * rotate.
      */
     val nearbySecret: String? = null,
 ) {
@@ -125,30 +126,55 @@ object MeshKeyRotation {
     }
 }
 
+/** Each profile's [MeshKeyState], by its npub in lowercase hex: what `mesh-identity.dat` holds. */
+@Serializable
+internal data class MeshKeyStates(val profiles: Map<String, MeshKeyState> = emptyMap()) {
+    override fun toString(): String = "MeshKeyStates(${profiles.size} profiles)"
+}
+
 /**
- * `mesh-identity.dat`: [MeshKeyState] encrypted under the platform keystore and authenticated with a
- * keystore-wrapped HMAC key, the envelope [mobi.giza.compose.identity.remote.HostKeySeedStore] uses
- * (docs/storage-security.md).
+ * `mesh-identity.dat`: each profile's [MeshKeyState], encrypted under the platform keystore and
+ * authenticated with a keystore-wrapped HMAC key, the envelope
+ * [mobi.giza.compose.identity.remote.HostKeySeedStore] uses (docs/storage-security.md).
+ *
+ * Keys are kept per profile, never shared: two profiles on one radio with one Noise key, or one
+ * binding, would show anyone who knows both that they are one device (D4).
  */
 object MeshIdentityStore {
     private const val FILE_NAME = "mesh-identity.dat"
     private const val TEMPORARY_FILE_NAME = "temporary_mesh_identity.dat"
-    private const val VERSION: Byte = 1
+    private const val VERSION: Byte = 2
+
+    /** Version 1 held one state for the whole device, so it named no profile and cannot be split. */
+    private const val SHARED_VERSION: Byte = 1
     private const val IV_LENGTH = 16
     private const val HMAC_KEY_LENGTH = 32
     private const val TAG_LENGTH = 32
     private val json = Json { ignoreUnknownKeys = true }
     private val log = Logger.withTag("MeshIdentityStore")
 
-    fun load(phoenixGlobal: PhoenixGlobal): MeshKeyState? = load(SeedManager.getDatadir(phoenixGlobal.ctx))
+    fun load(phoenixGlobal: PhoenixGlobal, profile: String): MeshKeyState? = load(SeedManager.getDatadir(phoenixGlobal.ctx), profile)
 
-    fun write(phoenixGlobal: PhoenixGlobal, state: MeshKeyState) = write(SeedManager.getDatadir(phoenixGlobal.ctx), state)
+    fun write(phoenixGlobal: PhoenixGlobal, profile: String, state: MeshKeyState) =
+        write(SeedManager.getDatadir(phoenixGlobal.ctx), profile, state)
 
-    /** The stored state, or null when there is none yet. Throws when a file exists but cannot be read. */
-    internal fun load(dir: Path): MeshKeyState? {
+    /** [profile]'s state, or null when it has none yet. Throws when a file exists but cannot be read. */
+    internal fun load(dir: Path, profile: String): MeshKeyState? = loadAll(dir).profiles[profile.lowercase()]
+
+    /** Writes [profile]'s state beside the others'. An unreadable file is replaced, since nothing could use it. */
+    internal fun write(dir: Path, profile: String, state: MeshKeyState) {
+        val others = runCatching { loadAll(dir) }.getOrElse { MeshKeyStates() }
+        writeAll(dir, others.copy(profiles = others.profiles + (profile.lowercase() to state)))
+    }
+
+    internal fun loadAll(dir: Path): MeshKeyStates {
         val file = dir.resolve(FILE_NAME)
-        if (!FileSystem.SYSTEM.exists(file)) return null
+        if (!FileSystem.SYSTEM.exists(file)) return MeshKeyStates()
         val bytes = FileSystem.SYSTEM.source(file).buffer().use { it.readByteArray() }
+        if (bytes.firstOrNull() == SHARED_VERSION) {
+            log.i("discarding a device-wide mesh identity: it named no profile")
+            return MeshKeyStates()
+        }
         return try {
             decrypt(bytes)
         } catch (e: Exception) {
@@ -157,8 +183,8 @@ object MeshIdentityStore {
         }
     }
 
-    internal fun write(dir: Path, state: MeshKeyState) {
-        val bytes = encrypt(state)
+    private fun writeAll(dir: Path, states: MeshKeyStates) {
+        val bytes = encrypt(states)
         AtomicFileWrite.writeVerified(
             dir = dir,
             fileName = FILE_NAME,
@@ -174,8 +200,8 @@ object MeshIdentityStore {
         FileSystem.SYSTEM.delete(dir.resolve(FILE_NAME), mustExist = false)
     }
 
-    private fun encrypt(state: MeshKeyState): ByteArray {
-        val payload = json.encodeToString(MeshKeyState.serializer(), state).encodeToByteArray()
+    private fun encrypt(states: MeshKeyStates): ByteArray {
+        val payload = json.encodeToString(MeshKeyStates.serializer(), states).encodeToByteArray()
         val (iv, ciphertext) = keyStoreEncryption(KeyStoreNames.KEY_NO_AUTH, payload)
         val hmacKey = RandomInstance.bytes(HMAC_KEY_LENGTH)
         val (wrappedKeyIv, wrappedKey) = keyStoreEncryption(KeyStoreNames.KEY_NO_AUTH, hmacKey)
@@ -185,7 +211,7 @@ object MeshIdentityStore {
             .readByteArray()
     }
 
-    private fun decrypt(bytes: ByteArray): MeshKeyState {
+    private fun decrypt(bytes: ByteArray): MeshKeyStates {
         val s = Buffer().write(bytes)
         require(s.readByte() == VERSION) { "unhandled mesh identity version" }
         require(s.size >= 2 * IV_LENGTH + 8 + TAG_LENGTH) { "mesh identity file is truncated" }
@@ -205,7 +231,7 @@ object MeshIdentityStore {
         for (i in expected.indices) difference = difference or (expected[i].toInt() xor storedTag[i].toInt())
         require(difference == 0) { "mesh identity authentication failed" }
         val payload = keyStoreDecryption(KeyStoreNames.KEY_NO_AUTH, iv, ciphertext).decodeToString()
-        return json.decodeFromString(MeshKeyState.serializer(), payload)
+        return json.decodeFromString(MeshKeyStates.serializer(), payload)
     }
 
     private fun tag(key: ByteArray, iv: ByteArray, ciphertext: ByteArray): ByteArray =

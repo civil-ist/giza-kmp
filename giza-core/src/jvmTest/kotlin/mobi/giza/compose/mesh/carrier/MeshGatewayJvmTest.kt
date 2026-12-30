@@ -46,11 +46,12 @@ class MeshGatewayJvmTest {
             db.nostrEventDao().upsert(NostrEvent(id = id, pubKey = p, kind = 0, tags = emptyArray(), content = "{}", sig = "0".repeat(128)))
             db.profileDao().upsert(Profile(publicKey = p, userName = p.take(4), nostrEventId = id))
         }
+        db.meshPreferencesDao().upsert(mobi.giza.compose.database.model.MeshPreferences(alice, enabled = true))
         val room = assertNotNull(db.nostrNip17Dao().createNip17ChatRoom(alice, listOf(bob)))
         val chat = DatabaseChatRepository(database = db, scope = scope)
         chat.sendChatMessage(text = "via a friend's internet", localChatRoom = room)
         chat.sealGiftWrapPayload(db.giftWrapPayloadDao().getByChatRoomAndKinds(room.chatRoom.id, listOf(14)).single(), NostrSignerSync(aliceKeys))
-        val owed = db.meshHandoffDao().owedTo(bob, Clock.System.now()).single()
+        val owed = Clock.System.now().let { db.meshHandoffDao().owedTo(bob, it, it) }.single()
         return assertNotNull(db.nostrEventDao().getNostrEventById(owed.nostrEventId))
     }
 
@@ -62,25 +63,44 @@ class MeshGatewayJvmTest {
         val gateway = MeshGateway(enabled = { on }, publish = { _, relays -> calls += relays; true }, nowSeconds = { Clock.System.now().epochSeconds })
         val relays = listOf("wss://relay.example", "http://cleartext.example", "ws://downgrade.example", "wss://user@creds.example")
 
-        assertIs<MeshGateway.Outcome.Published>(gateway.onUplink(true, wrap, relays))
+        assertIs<MeshGateway.Outcome.Published>(gateway.onUplink("p", true, wrap, relays))
         assertEquals(listOf("wss://relay.example/"), calls.single().map { it.url })
-        assertEquals("already published", (gateway.onUplink(true, wrap, relays) as MeshGateway.Outcome.Refused).reason)
-        assertEquals("not a bound peer", (MeshGateway({ true }, { _, _ -> true }, { 0 }).onUplink(false, wrap, relays) as MeshGateway.Outcome.Refused).reason)
+        assertEquals("already published", (gateway.onUplink("p", true, wrap, relays) as MeshGateway.Outcome.Refused).reason)
+        assertEquals("not a bound peer", (MeshGateway({ true }, { _, _ -> true }, { 0 }).onUplink("p", false, wrap, relays) as MeshGateway.Outcome.Refused).reason)
         on = false
-        assertEquals("gateway off", (gateway.onUplink(true, wrap, relays) as MeshGateway.Outcome.Refused).reason)
+        assertEquals("gateway off", (gateway.onUplink("p", true, wrap, relays) as MeshGateway.Outcome.Refused).reason)
         val forged = wrap.replace("\"content\":\"", "\"content\":\"x")
-        assertEquals("does not verify", (MeshGateway({ true }, { _, _ -> true }, { 0 }).onUplink(true, forged, relays) as MeshGateway.Outcome.Refused).reason)
-        assertEquals("no allowed relay", (MeshGateway({ true }, { _, _ -> true }, { 0 }).onUplink(true, wrap, listOf("http://x")) as MeshGateway.Outcome.Refused).reason)
+        assertEquals("does not verify", (MeshGateway({ true }, { _, _ -> true }, { 0 }).onUplink("p", true, forged, relays) as MeshGateway.Outcome.Refused).reason)
+        assertEquals("no allowed relay", (MeshGateway({ true }, { _, _ -> true }, { 0 }).onUplink("p", true, wrap, listOf("http://x")) as MeshGateway.Outcome.Refused).reason)
     }
 
     @Test
-    fun `a failed publish can be handed over again`() = runBlocking<Unit> {
+    fun `a failed publish can be handed over again, after a minute`() = runBlocking<Unit> {
         val wrap = aliceWrites().toEvent().toJson()
         var ok = false
-        val gateway = MeshGateway({ true }, { _, _ -> ok }, { Clock.System.now().epochSeconds })
-        assertEquals("publish failed", (gateway.onUplink(true, wrap, listOf("wss://relay.example")) as MeshGateway.Outcome.Refused).reason)
+        var now = 1_000L
+        val gateway = MeshGateway({ true }, { _, _ -> ok }, { now })
+        assertEquals("publish failed", (gateway.onUplink("p", true, wrap, listOf("wss://relay.example")) as MeshGateway.Outcome.Refused).reason)
         ok = true
-        assertIs<MeshGateway.Outcome.Published>(gateway.onUplink(true, wrap, listOf("wss://relay.example")))
+        assertEquals("failed recently", (gateway.onUplink("p", true, wrap, listOf("wss://relay.example")) as MeshGateway.Outcome.Refused).reason)
+        now += MeshGateway.RETRY_AFTER_SECONDS
+        assertIs<MeshGateway.Outcome.Published>(gateway.onUplink("p", true, wrap, listOf("wss://relay.example")))
+    }
+
+    @Test
+    fun `a bound peer cannot flood the gateway, nor can everyone together`() = runBlocking<Unit> {
+        var now = 1_000L
+        var publishes = 0
+        val gateway = MeshGateway({ true }, { _, _ -> publishes++; true }, { now })
+        // Refused before any parsing, so a flood costs nothing but the count.
+        repeat(MeshGateway.PER_PEER_PER_MINUTE) { gateway.onUplink("mallory", true, "{}", listOf("wss://relay.example")) }
+        assertEquals("rate limited", (gateway.onUplink("mallory", true, "{}", listOf("wss://relay.example")) as MeshGateway.Outcome.Refused).reason)
+        assertEquals("not an event", (gateway.onUplink("alice", true, "{}", listOf("wss://relay.example")) as MeshGateway.Outcome.Refused).reason)
+        repeat(MeshGateway.ALL_PER_MINUTE) { i -> gateway.onUplink("peer$i", true, "{}", listOf("wss://relay.example")) }
+        assertEquals("rate limited", (gateway.onUplink("someone new", true, "{}", listOf("wss://relay.example")) as MeshGateway.Outcome.Refused).reason)
+        now += 60
+        assertEquals("not an event", (gateway.onUplink("mallory", true, "{}", listOf("wss://relay.example")) as MeshGateway.Outcome.Refused).reason)
+        assertEquals(0, publishes)
     }
 
     @Test

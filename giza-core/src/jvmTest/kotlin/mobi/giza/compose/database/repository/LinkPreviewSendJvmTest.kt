@@ -39,6 +39,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
@@ -1167,6 +1169,80 @@ class LinkPreviewSendJvmTest {
             assertOptOutDrainsInFlightHandoff(marmotEventRowB, "Marmot")
         } finally {
             poolScope.cancelAndJoin()
+            repoScope.cancelAndJoin()
+        }
+    }
+
+    @Test
+    fun `a mesh send is guarded as a socket send is, refused after an opt-out, and an opt-out waits for one under way`() = runBlocking<Unit> {
+        val senderKeys = KeyPair()
+        val senderHex = senderKeys.pubKey.toHexKey()
+        val peerHex = KeyPair().pubKey.toHexKey()
+        val store = LinkPreviewSettingsStore(db)
+        val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val nostrRepo = DatabaseNostrRepository(db, repoScope, MutableStateFlow(null))
+            MarmotStandIn.seedProfile(db, senderHex, "sender")
+            MarmotStandIn.seedProfile(db, peerHex, "peer")
+            val dmRoomId = "8b".repeat(32)
+            db.chatRoomDao().upsert(ChatRoom(id = dmRoomId, userPublicKey = senderHex, subject = null, description = null, mlsGroupState = null))
+            db.participantDao().upsert(listOf(Participant(participantPublicKey = peerHex, chatRoomId = dmRoomId, relayHint = "wss://mesh-guard.example/")))
+            suspend fun sealedPreview(text: String): String {
+                repository.sendChatMessage(
+                    text = "$text $url",
+                    localChatRoom = LocalChatRoom(
+                        chatRoom = db.chatRoomDao().findChatRoomById(dmRoomId)!!.chatRoom,
+                        localParticipants = db.chatRoomDao().findChatRoomById(dmRoomId)!!.localParticipants,
+                    ),
+                    replyToEventId = null,
+                    replyToMessageId = null,
+                    linkPreview = LinkPreviews.LinkPreview(url = url, title = "Mesh Preview"),
+                )
+                val payload = db.giftWrapPayloadDao().getUnsealedByPublicKey(senderHex).single()
+                assertTrue(repository.sealGiftWrapPayload(payload, NostrSignerInternal(senderKeys)))
+                return db.giftWrapPayloadDao().getWrapNostrEventIdsByPayloadIds(listOf(payload.id)).single()
+            }
+
+            // Allowed while previews are on.
+            val first = sealedPreview("first")
+            var sends = 0
+            assertTrue(nostrRepo.guardMeshSend(first) { sends++ })
+            assertEquals(1, sends)
+
+            // The check passes, then the opt-out commits: the guarded send does not run.
+            val second = sealedPreview("second")
+            assertTrue(nostrRepo.isMeshSendAuthorized(second))
+            store.setGenerate(senderHex, false)
+            assertFalse(nostrRepo.guardMeshSend(second) { sends++ })
+            assertEquals(1, sends)
+
+            // One under way when the opt-out begins: the opt-out waits for it and cancels it, and the
+            // caller, the carrier's work loop, carries on.
+            store.setGenerate(senderHex, true)
+            val third = sealedPreview("third")
+            val inSend = CompletableDeferred<Unit>()
+            val awaitingHandoffs = CompletableDeferred<Unit>()
+            db.linkPreviewDispatchRegistry.onOptOutAwaitingHandoffsForTest = { awaitingHandoffs.complete(Unit) }
+            try {
+                val guarded = async {
+                    val ran = nostrRepo.guardMeshSend(third) {
+                        inSend.complete(Unit)
+                        awaitCancellation()
+                    }
+                    ran to isActive
+                }
+                withTimeout(5_000) { inSend.await() }
+                val optOut = launch { store.setGenerate(senderHex, false) }
+                withTimeout(5_000) { awaitingHandoffs.await() }
+                val (ran, callerActive) = withTimeout(5_000) { guarded.await() }
+                withTimeout(5_000) { optOut.join() }
+                assertFalse(ran, "a send the opt-out cancelled did not go")
+                assertTrue(callerActive, "the opt-out cancels the send, never the loop that asked for it")
+                assertFalse(store.get(senderHex).generateLinkPreviews)
+            } finally {
+                db.linkPreviewDispatchRegistry.onOptOutAwaitingHandoffsForTest = null
+            }
+        } finally {
             repoScope.cancelAndJoin()
         }
     }

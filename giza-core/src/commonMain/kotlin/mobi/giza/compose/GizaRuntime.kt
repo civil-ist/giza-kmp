@@ -480,9 +480,9 @@ class GizaRuntime(
             activeIdentity = activeIdentity,
             radioFactory = { mobi.giza.compose.mesh.engine.platformMeshRadio(gizaGlobal.platformContext) },
             keyStore = object : mobi.giza.compose.mesh.MeshKeyStateStore {
-                override fun load() = mobi.giza.compose.mesh.identity.MeshIdentityStore.load(phoenixGlobal)
-                override fun save(state: mobi.giza.compose.mesh.identity.MeshKeyState) =
-                    mobi.giza.compose.mesh.identity.MeshIdentityStore.write(phoenixGlobal, state)
+                override fun load(profile: String) = mobi.giza.compose.mesh.identity.MeshIdentityStore.load(phoenixGlobal, profile)
+                override fun save(profile: String, state: mobi.giza.compose.mesh.identity.MeshKeyState) =
+                    mobi.giza.compose.mesh.identity.MeshIdentityStore.write(phoenixGlobal, profile, state)
             },
             scope = ioScope,
             publish = { event, relays ->

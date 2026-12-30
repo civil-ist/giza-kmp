@@ -224,6 +224,8 @@ abstract class NostrNip17Dao(
                     isUserMessage = it.isUserMessage,
                     tags = giftWrapEvent.tags,
                     nowSeconds = kotlin.time.Clock.System.now().epochSeconds,
+                    meshOn = database.meshPreferencesDao().get(it.senderPublicKey)?.enabled == true,
+                    eventJsonBytes = giftWrapEvent.toJson().encodeToByteArray().size,
                 )
             )
         }

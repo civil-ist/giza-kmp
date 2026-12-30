@@ -7,6 +7,9 @@ import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
 import com.vitorpamplona.quartz.nip44Encryption.Nip44v2
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -54,11 +57,15 @@ import mobi.giza.compose.mesh.wire.NoisePayloadType
 import kotlin.time.Clock
 import kotlin.time.Instant
 
-/** Where the mesh keeps its keys: `mesh-identity.dat` in the app, memory in a test. */
+/**
+ * Where the mesh keeps each profile's keys: `mesh-identity.dat` in the app, memory in a test. Never
+ * shared between profiles: one Noise key or binding under two profiles would link them (D4).
+ */
 interface MeshKeyStateStore {
-    fun load(): MeshKeyState?
+    /** [profile]'s state, by npub; null when it has none. May throw when the store cannot be read. */
+    fun load(profile: String): MeshKeyState?
 
-    fun save(state: MeshKeyState)
+    fun save(profile: String, state: MeshKeyState)
 }
 
 /** Someone in range who is not a bound Giza contact: a row of the Nearby people list (D14). */
@@ -181,11 +188,24 @@ class MeshRuntime(
             }
     }
 
-    /** One session of the mesh, for one identity and one day's keys. Returns when the day turns. */
+    /**
+     * The mesh for one identity, a day at a time, until it is cancelled by a change of identity or
+     * preferences. When the day turns a rotating identity takes the next day's key, and a stable one
+     * keeps its key with a fresh binding: either way it carries on, since nothing else restarts it.
+     */
     private suspend fun run(radio: MeshRadio, identity: Identity, prefs: MeshPreferences) {
+        val profile = identity.nostrPublicKey.lowercase()
         while (true) {
             val nowSeconds = clock().epochSeconds
-            val loaded = keyStore.load() ?: MeshKeyState(nickname = MeshKeyRotation.randomNickname())
+            val stored = try {
+                keyStore.load(profile)
+            } catch (c: kotlin.coroutines.cancellation.CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                logger.w(t) { "could not read the mesh keys; starting with new ones" }
+                null
+            }
+            val loaded = stored ?: MeshKeyState(nickname = MeshKeyRotation.randomNickname())
             val withMode = MeshKeyRotation.withStable(loaded, prefs.bitchatChat, nowSeconds)
             val public = prefs.visibility == MeshPreferences.VISIBLE_TO_ANYONE
             // A key that was in a public 0x53 is never used again once that is turned off (D13).
@@ -195,28 +215,38 @@ class MeshRuntime(
                 .let { if (prefs.bitchatChat) MeshKeyRotation.withNearbyKey(it) else it }
             val nickname = prefs.nearbyName?.takeIf { prefs.bitchatChat } ?: state.nickname
             val meshIdentity = key.toIdentity(nickname)
-            val binding = ensureBinding(identity, state, key.day, meshIdentity.noise.publicKey, nowSeconds)
-            keyStore.save(binding.first)
+            val binding = ensureBinding(identity, state, meshIdentity.noise.publicKey, nowSeconds)
+            runCatching { keyStore.save(profile, binding.first) }.onFailure { logger.w(it) { "could not save the mesh keys" } }
             runDay(
                 radio, identity, meshIdentity, binding.second, nextDayStart(nowSeconds), public, prefs.gateway,
                 bitchatOn = prefs.bitchatChat, nearbySecret = binding.first.nearbySecret,
             )
-            if (prefs.bitchatChat) return // a stable identity has no day to turn; only a change restarts it
         }
     }
 
-    private suspend fun ensureBinding(
+    /**
+     * Today's binding of [identity] to [noiseStatic], from the store when the one filed for today
+     * still binds exactly that, or signed now. Filed by the UTC day, not by the key's day: a stable
+     * key outlives many days and each needs its own binding. Past days' bindings go.
+     */
+    internal suspend fun ensureBinding(
         identity: Identity,
         state: MeshKeyState,
-        day: Long,
         noiseStatic: ByteArray,
         nowSeconds: Long,
     ): Pair<MeshKeyState, Event?> {
-        state.bindings[day]?.let { json -> runCatching { Event.fromJson(json) }.getOrNull()?.let { return state to it } }
-        val signer = identity.signer ?: return state to null
+        val today = PresenceTags.utcDay(nowSeconds)
+        val kept = state.bindings.filterKeys { it >= today }
+        val me = identity.nostrPublicKey.lowercase()
+        kept[today]
+            ?.let { json -> runCatching { Event.fromJson(json) }.getOrNull() }
+            ?.takeIf { MeshBinding.verify(it, noiseStatic, setOf(me), nowSeconds) != null }
+            ?.let { return state.copy(bindings = kept) to it }
+        val withoutStale = state.copy(bindings = kept - today)
+        val signer = identity.signer ?: return withoutStale to null
         val expiresAt = minOf(nextDayStart(nowSeconds), nowSeconds + MeshBinding.MAX_LIFETIME_SECONDS)
-        val event = runCatching { MeshBinding.sign(signer, noiseStatic, nowSeconds, expiresAt) }.getOrNull() ?: return state to null
-        return state.copy(bindings = state.bindings + (day to event.toJson())) to event
+        val event = runCatching { MeshBinding.sign(signer, noiseStatic, nowSeconds, expiresAt) }.getOrNull() ?: return withoutStale to null
+        return withoutStale.copy(bindings = withoutStale.bindings + (today to event.toJson())) to event
     }
 
     private suspend fun runDay(
@@ -238,7 +268,10 @@ class MeshRuntime(
         }
         val lock = Mutex()
         val engine = MeshEngine(meshIdentity, config, wallClockMs = { clock().toEpochMilliseconds() })
-        val carrierWork = Channel<suspend () -> Unit>(Channel.UNLIMITED)
+        // Bounded: a flood of inbound events fills it and is dropped, rather than growing the heap.
+        // Uplinks have their own, because each can hold a relay socket for its whole timeout.
+        val carrierWork = Channel<suspend () -> Unit>(WORK_CAPACITY)
+        val uplinkWork = Channel<suspend () -> Unit>(UPLINK_CAPACITY)
         val keyPair = identity.nostrPrivateKey?.let { KeyPair(privKey = it.value.toByteArray()) }
             ?: KeyPair(pubKey = identity.nostrPublicKey.hexToByteArray())
         var tagger = PresenceTagger(emptyList(), emptyList())
@@ -334,7 +367,9 @@ class MeshRuntime(
                 presence.onEvent(event, engine, monotonicMs(), clock().epochSeconds).forEach { dispatch(it) }
                 if (event is MeshEvent.PrivatePayload && event.type == NoisePayloadType.GIZA) {
                     val payload = GizaPayload.decode(event.body)
-                    if (payload != null && payload !is GizaPayload.Tags && payload !is GizaPayload.Binding) {
+                    if (payload is GizaPayload.Uplink) {
+                        uplinkWork.trySend { carrier.onPayload(event.peerId, payload) }
+                    } else if (payload != null && payload !is GizaPayload.Tags && payload !is GizaPayload.Binding) {
                         carrierWork.trySend { carrier.onPayload(event.peerId, payload) }
                     }
                 }
@@ -345,8 +380,13 @@ class MeshRuntime(
         try {
             refreshCandidates(identity).let { (c, g) -> tagger = PresenceTagger(c, g); groups = g }
             radio.start()
-            jobs += scope.launch { radio.events.collect { e -> lock.withLock { dispatch(engine.onRadioEvent(e, monotonicMs())) } } }
-            jobs += scope.launch { for (work in carrierWork) runCatching { work() }.onFailure { logger.w(it) { "carrier work failed" } } }
+            // One event that throws is logged and passed over: this is the only collector, and the
+            // mesh would be deaf without it while the status still read Running.
+            jobs += scope.launch {
+                radio.events.collect { e -> guarded("radio event") { lock.withLock { dispatch(engine.onRadioEvent(e, monotonicMs())) } } }
+            }
+            jobs += scope.launch { for (work in carrierWork) guarded("carrier work") { work() } }
+            jobs += scope.launch { for (work in uplinkWork) guarded("gateway uplink") { work() } }
             _bitchat.value = chat
             if (chat != null && nearbyKeys != null && bitchatRelays != null) {
                 jobs += scope.launch { bitchatInbox(bitchatRelays, nearbyKeys, nearbyRelays, chat, carrierWork) }
@@ -375,19 +415,21 @@ class MeshRuntime(
                 lock.withLock {
                     dispatch(engine.onTick(monotonicMs()))
                     sonarAnnounce?.let { dispatch(engine.broadcastSigned(mobi.giza.compose.mesh.wire.MessageType.SONAR_ANNOUNCE, it)) }
+                    // Under the lock, as bind() is: an expiry racing a bind could drop the fresh binding.
+                    directory.expire(clock().epochSeconds)
                 }
-                directory.expire(clock().epochSeconds)
                 refreshCandidates(identity).let { (c, g) -> tagger = PresenceTagger(c, g); groups = g }
                 lock.withLock { refreshNearby() }
                 carrierWork.trySend {
-                    carrier.sweep()
-                    carrier.deliverAllOwed()
-                    carrier.uplinkStuck()
-                    chat?.flushAll()
+                    // Each step on its own: one that fails does not skip the others.
+                    guarded("handoff sweep") { carrier.sweep() }
+                    guarded("handoff delivery") { carrier.deliverAllOwed() }
+                    guarded("gateway handover") { carrier.uplinkStuck() }
+                    guarded("bitchat outbox") { chat?.flushAll() }
                     val nowMs = monotonicMs()
                     if (lastSweepMs.let { it == null || nowMs - it >= SWEEP_EVERY_MS }) {
                         lastSweepMs = nowMs
-                        conversations.sweep()
+                        guarded("bitchat sweep") { conversations.sweep() }
                     }
                 }
                 _status.value = MeshStatus.Running(
@@ -399,9 +441,23 @@ class MeshRuntime(
         } finally {
             _bitchat.value = null
             _nearbyPeers.value = emptyList()
-            jobs.forEach { it.cancel() }
+            // Joined, not only cancelled: the next day's session must not overlap this one's inbox
+            // subscription or work.
+            withContext(NonCancellable) { jobs.forEach { it.cancelAndJoin() } }
             carrierWork.close()
+            uplinkWork.close()
             radio.stop()
+        }
+    }
+
+    /** Runs [block], logging what it throws; cancellation goes on up. */
+    private suspend fun guarded(what: String, block: suspend () -> Unit) {
+        try {
+            block()
+        } catch (c: kotlin.coroutines.cancellation.CancellationException) {
+            throw c
+        } catch (t: Throwable) {
+            logger.w(t) { "$what failed" }
         }
     }
 
@@ -509,5 +565,7 @@ class MeshRuntime(
         const val MAX_NEARBY_RELAYS_ANNOUNCED = 6
         const val INBOX_LOOKBACK_SECONDS = 3 * 86_400L
         const val SEEN_WRAPS = 2_048
+        const val WORK_CAPACITY = 1_024
+        const val UPLINK_CAPACITY = 64
     }
 }
