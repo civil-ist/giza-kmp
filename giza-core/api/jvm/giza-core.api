@@ -12382,6 +12382,15 @@ public final class mobi/giza/compose/mesh/engine/MeshEvent$SonarAnnounce : mobi/
 	public final fun getPeerId ()Lmobi/giza/compose/mesh/wire/MeshId;
 }
 
+public final class mobi/giza/compose/mesh/engine/MeshGattProfile {
+	public static final field CCC_DESCRIPTOR_UUID Ljava/lang/String;
+	public static final field CHARACTERISTIC_UUID Ljava/lang/String;
+	public static final field INSTANCE Lmobi/giza/compose/mesh/engine/MeshGattProfile;
+	public static final field REQUESTED_MTU I
+	public static final field SERVICE_UUID Ljava/lang/String;
+	public static final field STUCK_OPERATION_MS J
+}
+
 public final class mobi/giza/compose/mesh/engine/MeshIdentity {
 	public static final field Companion Lmobi/giza/compose/mesh/engine/MeshIdentity$Companion;
 	public fun <init> (Lmobi/giza/compose/mesh/noise/NoiseKeyPair;Lmobi/giza/compose/mesh/wire/MeshSigningKey;Ljava/lang/String;Z)V

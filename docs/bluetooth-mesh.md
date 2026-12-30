@@ -771,6 +771,24 @@ Manifest permissions as in D11. `StayConnectedService` gains `connectedDevice` w
 on. The permission composable goes in `giza-ui`, as `rememberBluetoothPermission()`, beside
 `LocalNetworkPermission`.
 
+**Built, compiled, not yet run on a device.** `AndroidMeshRadio` works in both roles at once:
+
+- **Peripheral.** It opens a GATT server with bitchat's service and characteristic
+  (`MeshGattProfile`) and advertises the service UUID with no name. A central that subscribes to
+  the CCC descriptor becomes a link `s:<address>`, written to by notifications.
+- **Central.** It scans with a service-UUID filter, dials when the engine asks, asks for a 517-byte
+  MTU, discovers the service, subscribes, and becomes a link `c:<address>`, written to by writes.
+- **Writes.** Each link has its own queue, one operation at a time, and a 10-second stuck-operation
+  recovery. Everything runs on the main looper.
+- **Battery Saver.** It lowers the scan and advertise modes. Known-only dialling is not built:
+  advertisements carry no identity to filter on.
+
+The manifest asks for `BLUETOOTH_SCAN` (`neverForLocation`), `CONNECT` and `ADVERTISE`, with
+location and the legacy Bluetooth permissions capped at API 30. `StayConnectedService` declares
+`specialUse|connectedDevice` and starts with `connectedDevice` only once a Bluetooth permission is
+granted. The permission composable is Phase 7's: until the person grants permission, `start()`
+does nothing.
+
 ### Phase 6: iOS radio
 
 `giza-core/src/iosMain/…/mesh/IosMeshRadio` over `platform.CoreBluetooth` (`CBCentralManager` and

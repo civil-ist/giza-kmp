@@ -46,7 +46,7 @@ class StayConnectedService : Service() {
             this,
             NOTIFICATION_ID,
             notification(),
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0,
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) foregroundTypes() else 0,
         )
         AppLifecycle.keepConnected(AppLifecycle.KEEP_STAY_CONNECTED)
 
@@ -68,6 +68,19 @@ class StayConnectedService : Service() {
             }
         }
         return START_STICKY
+    }
+
+    /**
+     * Special use always; connected device too once a Bluetooth permission is granted, so the mesh
+     * keeps running with the app in the background (docs/bluetooth-mesh.md, D11). Asking for
+     * connectedDevice without one makes startForeground throw (Phase 0, check 7).
+     */
+    private fun foregroundTypes(): Int {
+        val bluetooth = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            listOf(android.Manifest.permission.BLUETOOTH_CONNECT, android.Manifest.permission.BLUETOOTH_SCAN, android.Manifest.permission.BLUETOOTH_ADVERTISE)
+                .any { checkSelfPermission(it) == android.content.pm.PackageManager.PERMISSION_GRANTED }
+        return ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or
+            (if (bluetooth) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0)
     }
 
     override fun onDestroy() {
