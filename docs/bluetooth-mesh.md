@@ -579,6 +579,13 @@ Tests:
 - adversarial cases: truncated frames, overrunning TLVs, a compression bomb, a ceiling exceeded
   before allocation, a fragment flood, and a forged announce whose `peerID` doesn't match its key.
 
+**Built** in `mesh/wire/`: `MeshPacket` with `WirePayload`, `MeshPadding`, `MeshCompression` (okio,
+level 5), `PayloadLimits`, `Fragment` and `FragmentReassembler`, `Announce` with the Giza marker and
+`derivesTo`, `AuthenticatedPeerState`, `PacketSigning` and `MeshSigningKey`, `MeshId`, and
+`NoisePayloadType.split`. `MeshWireVectorsJvmTest` replays both files: every kind but
+`private_message_tlv` and `file_packet_tlv`, which Phase 8 adds. `MeshWireAdversarialJvmTest`
+covers the cases above, plus signatures surviving a relay's re-encode.
+
 ### Phase 2: Noise and the link engine, pure
 
 - **Noise.** `mesh/noise/`: `Noise_XX_25519_ChaChaPoly_SHA256` handshake, bitchat's transport
