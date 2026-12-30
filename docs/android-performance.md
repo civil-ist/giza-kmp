@@ -210,12 +210,14 @@ around `partitionTranscript` and `resolveDecisions`, `ReportDrawnWhen` on the ch
    - Moved to Phase 3.1: the row model (mentions, preview, title and timestamp computed once) and
      per-row unread counts.
 4. **Stage A stops waiting on the engine.**
-   - Pass the `LocalChatRoom` the list already holds into the room screen's initial state, so the
-     room is `Loaded` at once and the transcript query starts at once.
-   - Without it (a deep link or a notification), one `findChatRoomById` is enough.
-   - `pendingPromotion` moves into the flow that already observes it, so the offer appears when it
-     is ready instead of gating the room.
-   - Add a test that the room reaches `Loaded` while the engine's `restoreMutex` is held.
+   - **Done.** The room is `Loaded` right after `findChatRoomById`. Its promotion offer comes from
+     `observePendingPromotion`, which now counts only this room's offers and acceptances, on the
+     new `(chatRoomId, kind)` index, rather than every room's.
+   - `ChatRoomOpensBeforePromotionJvmTest` holds the room open with an offer check that never
+     finishes.
+   - Not done: seeding the room from the chat list's row. The list's rows are now summaries without
+     MLS state, and the room's view models restore the group from theirs, so the room still reads
+     its own row once.
 
 **Exit:** the room spinner appears only for the transcript query, and the chat list stops
 re-running during an MLS sync.

@@ -1991,8 +1991,11 @@ class DatabaseChatRepository(
     }
 
     override fun observePendingPromotion(chatRoomId: String): Flow<PromotionManager.Offer?> =
+        // This room's offers and acceptances, not every room's: each change re-works the offer
+        // through the Marmot engine, and counting every room's re-worked it on every inner event
+        // any group received (docs/android-performance.md, Phase 1.4).
         database.marmotInnerEventDao()
-            .observeCountByKinds(listOf(PromotionEvents.OFFER, PromotionEvents.ACCEPT))
+            .observeCountByChatRoomAndKinds(chatRoomId, listOf(PromotionEvents.OFFER, PromotionEvents.ACCEPT))
             .map { pendingPromotion(chatRoomId) }
             .distinctUntilChanged()
 
