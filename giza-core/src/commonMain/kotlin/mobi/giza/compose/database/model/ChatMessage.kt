@@ -189,7 +189,12 @@ data class ChatMessage(
      */
     val dkgSessionId: String? = null,
 
-    override val createdAt: Instant = Clock.System.now(),
+    /**
+     * When this line happened, and no default: its author's claim for somebody's message or a
+     * caption about their event, this device's clock for what it did or concluded. A default of
+     * now is how captions came to be dated when they were received (docs/message-timestamps.md).
+     */
+    override val createdAt: Instant,
     override val updatedAt: Instant = createdAt,
     override val savedAt: Instant = Clock.System.now(),
     override val viewedAt: Instant? = null,

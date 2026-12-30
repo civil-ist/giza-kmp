@@ -452,6 +452,7 @@ class DeliveryReceiptsJvmTest {
                 ChatMessage(
                     senderPublicKey = amethyst.hex, isUserMessage = false, giftWrapPayloadId = null, marmotGroupEventId = null,
                     marmotInnerEventId = id, chatRoomId = roomId, content = "m",
+                    createdAt = kotlin.time.Clock.System.now(),
                 )
             )
             val filed = assertNotNull(db.chatMessageDao().getChatMessagesByMarmotInnerEventId(id))
@@ -575,6 +576,7 @@ class DeliveryReceiptsJvmTest {
                     marmotInnerEventId = innerId,
                     chatRoomId = roomId,
                     content = "m-$n",
+                    createdAt = kotlin.time.Clock.System.now(),
                 ),
             )
             val filed = assertNotNull(db.chatMessageDao().getChatMessagesByMarmotInnerEventId(innerId))

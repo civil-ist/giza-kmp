@@ -928,6 +928,7 @@ object PromotionManager {
             ChatMessage(
                 content = content, messageType = type, chatRoomId = chatRoomId, senderPublicKey = me,
                 isUserMessage = true, giftWrapPayloadId = null, marmotGroupEventId = null, marmotInnerEventId = null,
+                createdAt = Clock.System.now(),
             )
         )
     }

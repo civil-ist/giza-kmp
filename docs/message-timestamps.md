@@ -1,6 +1,6 @@
 # A line's time is when it was sent, not when it arrived
 
-A phased plan, being built: Phases 0 and 1 are done; the rest are in progress. Every line in a transcript shows `ChatMessage.createdAt`, and the
+A phased plan, built: every phase below is done, and "What was built" records where the build differs from the plan. Every line in a transcript shows `ChatMessage.createdAt`, and the
 transcript, the chat list's preview and a notification's time all read it too. That column should
 hold the time the author gave the message. Today most user messages get that right, but some
 other rows don't. Protocol captions, membership captions and the sender's own copy of a message
@@ -178,6 +178,18 @@ about a remote step sorts where that step happened.
   time is what it means.
 
 **Done when:** the tree compiles with no default, and the JVM suites pass.
+
+## What was built
+
+| plan | built |
+|---|---|
+| Phase 2: every `announce` takes `at` | Every helper that can report somebody else's event does: signing, the ceremonies, stored secrets, membership and refused changes. Governance, promotion and chronicle lines are only ever this device's own, so they set `createdAt` to now in place, which Phase 5 made them write out. |
+| Phase 2: one test per manager | Late and future-dated refusals in `FrostSigningDeclineJvmTest` and a late commit in `AdminCaptionsJvmTest`. The ceremony managers share the same helper shape and are covered by their existing suites. |
+| Phase 3: the limit at the group DM receiver and the inbox | Not needed for group DMs: `GroupDmRefusal` already refuses a rumor more than its skew ahead. Inbox mail keeps the rumor's claim in `GroupInboxMessage.createdAt`, which is documented as exactly that. |
+| Phase 3: the count compares row ids, not times | `countUnreadSinceBaseline` takes `baselineNewestId`, a row id, in place of `baselineNewestCreatedAt`. Older pages that load in have lower ids and still aren't counted. |
+| Phase 3: the notification time | Unchanged. `setWhen` takes the newest line's sent time, so a message two days late still alerts but sorts low in the Android notification shade. |
+| Phase 4: the long-press details | Message info is offered on every message, not only this device's own. Somebody else's message shows when it was sent, and when it was received if that was more than `MessageTime.LATE_ARRIVAL_SECONDS` later. A message this device sent also shows its delivery. Tested in `MessageInfoSheetJvmTest` and `MessageTimeJvmTest`. |
+| Phase 5 | `ChatMessage.createdAt` and `GiftWrapPayload.createdAt` have no default. `savedAt` keeps its default of now, since arrival time is what it means. |
 
 ## Not doing
 

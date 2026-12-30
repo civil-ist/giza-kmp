@@ -157,6 +157,7 @@ class SecretLoggingCanaryJvmTest {
             giftWrapPayloadId = null,
             marmotGroupEventId = null,
             marmotInnerEventId = null,
+            createdAt = kotlin.time.Clock.System.now(),
         )
         val giftWrapPayload = GiftWrapPayload(
             id = "c".repeat(64),
@@ -165,6 +166,7 @@ class SecretLoggingCanaryJvmTest {
             kind = ChatMessageEvent.KIND,
             tags = arrayOf(arrayOf("subject", subjectCanary)),
             content = msgCanary,
+            createdAt = kotlin.time.Clock.System.now(),
         )
         val marmotInner = MarmotInnerEvent(
             id = "d".repeat(64),

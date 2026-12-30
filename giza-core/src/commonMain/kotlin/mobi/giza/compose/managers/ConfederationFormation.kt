@@ -13,6 +13,7 @@ import mobi.giza.compose.database.model.Confederation
 import mobi.giza.compose.database.model.ConfederationCeremony
 import mobi.giza.compose.database.model.ConfederationMember
 import mobi.giza.compose.nostr.confederation.ConfederationRosterBuilder.Plan
+import kotlin.time.Clock
 
 /**
  * What a finished key ceremony leaves on a device: the confederation, kept as upstream's canonical
@@ -88,6 +89,7 @@ object ConfederationFormation {
                         chatRoomId = group,
                         content = "This group is part of the confederation ${ConfederationName.display(plan.proposal.name)}, now formed",
                         messageType = ChatMessage.TYPE_CONFEDERATION_FORMED,
+                        createdAt = Clock.System.now(),
                     )
                 )
             }

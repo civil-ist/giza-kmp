@@ -44,6 +44,7 @@ class MarmotChatLineReconciliationTest {
         messageType = messageType,
         savedAt = savedAt,
         viewedAt = viewedAt,
+        createdAt = kotlin.time.Clock.System.now(),
     )
 
     @Test
