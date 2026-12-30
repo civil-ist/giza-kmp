@@ -27,7 +27,7 @@ import com.vitorpamplona.quartz.nip65RelayList.AdvertisedRelayListEvent
  * `ChronicleManager`'s at apply time. What these cover is the framing, and the two
  * bounds a page has to hold whoever sent it.
  *
- * The app's own list of kinds is empty, so what a chronicle may carry and the
+ * The app's own list of kinds is empty without a host, so what a chronicle may carry and the
  * order it applies in are tested against [TEST_KINDS]; the framing and the caps
  * do not care what kind a payload is.
  */

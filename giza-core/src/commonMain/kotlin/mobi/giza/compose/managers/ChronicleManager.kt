@@ -14,6 +14,8 @@ import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.model.ChatMessage
 import mobi.giza.compose.database.model.GroupSignedEvent
 import mobi.giza.compose.database.model.MarmotInnerEvent
+import mobi.giza.compose.extension.GizaExtensions
+import mobi.giza.compose.extension.HostExtensions
 import mobi.giza.compose.extensions.toHex
 import mobi.giza.compose.nostr.chronicle.ChronicleEvent
 import mobi.giza.compose.nostr.chronicle.ChronicleKinds
@@ -28,15 +30,20 @@ import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
  * locally by each device that took part and never goes on the wire. This is how
  * it gets to them.
  *
- * ### Carrying nothing, for now
+ * ### Carrying only what a host names
  *
- * What a chronicle may carry is [ChronicleEvent.KINDS], and that is empty since
- * the document kinds it was built for were removed (docs/ceremony-creation.md,
- * Phase 7). Every entry point here takes the kinds as a parameter defaulting to
- * that list, and with it empty the chronicle is quiet: [requestIfEmpty] asks for
- * nothing, [sendTo] sends nothing, and a page from an older build applies
- * nothing. The machinery is kept, and tested with a list of the tests' own, for
- * the next kind that should join.
+ * What a chronicle may carry is [ChronicleEvent.KINDS]: none of the library's own
+ * kinds since the document kinds it was built for were removed
+ * (docs/ceremony-creation.md, Phase 7), and whatever a host names in
+ * `GizaExtensions.chronicle` (giza-library.md, Phase 9). Every entry point here
+ * takes the kinds as a parameter defaulting to that list. With no host kinds it is
+ * empty and the chronicle is quiet: [requestIfEmpty] asks for nothing, [sendTo]
+ * sends nothing, and a page from an older build applies nothing. The machinery is
+ * tested with a list of the tests' own.
+ *
+ * A host's kind marked `localOnly` is never carried, whatever the list says: a page
+ * leaves as kind:30327 and the guards on the way out read only that, so
+ * [signedEventsOf] checks each row's own kind.
  *
  * ### The events are the chronicle
  *
@@ -84,8 +91,20 @@ object ChronicleManager {
         chronicleId: String = RandomInstance.bytes(32).toHex(),
         createdAt: Long = TimeUtils.now(),
         kinds: ChronicleKinds = ChronicleEvent.KINDS,
+    ): List<EventTemplate<ChronicleEvent>> =
+        assemble(database, chatRoomId, recipient, chronicleId, createdAt, kinds, HostExtensions.current)
+
+    /** [assemble], against [extensions] rather than the installed ones. */
+    internal suspend fun assemble(
+        database: GizaDatabase,
+        chatRoomId: String,
+        recipient: HexKey,
+        chronicleId: String = RandomInstance.bytes(32).toHex(),
+        createdAt: Long = TimeUtils.now(),
+        kinds: ChronicleKinds = ChronicleEvent.KINDS,
+        extensions: GizaExtensions,
     ): List<EventTemplate<ChronicleEvent>> {
-        val held = signedEventsOf(database, chatRoomId, kinds)
+        val held = signedEventsOf(database, chatRoomId, kinds, extensions)
 
         // Nothing leaves that the recipient could not check for themselves. A
         // drop here is a row that has drifted from the event it recorded, which
@@ -621,6 +640,7 @@ object ChronicleManager {
         database: GizaDatabase,
         chatRoomId: String,
         kinds: ChronicleKinds,
+        extensions: GizaExtensions = HostExtensions.current,
     ): List<Event> = database.groupSignedEventDao()
         .getByChatRoomId(chatRoomId)
         // The allowlist, applied to the source that can actually trip it --
@@ -628,6 +648,12 @@ object ChronicleManager {
         // sending it would be handing every member a validly signed
         // statement about what the room signs with, replayable forever.
         .filter { kinds.isChroniclable(it.kind) }
+        // And whatever the list says, nothing the host keeps on the device. A page leaves as
+        // kind:30327, and every localOnly guard on the way out reads that outer kind and never
+        // opens it, so this is the only place a payload's own kind is checked. Read per row and
+        // now, not from when the list was made: a row filed before its kind was kept to the
+        // device is the case this catches.
+        .filterNot { extensions.isLocalOnly(it.kind) }
         .map { it.toEvent() }
 
     /**
