@@ -3,6 +3,7 @@ package mobi.giza.android
 import android.app.Application
 import co.touchlab.kermit.Logger
 import co.touchlab.kermit.Severity
+import kotlinx.coroutines.launch
 import fr.acinq.phoenix.PhoenixGlobal
 import fr.acinq.phoenix.utils.PlatformContext
 import fr.acinq.phoenix.utils.preferences.GlobalPrefs
@@ -58,8 +59,10 @@ class GizaApplication: Application() {
         }
 
         // Every launch, so a schedule lost to a cleared app or a reinstall comes back. KEEP leaves
-        // one already there alone. docs/notifications-and-background-sync.md, Phase 10.
-        BackgroundSyncWorker.schedule(this)
+        // one already there alone. docs/notifications-and-background-sync.md, Phase 10. Off the
+        // main thread: the first `WorkManager.getInstance` builds WorkManager and its database,
+        // which is time the first frame waited for (docs/android-performance.md, Phase 4).
+        runtime.ioScope.launch { BackgroundSyncWorker.schedule(this@GizaApplication) }
     }
 
     fun getGlobalPrefs(): GlobalPrefs = AndroidGlobalPrefs.of(this)

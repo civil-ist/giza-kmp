@@ -348,6 +348,23 @@ Not yet done:
    - Find why the WAL reached 22 MB: a long-lived reader blocks checkpoints. Checkpoint when idle.
    - Add a check that no UI read path takes `useWriterConnection` or an engine lock.
 
+**Done:** background sync is scheduled off the main thread (`GizaApplication`), so the first
+`WorkManager.getInstance` no longer delays the first frame. `PhoenixGlobal` builds everything
+lazily, so `onCreate` has nothing else to move without a trace that points at it.
+
+**Found:** the 22 MB `-wal` is most likely a high-water mark rather than unread frames. A passive
+checkpoint resets the log without shrinking the file, and the truncating
+`scrubFreedPagesVerified` runs only after a secret is deleted. A `journal_size_limit` would cap the
+file if it matters; it does not slow reads by itself.
+
+**Left for a decision or a profiler:**
+- 4.1, the checks on every open. This is a security trade-off, so it is for whoever owns
+  `docs/storage-security.md`.
+- 4.3, caching derived public keys for the startup gate. It needs a trace of the Keystore decrypt
+  and the derivation first.
+- 4.4, batching ingestion writes. It touches the ingestion paths of every protocol and needs the
+  Phase 0 traces to choose where.
+
 **Exit:** a cold start to a usable chat list in under 2 s on this phone, on the benchmark build.
 
 ## Order and expected gains
