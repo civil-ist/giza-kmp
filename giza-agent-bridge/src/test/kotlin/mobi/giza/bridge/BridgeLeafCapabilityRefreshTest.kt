@@ -472,4 +472,166 @@ class BridgeLeafCapabilityRefreshTest {
             tempDir.toFile().deleteRecursively()
         }
     }
+
+    @Test
+    fun deleteClearsPendingLeafRefreshInMemoryAndAfterReload() = runBlocking {
+        val tempDir = Files.createTempDirectory("bridge-delete-pending-refresh")
+        try {
+            val stateDir = tempDir.resolve("state")
+            val admin = NostrSignerInternal(KeyPair())
+            val agentKey = KeyPair()
+            val roomId = KeyPair().pubKey.toHexKey()
+            val transport = TestTransport()
+            val (engine, _) = joinRoomWithLegacyAgentLeaf(
+                stateDir, agentKey, admin, roomId, governed = true, transport = transport,
+            )
+            val routingId = engine.status().joinedRooms.single().routingId
+            transport.onPublish = { BridgePublishOutcome(acceptedCount = 0, timedOutCount = 1) }
+            assertEquals(0, engine.refreshOwnLeafCapabilities())
+            engine.stop()
+
+            val store = BridgeMlsStateStore(stateDir, ownerPubkey = agentKey.pubKey.toHexKey())
+            assertNotNull(store.pendingLeafRefresh(routingId))
+            // Delete with mixed-case routingId to ensure case-insensitive removal.
+            store.delete(routingId.uppercase())
+            assertNull(store.pendingLeafRefresh(routingId))
+
+            val reloaded = BridgeMlsStateStore(stateDir, ownerPubkey = agentKey.pubKey.toHexKey())
+            assertNull(reloaded.pendingLeafRefresh(routingId))
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun governedRoomSkipsExemptLeafRefreshWhileProposalPoolNonEmptyThenSucceedsAfterClear() = runBlocking {
+        val tempDir = Files.createTempDirectory("bridge-gov-pending-proposal")
+        try {
+            val stateDir = tempDir.resolve("state")
+            val admin = NostrSignerInternal(KeyPair())
+            val bystander = NostrSignerInternal(KeyPair())
+            val agentKey = KeyPair()
+            val roomId = KeyPair().pubKey.toHexKey()
+            val routingBytes = RandomInstance.bytes(32)
+            val legacyKp = seedStaleKeyPackage(stateDir, agentKey, createdAt = TimeUtils.now() - 60)
+
+            val rawDesc = MarmotRoomIdentity.describe("Test room.\n\nShared key path: m/9420/0/0", roomId)
+            val desc = GovernanceMarker.describe(rawDesc, minimumAdmins = 1)
+            val adminGroup = CurrentProfileGroupFactory.createGroup(
+                signer = admin,
+                nostrGroupId = routingBytes,
+                relays = listOf(relayUrl),
+                profile = GroupProfileV1(name = "Test", description = desc),
+                supportedComponents = GIZA_ORDINARY_SUPPORTED_COMPONENTS,
+            )
+
+            // Add non-admin bystander BEFORE inviting the agent so its SelfRemove is valid.
+            val bystanderKp = CurrentProfileGroupFactory.createKeyPackage(signer = bystander)
+            val addBystander = adminGroup.addMember(bystanderKp.keyPackage.toTlsBytes())
+            val bystanderGroup = MlsGroup.processWelcome(
+                welcomeBytes = assertNotNull(addBystander.welcomeBytes),
+                bundle = bystanderKp,
+                policy = MarmotGroupPolicy,
+            )
+
+            // Invite legacy agent into the 3-member governed room.
+            val addAgent = adminGroup.addMember(legacyKp.keyPackageTlsHex.hexToByteArray())
+            bystanderGroup.processFramedCommit(addAgent.framedCommitBytes)
+            val wrap = buildGiftWrappedWelcome(
+                inviter = admin,
+                recipientPubkey = agentKey.pubKey.toHexKey(),
+                welcomeBytes = assertNotNull(addAgent.welcomeBytes),
+                keyPackageEventId = legacyKp.eventId,
+            )
+
+            val transport = TestTransport()
+            val engine = BridgeProfileEngine(
+                config = BridgeProfileConfig(
+                    name = "pr-test",
+                    privateKeyHex = agentKey.privKey!!.toHexKey(),
+                    relays = listOf(relayUrl),
+                    allowedUsersHex = setOf(admin.pubKey.lowercase()),
+                    allowedGroupsHex = setOf(roomId.lowercase()),
+                    requireMention = true,
+                    stateDir = stateDir,
+                ),
+                transport = transport,
+                onInboundMessage = { true },
+            )
+            engine.start()
+            assertNotNull(engine.handleGiftWrap(wrap))
+            transport.published.clear()
+
+            val routingId = engine.status().joinedRooms.single().routingId
+            val epochBefore = adminGroup.epoch
+            assertTrue(engine.groupManager.ownLeafMissingComponents(routingId).contains(AppComponentIds.ACCOUNT_DEVICES_V1))
+
+            // Stage a valid non-admin SelfRemove proposal into the bridge's pool.
+            val (selfRemoveBytes, srExporter) = bystanderGroup.buildSelfRemoveProposalMessage()
+            val selfRemoveEvent = NostrSignerInternal(KeyPair()).sign(
+                GroupEvent.build(
+                    encryptedContentBase64 = GroupEventEncryption.encrypt(selfRemoveBytes, srExporter),
+                    nostrGroupId = routingId,
+                ),
+            )
+            assertIs<GroupEventResult.ProposalStaged>(engine.handleGroupEvent(selfRemoveEvent))
+            assertTrue(engine.groupManager.hasPendingProposals(routingId))
+
+            // Exempt refresh must skip while proposal pool is non-empty.
+            assertEquals(0, engine.refreshOwnLeafCapabilities())
+            assertTrue(transport.published.isEmpty())
+            assertEquals(epochBefore, engine.status().joinedRooms.single().epoch)
+
+            // Admin advances the epoch via an exempt empty OwnCommitEvent (clearing old-epoch proposals).
+            val priorAdmin = MlsGroup.restore(adminGroup.saveState(), MarmotGroupPolicy)
+            val adminExporter = priorAdmin.exporterSecret()
+            val clearCommit = adminGroup.commit()
+            val innerClear = NostrSignerInternal(KeyPair()).sign(
+                GroupEvent.build(
+                    encryptedContentBase64 = GroupEventEncryption.encrypt(
+                        clearCommit.framedCommitBytes,
+                        clearCommit.preCommitExporterSecret,
+                    ),
+                    nostrGroupId = routingId,
+                ),
+            )
+            val ownApp = MarmotAppEvent.build(
+                pubKey = admin.pubKey,
+                kind = OwnCommitEvent.KIND,
+                content = innerClear.toJson(),
+                createdAt = TimeUtils.now(),
+                tags = OwnCommitEvent.assembleTags(roomId, epochBefore),
+            )
+            val adminPriv = priorAdmin.encrypt(ownApp.encodeToPayload())
+            val outerClear = NostrSignerInternal(KeyPair()).sign(
+                GroupEvent.build(
+                    encryptedContentBase64 = GroupEventEncryption.encrypt(adminPriv, adminExporter),
+                    nostrGroupId = routingId,
+                ),
+            )
+            assertIs<GroupEventResult.ApplicationMessage>(engine.handleGroupEvent(outerClear))
+            assertFalse(engine.groupManager.hasPendingProposals(routingId))
+            assertEquals(epochBefore + 1L, engine.status().joinedRooms.single().epoch)
+
+            // Now refreshOwnLeafCapabilities() succeeds and peer GovernanceGate.admit accepts it.
+            assertEquals(1, engine.refreshOwnLeafCapabilities())
+            assertEquals(epochBefore + 2L, engine.status().joinedRooms.single().epoch)
+            assertTrue(engine.groupManager.ownLeafMissingComponents(routingId).isEmpty())
+
+            val publishedOuter = transport.published.filterIsInstance<GroupEvent>().single()
+            val mlsAppBytes = GroupEventEncryption.decrypt(publishedOuter.encryptedContent(), adminGroup.exporterSecret())
+            val decrypted = adminGroup.decrypt(mlsAppBytes)
+            val appEvent = assertNotNull(MarmotAppEvent.decodeOrNull(decrypted.content.decodeToString()))
+            assertEquals(OwnCommitEvent.KIND, appEvent.kind)
+            val envelope = Event(appEvent.id, appEvent.pubKey, appEvent.createdAt, appEvent.kind, appEvent.tags, appEvent.content, "")
+            val innerCommit = GovernanceGate.admit(adminGroup, roomId, envelope).getOrThrow()
+            adminGroup.processFramedCommit(
+                GroupEventEncryption.decrypt(innerCommit.encryptedContent(), adminGroup.exporterSecret()),
+            )
+            assertEquals(epochBefore + 2L, adminGroup.epoch)
+            engine.stop()
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
 }

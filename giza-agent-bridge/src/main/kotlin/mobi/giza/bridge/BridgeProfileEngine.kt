@@ -14,9 +14,19 @@ import com.vitorpamplona.marmot.mip00KeyPackages.KeyPackageRotationManager
 import com.vitorpamplona.marmot.mip00KeyPackages.KeyPackageUtils
 import com.vitorpamplona.marmot.mip00KeyPackages.buildCurrentProfileFrom
 import com.vitorpamplona.marmot.mip03GroupMessages.GroupEventEncryption
+import com.vitorpamplona.mls.codec.TlsReader
+import com.vitorpamplona.mls.framing.ContentType
+import com.vitorpamplona.mls.framing.MlsMessage
+import com.vitorpamplona.mls.framing.PrivateMessage
+import com.vitorpamplona.mls.framing.PrivateMessageCodec
+import com.vitorpamplona.mls.framing.PublicMessage
+import com.vitorpamplona.mls.framing.SenderType
+import com.vitorpamplona.mls.framing.WireFormat
 import com.vitorpamplona.mls.group.MlsGroup
 import com.vitorpamplona.mls.group.MlsGroupState
+import com.vitorpamplona.mls.messages.Commit
 import com.vitorpamplona.mls.messages.KeyPackageBundle
+import com.vitorpamplona.mls.schedule.SecretTree
 import com.vitorpamplona.quartz.marmot.mip00KeyPackages.KeyPackageEvent
 import com.vitorpamplona.quartz.marmot.mip00KeyPackages.KeyPackageRelayListEvent
 import com.vitorpamplona.quartz.marmot.mip02Welcome.WelcomeEvent
@@ -1095,6 +1105,14 @@ class BridgeProfileEngine(
                         if (!inbound.convergenceStatus(routingId).allowsOutboundWork) continue
                         if (targetRelays.isEmpty()) continue
 
+                        val governed = GovernanceGate.isGoverned(liveGroup)
+                        if (governed && liveGroup.saveState().pendingProposals.isNotEmpty()) {
+                            logger.w(
+                                "Skipping exempt leaf refresh for room ${mapping.roomId.take(8)}…: " +
+                                    "pending proposal pool is non-empty",
+                            )
+                            continue
+                        }
                         val sourceEpoch = liveGroup.epoch
                         val staged = try {
                             groupManager.stageLeafRefresh(routingId)
@@ -1106,7 +1124,6 @@ class BridgeProfileEngine(
                             )
                             continue
                         }
-                        val governed = GovernanceGate.isGoverned(liveGroup)
                         if (governed && !isValidExemptLeafRefresh(liveGroup, staged)) {
                             logger.w(
                                 "Refusing local exempt leaf refresh for room ${mapping.roomId.take(8)}…: " +
@@ -2572,13 +2589,18 @@ class BridgeProfileEngine(
             live: MlsGroup,
             staged: MlsGroupManager.StagedCommit,
         ): Boolean {
+            if (staged.priorState.pendingProposals.isNotEmpty()) return false
             if (staged.result.welcomeBytes != null) return false
             if (!GovernanceGate.isValidFramedCommit(
                     priorState = staged.priorState,
                     framedCommitBytes = staged.result.framedCommitBytes,
+                    preCommitExporterSecret = staged.result.preCommitExporterSecret,
                     pendingState = staged.pendingState,
                 )
             ) {
+                return false
+            }
+            if (!hasEmptyCommitProposals(staged.priorState, staged.result.framedCommitBytes)) {
                 return false
             }
             val afterGroup = runCatching { MlsGroup.restore(staged.pendingState, MarmotGroupPolicy) }.getOrNull() ?: return false
@@ -2594,6 +2616,43 @@ class BridgeProfileEngine(
             val floor = GovernanceGate.minimumAdmins(live) ?: 1
             return postAdmins.size >= floor
         }
+
+        private fun hasEmptyCommitProposals(
+            priorState: MlsGroupState,
+            framedCommitBytes: ByteArray,
+        ): Boolean = runCatching {
+            val topReader = TlsReader(framedCommitBytes)
+            val message = MlsMessage.decodeTls(topReader)
+            if (topReader.hasRemaining) return@runCatching false
+            val commit = when (message.wireFormat) {
+                WireFormat.PUBLIC_MESSAGE -> {
+                    val pubReader = TlsReader(message.payload)
+                    val pub = PublicMessage.decodeTls(pubReader)
+                    if (pubReader.hasRemaining || pub.contentType != ContentType.COMMIT) return@runCatching false
+                    if (pub.sender.senderType != SenderType.MEMBER) return@runCatching false
+                    val commitReader = TlsReader(pub.content)
+                    Commit.decodeTls(commitReader).also {
+                        if (commitReader.hasRemaining) return@runCatching false
+                    }
+                }
+                WireFormat.PRIVATE_MESSAGE -> {
+                    val privReader = TlsReader(message.payload)
+                    val priv = PrivateMessage.decodeTls(privReader)
+                    if (privReader.hasRemaining || priv.contentType != ContentType.COMMIT) return@runCatching false
+                    val beforeGroup = MlsGroup.restore(priorState, MarmotGroupPolicy)
+                    val suite = beforeGroup.cipherSuite
+                    val senderData = PrivateMessageCodec.openSenderData(priv, priorState.epochSecrets.senderDataSecret, suite)
+                    val secretTree = SecretTree(priorState.encryptionSecret, beforeGroup.view().leafCount, suite = suite)
+                    val keyNonce = secretTree.handshakeKeyNonceForGeneration(senderData.leafIndex, senderData.generation)
+                    val opened = PrivateMessageCodec.openContent(priv, senderData, keyNonce, suite)
+                    if (opened.content.contentType != ContentType.COMMIT) return@runCatching false
+                    if (opened.content.sender.senderType != SenderType.MEMBER) return@runCatching false
+                    opened.content.commit()
+                }
+                else -> return@runCatching false
+            }
+            commit.proposals.isEmpty()
+        }.getOrDefault(false)
 
         internal const val EXPIRATION_TAG_NAME = "expiration"
         internal const val SIGNING_EXPIRY_FLOOR_SECONDS = 24 * 60 * 60L

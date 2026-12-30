@@ -11,8 +11,10 @@ import co.touchlab.kermit.Logger
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import com.vitorpamplona.marmot.GroupEventResult
+import com.vitorpamplona.marmot.appComponents.AccountDevicesV1
 import com.vitorpamplona.marmot.groups.MarmotGroupPolicy
 import com.vitorpamplona.marmot.groups.currentAdminIdentities
+import mobi.giza.compose.managers.GIZA_ORDINARY_SUPPORTED_COMPONENTS
 import mobi.giza.compose.managers.GovernanceGate
 import mobi.giza.compose.managers.MarmotGroupName
 import mobi.giza.compose.nostr.frost.GovernanceEvents
@@ -1373,6 +1375,17 @@ abstract class NostrDao(
                                             database = database,
                                             chatRoomId = nostrGroupId
                                         )
+
+                                        val joinedState = group.currentGroupState()
+                                        val ownLeaf = group.members().firstOrNull { it.first == group.leafIndex }?.second
+                                        if (joinedState != null &&
+                                            joinedState.isCurrentProfile &&
+                                            !joinedState.isDisbanded &&
+                                            ownLeaf != null &&
+                                            !AccountDevicesV1.advertised(ownLeaf.extensions).containsAll(GIZA_ORDINARY_SUPPORTED_COMPONENTS)
+                                        ) {
+                                            database.marmotEngine.rearmLeafCapabilityRefreshOnRoomJoin(userPublicKey)
+                                        }
 
                                         // Where is the decoded welcome message...
                                         // TODO: Sync GroupEvents/Messages...

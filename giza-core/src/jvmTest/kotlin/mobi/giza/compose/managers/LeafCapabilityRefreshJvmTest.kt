@@ -11,11 +11,16 @@ import mobi.giza.compose.identity.IdentityKind
 import mobi.giza.compose.identity.toWalletId
 import okio.Path.Companion.toPath
 import com.vitorpamplona.crypto.random.RandomInstance
+import com.vitorpamplona.marmot.GroupEventResult
 import com.vitorpamplona.marmot.appComponents.AccountDevicesV1
+import com.vitorpamplona.marmot.appComponents.AdminPolicyV1
 import com.vitorpamplona.marmot.appComponents.AppComponentIds
 import com.vitorpamplona.marmot.appComponents.CurrentProfileGroupFactory
 import com.vitorpamplona.marmot.appComponents.GroupProfileV1
 import com.vitorpamplona.marmot.foundation.appEvents.MarmotAppEvent
+import com.vitorpamplona.marmot.groups.MarmotGroupPolicy
+import com.vitorpamplona.marmot.groups.currentGroupState
+import com.vitorpamplona.mls.group.MlsGroup
 import com.vitorpamplona.marmot.mip00KeyPackages.KeyPackageUtils
 import com.vitorpamplona.marmot.mip00KeyPackages.buildCurrentProfileFrom
 import com.vitorpamplona.marmot.mip03GroupMessages.GroupEventEncryption
@@ -37,6 +42,7 @@ import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -47,6 +53,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -330,7 +337,49 @@ class LeafCapabilityRefreshJvmTest {
         val leftRoom = assertNotNull(db.chatRoomDao().findChatRoomById(leftRoutingId)).chatRoom
         db.chatRoomDao().upsert(leftRoom.copy(leftGroupAt = Instant.fromEpochSeconds(TimeUtils.now())))
 
-        // 3. Already-current room whose leaf already advertises 0x800d (skipped).
+        // 3. Disbanded current-profile room with legacy leaf and leftGroupAt == null (skipped).
+        val disbandedRoutingId = peer.createGroup("Disbanded", "")
+        inviteWithLegacyBundle(peer, user, disbandedRoutingId, disbandedRoutingId)
+        assertNotNull(db.marmotEngine.groupFor(disbandedRoutingId))
+        val promoteUser = peer.manager.stageAppDataUpdate(
+            disbandedRoutingId,
+            AdminPolicyV1.COMPONENT_ID,
+            AdminPolicyV1.ofHex(setOf(peer.hex, userHex)).encode(),
+        )
+        peer.manager.installState(disbandedRoutingId, promoteUser.pendingState)
+        val promoteEvent = NostrSignerInternal(KeyPair()).sign(
+            GroupEvent.build(
+                encryptedContentBase64 = GroupEventEncryption.encrypt(
+                    promoteUser.result.framedCommitBytes,
+                    promoteUser.result.preCommitExporterSecret,
+                ),
+                nostrGroupId = disbandedRoutingId,
+            ),
+        )
+        assertIs<GroupEventResult.CommitProcessed>(db.marmotEngine.inbound.processGroupEvent(promoteEvent))
+        val enableDisband = peer.manager.stageEnableDisbanding(disbandedRoutingId)
+        peer.manager.installState(disbandedRoutingId, enableDisband.pendingState)
+        val enableDisbandEvent = NostrSignerInternal(KeyPair()).sign(
+            GroupEvent.build(
+                encryptedContentBase64 = GroupEventEncryption.encrypt(
+                    enableDisband.result.framedCommitBytes,
+                    enableDisband.result.preCommitExporterSecret,
+                ),
+                nostrGroupId = disbandedRoutingId,
+            ),
+        )
+        assertIs<GroupEventResult.CommitProcessed>(db.marmotEngine.inbound.processGroupEvent(enableDisbandEvent))
+        val disbandStaged = db.marmotEngine.groupManager.stageDisband(disbandedRoutingId)
+        db.marmotEngine.groupManager.installState(disbandedRoutingId, disbandStaged.pendingState)
+        val disbandedGroup = assertNotNull(db.marmotEngine.groupFor(disbandedRoutingId))
+        assertTrue(disbandedGroup.currentGroupState().isDisbanded)
+        assertNull(assertNotNull(db.chatRoomDao().findChatRoomById(disbandedRoutingId)).chatRoom.leftGroupAt)
+        assertTrue(
+            db.marmotEngine.groupManager.ownLeafMissingComponents(disbandedRoutingId)
+                .contains(AppComponentIds.ACCOUNT_DEVICES_V1),
+        )
+
+        // 4. Already-current room whose leaf already advertises 0x800d (skipped).
         val currentRoutingId = peer.createGroup("Current", "")
         peer.inviteApp(db, marmotRepo, user, currentRoutingId)
         assertTrue(db.marmotEngine.groupManager.ownLeafMissingComponents(currentRoutingId).isEmpty())
@@ -338,5 +387,171 @@ class LeafCapabilityRefreshJvmTest {
         val pass = db.marmotEngine.refreshOwnLeafCapabilitiesOnce(userHex)
         assertEquals(0, pass.refreshedCount)
         assertFalse(pass.needsMoreWork)
+    }
+
+    @Test
+    fun prepareExemptLeafRefreshCommitSkipsWhenProposalPoolNonEmpty() = runBlocking {
+        val user = KeyPair()
+        val userHex = user.pubKey.toHexKey()
+        val peer = MarmotStandIn()
+        val bystander = KeyPair()
+        MarmotStandIn.seedProfile(db, userHex, "User")
+        MarmotStandIn.seedProfile(db, peer.hex, "Peer")
+
+        val govRoomId = KeyPair().pubKey.toHexKey()
+        val govDesc = GovernanceMarker.describe(
+            MarmotRoomIdentity.describe(SharedKeyDerivation.describe("Governed room."), govRoomId),
+            minimumAdmins = 1,
+        )
+        val govRoutingId = peer.createGroup("Governed", govDesc)
+
+        // Add non-admin bystander BEFORE inviting user so bystander's SelfRemove is policy-valid.
+        val bystanderKp = CurrentProfileGroupFactory.createKeyPackage(signer = NostrSignerInternal(bystander))
+        val addBystander = peer.commitLocally(govRoutingId) {
+            peer.manager.addMember(govRoutingId, bystanderKp.keyPackage.toTlsBytes())
+        }
+        val bystanderGroup = MlsGroup.processWelcome(
+            welcomeBytes = assertNotNull(addBystander.welcomeBytes),
+            bundle = bystanderKp,
+            policy = MarmotGroupPolicy,
+        )
+
+        // Invite user with a legacy bundle and advance bystanderGroup to the same epoch.
+        val (kpEvent, _) = seedLegacyBundle(user)
+        val kp = KeyPackageUtils.decodeKeyPackage(Base64.decode(kpEvent.content))
+        val addUser = peer.commitLocally(govRoutingId) {
+            peer.manager.addMember(govRoutingId, kp.toTlsBytes())
+        }
+        bystanderGroup.processFramedCommit(addUser.framedCommitBytes)
+        val welcomeTemplate = WelcomeEvent.build(
+            welcomeBase64 = Base64.encode(assertNotNull(addUser.welcomeBytes)),
+            keyPackageEventId = kpEvent.id,
+            relays = Relays.DefaultDMRelayList,
+            nostrGroupId = govRoutingId,
+        )
+        val sync = NostrSignerSync(peer.keyPair)
+        val rumor = RumorAssembler.assembleRumor<WelcomeEvent>(pubKey = peer.hex, ev = welcomeTemplate)
+        val seal = sync.signNormal<SealEvent>(
+            createdAt = rumor.createdAt,
+            kind = SealEvent.KIND,
+            tags = emptyArray(),
+            content = sync.nip44Encrypt(rumor.toJson(), userHex),
+        )
+        MarmotStandIn.storeInApp(db, user, GiftWrapEvent.create(seal, userHex))
+
+        val localRoom = assertNotNull(db.chatRoomDao().findChatRoomById(govRoomId))
+        val userGroup = assertNotNull(db.marmotEngine.groupFor(govRoutingId))
+        val epochBefore = userGroup.epoch
+        assertTrue(
+            db.marmotEngine.groupManager.ownLeafMissingComponents(govRoutingId)
+                .contains(AppComponentIds.ACCOUNT_DEVICES_V1),
+        )
+
+        // Stage bystander's valid non-admin SelfRemove proposal into the app's pool.
+        val (srBytes, srExporter) = bystanderGroup.buildSelfRemoveProposalMessage()
+        val selfRemoveEvent = NostrSignerInternal(KeyPair()).sign(
+            GroupEvent.build(
+                encryptedContentBase64 = GroupEventEncryption.encrypt(srBytes, srExporter),
+                nostrGroupId = govRoutingId,
+            ),
+        )
+        assertIs<GroupEventResult.ProposalStaged>(db.marmotEngine.inbound.processGroupEvent(selfRemoveEvent))
+        assertTrue(db.marmotEngine.groupFor(govRoutingId)!!.saveState().pendingProposals.isNotEmpty())
+
+        val staged = GovernanceManager.prepareExemptLeafRefreshCommit(
+            database = db,
+            localChatRoom = localRoom,
+            relays = Relays.DefaultDMRelayList.map { it.url },
+        )
+        assertNull(staged, "Must skip exempt leaf refresh while proposal pool is non-empty")
+        assertEquals(epochBefore, db.marmotEngine.groupFor(govRoutingId)!!.epoch)
+    }
+
+    @Test
+    fun leafCapabilityRefreshPumpRearmsOnConfirmAndRoomJoinAndCancelsCleanly() = runBlocking {
+        val user = KeyPair()
+        val userHex = user.pubKey.toHexKey()
+        val peer = MarmotStandIn()
+        MarmotStandIn.seedProfile(db, userHex, "User")
+        MarmotStandIn.seedProfile(db, peer.hex, "Peer")
+
+        // Create 3 ungoverned rooms with legacy user leaves (exceeds MAX_LEAF_REFRESHES_PER_PASS = 2).
+        val routingIds = (1..3).map { idx ->
+            val rid = peer.createGroup("Legacy $idx", "Plain $idx")
+            inviteWithLegacyBundle(peer, user, rid, rid)
+            assertNotNull(db.marmotEngine.groupFor(rid))
+            rid
+        }
+
+        db.marmotEngine.leafCapabilityRefreshBaseDelayMsForTest = 10L
+        db.marmotEngine.scheduleLeafCapabilityRefreshPump(userHex)
+
+        // Pass 1 stages at most 2 obligations.
+        val firstWave = withTimeout(10_000) {
+            while (true) {
+                val rows = db.broadcastNostrEventRequestDao().getAllBroadcastNostrEventRequests()
+                    .map { it.nostrEventId }
+                    .distinct()
+                    .mapNotNull { db.marmotCommitResultDao().getMarmotCommitRequestById(it) }
+                    .filter { it.chatRoomId in routingIds }
+                if (rows.size == 2) return@withTimeout rows
+                delay(20)
+            }
+            @Suppress("UNREACHABLE_CODE")
+            emptyList()
+        }
+        assertEquals(2, firstWave.size)
+
+        // Confirm the first 2 obligations; pump must rearm and stage the 3rd room.
+        firstWave.forEach { row ->
+            val outcome = db.marmotEngine.confirmPublished(assertNotNull(row.obligationId), row.id)
+            assertEquals(MarmotEngine.CommitApplyOutcome.APPLIED, outcome)
+        }
+        val thirdRow = withTimeout(10_000) {
+            while (true) {
+                val rows = db.broadcastNostrEventRequestDao().getAllBroadcastNostrEventRequests()
+                    .map { it.nostrEventId }
+                    .distinct()
+                    .mapNotNull { db.marmotCommitResultDao().getMarmotCommitRequestById(it) }
+                    .filter { it.chatRoomId in routingIds && it.id !in firstWave.map { f -> f.id } }
+                if (rows.size == 1) return@withTimeout rows.single()
+                delay(20)
+            }
+            error("unreachable")
+        }
+        assertEquals(
+            MarmotEngine.CommitApplyOutcome.APPLIED,
+            db.marmotEngine.confirmPublished(assertNotNull(thirdRow.obligationId), thirdRow.id),
+        )
+
+        // Wait for the pump to drain and exit cleanly.
+        withTimeout(10_000) {
+            while (db.marmotEngine.isLeafCapabilityRefreshPumpActiveForTest()) {
+                delay(20)
+            }
+        }
+        assertFalse(db.marmotEngine.isLeafCapabilityRefreshPumpActiveForTest())
+
+        // Join a 4th legacy room after pump exit; finishOrdinaryRoomSave must rearm the pump.
+        val fourthRid = peer.createGroup("Legacy 4", "Plain 4")
+        inviteWithLegacyBundle(peer, user, fourthRid, fourthRid)
+        val fourthRow = withTimeout(10_000) {
+            while (true) {
+                val rows = db.broadcastNostrEventRequestDao().getAllBroadcastNostrEventRequests()
+                    .map { it.nostrEventId }
+                    .distinct()
+                    .mapNotNull { db.marmotCommitResultDao().getMarmotCommitRequestById(it) }
+                    .filter { it.chatRoomId == fourthRid }
+                if (rows.size == 1) return@withTimeout rows.single()
+                delay(20)
+            }
+            error("unreachable")
+        }
+        assertEquals(fourthRid, fourthRow.chatRoomId)
+
+        // Confirm cancelForWipe() / awaitDrained() terminates cleanly.
+        db.marmotEngine.cancelForWipe()
+        db.marmotEngine.awaitDrained()
+        assertFalse(db.marmotEngine.isLeafCapabilityRefreshPumpActiveForTest())
     }
 }

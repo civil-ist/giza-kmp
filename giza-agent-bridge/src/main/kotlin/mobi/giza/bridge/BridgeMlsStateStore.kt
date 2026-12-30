@@ -688,6 +688,7 @@ class BridgeMlsStateStore(
             retainedEpochs = state.retainedEpochs - nostrGroupId,
             senderRatchets = state.senderRatchets - nostrGroupId,
             rooms = state.rooms - nostrGroupId,
+            pendingLeafRefreshes = state.pendingLeafRefreshes - nostrGroupId.lowercase(),
         )
         persist()
     }
@@ -831,9 +832,6 @@ class BridgeMlsStateStore(
 
     fun pendingLeafRefresh(routingId: HexKey): StoredPendingLeafRefresh? =
         state.pendingLeafRefreshes[routingId.lowercase()]
-
-    fun allPendingLeafRefreshes(): List<StoredPendingLeafRefresh> =
-        state.pendingLeafRefreshes.values.toList()
 
     fun removePendingLeafRefresh(routingId: HexKey) {
         val key = routingId.lowercase()
