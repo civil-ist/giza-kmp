@@ -52,6 +52,7 @@ kotlin {
             implementation(libs.androidx.activity.compose)
             implementation(libs.compose.uiToolingPreview)
             implementation(libs.zxing.android.embedded)
+            implementation(libs.concentus)
         }
         commonMain.dependencies {
             api(projects.gizaCore)
@@ -96,6 +97,7 @@ kotlin {
         }
         jvmMain.dependencies {
             implementation(libs.kotlinx.coroutinesSwing)
+            implementation(libs.concentus)
         }
     }
 }
