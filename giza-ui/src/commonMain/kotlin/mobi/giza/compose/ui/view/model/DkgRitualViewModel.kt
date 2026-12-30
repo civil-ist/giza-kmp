@@ -176,7 +176,7 @@ class DkgRitualViewModel(
         // Which rooms this member is in, so the ladder can tell a room the
         // coordinator's device made on its own from one still to be made. Starts
         // empty: a repository with nothing to say must not hold the screen back.
-        val roomIds = flow { emitAll(chatRepository.observeChatRoomListByPublicKey(activeUserPublicKey)) }
+        val roomIds = flow { emitAll(chatRepository.observeChatRoomSummaryListByPublicKey(activeUserPublicKey)) }
             .map { rooms -> rooms.map { it.chatRoom.id }.toSet() }
             .onStart { emit(emptySet()) }
             .distinctUntilChanged()
@@ -229,6 +229,8 @@ class DkgRitualViewModel(
                     )
                 }
 
+                val ceremonyLeadership = dkgRepository.ceremonyLeadership(session.userPublicKey, session.id)
+                val canAbandonCeremony = dkgRepository.canAbandonCeremony(session.userPublicKey, session.id)
                 DkgRitualUIState.Loaded(
                     localChatRoom = localChatRoom,
                     session = session,
@@ -250,6 +252,8 @@ class DkgRitualViewModel(
                         ?.let { runCatching { SharedKeyDerivation.marmotGroupId(it) }.getOrNull() }
                         ?.let { it in snapshot.roomIds } == true,
                     otherGroups = otherGroups,
+                    ceremonyLeadership = ceremonyLeadership,
+                    canAbandonCeremony = canAbandonCeremony,
                 )
             }
     }
@@ -372,6 +376,7 @@ class DkgRitualViewModel(
         if (isActionPending.value) return
 
         val loaded = dkgRitualUIState as? DkgRitualUIState.Loaded ?: return
+        if (!loaded.ceremonyLeadership.isLeader) return
         val session = loaded.session
         if (session.thresholdPublicKey == null) return
 
@@ -434,6 +439,7 @@ class DkgRitualViewModel(
         if (isActionPending.value) return
 
         val loaded = dkgRitualUIState as? DkgRitualUIState.Loaded ?: return
+        if (!loaded.ceremonyLeadership.isLeader) return
         // The state's, not the route's. Every step after the ceremony is open to
         // any of the subgroup's admins -- see `SubgroupManager` -- and they reach
         // this screen from the room, with no route to have told them anything.
@@ -602,10 +608,6 @@ class DkgRitualViewModel(
                 ceremony = session,
                 ceremonyRoom = loaded.localChatRoom,
                 keyPair = keyPair,
-                // Verified by the time it is written: the key state this room was
-                // gated on carries the certificate, and `stateFrom` refused it
-                // otherwise.
-                parentChatRoomId = loaded.parentChatRoomId
             )
 
             isActionPending.value = false

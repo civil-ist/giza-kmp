@@ -16,10 +16,10 @@ import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
+import mobi.giza.compose.database.cancelAndJoin
 import mobi.giza.compose.database.model.ChatRoom
 import mobi.giza.compose.database.model.GroupSignedEvent
 import mobi.giza.compose.database.model.NostrEvent
@@ -498,7 +498,7 @@ class Nip34SigningPreviewJvmTest {
             assertEquals("Update README via PR", enriched.lookup.matchedPrs.single().subject)
             assertNull(enriched.lookup.errorMessage)
         } finally {
-            scope.cancel()
+            scope.cancelAndJoin()
         }
     }
 
@@ -717,7 +717,7 @@ class Nip34SigningPreviewJvmTest {
             assertTrue(tied.previousStateFound)
             assertEquals(expectedPrev, tied.refDiffs.single().previousSha)
         } finally {
-            scope.cancel()
+            scope.cancelAndJoin()
         }
     }
 
@@ -822,7 +822,7 @@ class Nip34SigningPreviewJvmTest {
             assertNotEquals(longGoodParsed.displayRepoId, longEvilPreview.state.displayRepoId)
             assertFalse(longEvilPreview.previousStateFound, ">128-char repo suffix must isolate local history")
         } finally {
-            scope.cancel()
+            scope.cancelAndJoin()
         }
     }
 

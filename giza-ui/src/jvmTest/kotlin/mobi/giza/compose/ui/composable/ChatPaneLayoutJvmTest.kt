@@ -129,6 +129,8 @@ class ChatPaneLayoutJvmTest {
 
     /** The no-op repository, plus the one read the room list makes of it. */
     private val NoRooms = object : ChatRepository by ChatRepository.NO_OP_CHAT_REPOSITORY {
+        override suspend fun observeChatRoomSummaryListByPublicKey(publicKey: String): Flow<List<LocalChatRoom>> = observeChatRoomListByPublicKey(publicKey)
+
         override suspend fun observeChatRoomListByPublicKey(
             publicKey: String,
         ): Flow<List<LocalChatRoom>> = flowOf(emptyList())

@@ -15,6 +15,7 @@ import com.vitorpamplona.marmot.features.deviceGroup.MarmotDeviceGroupConfig
 import com.vitorpamplona.marmot.features.deviceGroup.MarmotDeviceGroupManager
 import com.vitorpamplona.marmot.features.deviceGroup.PrivateKeyPackageStore
 import com.vitorpamplona.marmot.features.deviceGroup.PrivateKeyPackages
+import com.vitorpamplona.marmot.features.devicePairing.PairingMessage
 import com.vitorpamplona.marmot.groups.MlsGroupStateStore
 import com.vitorpamplona.marmot.mip00KeyPackages.KeyPackageBundleStore
 import com.vitorpamplona.mls.codec.TlsReader
@@ -39,6 +40,7 @@ import kotlinx.coroutines.withContext
 import mobi.giza.compose.PlatformLock
 import mobi.giza.compose.database.GENESIS_AT
 import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.crypto.EncryptedMarmotDeviceGroupBlobDao
 import mobi.giza.compose.database.model.MarmotDeviceGroupBlob
 import mobi.giza.compose.database.model.MarmotDeviceGroupRetainedEpoch
 import mobi.giza.compose.database.model.MarmotDeviceGroupState
@@ -95,6 +97,62 @@ data class PendingSiblingWelcome(
     val createdAt: Long,
 )
 
+internal data class PersistedPendingPairingApproval(
+    val sessionId: HexKey,
+    val keyPackageEventId: HexKey,
+    val keyPackageRef: HexKey,
+    val deviceGroupId: HexKey,
+    val welcomeSenderKey: HexKey,
+    val existingDeviceSlot: HexKey,
+    val keyPackageBytes: ByteArray,
+    val newDeviceSlot: HexKey,
+    val approvedLabel: String,
+    val expiresAt: Long,
+    val pendingWelcomeEventId: String? = null,
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is PersistedPendingPairingApproval) return false
+        return sessionId == other.sessionId &&
+            keyPackageEventId == other.keyPackageEventId &&
+            keyPackageRef == other.keyPackageRef &&
+            deviceGroupId == other.deviceGroupId &&
+            welcomeSenderKey == other.welcomeSenderKey &&
+            existingDeviceSlot == other.existingDeviceSlot &&
+            keyPackageBytes.contentEquals(other.keyPackageBytes) &&
+            newDeviceSlot == other.newDeviceSlot &&
+            approvedLabel == other.approvedLabel &&
+            expiresAt == other.expiresAt &&
+            pendingWelcomeEventId == other.pendingWelcomeEventId
+    }
+
+    override fun hashCode(): Int {
+        var result = sessionId.hashCode()
+        result = 31 * result + keyPackageEventId.hashCode()
+        result = 31 * result + keyPackageRef.hashCode()
+        result = 31 * result + deviceGroupId.hashCode()
+        result = 31 * result + welcomeSenderKey.hashCode()
+        result = 31 * result + existingDeviceSlot.hashCode()
+        result = 31 * result + keyPackageBytes.contentHashCode()
+        result = 31 * result + newDeviceSlot.hashCode()
+        result = 31 * result + approvedLabel.hashCode()
+        result = 31 * result + expiresAt.hashCode()
+        result = 31 * result + (pendingWelcomeEventId?.hashCode() ?: 0)
+        return result
+    }
+}
+
+internal class PendingPairingCapacityExceededException(message: String) : IllegalStateException(message)
+
+internal data class PersistedPendingPairingOutbound(
+    val sessionId: HexKey,
+    val phaseName: String,
+    val messageKind: Int,
+    val messageContent: String,
+    val wrapEventJson: String?,
+    val expiresAt: Long,
+)
+
 internal data class PendingDeviceGroupAppEvent(
     val key: String,
     val groupId: HexKey,
@@ -112,6 +170,16 @@ internal data class PersistedOutboundAppEvent(
     val ackSlot: HexKey = "",
     val ackTimestamp: Long = 0L,
 )
+
+internal data class PendingSignedStateWork(
+    val kind: Int,
+    val chatRoomId: HexKey,
+    val targetSlot: HexKey,
+    val createdAt: Long,
+) {
+    val key: String
+        get() = "$kind:${chatRoomId.lowercase()}:${targetSlot.lowercase()}"
+}
 
 internal data class PendingSiblingAdd(
     val obligationId: HexKey,
@@ -196,17 +264,24 @@ class DeviceGroupStores(
     val ownerPublicKey: String get() = owner
     private val pendingWelcomeMutex = Mutex()
     private val pendingInboundWelcomeMutex = Mutex()
+    private val pendingPairingContinuationsMutex = Mutex()
     private val outboxSaveMutex = Mutex()
     private val pendingSiblingWelcomeMutex = Mutex()
     private val pendingAppEventMutex = Mutex()
     private val pendingSiblingAddsMutex = Mutex()
     private val pendingOutboundAppEventsMutex = Mutex()
+    private val pendingSignedStateWorkMutex = Mutex()
     private val inventoryRevisionsMutex = Mutex()
+    private val frostCustodyMutex = Mutex()
+    private val frostRemoteSigningMutex = Mutex()
+    private val ceremonyLeadershipMutex = Mutex()
     private val workWriteMutex = Mutex()
     private val epochLeafSlotsMutex = Mutex()
     private val workStateLock = PlatformLock()
     @kotlin.concurrent.Volatile
     private var pendingFailedWorkSave: DeviceGroupWork? = null
+    @kotlin.concurrent.Volatile
+    private var pendingFailedWorkPreservesDeferredKpRequests: Boolean = false
     @kotlin.concurrent.Volatile
     private var lastFailedCapKept: List<DeviceGroupWork.KeptDelivery>? = null
     @kotlin.concurrent.Volatile
@@ -240,13 +315,20 @@ class DeviceGroupStores(
     internal var beforeTrustSaveHookForTest: (() -> Unit)? = null
     internal var beforeHistoryMetaWriteHookForTest: (suspend () -> Unit)? = null
     internal var beforeWorkSaveHookForTest: (() -> Unit)? = null
+    internal var beforeCommitKeyPackageIssuanceHookForTest: (() -> Unit)? = null
     internal var beforeInboundWelcomeSaveHookForTest: (() -> Unit)? = null
+    internal var beforePendingLinkWelcomeSaveHookForTest: (() -> Unit)? = null
+    internal var beforePendingPairingContinuationSaveForTest: (() -> Unit)? = null
     internal var beforeAtomicDeliveryCommitHookForTest: (() -> Unit)? = null
     internal var beforeCompleteRelinkHookForTest: (() -> Unit)? = null
     internal var beforeOutboxSaveHookForTest: (() -> Unit)? = null
     internal var beforePendingSiblingWelcomeSaveForTest: ((PendingSiblingWelcome) -> Unit)? = null
     @kotlin.concurrent.Volatile
     internal var beforePendingAppEventSaveForTest: (suspend (PendingDeviceGroupAppEvent) -> Unit)? = null
+    @kotlin.concurrent.Volatile
+    internal var beforePendingSignedStateWorkSaveForTest: (suspend (PendingSignedStateWork) -> Unit)? = null
+    @kotlin.concurrent.Volatile
+    internal var beforePendingOutboundAppEventsSaveForTest: (suspend () -> Unit)? = null
     @kotlin.concurrent.Volatile
     internal var beforeLoadEpochLeafSlotsForTest: (() -> Unit)? = null
 
@@ -477,6 +559,92 @@ class DeviceGroupStores(
         }
     }
 
+    private fun mergeDeferredKeyPackageRequests(
+        existing: List<DeviceGroupWork.PendingKeyPackageRequest>,
+        incoming: List<DeviceGroupWork.PendingKeyPackageRequest>,
+    ): List<DeviceGroupWork.PendingKeyPackageRequest> {
+        if (existing.isEmpty()) return incoming
+        if (incoming.isEmpty()) return existing
+        val merged = LinkedHashMap<Pair<String, String>, DeviceGroupWork.PendingKeyPackageRequest>(
+            existing.size + incoming.size,
+        )
+        for (req in existing) {
+            merged[req.requestEventId to req.senderSlot.lowercase()] = req
+        }
+        for (req in incoming) {
+            val key = req.requestEventId to req.senderSlot.lowercase()
+            if (key !in merged) {
+                merged[key] = req
+            }
+        }
+        return merged.values.toList()
+    }
+
+    private suspend fun saveWorkInternal(
+        work: DeviceGroupWork,
+        preserveDurableDeferredKpRequests: Boolean,
+    ) {
+        workWriteMutex.withLock {
+            var snapshotToRecord = work
+            try {
+                checkActive()
+                beforeWorkSaveHookForTest?.invoke()
+                val effectiveWork = if (preserveDurableDeferredKpRequests) {
+                    val existingPending = loadBlob(WORK)
+                        ?.let { DeviceGroupWork.decode(it) }
+                        ?.pendingKeyPackageRequests
+                        .orEmpty()
+                    val mergedPending = mergeDeferredKeyPackageRequests(existingPending, work.pendingKeyPackageRequests)
+                    if (mergedPending != work.pendingKeyPackageRequests) {
+                        work.withDeferredOutbox(
+                            pendingKeyPackageRequests = mergedPending,
+                            rewindBroadcastPending = work.rewindBroadcastPending,
+                            broadcastRequestPending = work.broadcastRequestPending,
+                        )
+                    } else {
+                        work
+                    }
+                } else {
+                    work
+                }
+                snapshotToRecord = effectiveWork
+                database.withMonotonicStateAdvance {
+                    persistWorkWithOverflowLocked(effectiveWork)
+                }
+                workStateLock.withLock {
+                    pendingEvictedKeptDeliveries.clear()
+                }
+                pendingFailedWorkSave = null
+                pendingFailedWorkPreservesDeferredKpRequests = false
+                lastFailedCapKept = null
+                lastWorkSaveFailure = null
+            } catch (t: Throwable) {
+                val previousPending = pendingFailedWorkSave
+                if (snapshotToRecord.kept.size >= MarmotDeviceGroupManager.MAX_KEPT_DELIVERIES) {
+                    val incomingHashes = snapshotToRecord.kept.mapTo(HashSet()) { it.hash.toHexKey() }
+                    workStateLock.withLock {
+                        listOfNotNull(
+                            previousPending?.kept?.takeIf { it.size >= MarmotDeviceGroupManager.MAX_KEPT_DELIVERIES },
+                            lastFailedCapKept,
+                        ).forEach { priorKept ->
+                            priorKept.forEach { entry ->
+                                val hashHex = entry.hash.toHexKey()
+                                if (hashHex !in incomingHashes && hashHex !in scrubbedPreUnlinkKeptHashes) {
+                                    pendingEvictedKeptDeliveries[hashHex] = entry
+                                }
+                            }
+                        }
+                    }
+                    lastFailedCapKept = snapshotToRecord.kept
+                }
+                pendingFailedWorkSave = snapshotToRecord
+                pendingFailedWorkPreservesDeferredKpRequests = preserveDurableDeferredKpRequests
+                lastWorkSaveFailure = t
+                throw t
+            }
+        }
+    }
+
     val work = object : DeviceGroupWorkStore {
         override suspend fun load(): DeviceGroupWork? {
             if (isWorkScrubbed()) return null
@@ -484,41 +652,107 @@ class DeviceGroupStores(
         }
 
         override suspend fun save(work: DeviceGroupWork) {
-            workWriteMutex.withLock {
-                try {
-                    checkActive()
-                    beforeWorkSaveHookForTest?.invoke()
-                    database.withMonotonicStateAdvance {
-                        persistWorkWithOverflowLocked(work)
-                    }
-                    workStateLock.withLock {
-                        pendingEvictedKeptDeliveries.clear()
-                    }
-                    pendingFailedWorkSave = null
-                    lastFailedCapKept = null
-                    lastWorkSaveFailure = null
-                } catch (t: Throwable) {
-                    val previousPending = pendingFailedWorkSave
-                    if (work.kept.size >= MarmotDeviceGroupManager.MAX_KEPT_DELIVERIES) {
-                        val incomingHashes = work.kept.mapTo(HashSet()) { it.hash.toHexKey() }
-                        workStateLock.withLock {
-                            listOfNotNull(
-                                previousPending?.kept?.takeIf { it.size >= MarmotDeviceGroupManager.MAX_KEPT_DELIVERIES },
-                                lastFailedCapKept,
-                            ).forEach { priorKept ->
-                                priorKept.forEach { entry ->
-                                    val hashHex = entry.hash.toHexKey()
-                                    if (hashHex !in incomingHashes && hashHex !in scrubbedPreUnlinkKeptHashes) {
-                                        pendingEvictedKeptDeliveries[hashHex] = entry
-                                    }
+            saveWorkInternal(work, preserveDurableDeferredKpRequests = false)
+        }
+    }
+
+    /**
+     * Adapter passed to `MarmotDeviceGroupConfig` so `MarmotDeviceGroupManager` never caches
+     * durable `pendingKeyPackageRequests` in RAM during `start()`/`refresh()`/`applyStaged()`
+     * (which would trigger unbounded NIP-46 `kind:450` signing under locks), while preserving
+     * any persisted `pendingKeyPackageRequests` across `marmotWork.save()` and retry flushes.
+     */
+    internal val marmotWork = object : DeviceGroupWorkStore {
+        override suspend fun load(): DeviceGroupWork? {
+            if (isWorkScrubbed()) return null
+            val loaded = loadBlob(WORK)?.let { DeviceGroupWork.decode(it) } ?: return null
+            if (loaded.pendingKeyPackageRequests.isEmpty()) return loaded
+            return loaded.withDeferredOutbox(
+                pendingKeyPackageRequests = emptyList(),
+                rewindBroadcastPending = loaded.rewindBroadcastPending,
+                broadcastRequestPending = loaded.broadcastRequestPending,
+            )
+        }
+
+        override suspend fun save(work: DeviceGroupWork) {
+            saveWorkInternal(work, preserveDurableDeferredKpRequests = true)
+        }
+    }
+
+    /**
+     * Atomically commits private KeyPackage issuance state (`PrivateKeyPackages`, queued
+     * `kind:460` outbound app events, optional removal of a `PendingDeviceGroupAppEvent`, and
+     * optional update of durable `DeviceGroupWork.pendingKeyPackageRequests`) inside a single
+     * monotonic database transaction so `answeredRequests` is never durable without its
+     * corresponding `kind:460` hand-offs.
+     */
+    internal suspend fun commitKeyPackageIssuance(
+        updatedPrivateKeyPackages: PrivateKeyPackages?,
+        updatedOutboundAppEvents: List<PersistedOutboundAppEvent>?,
+        removePendingAppEventKey: String? = null,
+        deferredKpRequestsTransform: ((List<DeviceGroupWork.PendingKeyPackageRequest>) -> List<DeviceGroupWork.PendingKeyPackageRequest>)? = null,
+    ) {
+        workWriteMutex.withLock {
+            checkActive()
+            beforeCommitKeyPackageIssuanceHookForTest?.invoke()
+            database.withMonotonicStateAdvance {
+                pendingOutboundAppEventsMutex.withLock {
+                    pendingAppEventMutex.withLock {
+                        checkActive()
+                        val blobDao = database.marmotDeviceGroupBlobDao()
+                        if (updatedPrivateKeyPackages != null) {
+                            blobDao.upsert(
+                                MarmotDeviceGroupBlob(
+                                    owner,
+                                    PRIVATE_KEY_PACKAGES,
+                                    updatedPrivateKeyPackages.encode(),
+                                ),
+                            )
+                        }
+                        if (updatedOutboundAppEvents != null) {
+                            if (updatedOutboundAppEvents.isEmpty()) {
+                                blobDao.deleteIgnoringOwnerCase(owner, PENDING_OUTBOUND_APP_EVENTS)
+                            } else {
+                                blobDao.upsert(
+                                    MarmotDeviceGroupBlob(
+                                        owner,
+                                        PENDING_OUTBOUND_APP_EVENTS,
+                                        encodePendingOutboundAppEvents(updatedOutboundAppEvents),
+                                    ),
+                                )
+                            }
+                        }
+                        if (removePendingAppEventKey != null) {
+                            val current = loadPendingAppEvents()
+                            val remaining = current.filterNot { it.key == removePendingAppEventKey }
+                            if (remaining.size != current.size) {
+                                if (remaining.isEmpty()) {
+                                    blobDao.deleteIgnoringOwnerCase(owner, PENDING_APP_EVENTS)
+                                } else {
+                                    blobDao.upsert(
+                                        MarmotDeviceGroupBlob(
+                                            owner,
+                                            PENDING_APP_EVENTS,
+                                            encodePendingAppEvents(remaining),
+                                        ),
+                                    )
                                 }
                             }
                         }
-                        lastFailedCapKept = work.kept
+                        if (deferredKpRequestsTransform != null && !isWorkScrubbed()) {
+                            val currentWork = loadBlob(WORK)?.let { DeviceGroupWork.decode(it) } ?: DeviceGroupWork()
+                            val nextPending = deferredKpRequestsTransform(currentWork.pendingKeyPackageRequests)
+                            if (nextPending != currentWork.pendingKeyPackageRequests) {
+                                persistWorkWithOverflowLocked(
+                                    currentWork.withDeferredOutbox(
+                                        pendingKeyPackageRequests = nextPending,
+                                        rewindBroadcastPending = currentWork.rewindBroadcastPending,
+                                        broadcastRequestPending = currentWork.broadcastRequestPending,
+                                    ),
+                                )
+                            }
+                        }
                     }
-                    pendingFailedWorkSave = work
-                    lastWorkSaveFailure = t
-                    throw t
                 }
             }
         }
@@ -676,13 +910,32 @@ class DeviceGroupStores(
             checkActive()
             val failedWork = pendingFailedWorkSave ?: return@withLock
             beforeWorkSaveHookForTest?.invoke()
+            val workToPersist = if (pendingFailedWorkPreservesDeferredKpRequests) {
+                val existingPending = loadBlob(WORK)
+                    ?.let { DeviceGroupWork.decode(it) }
+                    ?.pendingKeyPackageRequests
+                    .orEmpty()
+                val mergedPending = mergeDeferredKeyPackageRequests(existingPending, failedWork.pendingKeyPackageRequests)
+                if (mergedPending != failedWork.pendingKeyPackageRequests) {
+                    failedWork.withDeferredOutbox(
+                        pendingKeyPackageRequests = mergedPending,
+                        rewindBroadcastPending = failedWork.rewindBroadcastPending,
+                        broadcastRequestPending = failedWork.broadcastRequestPending,
+                    )
+                } else {
+                    failedWork
+                }
+            } else {
+                failedWork
+            }
             database.withMonotonicStateAdvance {
-                persistWorkWithOverflowLocked(failedWork)
+                persistWorkWithOverflowLocked(workToPersist)
             }
             workStateLock.withLock {
                 pendingEvictedKeptDeliveries.clear()
             }
             pendingFailedWorkSave = null
+            pendingFailedWorkPreservesDeferredKpRequests = false
             lastFailedCapKept = null
             lastWorkSaveFailure = null
         }
@@ -1364,16 +1617,73 @@ class DeviceGroupStores(
             OVERFLOW_ATTACHMENT_KEY_PREFIX,
             OVERFLOW_ATTACHMENT_KEY_PREFIX_END,
         )
+        val pendingPairingApprovalBlobs = listRawBlobsByNameRange(
+            PENDING_PAIRING_APPROVAL_PREFIX,
+            PENDING_PAIRING_APPROVAL_PREFIX_END,
+        )
+        val pendingPairingOutboundBlobs = listRawBlobsByNameRange(
+            PENDING_PAIRING_OUTBOUND_PREFIX,
+            PENDING_PAIRING_OUTBOUND_PREFIX_END,
+        )
         blobDao.deleteIgnoringOwnerCase(owner, WORK)
         blobDao.deleteIgnoringOwnerCase(owner, PENDING_HISTORY_DELIVERIES)
         blobDao.deleteIgnoringOwnerCase(owner, PENDING_SIBLING_ADDS)
         blobDao.deleteIgnoringOwnerCase(owner, PENDING_OUTBOUND_APP_EVENTS)
+        blobDao.deleteIgnoringOwnerCase(owner, PENDING_SIGNED_STATE_WORK)
         blobDao.deleteIgnoringOwnerCase(owner, INVENTORY_REVISIONS)
+        blobDao.deleteIgnoringOwnerCase(owner, FROST_CUSTODY)
+        blobDao.deleteIgnoringOwnerCase(owner, FROST_REMOTE_SIGNING)
+        blobDao.deleteIgnoringOwnerCase(owner, CEREMONY_LEADERSHIP)
+        pendingPairingApprovalBlobs.forEach { blob -> blobDao.deleteIgnoringOwnerCase(owner, blob.name) }
+        pendingPairingOutboundBlobs.forEach { blob -> blobDao.deleteIgnoringOwnerCase(owner, blob.name) }
         pendingShards.forEach { blob -> blobDao.deleteIgnoringOwnerCase(owner, blob.name) }
         overflowBlobs.forEach { blob -> blobDao.deleteIgnoringOwnerCase(owner, blob.name) }
         overflowAttKeyBlobs.forEach { blob -> blobDao.deleteIgnoringOwnerCase(owner, blob.name) }
         historyBlobs.forEach { blob -> blobDao.deleteIgnoringOwnerCase(owner, blob.name) }
         retractionBlobs.forEach { blob -> blobDao.deleteIgnoringOwnerCase(owner, blob.name) }
+        failRunningCeremoniesOnUnlinkInTx()
+    }
+
+    /**
+     * Marks any in-flight ChillDKG, ShareRefresh, and ShareRepair sessions for [owner] as `FAILED`
+     * atomically inside the unlink scrub transaction so an unlinked device restarting as
+     * `SingleDevice` before `FAILURE` delivery can never resume and emit conflicting contributions
+     * against a surviving sibling's replacement ceremony.
+     */
+    private suspend fun failRunningCeremoniesOnUnlinkInTx() {
+        val now = kotlin.time.Clock.System.now()
+        val unlinkReason = "Device unlinked from device group"
+        val runningDkg = (
+            database.dkgSessionDao().getRunningSessionsFor(owner) +
+                database.dkgSessionDao().getUnapprovedRunningSessionsFor(owner)
+            ).distinctBy { it.id }
+        runningDkg.forEach { session ->
+            database.dkgSessionDao().upsert(
+                session.copy(
+                    stage = mobi.giza.compose.database.model.types.DkgRitualStage.FAILED,
+                    failureReason = unlinkReason,
+                    updatedAt = now,
+                ),
+            )
+        }
+        database.shareRefreshDao().getRunningSessionsFor(owner).forEach { session ->
+            database.shareRefreshDao().upsert(
+                session.copy(
+                    stage = mobi.giza.compose.database.model.types.ShareRefreshStage.FAILED,
+                    failureReason = unlinkReason,
+                    updatedAt = now,
+                ),
+            )
+        }
+        database.shareRepairDao().getRunningSessionsFor(owner).forEach { session ->
+            database.shareRepairDao().upsert(
+                session.copy(
+                    stage = mobi.giza.compose.database.model.types.ShareRepairStage.FAILED,
+                    failureReason = unlinkReason,
+                    updatedAt = now,
+                ),
+            )
+        }
     }
 
     suspend fun clearWorkAndHistory() {
@@ -1503,6 +1813,7 @@ class DeviceGroupStores(
         val normalized = welcome.copy(nostrGroupId = welcome.nostrGroupId.lowercase())
         pendingWelcomeMutex.withLock {
             checkActive()
+            beforePendingLinkWelcomeSaveHookForTest?.invoke()
             val updated = loadPendingLinkWelcomes().filterNot { it.eventId == normalized.eventId } + normalized
             saveBlob(PENDING_LINK_WELCOMES, encodePendingLinkWelcomes(updated))
         }
@@ -1577,6 +1888,286 @@ class DeviceGroupStores(
             if (loadBlob(PENDING_INBOUND_LINK_WELCOMES) == null) return
             database.withMonotonicStateAdvance(requireVerifiedScrubBeforeFinalize = true) {
                 database.marmotDeviceGroupBlobDao().deleteIgnoringOwnerCase(owner, PENDING_INBOUND_LINK_WELCOMES)
+            }
+        }
+    }
+
+    private suspend fun listRawBlobsByNameRange(
+        prefix: String,
+        prefixEnd: String,
+    ): List<MarmotDeviceGroupBlob> =
+        database.rawMarmotDeviceGroupBlobDao().getByNameRange(owner, prefix, prefixEnd)
+
+    private suspend fun getBlobsByNameRangeIndividually(
+        prefix: String,
+        prefixEnd: String,
+    ): List<Pair<MarmotDeviceGroupBlob, Result<MarmotDeviceGroupBlob>>> {
+        val dao = database.marmotDeviceGroupBlobDao()
+        return if (dao is EncryptedMarmotDeviceGroupBlobDao) {
+            dao.getByNameRangeIndividually(owner, prefix, prefixEnd)
+        } else {
+            dao.getByNameRange(owner, prefix, prefixEnd).map { it to Result.success(it) }
+        }
+    }
+
+    internal suspend fun loadPendingPairingApprovals(): List<PersistedPendingPairingApproval> {
+        val shards = getBlobsByNameRangeIndividually(
+            PENDING_PAIRING_APPROVAL_PREFIX,
+            PENDING_PAIRING_APPROVAL_PREFIX_END,
+        )
+        val bySession = linkedMapOf<String, PersistedPendingPairingApproval>()
+        for ((raw, decryptedResult) in shards) {
+            val suffix = raw.name.removePrefix(PENDING_PAIRING_APPROVAL_PREFIX)
+            val normalizedSession = suffix.lowercase()
+            val decoded = try {
+                val blob = decryptedResult.getOrThrow()
+                require(normalizedSession.isNotEmpty()) { "Missing sessionId in pending pairing approval shard" }
+                decodeSinglePendingPairingApproval(blob.bytes).also { entry ->
+                    require(entry.sessionId == normalizedSession) {
+                        "Pending pairing approval shard sessionId mismatch: blob=$normalizedSession decoded=${entry.sessionId}"
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
+                throw e
+            } catch (t: Throwable) {
+                logger.w("Skipping malformed pending pairing approval shard ${raw.name}: ${t.message}")
+                continue
+            }
+            if (normalizedSession !in bySession) {
+                bySession[normalizedSession] = decoded
+            }
+        }
+        return bySession.values.toList()
+    }
+
+    internal suspend fun savePendingPairingApproval(approval: PersistedPendingPairingApproval) {
+        checkActive()
+        val normalized = approval.copy(
+            sessionId = approval.sessionId.lowercase(),
+            keyPackageEventId = approval.keyPackageEventId.lowercase(),
+            keyPackageRef = approval.keyPackageRef.lowercase(),
+            deviceGroupId = approval.deviceGroupId.lowercase(),
+            welcomeSenderKey = approval.welcomeSenderKey.lowercase(),
+            existingDeviceSlot = approval.existingDeviceSlot.lowercase(),
+            newDeviceSlot = approval.newDeviceSlot.lowercase(),
+            pendingWelcomeEventId = approval.pendingWelcomeEventId?.takeIf { it.isNotBlank() }?.lowercase(),
+        )
+        val encoded = encodeSinglePendingPairingApproval(normalized)
+        pendingPairingContinuationsMutex.withLock {
+            checkActive()
+            beforePendingPairingContinuationSaveForTest?.invoke()
+            val blobDao = database.marmotDeviceGroupBlobDao()
+            val existingShards = getBlobsByNameRangeIndividually(
+                PENDING_PAIRING_APPROVAL_PREFIX,
+                PENDING_PAIRING_APPROVAL_PREFIX_END,
+            )
+            val otherValidSessions = hashSetOf<String>()
+            for ((raw, decryptedResult) in existingShards) {
+                val suffix = raw.name.removePrefix(PENDING_PAIRING_APPROVAL_PREFIX).lowercase()
+                if (suffix.isEmpty() || suffix == normalized.sessionId) continue
+                val valid = try {
+                    val blob = decryptedResult.getOrThrow()
+                    decodeSinglePendingPairingApproval(blob.bytes).sessionId == suffix
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
+                    throw e
+                } catch (_: Throwable) {
+                    false
+                }
+                if (valid) otherValidSessions += suffix
+            }
+            if (otherValidSessions.size >= MAX_PENDING_PAIRING_APPROVALS) {
+                throw PendingPairingCapacityExceededException(
+                    "Pending pairing approvals queue at capacity ($MAX_PENDING_PAIRING_APPROVALS)",
+                )
+            }
+            val canonicalName = pendingPairingApprovalBlobName(normalized.sessionId)
+            database.withMonotonicStateAdvance {
+                checkActive()
+                existingShards
+                    .map { it.first }
+                    .filter {
+                        it.name.removePrefix(PENDING_PAIRING_APPROVAL_PREFIX).lowercase() == normalized.sessionId &&
+                            it.name != canonicalName
+                    }
+                    .forEach { blobDao.deleteIgnoringOwnerCase(owner, it.name) }
+                blobDao.upsert(MarmotDeviceGroupBlob(owner, canonicalName, encoded))
+            }
+        }
+    }
+
+    internal suspend fun removePendingPairingApproval(sessionId: HexKey) {
+        checkActive()
+        val target = sessionId.lowercase()
+        pendingPairingContinuationsMutex.withLock {
+            checkActive()
+            val blobDao = database.marmotDeviceGroupBlobDao()
+            val matching = listRawBlobsByNameRange(
+                PENDING_PAIRING_APPROVAL_PREFIX,
+                PENDING_PAIRING_APPROVAL_PREFIX_END,
+            ).filter { it.name.removePrefix(PENDING_PAIRING_APPROVAL_PREFIX).lowercase() == target }
+            if (matching.isEmpty()) return
+            database.withMonotonicStateAdvance(requireVerifiedScrubBeforeFinalize = true) {
+                checkActive()
+                matching.forEach { blob -> blobDao.deleteIgnoringOwnerCase(owner, blob.name) }
+            }
+        }
+    }
+
+    internal suspend fun clearPendingPairingApprovals() {
+        checkActive()
+        pendingPairingContinuationsMutex.withLock {
+            checkActive()
+            val blobDao = database.marmotDeviceGroupBlobDao()
+            val shards = listRawBlobsByNameRange(
+                PENDING_PAIRING_APPROVAL_PREFIX,
+                PENDING_PAIRING_APPROVAL_PREFIX_END,
+            )
+            if (shards.isEmpty()) return
+            database.withMonotonicStateAdvance(requireVerifiedScrubBeforeFinalize = true) {
+                checkActive()
+                shards.forEach { blob -> blobDao.deleteIgnoringOwnerCase(owner, blob.name) }
+            }
+        }
+    }
+
+    internal suspend fun loadPendingPairingOutbound(): List<PersistedPendingPairingOutbound> {
+        val shards = getBlobsByNameRangeIndividually(
+            PENDING_PAIRING_OUTBOUND_PREFIX,
+            PENDING_PAIRING_OUTBOUND_PREFIX_END,
+        )
+        val byKey = linkedMapOf<Pair<String, String>, PersistedPendingPairingOutbound>()
+        for ((raw, decryptedResult) in shards) {
+            val decoded = try {
+                val blob = decryptedResult.getOrThrow()
+                val (normalizedSession, phaseName) = parsePendingPairingOutboundSuffix(raw.name)
+                decodeSinglePendingPairingOutbound(blob.bytes).also { entry ->
+                    require(entry.sessionId == normalizedSession && entry.phaseName == phaseName) {
+                        "Pending pairing outbound shard mismatch: blob=$normalizedSession:$phaseName decoded=${entry.sessionId}:${entry.phaseName}"
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
+                throw e
+            } catch (t: Throwable) {
+                logger.w("Skipping malformed pending pairing outbound shard ${raw.name}: ${t.message}")
+                continue
+            }
+            val key = decoded.sessionId to decoded.phaseName
+            if (key !in byKey) {
+                byKey[key] = decoded
+            }
+        }
+        return byKey.values.toList()
+    }
+
+    internal suspend fun savePendingPairingOutbound(entry: PersistedPendingPairingOutbound) {
+        checkActive()
+        val normalized = entry.copy(sessionId = entry.sessionId.lowercase())
+        val encoded = encodeSinglePendingPairingOutbound(normalized)
+        pendingPairingContinuationsMutex.withLock {
+            checkActive()
+            beforePendingPairingContinuationSaveForTest?.invoke()
+            val blobDao = database.marmotDeviceGroupBlobDao()
+            val existingShards = getBlobsByNameRangeIndividually(
+                PENDING_PAIRING_OUTBOUND_PREFIX,
+                PENDING_PAIRING_OUTBOUND_PREFIX_END,
+            )
+            val targetKey = normalized.sessionId to normalized.phaseName
+            val otherValidKeys = hashSetOf<Pair<String, String>>()
+            for ((raw, decryptedResult) in existingShards) {
+                val parsed = try {
+                    val key = parsePendingPairingOutboundSuffix(raw.name)
+                    if (key == targetKey) continue
+                    val blob = decryptedResult.getOrThrow()
+                    val decoded = decodeSinglePendingPairingOutbound(blob.bytes)
+                    if (decoded.sessionId == key.first && decoded.phaseName == key.second) key else null
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
+                    throw e
+                } catch (_: Throwable) {
+                    null
+                }
+                if (parsed != null) otherValidKeys += parsed
+            }
+            if (otherValidKeys.size >= MAX_PENDING_PAIRING_OUTBOUND) {
+                throw PendingPairingCapacityExceededException(
+                    "Pending pairing outbound queue at capacity ($MAX_PENDING_PAIRING_OUTBOUND)",
+                )
+            }
+            val canonicalName = pendingPairingOutboundBlobName(normalized.sessionId, normalized.phaseName)
+            database.withMonotonicStateAdvance {
+                checkActive()
+                existingShards
+                    .map { it.first }
+                    .filter { blob ->
+                        runCatching { parsePendingPairingOutboundSuffix(blob.name) }.getOrNull() == targetKey &&
+                            blob.name != canonicalName
+                    }
+                    .forEach { blobDao.deleteIgnoringOwnerCase(owner, it.name) }
+                blobDao.upsert(MarmotDeviceGroupBlob(owner, canonicalName, encoded))
+            }
+        }
+    }
+
+    internal suspend fun removePendingPairingOutbound(sessionId: HexKey, phaseName: String) {
+        checkActive()
+        val targetKey = sessionId.lowercase() to phaseName
+        pendingPairingContinuationsMutex.withLock {
+            checkActive()
+            val blobDao = database.marmotDeviceGroupBlobDao()
+            val matching = listRawBlobsByNameRange(
+                PENDING_PAIRING_OUTBOUND_PREFIX,
+                PENDING_PAIRING_OUTBOUND_PREFIX_END,
+            ).filter { blob ->
+                runCatching { parsePendingPairingOutboundSuffix(blob.name) }.getOrNull() == targetKey
+            }
+            if (matching.isEmpty()) return
+            database.withMonotonicStateAdvance(requireVerifiedScrubBeforeFinalize = true) {
+                checkActive()
+                matching.forEach { blob -> blobDao.deleteIgnoringOwnerCase(owner, blob.name) }
+            }
+        }
+    }
+
+    internal suspend fun removePendingPairingOutboundForSession(sessionId: HexKey) {
+        checkActive()
+        val target = sessionId.lowercase()
+        pendingPairingContinuationsMutex.withLock {
+            checkActive()
+            val blobDao = database.marmotDeviceGroupBlobDao()
+            val matching = listRawBlobsByNameRange(
+                PENDING_PAIRING_OUTBOUND_PREFIX,
+                PENDING_PAIRING_OUTBOUND_PREFIX_END,
+            ).filter { blob ->
+                runCatching { parsePendingPairingOutboundSuffix(blob.name) }.getOrNull()?.first == target
+            }
+            if (matching.isEmpty()) return
+            database.withMonotonicStateAdvance(requireVerifiedScrubBeforeFinalize = true) {
+                checkActive()
+                matching.forEach { blob -> blobDao.deleteIgnoringOwnerCase(owner, blob.name) }
+            }
+        }
+    }
+
+    internal suspend fun clearPendingPairingOutbound() {
+        checkActive()
+        pendingPairingContinuationsMutex.withLock {
+            checkActive()
+            val blobDao = database.marmotDeviceGroupBlobDao()
+            val shards = listRawBlobsByNameRange(
+                PENDING_PAIRING_OUTBOUND_PREFIX,
+                PENDING_PAIRING_OUTBOUND_PREFIX_END,
+            )
+            if (shards.isEmpty()) return
+            database.withMonotonicStateAdvance(requireVerifiedScrubBeforeFinalize = true) {
+                checkActive()
+                shards.forEach { blob -> blobDao.deleteIgnoringOwnerCase(owner, blob.name) }
             }
         }
     }
@@ -1914,6 +2505,7 @@ class DeviceGroupStores(
         ) {
             pendingOutboundAppEventsMutex.withLock {
                 checkActive()
+                beforePendingOutboundAppEventsSaveForTest?.invoke()
                 val blobDao = database.marmotDeviceGroupBlobDao()
                 if (entries.isEmpty()) {
                     if (loadBlob(PENDING_OUTBOUND_APP_EVENTS) == null) return@withLock false
@@ -1943,6 +2535,77 @@ class DeviceGroupStores(
                 checkActive()
                 if (loadBlob(PENDING_OUTBOUND_APP_EVENTS) == null) return@withLock false
                 database.marmotDeviceGroupBlobDao().deleteIgnoringOwnerCase(owner, PENDING_OUTBOUND_APP_EVENTS)
+                true
+            }
+        }
+    }
+
+    internal suspend fun loadPendingSignedStateWork(): List<PendingSignedStateWork> =
+        loadBlob(PENDING_SIGNED_STATE_WORK)?.let(::decodePendingSignedStateWork).orEmpty()
+
+    internal suspend fun savePendingSignedStateWork(entry: PendingSignedStateWork) {
+        checkActive()
+        val normalized = entry.copy(
+            chatRoomId = entry.chatRoomId.lowercase(),
+            targetSlot = entry.targetSlot.lowercase(),
+        )
+        database.withMonotonicStateAdvance {
+            pendingSignedStateWorkMutex.withLock {
+                checkActive()
+                beforePendingSignedStateWorkSaveForTest?.invoke(normalized)
+                val existing = loadPendingSignedStateWork()
+                val updated = existing.filterNot { it.key == normalized.key } + normalized
+                require(updated.size <= MAX_SNAPSHOT_ITEMS) {
+                    "Too many pending signed-state work items: ${updated.size}"
+                }
+                database.marmotDeviceGroupBlobDao().upsert(
+                    MarmotDeviceGroupBlob(
+                        owner,
+                        PENDING_SIGNED_STATE_WORK,
+                        encodePendingSignedStateWork(updated),
+                    ),
+                )
+            }
+        }
+    }
+
+    internal suspend fun removePendingSignedStateWork(key: String) {
+        checkActive()
+        database.withMonotonicStateAdvance(
+            shouldAdvance = { it },
+        ) {
+            pendingSignedStateWorkMutex.withLock {
+                checkActive()
+                val current = loadPendingSignedStateWork()
+                val remaining = current.filterNot { it.key == key }
+                if (remaining.size == current.size) return@withLock false
+                val blobDao = database.marmotDeviceGroupBlobDao()
+                if (remaining.isEmpty()) {
+                    blobDao.deleteIgnoringOwnerCase(owner, PENDING_SIGNED_STATE_WORK)
+                } else {
+                    blobDao.upsert(
+                        MarmotDeviceGroupBlob(
+                            owner,
+                            PENDING_SIGNED_STATE_WORK,
+                            encodePendingSignedStateWork(remaining),
+                        ),
+                    )
+                }
+                true
+            }
+        }
+    }
+
+    internal suspend fun clearPendingSignedStateWork() {
+        checkActive()
+        database.withMonotonicStateAdvance(
+            shouldAdvance = { it },
+            requireVerifiedScrubBeforeFinalize = true,
+        ) {
+            pendingSignedStateWorkMutex.withLock {
+                checkActive()
+                if (loadBlob(PENDING_SIGNED_STATE_WORK) == null) return@withLock false
+                database.marmotDeviceGroupBlobDao().deleteIgnoringOwnerCase(owner, PENDING_SIGNED_STATE_WORK)
                 true
             }
         }
@@ -1984,6 +2647,362 @@ class DeviceGroupStores(
         }
     }
 
+    internal suspend fun loadFrostCustodyState(): FrostCustodyStoreState {
+        if (isWorkScrubbed()) return FrostCustodyStoreState()
+        return loadBlob(FROST_CUSTODY)?.let(DeviceGroupFrostCustody::decodeStoreState) ?: FrostCustodyStoreState()
+    }
+
+    internal suspend fun saveFrostCustodyState(state: FrostCustodyStoreState) {
+        if (isWorkScrubbed()) return
+        checkActive()
+        database.withMonotonicStateAdvance {
+            frostCustodyMutex.withLock {
+                if (isWorkScrubbed()) return@withLock
+                checkActive()
+                database.marmotDeviceGroupBlobDao().upsert(
+                    MarmotDeviceGroupBlob(owner, FROST_CUSTODY, DeviceGroupFrostCustody.encodeStoreState(state)),
+                )
+            }
+        }
+    }
+
+    internal suspend fun clearFrostCustodyState() {
+        checkActive()
+        database.withMonotonicStateAdvance(
+            shouldAdvance = { it },
+            requireVerifiedScrubBeforeFinalize = true,
+        ) {
+            frostCustodyMutex.withLock {
+                checkActive()
+                if (loadBlob(FROST_CUSTODY) == null) return@withLock false
+                database.marmotDeviceGroupBlobDao().deleteIgnoringOwnerCase(owner, FROST_CUSTODY)
+                true
+            }
+        }
+    }
+
+    internal suspend fun loadFrostRemoteSigningState(): FrostRemoteSigningStoreState {
+        if (isWorkScrubbed()) return FrostRemoteSigningStoreState()
+        return loadBlob(FROST_REMOTE_SIGNING)?.let(DeviceGroupRemoteSigning::decodeStoreState)
+            ?: FrostRemoteSigningStoreState()
+    }
+
+    internal suspend fun saveFrostRemoteSigningState(state: FrostRemoteSigningStoreState) {
+        if (isWorkScrubbed()) return
+        checkActive()
+        database.withMonotonicStateAdvance {
+            frostRemoteSigningMutex.withLock {
+                if (isWorkScrubbed()) return@withLock
+                checkActive()
+                database.marmotDeviceGroupBlobDao().upsert(
+                    MarmotDeviceGroupBlob(
+                        owner,
+                        FROST_REMOTE_SIGNING,
+                        DeviceGroupRemoteSigning.encodeStoreState(state),
+                    ),
+                )
+            }
+        }
+    }
+
+    internal suspend fun savePendingOutboundAppEventsWithFrostCustody(
+        entries: List<PersistedOutboundAppEvent>,
+        custodyState: FrostCustodyStoreState,
+    ) {
+        if (isWorkScrubbed()) return
+        checkActive()
+        database.withMonotonicStateAdvance {
+            pendingOutboundAppEventsMutex.withLock {
+                frostCustodyMutex.withLock {
+                    if (isWorkScrubbed()) return@withLock
+                    checkActive()
+                    val blobDao = database.marmotDeviceGroupBlobDao()
+                    if (entries.isEmpty()) {
+                        blobDao.deleteIgnoringOwnerCase(owner, PENDING_OUTBOUND_APP_EVENTS)
+                    } else {
+                        blobDao.upsert(
+                            MarmotDeviceGroupBlob(
+                                owner,
+                                PENDING_OUTBOUND_APP_EVENTS,
+                                encodePendingOutboundAppEvents(entries),
+                            ),
+                        )
+                    }
+                    blobDao.upsert(
+                        MarmotDeviceGroupBlob(
+                            owner,
+                            FROST_CUSTODY,
+                            DeviceGroupFrostCustody.encodeStoreState(custodyState),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    internal suspend fun savePendingOutboundAppEventsWithFrostRemoteSigning(
+        entries: List<PersistedOutboundAppEvent>,
+        remoteState: FrostRemoteSigningStoreState,
+    ) {
+        if (isWorkScrubbed()) return
+        checkActive()
+        database.withMonotonicStateAdvance {
+            pendingOutboundAppEventsMutex.withLock {
+                frostRemoteSigningMutex.withLock {
+                    if (isWorkScrubbed()) return@withLock
+                    checkActive()
+                    val blobDao = database.marmotDeviceGroupBlobDao()
+                    if (entries.isEmpty()) {
+                        blobDao.deleteIgnoringOwnerCase(owner, PENDING_OUTBOUND_APP_EVENTS)
+                    } else {
+                        blobDao.upsert(
+                            MarmotDeviceGroupBlob(
+                                owner,
+                                PENDING_OUTBOUND_APP_EVENTS,
+                                encodePendingOutboundAppEvents(entries),
+                            ),
+                        )
+                    }
+                    blobDao.upsert(
+                        MarmotDeviceGroupBlob(
+                            owner,
+                            FROST_REMOTE_SIGNING,
+                            DeviceGroupRemoteSigning.encodeStoreState(remoteState),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    internal suspend fun saveFrostCustodyAndRemoteSigningState(
+        custodyState: FrostCustodyStoreState,
+        remoteState: FrostRemoteSigningStoreState,
+    ) {
+        if (isWorkScrubbed()) return
+        checkActive()
+        database.withMonotonicStateAdvance {
+            frostCustodyMutex.withLock {
+                frostRemoteSigningMutex.withLock {
+                    if (isWorkScrubbed()) return@withLock
+                    checkActive()
+                    val blobDao = database.marmotDeviceGroupBlobDao()
+                    blobDao.upsert(
+                        MarmotDeviceGroupBlob(
+                            owner,
+                            FROST_CUSTODY,
+                            DeviceGroupFrostCustody.encodeStoreState(custodyState),
+                        ),
+                    )
+                    blobDao.upsert(
+                        MarmotDeviceGroupBlob(
+                            owner,
+                            FROST_REMOTE_SIGNING,
+                            DeviceGroupRemoteSigning.encodeStoreState(remoteState),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    internal suspend fun clearFrostRemoteSigningState() {
+        checkActive()
+        database.withMonotonicStateAdvance(
+            shouldAdvance = { it },
+            requireVerifiedScrubBeforeFinalize = true,
+        ) {
+            frostRemoteSigningMutex.withLock {
+                checkActive()
+                if (loadBlob(FROST_REMOTE_SIGNING) == null) return@withLock false
+                database.marmotDeviceGroupBlobDao().deleteIgnoringOwnerCase(owner, FROST_REMOTE_SIGNING)
+                true
+            }
+        }
+    }
+
+    suspend fun loadCeremonyLeadership(): CeremonyLeadershipConfig =
+        loadBlob(CEREMONY_LEADERSHIP)?.let(::decodeCeremonyLeadership) ?: CeremonyLeadershipConfig()
+
+    suspend fun saveCeremonyLeadership(config: CeremonyLeadershipConfig) {
+        checkActive()
+        val normalized = normalizeCeremonyLeadership(config)
+        ceremonyLeadershipMutex.withLock {
+            checkActive()
+            database.withMonotonicStateAdvance {
+                if (normalized.isEmpty()) {
+                    database.marmotDeviceGroupBlobDao().deleteIgnoringOwnerCase(owner, CEREMONY_LEADERSHIP)
+                } else {
+                    database.marmotDeviceGroupBlobDao().upsert(
+                        MarmotDeviceGroupBlob(owner, CEREMONY_LEADERSHIP, encodeCeremonyLeadership(normalized)),
+                    )
+                }
+            }
+        }
+    }
+
+    internal suspend fun setCeremonyAnchorSlot(
+        slot: HexKey?,
+        anchorVersion: Long = 0L,
+        authorSlot: HexKey? = null,
+    ) {
+        checkActive()
+        val normalizedSlot = slot?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        val normalizedAuthor = authorSlot?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        ceremonyLeadershipMutex.withLock {
+            checkActive()
+            database.withMonotonicStateAdvance {
+                val current = loadCeremonyLeadership()
+                val updated = normalizeCeremonyLeadership(
+                    current.copy(
+                        anchorSlot = normalizedSlot,
+                        anchorVersion = if (anchorVersion > 0L) anchorVersion else current.anchorVersion,
+                        anchorSetBySlot = normalizedAuthor ?: current.anchorSetBySlot,
+                    ),
+                )
+                if (updated == current) return@withMonotonicStateAdvance
+                if (updated.isEmpty()) {
+                    database.marmotDeviceGroupBlobDao().deleteIgnoringOwnerCase(owner, CEREMONY_LEADERSHIP)
+                } else {
+                    database.marmotDeviceGroupBlobDao().upsert(
+                        MarmotDeviceGroupBlob(owner, CEREMONY_LEADERSHIP, encodeCeremonyLeadership(updated)),
+                    )
+                }
+            }
+        }
+    }
+
+    internal suspend fun setKeyCustodians(dkgSessionId: HexKey, slots: Set<HexKey>) {
+        checkActive()
+        val normalizedKey = dkgSessionId.trim().lowercase()
+        require(normalizedKey.isNotEmpty()) { "Ceremony custody key id is empty" }
+        val normalizedSlots = slots.mapNotNull { it.trim().lowercase().takeIf(String::isNotEmpty) }.toSet()
+        ceremonyLeadershipMutex.withLock {
+            checkActive()
+            database.withMonotonicStateAdvance {
+                val current = loadCeremonyLeadership()
+                val updatedMap = current.custodiansByKey.toMutableMap()
+                if (normalizedSlots.isEmpty()) {
+                    updatedMap.remove(normalizedKey)
+                } else {
+                    updatedMap[normalizedKey] = normalizedSlots
+                }
+                val updated = normalizeCeremonyLeadership(current.copy(custodiansByKey = updatedMap))
+                if (updated.isEmpty()) {
+                    database.marmotDeviceGroupBlobDao().deleteIgnoringOwnerCase(owner, CEREMONY_LEADERSHIP)
+                } else {
+                    database.marmotDeviceGroupBlobDao().upsert(
+                        MarmotDeviceGroupBlob(owner, CEREMONY_LEADERSHIP, encodeCeremonyLeadership(updated)),
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Atomically reads, transforms, and persists `ceremony_leadership` under
+     * [ceremonyLeadershipMutex] so concurrent mutations (such as DKG session pinning vs. router
+     * custody sync saves or remote merges) can never clobber each other with stale snapshots.
+     */
+    internal suspend fun updateCeremonyLeadership(
+        transform: (CeremonyLeadershipConfig) -> CeremonyLeadershipConfig,
+    ): CeremonyLeadershipConfig {
+        checkActive()
+        return ceremonyLeadershipMutex.withLock {
+            checkActive()
+            lateinit var result: CeremonyLeadershipConfig
+            database.withMonotonicStateAdvance {
+                val current = loadCeremonyLeadership()
+                val updated = normalizeCeremonyLeadership(transform(current))
+                if (updated != current) {
+                    if (updated.isEmpty()) {
+                        database.marmotDeviceGroupBlobDao().deleteIgnoringOwnerCase(owner, CEREMONY_LEADERSHIP)
+                    } else {
+                        database.marmotDeviceGroupBlobDao().upsert(
+                            MarmotDeviceGroupBlob(owner, CEREMONY_LEADERSHIP, encodeCeremonyLeadership(updated)),
+                        )
+                    }
+                }
+                result = updated
+            }
+            result
+        }
+    }
+
+    internal var beforePinDkgSessionSaveForTest: (() -> Unit)? = null
+
+    internal suspend fun pinDkgSessionLeader(
+        dkgSessionId: HexKey,
+        pin: PinnedDkgLeader,
+    ): Boolean = pinDkgSessionLeaderIfUnset(dkgSessionId) { pin }
+
+    /**
+     * Atomically loads the latest persisted [CeremonyLeadershipConfig] under
+     * [ceremonyLeadershipMutex], invokes [resolvePin] on that exact snapshot so both `slot` and
+     * `anchorVersion` come from a single consistent read, merges with any existing pin via
+     * [DeviceCeremonyLeadership.mergePinnedDkgLeader], evicts only terminal/missing ceremony
+     * sessions at [MAX_CEREMONY_PIN_ITEMS] (failing closed if all 512 pinned sessions are live),
+     * and persists the updated blob.
+     */
+    internal suspend fun pinDkgSessionLeaderIfUnset(
+        dkgSessionId: HexKey,
+        allowReplaceExisting: Boolean = false,
+        resolvePin: (CeremonyLeadershipConfig) -> PinnedDkgLeader?,
+    ): Boolean {
+        checkActive()
+        val normalizedSession = dkgSessionId.trim().lowercase()
+        require(normalizedSession.isNotEmpty()) {
+            "Ceremony session pin requires non-empty session id"
+        }
+        return ceremonyLeadershipMutex.withLock {
+            checkActive()
+            var wrote = false
+            database.withMonotonicStateAdvance {
+                val current = loadCeremonyLeadership()
+                val rawPin = resolvePin(current) ?: return@withMonotonicStateAdvance
+                val normalizedPin = PinnedDkgLeader(
+                    slot = rawPin.slot.trim().lowercase(),
+                    anchorVersion = rawPin.anchorVersion.coerceAtLeast(0L),
+                )
+                require(normalizedPin.slot.isNotEmpty()) {
+                    "Ceremony session pin requires non-empty slot"
+                }
+                val existing = current.pinnedDkgLeaderBySession[normalizedSession]
+                val targetPin = if (existing != null && !allowReplaceExisting) {
+                    DeviceCeremonyLeadership.mergePinnedDkgLeader(existing, normalizedPin)
+                } else {
+                    normalizedPin
+                }
+                if (existing == targetPin) {
+                    return@withMonotonicStateAdvance
+                }
+                val nextPinned = current.pinnedDkgLeaderBySession.toMutableMap()
+                if (nextPinned.size >= MAX_CEREMONY_PIN_ITEMS && !nextPinned.containsKey(normalizedSession)) {
+                    // Evict terminal (COMPLETE / FAILED / unknown) ceremony sessions first so active
+                    // in-flight ceremonies are never silently unpinned and persisted pin count
+                    // never exceeds the wire replication cap (MAX_CEREMONY_PIN_ITEMS = 512).
+                    val terminalKeys = nextPinned.keys.filter { existingId ->
+                        DeviceCeremonyLeadership.isTerminalCeremonySession(database, existingId) != false
+                    }
+                    for (key in terminalKeys) {
+                        nextPinned.remove(key)
+                        if (nextPinned.size < MAX_CEREMONY_PIN_ITEMS) break
+                    }
+                    check(nextPinned.size < MAX_CEREMONY_PIN_ITEMS) {
+                        "Active ceremony session pin capacity ($MAX_CEREMONY_PIN_ITEMS) reached; refusing unreplicable pin"
+                    }
+                }
+                nextPinned[normalizedSession] = targetPin
+                val updated = normalizeCeremonyLeadership(current.copy(pinnedDkgLeaderBySession = nextPinned))
+                beforePinDkgSessionSaveForTest?.invoke()
+                database.marmotDeviceGroupBlobDao().upsert(
+                    MarmotDeviceGroupBlob(owner, CEREMONY_LEADERSHIP, encodeCeremonyLeadership(updated)),
+                )
+                wrote = true
+            }
+            wrote
+        }
+    }
     suspend fun loadEpochLeafSlots(): Pair<HexKey, Map<Long, Map<Int, HexKey>>>? {
         beforeLoadEpochLeafSlotsForTest?.invoke()
         return loadBlob(EPOCH_LEAF_SLOTS)?.let(::decodeEpochLeafSlots)
@@ -2099,11 +3118,20 @@ class DeviceGroupStores(
                 val hasLeftoverScrubbedBlobs =
                     blobDao.get(owner, WORK) != null ||
                         blobDao.get(owner, PENDING_HISTORY_DELIVERIES) != null ||
+                        blobDao.get(owner, FROST_CUSTODY) != null ||
+                        blobDao.get(owner, FROST_REMOTE_SIGNING) != null ||
+                        blobDao.get(owner, CEREMONY_LEADERSHIP) != null ||
+                        listRawBlobsByNameRange(PENDING_PAIRING_APPROVAL_PREFIX, PENDING_PAIRING_APPROVAL_PREFIX_END).isNotEmpty() ||
+                        listRawBlobsByNameRange(PENDING_PAIRING_OUTBOUND_PREFIX, PENDING_PAIRING_OUTBOUND_PREFIX_END).isNotEmpty() ||
                         blobDao.getByNameRange(owner, HISTORY_META_PREFIX, HISTORY_META_PREFIX_END).isNotEmpty() ||
                         blobDao.getByNameRange(owner, HISTORY_RETRACTION_PREFIX, HISTORY_RETRACTION_PREFIX_END).isNotEmpty() ||
                         blobDao.getByNameRange(owner, PENDING_HISTORY_DELIVERY_PREFIX, PENDING_HISTORY_DELIVERY_PREFIX_END).isNotEmpty() ||
                         blobDao.getByNameRange(owner, KEPT_HISTORY_OVERFLOW_PREFIX, KEPT_HISTORY_OVERFLOW_PREFIX_END).isNotEmpty() ||
-                        blobDao.getByNameRange(owner, OVERFLOW_ATTACHMENT_KEY_PREFIX, OVERFLOW_ATTACHMENT_KEY_PREFIX_END).isNotEmpty()
+                        blobDao.getByNameRange(owner, OVERFLOW_ATTACHMENT_KEY_PREFIX, OVERFLOW_ATTACHMENT_KEY_PREFIX_END).isNotEmpty() ||
+                        database.dkgSessionDao().getRunningSessionsFor(owner).isNotEmpty() ||
+                        database.dkgSessionDao().getUnapprovedRunningSessionsFor(owner).isNotEmpty() ||
+                        database.shareRefreshDao().getRunningSessionsFor(owner).isNotEmpty() ||
+                        database.shareRepairDao().getRunningSessionsFor(owner).isNotEmpty()
                 if (hasLeftoverScrubbedBlobs) {
                     checkActive()
                     database.withMonotonicStateAdvance(requireVerifiedScrubBeforeFinalize = true) {
@@ -2124,7 +3152,11 @@ class DeviceGroupStores(
             PENDING_APP_EVENTS to { decodePendingAppEvents(it) },
             PENDING_SIBLING_ADDS to { decodePendingSiblingAdds(it) },
             PENDING_OUTBOUND_APP_EVENTS to { decodePendingOutboundAppEvents(it) },
+            PENDING_SIGNED_STATE_WORK to { decodePendingSignedStateWork(it) },
             INVENTORY_REVISIONS to { decodeInventoryRevisions(it) },
+            FROST_CUSTODY to { DeviceGroupFrostCustody.decodeStoreState(it) },
+            FROST_REMOTE_SIGNING to { DeviceGroupRemoteSigning.decodeStoreState(it) },
+            CEREMONY_LEADERSHIP to { decodeCeremonyLeadership(it) },
             EPOCH_LEAF_SLOTS to { decodeEpochLeafSlots(it) },
             TRUST to { DeviceGroupTrust.decode(it) },
             PRIVATE_KEY_PACKAGES to { PrivateKeyPackages.decode(it) },
@@ -2137,6 +3169,84 @@ class DeviceGroupStores(
             validator(blob.bytes)
             if (blob.ownerPublicKey != owner) {
                 legacyKnownBlobs += blob
+            }
+        }
+
+        val pendingPairingApprovalBlobs = getBlobsByNameRangeIndividually(
+            PENDING_PAIRING_APPROVAL_PREFIX,
+            PENDING_PAIRING_APPROVAL_PREFIX_END,
+        )
+        val seenPendingPairingApprovalSessions = hashSetOf<String>()
+        val nonCanonicalPendingPairingApprovalShards = mutableListOf<MarmotDeviceGroupBlob>()
+        val corruptPendingPairingShards = mutableListOf<MarmotDeviceGroupBlob>()
+        for ((raw, decryptedResult) in pendingPairingApprovalBlobs) {
+            val suffix = raw.name.removePrefix(PENDING_PAIRING_APPROVAL_PREFIX)
+            val normalizedSession = suffix.lowercase()
+            var decryptedBlob: MarmotDeviceGroupBlob? = null
+            val valid = try {
+                val blob = decryptedResult.getOrThrow()
+                require(normalizedSession.isNotEmpty()) {
+                    "Missing sessionId in pending pairing approval blob name"
+                }
+                val decoded = decodeSinglePendingPairingApproval(blob.bytes)
+                require(decoded.sessionId == normalizedSession) {
+                    "Pending pairing approval sessionId mismatch: blob=$normalizedSession decoded=${decoded.sessionId}"
+                }
+                check(seenPendingPairingApprovalSessions.add(normalizedSession)) {
+                    "Duplicate case-variant pending pairing approval blob for $normalizedSession"
+                }
+                decryptedBlob = blob
+                true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
+                throw e
+            } catch (t: Throwable) {
+                logger.w("Quarantining malformed pending pairing approval shard ${raw.name}: ${t.message}")
+                corruptPendingPairingShards += raw
+                false
+            }
+            if (valid && decryptedBlob != null && (decryptedBlob.ownerPublicKey != owner || suffix != normalizedSession)) {
+                nonCanonicalPendingPairingApprovalShards += decryptedBlob
+            }
+        }
+
+        val pendingPairingOutboundBlobs = getBlobsByNameRangeIndividually(
+            PENDING_PAIRING_OUTBOUND_PREFIX,
+            PENDING_PAIRING_OUTBOUND_PREFIX_END,
+        )
+        val seenPendingPairingOutboundKeys = hashSetOf<Pair<String, String>>()
+        val nonCanonicalPendingPairingOutboundShards = mutableListOf<MarmotDeviceGroupBlob>()
+        for ((raw, decryptedResult) in pendingPairingOutboundBlobs) {
+            var canonicalKey: Pair<String, String>? = null
+            var decryptedBlob: MarmotDeviceGroupBlob? = null
+            val valid = try {
+                val blob = decryptedResult.getOrThrow()
+                val parsed = parsePendingPairingOutboundSuffix(raw.name)
+                val decoded = decodeSinglePendingPairingOutbound(blob.bytes)
+                require(decoded.sessionId == parsed.first && decoded.phaseName == parsed.second) {
+                    "Pending pairing outbound mismatch: blob=${parsed.first}:${parsed.second} decoded=${decoded.sessionId}:${decoded.phaseName}"
+                }
+                check(seenPendingPairingOutboundKeys.add(parsed)) {
+                    "Duplicate case-variant pending pairing outbound blob for ${parsed.first}:${parsed.second}"
+                }
+                canonicalKey = parsed
+                decryptedBlob = blob
+                true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
+                throw e
+            } catch (t: Throwable) {
+                logger.w("Quarantining malformed pending pairing outbound shard ${raw.name}: ${t.message}")
+                corruptPendingPairingShards += raw
+                false
+            }
+            if (valid && canonicalKey != null && decryptedBlob != null) {
+                val canonicalName = pendingPairingOutboundBlobName(canonicalKey.first, canonicalKey.second)
+                if (decryptedBlob.ownerPublicKey != owner || decryptedBlob.name != canonicalName) {
+                    nonCanonicalPendingPairingOutboundShards += decryptedBlob
+                }
             }
         }
 
@@ -2368,6 +3478,9 @@ class DeviceGroupStores(
         if (
             allowCanonicalizationWrite && (
                 legacyKnownBlobs.isNotEmpty() ||
+                corruptPendingPairingShards.isNotEmpty() ||
+                nonCanonicalPendingPairingApprovalShards.isNotEmpty() ||
+                nonCanonicalPendingPairingOutboundShards.isNotEmpty() ||
                 nonCanonicalHistoryMetaBlobs.isNotEmpty() ||
                 nonCanonicalPendingHistoryShards.isNotEmpty() ||
                 nonCanonicalKeptOverflowBlobs.isNotEmpty() ||
@@ -2473,6 +3586,26 @@ class DeviceGroupStores(
                 }
                 legacyKnownBlobs.forEach { blob ->
                     blobDao.upsert(blob.copy(ownerPublicKey = owner))
+                }
+                corruptPendingPairingShards.forEach { blob ->
+                    blobDao.deleteIgnoringOwnerCase(owner, blob.name)
+                }
+                nonCanonicalPendingPairingApprovalShards.forEach { blob ->
+                    val canonicalName = pendingPairingApprovalBlobName(
+                        blob.name.removePrefix(PENDING_PAIRING_APPROVAL_PREFIX),
+                    )
+                    if (blob.name != canonicalName) {
+                        blobDao.deleteIgnoringOwnerCase(owner, blob.name)
+                    }
+                    blobDao.upsert(MarmotDeviceGroupBlob(owner, canonicalName, blob.bytes))
+                }
+                nonCanonicalPendingPairingOutboundShards.forEach { blob ->
+                    val (sessionId, phaseName) = parsePendingPairingOutboundSuffix(blob.name)
+                    val canonicalName = pendingPairingOutboundBlobName(sessionId, phaseName)
+                    if (blob.name != canonicalName) {
+                        blobDao.deleteIgnoringOwnerCase(owner, blob.name)
+                    }
+                    blobDao.upsert(MarmotDeviceGroupBlob(owner, canonicalName, blob.bytes))
                 }
                 nonCanonicalHistoryMetaBlobs.forEach { blob ->
                     val canonicalName = historyMetaBlobName(blob.name.removePrefix(HISTORY_META_PREFIX))
@@ -2592,7 +3725,7 @@ class DeviceGroupStores(
         privateKeyPackageStore = privateKeyPackages,
         relays = relays,
         relayProvider = relayProvider,
-        workStore = work,
+        workStore = marmotWork,
         outboxStore = outbox,
     )
 
@@ -2612,16 +3745,26 @@ class DeviceGroupStores(
         private const val KEY_PACKAGE_ROTATION = "key_package_rotation"
         private const val PENDING_LINK_WELCOMES = "pending_link_welcomes"
         private const val PENDING_INBOUND_LINK_WELCOMES = "pending_inbound_link_welcomes"
+        internal const val PENDING_PAIRING_APPROVAL_PREFIX = "pending_pairing_approval:"
+        private const val PENDING_PAIRING_APPROVAL_PREFIX_END = "pending_pairing_approval;"
+        internal const val PENDING_PAIRING_OUTBOUND_PREFIX = "pending_pairing_outbound:"
+        private const val PENDING_PAIRING_OUTBOUND_PREFIX_END = "pending_pairing_outbound;"
         private const val OUTBOX = "outbox"
         private const val OUTBOX_RELAYS = "outbox_relays"
         private const val PENDING_SIBLING_WELCOMES = "pending_sibling_welcomes"
         internal const val OUTBOUND_APP_ACK_NONE = 0
         internal const val OUTBOUND_APP_ACK_HEARTBEAT = 1
         internal const val OUTBOUND_APP_ACK_PQ_SEED = 2
+        internal const val SIGNED_STATE_WORK_PUSH = 1
+        internal const val SIGNED_STATE_WORK_REQUEST = 2
         private const val PENDING_APP_EVENTS = "pending_app_events"
         private const val PENDING_SIBLING_ADDS = "pending_sibling_adds"
         private const val PENDING_OUTBOUND_APP_EVENTS = "pending_outbound_app_events"
+        private const val PENDING_SIGNED_STATE_WORK = "pending_signed_state_work"
         private const val INVENTORY_REVISIONS = "inventory_revisions"
+        private const val FROST_CUSTODY = "frost_custody"
+        private const val FROST_REMOTE_SIGNING = "frost_remote_signing"
+        private const val CEREMONY_LEADERSHIP = "ceremony_leadership"
         private const val EPOCH_LEAF_SLOTS = "epoch_leaf_slots"
         private const val PENDING_HISTORY_DELIVERIES = "pending_history_deliveries"
         private const val PENDING_HISTORY_DELIVERY_PREFIX = "pending_history_delivery:"
@@ -2641,12 +3784,21 @@ class DeviceGroupStores(
         private const val ROTATION_SNAPSHOT_VERSION = 5
         private const val PENDING_WELCOMES_VERSION = 1
         private const val PENDING_INBOUND_LINK_WELCOMES_VERSION = 1
+        private const val PENDING_PAIRING_APPROVALS_VERSION = 1
+        private const val PENDING_PAIRING_OUTBOUND_VERSION = 1
         private const val OUTBOX_RELAYS_VERSION = 1
         private const val PENDING_SIBLING_WELCOMES_VERSION = 2
         private const val PENDING_APP_EVENTS_VERSION = 2
         private const val PENDING_SIBLING_ADDS_VERSION = 1
         private const val PENDING_OUTBOUND_APP_EVENTS_VERSION = 1
+        private const val PENDING_SIGNED_STATE_WORK_VERSION = 1
         private const val INVENTORY_REVISIONS_VERSION = 1
+        private const val CEREMONY_LEADERSHIP_VERSION_V1 = 1
+        private const val CEREMONY_LEADERSHIP_VERSION_V2 = 2
+        private const val CEREMONY_LEADERSHIP_VERSION_V3 = 3
+        private const val CEREMONY_LEADERSHIP_VERSION_V4 = 4
+        private const val CEREMONY_LEADERSHIP_VERSION_V5 = 5
+        private const val CEREMONY_LEADERSHIP_VERSION = 6
         private const val EPOCH_LEAF_SLOTS_VERSION = 1
         private const val QUARANTINED_MISFILED_VERSION = 1
         private const val LEGACY_QUARANTINED_MISFILED_V2_VERSION = 2
@@ -2661,6 +3813,8 @@ class DeviceGroupStores(
         private const val INCOMPLETE_FLAG_META_EVICTED = 0x02
         private const val INCOMPLETE_FLAGS_MASK = INCOMPLETE_FLAG_EXPORT_TRUNCATED or INCOMPLETE_FLAG_META_EVICTED
         private const val MAX_PENDING_INBOUND_LINK_WELCOMES = 8
+        internal const val MAX_PENDING_PAIRING_APPROVALS = 8
+        internal const val MAX_PENDING_PAIRING_OUTBOUND = 16
         private const val MAX_OUTBOX_RELAY_ENTRIES = 512
         private const val MAX_RELAYS_PER_OUTBOX_ENTRY = 64
         internal const val MAX_PENDING_HISTORY_DELIVERIES = 256
@@ -2669,6 +3823,7 @@ class DeviceGroupStores(
         internal const val MAX_HISTORY_META_ENTRIES = 16_384
         private const val RETAINED_EPOCHS_VERSION = 1
         private const val MAX_SNAPSHOT_ITEMS = 4096
+        internal const val MAX_CEREMONY_PIN_ITEMS = CeremonyCustodyPayloadV1.MAX_HELD_KEYS
         private const val MAX_RETAINED_EPOCHS = 64
         private const val PENDING_SIBLING_WELCOME_OVERHEAD_BYTES = 512
         private const val PENDING_APP_EVENT_OVERHEAD_BYTES = 256
@@ -3445,6 +4600,182 @@ class DeviceGroupStores(
             return entries
         }
 
+        internal fun pendingPairingApprovalBlobName(sessionId: String): String =
+            "$PENDING_PAIRING_APPROVAL_PREFIX${sessionId.lowercase()}"
+
+        internal fun pendingPairingOutboundBlobName(sessionId: String, phaseName: String): String =
+            "$PENDING_PAIRING_OUTBOUND_PREFIX${sessionId.lowercase()}:$phaseName"
+
+        private fun parsePendingPairingOutboundSuffix(blobName: String): Pair<String, String> {
+            val suffix = blobName.removePrefix(PENDING_PAIRING_OUTBOUND_PREFIX)
+            val colonIdx = suffix.lastIndexOf(':')
+            require(colonIdx > 0 && colonIdx < suffix.lastIndex) {
+                "Invalid pending pairing outbound blob name: $blobName"
+            }
+            val sessionId = suffix.substring(0, colonIdx).lowercase()
+            val phaseName = suffix.substring(colonIdx + 1)
+            require(sessionId.isNotEmpty() && phaseName == "CONFIRM_NEW") {
+                "Invalid pending pairing outbound suffix in blob name: $blobName"
+            }
+            return sessionId to phaseName
+        }
+
+        private fun encodeSinglePendingPairingApproval(entry: PersistedPendingPairingApproval): ByteArray {
+            require(entry.sessionId.isNotEmpty() && entry.keyPackageBytes.isNotEmpty() && entry.newDeviceSlot.isNotEmpty()) {
+                "Invalid pending pairing approval entry"
+            }
+            val writer = TlsWriter()
+            writer.putUint16(PENDING_PAIRING_APPROVALS_VERSION)
+            writer.putOpaque2(entry.sessionId.lowercase().encodeToByteArray())
+            writer.putOpaque2(entry.keyPackageEventId.lowercase().encodeToByteArray())
+            writer.putOpaque2(entry.keyPackageRef.lowercase().encodeToByteArray())
+            writer.putOpaque2(entry.deviceGroupId.lowercase().encodeToByteArray())
+            writer.putOpaque2(entry.welcomeSenderKey.lowercase().encodeToByteArray())
+            writer.putOpaque2(entry.existingDeviceSlot.lowercase().encodeToByteArray())
+            writer.putOpaque4(entry.keyPackageBytes)
+            writer.putOpaque2(entry.newDeviceSlot.lowercase().encodeToByteArray())
+            writer.putOpaque2(entry.approvedLabel.encodeToByteArray())
+            writer.putUint64(entry.expiresAt)
+            val welcomeId = entry.pendingWelcomeEventId?.takeIf { it.isNotBlank() }?.lowercase()
+            if (welcomeId != null) {
+                writer.putUint8(1)
+                writer.putOpaque2(welcomeId.encodeToByteArray())
+            } else {
+                writer.putUint8(0)
+            }
+            return writer.toByteArray().also {
+                require(it.size <= MAX_SNAPSHOT_BYTES) {
+                    "Pending pairing approval shard exceeds maximum size: ${it.size}"
+                }
+            }
+        }
+
+        private fun decodeSinglePendingPairingApproval(bytes: ByteArray): PersistedPendingPairingApproval {
+            require(bytes.size <= MAX_SNAPSHOT_BYTES) {
+                "Pending pairing approval shard exceeds maximum size: ${bytes.size}"
+            }
+            val reader = TlsReader(bytes)
+            require(reader.readUint16() == PENDING_PAIRING_APPROVALS_VERSION) {
+                "Unsupported pending pairing approval shard"
+            }
+            val sessionId = reader.readOpaque2().decodeToString().lowercase()
+            val keyPackageEventId = reader.readOpaque2().decodeToString().lowercase()
+            val keyPackageRef = reader.readOpaque2().decodeToString().lowercase()
+            val deviceGroupId = reader.readOpaque2().decodeToString().lowercase()
+            val welcomeSenderKey = reader.readOpaque2().decodeToString().lowercase()
+            val existingDeviceSlot = reader.readOpaque2().decodeToString().lowercase()
+            val keyPackageBytes = reader.readOpaque4()
+            val newDeviceSlot = reader.readOpaque2().decodeToString().lowercase()
+            val approvedLabel = reader.readOpaque2().decodeToString()
+            val expiresAt = reader.readUint64()
+            val pendingWelcomeEventId = if (reader.hasRemaining) {
+                val hasWelcomeId = reader.readUint8()
+                require(hasWelcomeId == 0 || hasWelcomeId == 1) {
+                    "Invalid pending pairing approval welcome flag: $hasWelcomeId"
+                }
+                if (hasWelcomeId == 1) {
+                    reader.readOpaque2().decodeToString().lowercase().also {
+                        require(it.isNotEmpty()) { "Empty pendingWelcomeEventId in approval shard" }
+                    }
+                } else {
+                    null
+                }
+            } else {
+                null
+            }
+            require(sessionId.isNotEmpty() && keyPackageBytes.isNotEmpty() && newDeviceSlot.isNotEmpty()) {
+                "Invalid pending pairing approval entry"
+            }
+            require(!reader.hasRemaining) { "Trailing data in pending pairing approval shard" }
+            return PersistedPendingPairingApproval(
+                sessionId = sessionId,
+                keyPackageEventId = keyPackageEventId,
+                keyPackageRef = keyPackageRef,
+                deviceGroupId = deviceGroupId,
+                welcomeSenderKey = welcomeSenderKey,
+                existingDeviceSlot = existingDeviceSlot,
+                keyPackageBytes = keyPackageBytes,
+                newDeviceSlot = newDeviceSlot,
+                approvedLabel = approvedLabel,
+                expiresAt = expiresAt,
+                pendingWelcomeEventId = pendingWelcomeEventId,
+            )
+        }
+
+        private fun encodeSinglePendingPairingOutbound(entry: PersistedPendingPairingOutbound): ByteArray {
+            val sessionId = entry.sessionId.lowercase()
+            require(sessionId.isNotEmpty() && entry.phaseName == "CONFIRM_NEW") {
+                "Only post-Linked CONFIRM_NEW outbound pairing continuations may be persisted"
+            }
+            val decodedMsg = PairingMessage.fromContent(entry.messageKind, entry.messageContent)
+            require(decodedMsg.sessionId.equals(sessionId, ignoreCase = true)) {
+                "Pending pairing outbound message does not match sessionId"
+            }
+            val writer = TlsWriter()
+            writer.putUint16(PENDING_PAIRING_OUTBOUND_VERSION)
+            writer.putOpaque2(sessionId.encodeToByteArray())
+            writer.putOpaque2(entry.phaseName.encodeToByteArray())
+            writer.putUint32(entry.messageKind.toLong())
+            writer.putOpaque4(entry.messageContent.encodeToByteArray())
+            val wrapJson = entry.wrapEventJson
+            if (wrapJson != null) {
+                require(Event.fromJson(wrapJson) is GiftWrapEvent) {
+                    "Pending pairing outbound wrap is not a GiftWrapEvent"
+                }
+                writer.putUint8(1)
+                writer.putOpaque4(wrapJson.encodeToByteArray())
+            } else {
+                writer.putUint8(0)
+            }
+            writer.putUint64(entry.expiresAt)
+            return writer.toByteArray().also {
+                require(it.size <= MAX_SNAPSHOT_BYTES) {
+                    "Pending pairing outbound shard exceeds maximum size: ${it.size}"
+                }
+            }
+        }
+
+        private fun decodeSinglePendingPairingOutbound(bytes: ByteArray): PersistedPendingPairingOutbound {
+            require(bytes.size <= MAX_SNAPSHOT_BYTES) {
+                "Pending pairing outbound shard exceeds maximum size: ${bytes.size}"
+            }
+            val reader = TlsReader(bytes)
+            require(reader.readUint16() == PENDING_PAIRING_OUTBOUND_VERSION) {
+                "Unsupported pending pairing outbound shard"
+            }
+            val sessionId = reader.readOpaque2().decodeToString().lowercase()
+            val phaseName = reader.readOpaque2().decodeToString()
+            require(sessionId.isNotEmpty() && phaseName == "CONFIRM_NEW") {
+                "Unsupported pending pairing outbound phase: $phaseName"
+            }
+            val messageKind = reader.readUint32().toInt()
+            val messageContent = reader.readOpaque4().decodeToString()
+            require(PairingMessage.fromContent(messageKind, messageContent).sessionId.equals(sessionId, ignoreCase = true)) {
+                "Pending pairing outbound message does not match sessionId"
+            }
+            val hasWrap = reader.readUint8()
+            require(hasWrap == 0 || hasWrap == 1) { "Invalid pending pairing outbound wrap flag: $hasWrap" }
+            val wrapEventJson = if (hasWrap == 1) {
+                reader.readOpaque4().decodeToString().also { json ->
+                    require(Event.fromJson(json) is GiftWrapEvent) {
+                        "Pending pairing outbound wrap is not a GiftWrapEvent"
+                    }
+                }
+            } else {
+                null
+            }
+            val expiresAt = reader.readUint64()
+            require(!reader.hasRemaining) { "Trailing data in pending pairing outbound shard" }
+            return PersistedPendingPairingOutbound(
+                sessionId = sessionId,
+                phaseName = phaseName,
+                messageKind = messageKind,
+                messageContent = messageContent,
+                wrapEventJson = wrapEventJson,
+                expiresAt = expiresAt,
+            )
+        }
+
         private fun encodeOutboxRelays(relaysByEventId: Map<String, List<String>>): ByteArray {
             require(relaysByEventId.size <= MAX_OUTBOX_RELAY_ENTRIES) {
                 "Too many outbox relay entries: ${relaysByEventId.size}"
@@ -3966,6 +5297,773 @@ class DeviceGroupStores(
             }
             require(!reader.hasRemaining) { "Trailing data in inventory revision snapshot" }
             return result
+        }
+
+        private fun encodePendingSignedStateWork(entries: List<PendingSignedStateWork>): ByteArray {
+            require(entries.size <= MAX_SNAPSHOT_ITEMS) {
+                "Too many pending signed-state work items: ${entries.size}"
+            }
+            val writer = TlsWriter()
+            writer.putUint16(PENDING_SIGNED_STATE_WORK_VERSION)
+            writer.putUint32(entries.size.toLong())
+            entries.forEach { entry ->
+                require(entry.kind == SIGNED_STATE_WORK_PUSH || entry.kind == SIGNED_STATE_WORK_REQUEST) {
+                    "Invalid pending signed-state work kind: ${entry.kind}"
+                }
+                require(entry.chatRoomId.isNotEmpty() && entry.targetSlot.isNotEmpty()) {
+                    "Pending signed-state work missing required identifiers"
+                }
+                writer.putUint8(entry.kind)
+                writer.putOpaque2(entry.chatRoomId.lowercase().encodeToByteArray())
+                writer.putOpaque2(entry.targetSlot.lowercase().encodeToByteArray())
+                writer.putUint64(entry.createdAt)
+            }
+            return writer.toByteArray().also {
+                require(it.size <= MAX_SNAPSHOT_BYTES) {
+                    "Pending signed-state work snapshot exceeds maximum size: ${it.size}"
+                }
+            }
+        }
+
+        private fun normalizeCeremonyLeadership(config: CeremonyLeadershipConfig): CeremonyLeadershipConfig {
+            val anchor = config.anchorSlot?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+            val rawAnchorVersion = config.anchorVersion.coerceIn(0L, CeremonyCustodyPayloadV1.MAX_ANCHOR_VERSION)
+            val rawAnchorSetBy = config.anchorSetBySlot?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+            val anchorVersion = if (anchor != null && rawAnchorVersion == 0L) 1L else rawAnchorVersion
+            val anchorSetBy = when {
+                anchor != null -> rawAnchorSetBy ?: anchor
+                anchorVersion > 0L -> rawAnchorSetBy
+                else -> null
+            }
+            val effectiveAnchorVersion = if (anchorVersion > 0L && anchorSetBy == null) 0L else anchorVersion
+            val normalizedCustodians = linkedMapOf<HexKey, Set<HexKey>>()
+            config.custodiansByKey.entries
+                .sortedBy { it.key.trim().lowercase() }
+                .forEach { (keyId, slots) ->
+                    val normalizedKey = keyId.trim().lowercase()
+                    val normalizedSlots = slots
+                        .mapNotNull { it.trim().lowercase().takeIf(String::isNotEmpty) }
+                        .sorted()
+                        .toSet()
+                    if (normalizedKey.isNotEmpty() && normalizedSlots.isNotEmpty()) {
+                        normalizedCustodians[normalizedKey] = normalizedSlots
+                    }
+                }
+            val normalizedHoldings = linkedMapOf<HexKey, Map<HexKey, Int>>()
+            config.reportedHoldingsBySlot.entries
+                .sortedBy { it.key.trim().lowercase() }
+                .forEach { (slot, genByKey) ->
+                    val normalizedSlot = slot.trim().lowercase()
+                    val normalizedKeys = linkedMapOf<HexKey, Int>()
+                    genByKey.entries
+                        .sortedBy { it.key.trim().lowercase() }
+                        .forEach { (keyId, gen) ->
+                            val nk = keyId.trim().lowercase()
+                            if (nk.isNotEmpty() && gen >= 0) normalizedKeys[nk] = gen
+                        }
+                    if (normalizedSlot.isNotEmpty() && normalizedKeys.isNotEmpty()) {
+                        normalizedHoldings[normalizedSlot] = normalizedKeys
+                    }
+                }
+            val normalizedNonHolders = linkedMapOf<HexKey, Map<HexKey, Int>>()
+            config.reportedNonHolderBySlot.entries
+                .sortedBy { it.key.trim().lowercase() }
+                .forEach { (slot, genByKey) ->
+                    val normalizedSlot = slot.trim().lowercase()
+                    val held = normalizedHoldings[normalizedSlot].orEmpty()
+                    val normalizedKeys = linkedMapOf<HexKey, Int>()
+                    genByKey.entries
+                        .sortedBy { it.key.trim().lowercase() }
+                        .forEach { (keyId, gen) ->
+                            val nk = keyId.trim().lowercase()
+                            if (nk.isNotEmpty() && gen >= 0 && held[nk] != gen) {
+                                normalizedKeys[nk] = gen
+                            }
+                        }
+                    if (normalizedSlot.isNotEmpty() && normalizedKeys.isNotEmpty()) {
+                        normalizedNonHolders[normalizedSlot] = normalizedKeys
+                    }
+                }
+            val normalizedYieldedBySlot = linkedMapOf<HexKey, Map<HexKey, Int>>()
+            config.reportedYieldedBySlot.entries
+                .sortedBy { it.key.trim().lowercase() }
+                .forEach { (slot, genByKey) ->
+                    val normalizedSlot = slot.trim().lowercase()
+                    val normalizedKeys = linkedMapOf<HexKey, Int>()
+                    genByKey.entries
+                        .sortedBy { it.key.trim().lowercase() }
+                        .forEach { (keyId, gen) ->
+                            val nk = keyId.trim().lowercase()
+                            if (nk.isNotEmpty() && gen >= 0) {
+                                val existing = normalizedKeys[nk]
+                                normalizedKeys[nk] = if (existing == null) gen else minOf(existing, gen)
+                            }
+                        }
+                    if (normalizedSlot.isNotEmpty() && normalizedKeys.isNotEmpty()) {
+                        normalizedYieldedBySlot[normalizedSlot] = normalizedKeys
+                    }
+                }
+            val normalizedSeqs = linkedMapOf<HexKey, Long>()
+            config.reportedSeqBySlot.entries
+                .sortedBy { it.key.trim().lowercase() }
+                .forEach { (slot, seq) ->
+                    val normalizedSlot = slot.trim().lowercase()
+                    if (normalizedSlot.isNotEmpty() && seq > 0L) {
+                        normalizedSeqs[normalizedSlot] = seq
+                    }
+                }
+            val normalizedStateSeqs = linkedMapOf<HexKey, Long>()
+            config.reportedStateSeqBySlot.entries
+                .sortedBy { it.key.trim().lowercase() }
+                .forEach { (slot, seq) ->
+                    val normalizedSlot = slot.trim().lowercase()
+                    if (normalizedSlot.isNotEmpty() && seq > 0L) {
+                        normalizedStateSeqs[normalizedSlot] = seq
+                    }
+                }
+            val normalizedAckedStateSeqs = linkedMapOf<HexKey, Long>()
+            config.reportedAckedStateSeqBySlot.entries
+                .sortedBy { it.key.trim().lowercase() }
+                .forEach { (slot, seq) ->
+                    val normalizedSlot = slot.trim().lowercase()
+                    if (normalizedSlot.isNotEmpty() && seq > 0L) {
+                        normalizedAckedStateSeqs[normalizedSlot] = seq
+                    }
+                }
+            val normalizedSelfYielded = linkedMapOf<HexKey, Int>()
+            config.selfYieldedGenerations.entries
+                .sortedBy { it.key.trim().lowercase() }
+                .forEach { (keyId, gen) ->
+                    val nk = keyId.trim().lowercase()
+                    if (nk.isNotEmpty() && gen >= 0) {
+                        val existing = normalizedSelfYielded[nk]
+                        normalizedSelfYielded[nk] = if (existing == null) gen else minOf(existing, gen)
+                    }
+                }
+            val normalizedLocalHeldSince = linkedMapOf<HexKey, Long>()
+            config.localHeldSinceStateSeq.entries
+                .sortedBy { it.key.trim().lowercase() }
+                .forEach { (keyId, stateSeq) ->
+                    val nk = keyId.trim().lowercase()
+                    if (nk.isNotEmpty() && stateSeq > 0L) {
+                        normalizedLocalHeldSince[nk] = stateSeq
+                    }
+                }
+            val normalizedYieldRankBySlot = linkedMapOf<HexKey, Map<HexKey, Int>>()
+            config.reportedYieldRankBySlot.entries
+                .sortedBy { it.key.trim().lowercase() }
+                .forEach { (slot, rankByKey) ->
+                    val normalizedSlot = slot.trim().lowercase()
+                    val normalizedKeys = linkedMapOf<HexKey, Int>()
+                    rankByKey.entries
+                        .sortedBy { it.key.trim().lowercase() }
+                        .forEach { (keyId, rank) ->
+                            val nk = keyId.trim().lowercase()
+                            if (nk.isNotEmpty() && rank >= 1) {
+                                val existing = normalizedKeys[nk]
+                                normalizedKeys[nk] = if (existing == null) rank else maxOf(existing, rank)
+                            }
+                        }
+                    if (normalizedSlot.isNotEmpty() && normalizedKeys.isNotEmpty()) {
+                        normalizedYieldRankBySlot[normalizedSlot] = normalizedKeys
+                    }
+                }
+            val normalizedSelfYieldRank = linkedMapOf<HexKey, Int>()
+            config.selfYieldRankByKey.entries
+                .sortedBy { it.key.trim().lowercase() }
+                .forEach { (keyId, rank) ->
+                    val nk = keyId.trim().lowercase()
+                    if (nk.isNotEmpty() && rank >= 1) {
+                        val existing = normalizedSelfYieldRank[nk]
+                        normalizedSelfYieldRank[nk] = if (existing == null) rank else maxOf(existing, rank)
+                    }
+                }
+            val normalizedPinned = linkedMapOf<HexKey, PinnedDkgLeader>()
+            config.pinnedDkgLeaderBySession.entries
+                .forEach { (sessionId, pin) ->
+                    val ns = sessionId.trim().lowercase()
+                    val nslot = pin.slot.trim().lowercase()
+                    if (ns.isNotEmpty() && nslot.isNotEmpty()) {
+                        normalizedPinned[ns] = PinnedDkgLeader(
+                            slot = nslot,
+                            anchorVersion = pin.anchorVersion.coerceIn(0L, CeremonyCustodyPayloadV1.MAX_ANCHOR_VERSION),
+                        )
+                    }
+                }
+            val normalizedRosterEpochs = linkedMapOf<HexKey, Long>()
+            config.reportedRosterEpochBySlot.entries
+                .sortedBy { it.key.trim().lowercase() }
+                .forEach { (slot, epoch) ->
+                    val ns = slot.trim().lowercase()
+                    if (ns.isNotEmpty() && epoch > 0L) {
+                        val existing = normalizedRosterEpochs[ns]
+                        normalizedRosterEpochs[ns] = if (existing == null) epoch else maxOf(existing, epoch)
+                    }
+                }
+            return CeremonyLeadershipConfig(
+                anchorSlot = anchor,
+                anchorVersion = effectiveAnchorVersion,
+                anchorSetBySlot = anchorSetBy,
+                custodiansByKey = normalizedCustodians,
+                reportedHoldingsBySlot = normalizedHoldings,
+                reportedNonHolderBySlot = normalizedNonHolders,
+                reportedYieldedBySlot = normalizedYieldedBySlot,
+                reportedYieldRankBySlot = normalizedYieldRankBySlot,
+                selfYieldedGenerations = normalizedSelfYielded,
+                selfYieldRankByKey = normalizedSelfYieldRank,
+                pinnedDkgLeaderBySession = normalizedPinned,
+                reportedSeqBySlot = normalizedSeqs,
+                reportedStateSeqBySlot = normalizedStateSeqs,
+                reportedAckedStateSeqBySlot = normalizedAckedStateSeqs,
+                reportedRosterEpochBySlot = normalizedRosterEpochs,
+                observedRosterEpoch = config.observedRosterEpoch.coerceAtLeast(0L),
+                observedRosterEpochSinceEpochSeconds = if (config.observedRosterEpoch > 0L) {
+                    config.observedRosterEpochSinceEpochSeconds.coerceAtLeast(0L)
+                } else {
+                    0L
+                },
+                localSeq = config.localSeq.coerceAtLeast(0L),
+                localStateSeq = config.localStateSeq.coerceAtLeast(0L),
+                localAnchorPendingStateSeq = config.localAnchorPendingStateSeq.coerceAtLeast(0L),
+                localHeldSinceStateSeq = normalizedLocalHeldSince,
+                lastPublishedFingerprint = config.lastPublishedFingerprint?.takeIf { it.isNotEmpty() },
+                lastPublishedStateFingerprint = config.lastPublishedStateFingerprint?.takeIf { it.isNotEmpty() },
+            )
+        }
+
+        private fun encodeCeremonyLeadership(config: CeremonyLeadershipConfig): ByteArray {
+            val normalized = normalizeCeremonyLeadership(config)
+            require(normalized.custodiansByKey.size <= MAX_SNAPSHOT_ITEMS) {
+                "Too many ceremony custody entries: ${normalized.custodiansByKey.size}"
+            }
+            require(normalized.reportedHoldingsBySlot.size <= MAX_SNAPSHOT_ITEMS) {
+                "Too many ceremony holding slots: ${normalized.reportedHoldingsBySlot.size}"
+            }
+            require(normalized.reportedNonHolderBySlot.size <= MAX_SNAPSHOT_ITEMS) {
+                "Too many ceremony non-holder slots: ${normalized.reportedNonHolderBySlot.size}"
+            }
+            require(normalized.reportedYieldedBySlot.size <= MAX_SNAPSHOT_ITEMS) {
+                "Too many ceremony yielded slots: ${normalized.reportedYieldedBySlot.size}"
+            }
+            require(normalized.reportedYieldRankBySlot.size <= MAX_SNAPSHOT_ITEMS) {
+                "Too many ceremony yield rank slots: ${normalized.reportedYieldRankBySlot.size}"
+            }
+            require(normalized.reportedSeqBySlot.size <= MAX_SNAPSHOT_ITEMS) {
+                "Too many ceremony seq slots: ${normalized.reportedSeqBySlot.size}"
+            }
+            require(normalized.reportedStateSeqBySlot.size <= MAX_SNAPSHOT_ITEMS) {
+                "Too many ceremony stateSeq slots: ${normalized.reportedStateSeqBySlot.size}"
+            }
+            require(normalized.reportedAckedStateSeqBySlot.size <= MAX_SNAPSHOT_ITEMS) {
+                "Too many ceremony acked stateSeq slots: ${normalized.reportedAckedStateSeqBySlot.size}"
+            }
+            require(normalized.reportedRosterEpochBySlot.size <= MAX_SNAPSHOT_ITEMS) {
+                "Too many ceremony rosterEpoch slots: ${normalized.reportedRosterEpochBySlot.size}"
+            }
+            require(normalized.selfYieldedGenerations.size <= MAX_SNAPSHOT_ITEMS) {
+                "Too many ceremony self-yielded keys: ${normalized.selfYieldedGenerations.size}"
+            }
+            require(normalized.selfYieldRankByKey.size <= MAX_SNAPSHOT_ITEMS) {
+                "Too many ceremony self-yield-rank keys: ${normalized.selfYieldRankByKey.size}"
+            }
+            require(normalized.localHeldSinceStateSeq.size <= MAX_SNAPSHOT_ITEMS) {
+                "Too many ceremony localHeldSinceStateSeq keys: ${normalized.localHeldSinceStateSeq.size}"
+            }
+            require(normalized.pinnedDkgLeaderBySession.size <= MAX_CEREMONY_PIN_ITEMS) {
+                "Too many pinned DKG sessions: ${normalized.pinnedDkgLeaderBySession.size}"
+            }
+            val writer = TlsWriter()
+            writer.putUint16(CEREMONY_LEADERSHIP_VERSION)
+            writer.putOpaque2((normalized.anchorSlot ?: "").encodeToByteArray())
+            writer.putUint32(normalized.custodiansByKey.size.toLong())
+            normalized.custodiansByKey.forEach { (keyId, slots) ->
+                require(slots.size <= MAX_SNAPSHOT_ITEMS) {
+                    "Too many custodian slots for key $keyId: ${slots.size}"
+                }
+                writer.putOpaque2(keyId.encodeToByteArray())
+                writer.putUint32(slots.size.toLong())
+                slots.forEach { slot ->
+                    writer.putOpaque2(slot.encodeToByteArray())
+                }
+            }
+            // v3/v4 synced CRDT metadata
+            writer.putUint64(normalized.anchorVersion)
+            writer.putOpaque2((normalized.anchorSetBySlot ?: "").encodeToByteArray())
+            writer.putUint64(normalized.localSeq)
+            writer.putOpaque2((normalized.lastPublishedFingerprint ?: "").encodeToByteArray())
+            writer.putUint32(normalized.reportedHoldingsBySlot.size.toLong())
+            normalized.reportedHoldingsBySlot.forEach { (slot, genByKey) ->
+                require(genByKey.size <= MAX_SNAPSHOT_ITEMS) {
+                    "Too many held keys for slot $slot: ${genByKey.size}"
+                }
+                writer.putOpaque2(slot.encodeToByteArray())
+                writer.putUint32(genByKey.size.toLong())
+                genByKey.forEach { (keyId, gen) ->
+                    writer.putOpaque2(keyId.encodeToByteArray())
+                    writer.putUint32(gen.toLong())
+                }
+            }
+            writer.putUint32(normalized.reportedNonHolderBySlot.size.toLong())
+            normalized.reportedNonHolderBySlot.forEach { (slot, genByKey) ->
+                require(genByKey.size <= MAX_SNAPSHOT_ITEMS) {
+                    "Too many non-holder keys for slot $slot: ${genByKey.size}"
+                }
+                writer.putOpaque2(slot.encodeToByteArray())
+                writer.putUint32(genByKey.size.toLong())
+                genByKey.forEach { (keyId, gen) ->
+                    writer.putOpaque2(keyId.encodeToByteArray())
+                    writer.putUint32(gen.toLong())
+                }
+            }
+            writer.putUint32(normalized.reportedSeqBySlot.size.toLong())
+            normalized.reportedSeqBySlot.forEach { (slot, seq) ->
+                writer.putOpaque2(slot.encodeToByteArray())
+                writer.putUint64(seq)
+            }
+            writer.putUint32(normalized.selfYieldedGenerations.size.toLong())
+            normalized.selfYieldedGenerations.forEach { (keyId, gen) ->
+                writer.putOpaque2(keyId.encodeToByteArray())
+                writer.putUint32(gen.toLong())
+            }
+            writer.putUint32(normalized.pinnedDkgLeaderBySession.size.toLong())
+            normalized.pinnedDkgLeaderBySession.forEach { (sessionId, pin) ->
+                writer.putOpaque2(sessionId.encodeToByteArray())
+                writer.putOpaque2(pin.slot.encodeToByteArray())
+                writer.putUint64(pin.anchorVersion)
+            }
+            // v4 replicated yield partition + causal stateSeq acks
+            writer.putUint32(normalized.reportedYieldedBySlot.size.toLong())
+            normalized.reportedYieldedBySlot.forEach { (slot, genByKey) ->
+                require(genByKey.size <= MAX_SNAPSHOT_ITEMS) {
+                    "Too many yielded keys for slot $slot: ${genByKey.size}"
+                }
+                writer.putOpaque2(slot.encodeToByteArray())
+                writer.putUint32(genByKey.size.toLong())
+                genByKey.forEach { (keyId, gen) ->
+                    writer.putOpaque2(keyId.encodeToByteArray())
+                    writer.putUint32(gen.toLong())
+                }
+            }
+            writer.putUint32(normalized.reportedStateSeqBySlot.size.toLong())
+            normalized.reportedStateSeqBySlot.forEach { (slot, seq) ->
+                writer.putOpaque2(slot.encodeToByteArray())
+                writer.putUint64(seq)
+            }
+            writer.putUint32(normalized.reportedAckedStateSeqBySlot.size.toLong())
+            normalized.reportedAckedStateSeqBySlot.forEach { (slot, seq) ->
+                writer.putOpaque2(slot.encodeToByteArray())
+                writer.putUint64(seq)
+            }
+            writer.putUint64(normalized.localStateSeq)
+            writer.putUint32(normalized.localHeldSinceStateSeq.size.toLong())
+            normalized.localHeldSinceStateSeq.forEach { (keyId, stateSeq) ->
+                writer.putOpaque2(keyId.encodeToByteArray())
+                writer.putUint64(stateSeq)
+            }
+            writer.putOpaque2((normalized.lastPublishedStateFingerprint ?: "").encodeToByteArray())
+            // v5 monotonic yield ranks + pending self-authored anchor ack barrier
+            writer.putUint32(normalized.reportedYieldRankBySlot.size.toLong())
+            normalized.reportedYieldRankBySlot.forEach { (slot, rankByKey) ->
+                require(rankByKey.size <= MAX_SNAPSHOT_ITEMS) {
+                    "Too many yield rank keys for slot $slot: ${rankByKey.size}"
+                }
+                writer.putOpaque2(slot.encodeToByteArray())
+                writer.putUint32(rankByKey.size.toLong())
+                rankByKey.forEach { (keyId, rank) ->
+                    writer.putOpaque2(keyId.encodeToByteArray())
+                    writer.putUint32(rank.toLong())
+                }
+            }
+            writer.putUint32(normalized.selfYieldRankByKey.size.toLong())
+            normalized.selfYieldRankByKey.forEach { (keyId, rank) ->
+                writer.putOpaque2(keyId.encodeToByteArray())
+                writer.putUint32(rank.toLong())
+            }
+            writer.putUint64(normalized.localAnchorPendingStateSeq)
+            // v6 acknowledged sibling roster epochs + bounded wait timestamp
+            writer.putUint32(normalized.reportedRosterEpochBySlot.size.toLong())
+            normalized.reportedRosterEpochBySlot.forEach { (slot, epoch) ->
+                writer.putOpaque2(slot.encodeToByteArray())
+                writer.putUint64(epoch)
+            }
+            writer.putUint64(normalized.observedRosterEpoch)
+            writer.putUint64(normalized.observedRosterEpochSinceEpochSeconds)
+            return writer.toByteArray().also {
+                require(it.size <= MAX_SNAPSHOT_BYTES) {
+                    "Ceremony leadership snapshot exceeds maximum size: ${it.size}"
+                }
+            }
+        }
+
+        private fun decodePendingSignedStateWork(bytes: ByteArray): List<PendingSignedStateWork> {
+            require(bytes.size <= MAX_SNAPSHOT_BYTES) {
+                "Pending signed-state work snapshot exceeds maximum size: ${bytes.size}"
+            }
+            val reader = TlsReader(bytes)
+            val version = reader.readUint16()
+            require(version == PENDING_SIGNED_STATE_WORK_VERSION) {
+                "Unsupported pending signed-state work snapshot: $version"
+            }
+            val count = reader.readUint32().toInt()
+            require(count in 0..MAX_SNAPSHOT_ITEMS) {
+                "Invalid pending signed-state work count: $count"
+            }
+            val entries = List(count) {
+                val kind = reader.readUint8()
+                val chatRoomId = reader.readOpaque2().decodeToString().lowercase()
+                val targetSlot = reader.readOpaque2().decodeToString().lowercase()
+                val createdAt = reader.readUint64()
+                require(kind == SIGNED_STATE_WORK_PUSH || kind == SIGNED_STATE_WORK_REQUEST) {
+                    "Invalid pending signed-state work kind: $kind"
+                }
+                require(chatRoomId.isNotEmpty() && targetSlot.isNotEmpty()) {
+                    "Pending signed-state work missing required identifiers"
+                }
+                PendingSignedStateWork(
+                    kind = kind,
+                    chatRoomId = chatRoomId,
+                    targetSlot = targetSlot,
+                    createdAt = createdAt,
+                )
+            }
+            require(!reader.hasRemaining) { "Trailing data in pending signed-state work snapshot" }
+            return entries
+        }
+
+        private fun decodeCeremonyLeadership(bytes: ByteArray): CeremonyLeadershipConfig {
+            require(bytes.size <= MAX_SNAPSHOT_BYTES) {
+                "Ceremony leadership snapshot exceeds maximum size: ${bytes.size}"
+            }
+            val reader = TlsReader(bytes)
+            val version = reader.readUint16()
+            require(
+                version == CEREMONY_LEADERSHIP_VERSION_V1 ||
+                    version == CEREMONY_LEADERSHIP_VERSION_V2 ||
+                    version == CEREMONY_LEADERSHIP_VERSION_V3 ||
+                    version == CEREMONY_LEADERSHIP_VERSION_V4 ||
+                    version == CEREMONY_LEADERSHIP_VERSION_V5 ||
+                    version == CEREMONY_LEADERSHIP_VERSION,
+            ) {
+                "Unsupported ceremony leadership snapshot: $version"
+            }
+            val isV3OrNewer = version >= CEREMONY_LEADERSHIP_VERSION_V3
+            val isV4OrNewer = version >= CEREMONY_LEADERSHIP_VERSION_V4
+            val isV5OrNewer = version >= CEREMONY_LEADERSHIP_VERSION_V5
+            val isV6 = version == CEREMONY_LEADERSHIP_VERSION
+            val anchorRaw = reader.readOpaque2().decodeToString().trim().lowercase()
+            val anchor = anchorRaw.takeIf { it.isNotEmpty() }
+            val keyCount = reader.readUint32().toInt()
+            require(keyCount in 0..MAX_SNAPSHOT_ITEMS) {
+                "Invalid ceremony custody key count: $keyCount"
+            }
+            val custodians = linkedMapOf<HexKey, Set<HexKey>>()
+            repeat(keyCount) {
+                val keyId = reader.readOpaque2().decodeToString().trim().lowercase()
+                require(keyId.isNotEmpty()) { "Ceremony custody key id is empty" }
+                val slotCount = reader.readUint32().toInt()
+                require(slotCount in 1..MAX_SNAPSHOT_ITEMS) {
+                    "Invalid ceremony custody slot count for $keyId: $slotCount"
+                }
+                val slots = linkedSetOf<HexKey>()
+                repeat(slotCount) {
+                    val slot = reader.readOpaque2().decodeToString().trim().lowercase()
+                    require(slot.isNotEmpty()) { "Ceremony custody slot is empty for $keyId" }
+                    slots += slot
+                }
+                custodians[keyId] = slots
+            }
+            if (version == CEREMONY_LEADERSHIP_VERSION_V1) {
+                require(!reader.hasRemaining) { "Trailing data in ceremony leadership snapshot" }
+                return CeremonyLeadershipConfig(
+                    anchorSlot = anchor,
+                    anchorVersion = if (anchor != null) 1L else 0L,
+                    anchorSetBySlot = anchor,
+                    custodiansByKey = custodians,
+                )
+            }
+            val anchorVersion = reader.readUint64()
+            require(anchorVersion in 0L..CeremonyCustodyPayloadV1.MAX_ANCHOR_VERSION) {
+                "Invalid ceremony anchor version: $anchorVersion"
+            }
+            val anchorSetBy = reader.readOpaque2().decodeToString().trim().lowercase().takeIf { it.isNotEmpty() }
+            if (isV3OrNewer) {
+                if (anchor != null) {
+                    require(anchorVersion > 0L && anchorSetBy != null) {
+                        "Inconsistent anchor metadata in ceremony leadership snapshot"
+                    }
+                }
+                if (anchorVersion > 0L) {
+                    require(anchorSetBy != null) {
+                        "Missing anchor author for version $anchorVersion"
+                    }
+                }
+            }
+            val localSeq = reader.readUint64()
+            require(localSeq >= 0L) { "Invalid ceremony localSeq: $localSeq" }
+            val lastFingerprint = reader.readOpaque2().decodeToString().takeIf { it.isNotEmpty() }
+            val holdingSlotCount = reader.readUint32().toInt()
+            require(holdingSlotCount in 0..MAX_SNAPSHOT_ITEMS) {
+                "Invalid ceremony holding slot count: $holdingSlotCount"
+            }
+            val reportedHoldings = linkedMapOf<HexKey, Map<HexKey, Int>>()
+            repeat(holdingSlotCount) {
+                val slot = reader.readOpaque2().decodeToString().trim().lowercase()
+                require(slot.isNotEmpty()) { "Ceremony holding slot is empty" }
+                val heldCount = reader.readUint32().toInt()
+                require(heldCount in 1..MAX_SNAPSHOT_ITEMS) {
+                    "Invalid ceremony held key count for $slot: $heldCount"
+                }
+                val keys = linkedMapOf<HexKey, Int>()
+                repeat(heldCount) {
+                    val keyId = reader.readOpaque2().decodeToString().trim().lowercase()
+                    require(keyId.isNotEmpty()) { "Ceremony held key id is empty for $slot" }
+                    if (isV3OrNewer) {
+                        val rawGen = reader.readUint32()
+                        require(rawGen in 0L..Int.MAX_VALUE.toLong()) { "Invalid ceremony held generation: $rawGen" }
+                        keys[keyId] = rawGen.toInt()
+                    }
+                }
+                if (isV3OrNewer) {
+                    reportedHoldings[slot] = keys
+                }
+            }
+            val reportedNonHolders = linkedMapOf<HexKey, Map<HexKey, Int>>()
+            if (isV3OrNewer) {
+                val nonHolderSlotCount = reader.readUint32().toInt()
+                require(nonHolderSlotCount in 0..MAX_SNAPSHOT_ITEMS) {
+                    "Invalid ceremony non-holder slot count: $nonHolderSlotCount"
+                }
+                repeat(nonHolderSlotCount) {
+                    val slot = reader.readOpaque2().decodeToString().trim().lowercase()
+                    require(slot.isNotEmpty()) { "Ceremony non-holder slot is empty" }
+                    val nonHolderCount = reader.readUint32().toInt()
+                    require(nonHolderCount in 1..MAX_SNAPSHOT_ITEMS) {
+                        "Invalid ceremony non-holder key count for $slot: $nonHolderCount"
+                    }
+                    val keys = linkedMapOf<HexKey, Int>()
+                    repeat(nonHolderCount) {
+                        val keyId = reader.readOpaque2().decodeToString().trim().lowercase()
+                        require(keyId.isNotEmpty()) { "Ceremony non-holder key id is empty for $slot" }
+                        val rawGen = reader.readUint32()
+                        require(rawGen in 0L..Int.MAX_VALUE.toLong()) { "Invalid ceremony non-holder generation: $rawGen" }
+                        keys[keyId] = rawGen.toInt()
+                    }
+                    reportedNonHolders[slot] = keys
+                }
+            }
+            val seqSlotCount = reader.readUint32().toInt()
+            require(seqSlotCount in 0..MAX_SNAPSHOT_ITEMS) {
+                "Invalid ceremony seq slot count: $seqSlotCount"
+            }
+            val reportedSeqs = linkedMapOf<HexKey, Long>()
+            repeat(seqSlotCount) {
+                val slot = reader.readOpaque2().decodeToString().trim().lowercase()
+                require(slot.isNotEmpty()) { "Ceremony seq slot is empty" }
+                val seq = reader.readUint64()
+                require(seq > 0L) { "Invalid ceremony seq for $slot: $seq" }
+                if (isV3OrNewer) {
+                    reportedSeqs[slot] = seq
+                }
+            }
+            val selfYielded = linkedMapOf<HexKey, Int>()
+            val pinnedDkgLeaders = linkedMapOf<HexKey, PinnedDkgLeader>()
+            val reportedYielded = linkedMapOf<HexKey, Map<HexKey, Int>>()
+            val reportedYieldRanks = linkedMapOf<HexKey, Map<HexKey, Int>>()
+            val selfYieldRanks = linkedMapOf<HexKey, Int>()
+            val reportedStateSeqs = linkedMapOf<HexKey, Long>()
+            val reportedAckedStateSeqs = linkedMapOf<HexKey, Long>()
+            val reportedRosterEpochs = linkedMapOf<HexKey, Long>()
+            var observedRosterEpoch = 0L
+            var observedRosterEpochSinceEpochSeconds = 0L
+            var localStateSeq = 0L
+            var localAnchorPendingStateSeq = 0L
+            val localHeldSinceStateSeq = linkedMapOf<HexKey, Long>()
+            var lastStateFingerprint: String? = null
+            if (isV3OrNewer && reader.hasRemaining) {
+                val yieldedCount = reader.readUint32().toInt()
+                require(yieldedCount in 0..MAX_SNAPSHOT_ITEMS) {
+                    "Invalid ceremony self-yielded key count: $yieldedCount"
+                }
+                repeat(yieldedCount) {
+                    val keyId = reader.readOpaque2().decodeToString().trim().lowercase()
+                    require(keyId.isNotEmpty()) { "Ceremony self-yielded key id is empty" }
+                    val rawGen = reader.readUint32()
+                    require(rawGen in 0L..Int.MAX_VALUE.toLong()) { "Invalid ceremony self-yielded generation: $rawGen" }
+                    val gen = rawGen.toInt()
+                    val existing = selfYielded[keyId]
+                    selfYielded[keyId] = if (existing == null) gen else minOf(existing, gen)
+                }
+                if (isV4OrNewer || reader.hasRemaining) {
+                    val pinnedCount = reader.readUint32().toInt()
+                    require(pinnedCount in 0..MAX_SNAPSHOT_ITEMS) {
+                        "Invalid pinned DKG session count: $pinnedCount"
+                    }
+                    repeat(pinnedCount) {
+                        val sessionId = reader.readOpaque2().decodeToString().trim().lowercase()
+                        val slot = reader.readOpaque2().decodeToString().trim().lowercase()
+                        val pinAnchorVersion = if (isV4OrNewer) {
+                            val parsed = reader.readUint64()
+                            require(parsed in 0L..CeremonyCustodyPayloadV1.MAX_ANCHOR_VERSION) {
+                                "Invalid pinned DKG anchorVersion: $parsed"
+                            }
+                            parsed
+                        } else {
+                            0L
+                        }
+                        require(sessionId.isNotEmpty() && slot.isNotEmpty()) {
+                            "Pinned DKG session entry is empty"
+                        }
+                        if (pinnedDkgLeaders.size < MAX_CEREMONY_PIN_ITEMS || pinnedDkgLeaders.containsKey(sessionId)) {
+                            pinnedDkgLeaders[sessionId] = PinnedDkgLeader(slot = slot, anchorVersion = pinAnchorVersion)
+                        }
+                    }
+                }
+                if (isV4OrNewer) {
+                    val yieldedSlotCount = reader.readUint32().toInt()
+                    require(yieldedSlotCount in 0..MAX_SNAPSHOT_ITEMS) {
+                        "Invalid ceremony yielded slot count: $yieldedSlotCount"
+                    }
+                    repeat(yieldedSlotCount) {
+                        val slot = reader.readOpaque2().decodeToString().trim().lowercase()
+                        require(slot.isNotEmpty()) { "Ceremony yielded slot is empty" }
+                        val keyCountForSlot = reader.readUint32().toInt()
+                        require(keyCountForSlot in 1..MAX_SNAPSHOT_ITEMS) {
+                            "Invalid ceremony yielded key count for $slot: $keyCountForSlot"
+                        }
+                        val keys = linkedMapOf<HexKey, Int>()
+                        repeat(keyCountForSlot) {
+                            val keyId = reader.readOpaque2().decodeToString().trim().lowercase()
+                            require(keyId.isNotEmpty()) { "Ceremony yielded key id is empty for $slot" }
+                            val rawGen = reader.readUint32()
+                            require(rawGen in 0L..Int.MAX_VALUE.toLong()) { "Invalid ceremony yielded generation: $rawGen" }
+                            keys[keyId] = rawGen.toInt()
+                        }
+                        reportedYielded[slot] = keys
+                    }
+                    val stateSeqCount = reader.readUint32().toInt()
+                    require(stateSeqCount in 0..MAX_SNAPSHOT_ITEMS) {
+                        "Invalid ceremony stateSeq slot count: $stateSeqCount"
+                    }
+                    repeat(stateSeqCount) {
+                        val slot = reader.readOpaque2().decodeToString().trim().lowercase()
+                        require(slot.isNotEmpty()) { "Ceremony stateSeq slot is empty" }
+                        val seq = reader.readUint64()
+                        require(seq > 0L) { "Invalid ceremony stateSeq for $slot: $seq" }
+                        reportedStateSeqs[slot] = seq
+                    }
+                    val ackedCount = reader.readUint32().toInt()
+                    require(ackedCount in 0..MAX_SNAPSHOT_ITEMS) {
+                        "Invalid ceremony acked stateSeq slot count: $ackedCount"
+                    }
+                    repeat(ackedCount) {
+                        val slot = reader.readOpaque2().decodeToString().trim().lowercase()
+                        require(slot.isNotEmpty()) { "Ceremony acked stateSeq slot is empty" }
+                        val seq = reader.readUint64()
+                        require(seq > 0L) { "Invalid ceremony acked stateSeq for $slot: $seq" }
+                        reportedAckedStateSeqs[slot] = seq
+                    }
+                    localStateSeq = reader.readUint64()
+                    require(localStateSeq >= 0L) { "Invalid ceremony localStateSeq: $localStateSeq" }
+                    val heldSinceCount = reader.readUint32().toInt()
+                    require(heldSinceCount in 0..MAX_SNAPSHOT_ITEMS) {
+                        "Invalid ceremony localHeldSinceStateSeq count: $heldSinceCount"
+                    }
+                    repeat(heldSinceCount) {
+                        val keyId = reader.readOpaque2().decodeToString().trim().lowercase()
+                        require(keyId.isNotEmpty()) { "Ceremony localHeldSinceStateSeq key id is empty" }
+                        val seq = reader.readUint64()
+                        require(seq > 0L) { "Invalid ceremony localHeldSinceStateSeq for $keyId: $seq" }
+                        localHeldSinceStateSeq[keyId] = seq
+                    }
+                    lastStateFingerprint = reader.readOpaque2().decodeToString().takeIf { it.isNotEmpty() }
+                }
+                if (isV5OrNewer) {
+                    val rankSlotCount = reader.readUint32().toInt()
+                    require(rankSlotCount in 0..MAX_SNAPSHOT_ITEMS) {
+                        "Invalid ceremony yield rank slot count: $rankSlotCount"
+                    }
+                    repeat(rankSlotCount) {
+                        val slot = reader.readOpaque2().decodeToString().trim().lowercase()
+                        require(slot.isNotEmpty()) { "Ceremony yield rank slot is empty" }
+                        val keyCountForSlot = reader.readUint32().toInt()
+                        require(keyCountForSlot in 1..MAX_SNAPSHOT_ITEMS) {
+                            "Invalid ceremony yield rank key count for $slot: $keyCountForSlot"
+                        }
+                        val keys = linkedMapOf<HexKey, Int>()
+                        repeat(keyCountForSlot) {
+                            val keyId = reader.readOpaque2().decodeToString().trim().lowercase()
+                            require(keyId.isNotEmpty()) { "Ceremony yield rank key id is empty for $slot" }
+                            val rawRank = reader.readUint32()
+                            require(rawRank in 1L..Int.MAX_VALUE.toLong()) { "Invalid ceremony yield rank: $rawRank" }
+                            keys[keyId] = rawRank.toInt()
+                        }
+                        reportedYieldRanks[slot] = keys
+                    }
+                    val selfRankCount = reader.readUint32().toInt()
+                    require(selfRankCount in 0..MAX_SNAPSHOT_ITEMS) {
+                        "Invalid ceremony self yield rank count: $selfRankCount"
+                    }
+                    repeat(selfRankCount) {
+                        val keyId = reader.readOpaque2().decodeToString().trim().lowercase()
+                        require(keyId.isNotEmpty()) { "Ceremony self yield rank key id is empty" }
+                        val rawRank = reader.readUint32()
+                        require(rawRank in 1L..Int.MAX_VALUE.toLong()) { "Invalid ceremony self yield rank: $rawRank" }
+                        selfYieldRanks[keyId] = rawRank.toInt()
+                    }
+                    localAnchorPendingStateSeq = reader.readUint64()
+                    require(localAnchorPendingStateSeq >= 0L) {
+                        "Invalid ceremony localAnchorPendingStateSeq: $localAnchorPendingStateSeq"
+                    }
+                }
+                if (isV6) {
+                    val rosterEpochCount = reader.readUint32().toInt()
+                    require(rosterEpochCount in 0..MAX_SNAPSHOT_ITEMS) {
+                        "Invalid ceremony rosterEpoch slot count: $rosterEpochCount"
+                    }
+                    repeat(rosterEpochCount) {
+                        val slot = reader.readOpaque2().decodeToString().trim().lowercase()
+                        require(slot.isNotEmpty()) { "Ceremony rosterEpoch slot is empty" }
+                        val epoch = reader.readUint64()
+                        require(epoch > 0L) { "Invalid ceremony rosterEpoch for $slot: $epoch" }
+                        reportedRosterEpochs[slot] = epoch
+                    }
+                    observedRosterEpoch = reader.readUint64()
+                    require(observedRosterEpoch >= 0L) {
+                        "Invalid ceremony observedRosterEpoch: $observedRosterEpoch"
+                    }
+                    observedRosterEpochSinceEpochSeconds = reader.readUint64()
+                    require(observedRosterEpochSinceEpochSeconds >= 0L) {
+                        "Invalid ceremony observedRosterEpochSinceEpochSeconds: $observedRosterEpochSinceEpochSeconds"
+                    }
+                }
+            }
+            require(!reader.hasRemaining) { "Trailing data in ceremony leadership snapshot" }
+            val effectiveYielded = if (isV4OrNewer) reportedYielded else reportedNonHolders
+            return CeremonyLeadershipConfig(
+                anchorSlot = anchor,
+                anchorVersion = if (anchor != null && anchorVersion == 0L) 1L else anchorVersion,
+                anchorSetBySlot = if (anchor != null) (anchorSetBy ?: anchor) else anchorSetBy,
+                custodiansByKey = custodians,
+                reportedHoldingsBySlot = if (isV3OrNewer) reportedHoldings else emptyMap(),
+                reportedNonHolderBySlot = if (isV3OrNewer) reportedNonHolders else emptyMap(),
+                reportedYieldedBySlot = if (isV3OrNewer) effectiveYielded else emptyMap(),
+                reportedYieldRankBySlot = if (isV5OrNewer) reportedYieldRanks else emptyMap(),
+                selfYieldedGenerations = if (isV3OrNewer) selfYielded else emptyMap(),
+                selfYieldRankByKey = if (isV5OrNewer) selfYieldRanks else emptyMap(),
+                pinnedDkgLeaderBySession = if (isV3OrNewer) pinnedDkgLeaders else emptyMap(),
+                reportedSeqBySlot = if (isV3OrNewer) reportedSeqs else emptyMap(),
+                reportedStateSeqBySlot = if (isV4OrNewer) reportedStateSeqs else emptyMap(),
+                reportedAckedStateSeqBySlot = if (isV4OrNewer) reportedAckedStateSeqs else emptyMap(),
+                reportedRosterEpochBySlot = if (isV6) reportedRosterEpochs else emptyMap(),
+                observedRosterEpoch = if (isV6) observedRosterEpoch else 0L,
+                observedRosterEpochSinceEpochSeconds = if (isV6) observedRosterEpochSinceEpochSeconds else 0L,
+                localSeq = localSeq,
+                localStateSeq = if (isV4OrNewer) localStateSeq else localSeq,
+                localAnchorPendingStateSeq = if (isV5OrNewer) localAnchorPendingStateSeq else 0L,
+                localHeldSinceStateSeq = if (isV4OrNewer) localHeldSinceStateSeq else emptyMap(),
+                lastPublishedFingerprint = if (isV6) lastFingerprint else null,
+                lastPublishedStateFingerprint = if (isV6) lastStateFingerprint else null,
+            )
         }
     }
 }

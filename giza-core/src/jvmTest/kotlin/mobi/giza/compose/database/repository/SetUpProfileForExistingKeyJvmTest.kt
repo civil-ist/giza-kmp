@@ -3,7 +3,6 @@ package mobi.giza.compose.database.repository
 import androidx.room3.Room
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import mobi.giza.compose.database.GizaDatabase
@@ -15,6 +14,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import mobi.giza.compose.database.closeAfterJoining
 
 /**
  * The exit from a sign-in that found nothing, at the rows.
@@ -36,8 +36,7 @@ class SetUpProfileForExistingKeyJvmTest {
 
     @AfterTest
     fun closeDb() {
-        scope.cancel()
-        db.close()
+        runBlocking { db.closeAfterJoining(scope) }
     }
 
     @Test

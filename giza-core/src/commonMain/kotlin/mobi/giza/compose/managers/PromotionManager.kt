@@ -2,6 +2,7 @@ package mobi.giza.compose.managers
 
 import androidx.room3.withWriteTransaction
 import co.touchlab.kermit.Logger
+import com.vitorpamplona.crypto.random.RandomInstance
 import com.vitorpamplona.marmot.appComponents.AccountDevicesV1
 import com.vitorpamplona.marmot.appComponents.AdminPolicyV1
 import com.vitorpamplona.marmot.groups.currentAdminIdentities
@@ -753,7 +754,7 @@ object PromotionManager {
         val newId = table.size - 1
         val newEntry = roster.getOrNull(newId)
 
-        val state = GroupKeyStateManager.stateFrom(localChatRoom.chatRoom.id, keyStateEvent)
+        val state = GroupKeyStateManager.stateFrom(localChatRoom.chatRoom.id, keyStateEvent)?.keyState
         val signedGen = GroupKeyStateEvent.parseShareGeneration(keyStateEvent.tags).getOrNull()
         val signedBindings = signedGen?.bindings.orEmpty().associateBy { it.participantId }
         val signedRetired = signedGen?.retiredIds.orEmpty().toSet()
@@ -792,6 +793,13 @@ object PromotionManager {
         }
 
         val now = Clock.System.now()
+        val repairSessionId = RandomInstance.bytes(32).toHex()
+        val repairTargetLeadership = DeviceCeremonyLeadership.pinShareRepairTargetLeaderIfUnset(
+            database = database,
+            userPublicKey = me,
+            keyId = keyId,
+            repairSessionId = repairSessionId,
+        )
         ensureAdminsReady(database)
         val accepted = database.marmotEngine.withStateTransition {
             val adminsNow = currentAdminsForHandover(database, localChatRoom.chatRoom.id)
@@ -849,7 +857,18 @@ object PromotionManager {
                     )
                 }
                 GroupKeyStateManager.record(database, localChatRoom.chatRoom.id, keyStateEvent)
-                ShareRepairManager.requestRepairLocked(database, localChatRoom, me, nostrPrivateKey, key, targetId = newId, nParticipants = newId)
+                if (repairTargetLeadership.isLeader) {
+                    ShareRepairManager.requestRepairLocked(
+                        database = database,
+                        localChatRoom = localChatRoom,
+                        userPublicKey = me,
+                        nostrPrivateKey = nostrPrivateKey,
+                        key = key,
+                        targetId = newId,
+                        nParticipants = newId,
+                        sessionId = repairSessionId,
+                    )
+                }
                 key
             }
             key != null
@@ -876,7 +895,7 @@ object PromotionManager {
                 Json.parseToJsonElement(handover.content).jsonObject["keyState"]?.jsonPrimitive?.content
             }.getOrNull() ?: return@forEach
             val keyStateEvent = Event.fromJsonOrNull(keyStateJson) ?: return@forEach
-            val candidate = GroupKeyStateManager.stateFrom(handover.chatRoomId, keyStateEvent) ?: return@forEach
+            val candidate = GroupKeyStateManager.stateFrom(handover.chatRoomId, keyStateEvent)?.keyState ?: return@forEach
             val known = database.groupKeyStateDao().getByChatRoomId(handover.chatRoomId)
             if (known != null) {
                 val knownGen = known.generation ?: 0

@@ -62,6 +62,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
+import mobi.giza.compose.database.cancelAndJoin
 import mobi.giza.compose.database.model.ChatMessage
 import mobi.giza.compose.database.model.ChatRoom
 import mobi.giza.compose.database.model.DkgParticipantMessage
@@ -1262,7 +1263,7 @@ class GroupBunkerJvmTest {
             )
         } finally {
             manager.stopAll()
-            scope.cancel()
+            scope.cancelAndJoin()
         }
     }
 

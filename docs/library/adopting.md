@@ -117,7 +117,12 @@ GizaApp(navController, runtime, ui = GizaUiExtensions(colorSchemes = CivilistCol
 
 - **Kinds** go outside the library's bands ([kind-registry.md](../kind-registry.md)). `GizaExtensions`
   refuses one inside, except a retired wallet kind a host signs itself. A `HostKind` can carry a check
-  the device runs before signing, and an expiry class for wrapped events.
+  the device runs before signing, an expiry class for wrapped events, the words a proposal of it is
+  shown in (`describe`, in place of "Event of kind N"), and the room's line when the group's own
+  signature on one arrives (`line`, a system line in the host's words; asked only for an event the
+  group's key verifies), and whether the group says it publicly (`broadcast`: a member may send it
+  from the broadcast screen, which sends nothing else it does not know is public, to relays the host
+  names beside the group's own). Curare's curated lists use the last three.
 - **Screens and items:** `GizaUiExtensions.destinations` adds the host's routes to the graph, and
   `topLevelDestinations` adds items after Messages, Search and Profile.
 - **Profile rows:** `GizaUiExtensions.profileActions` adds rows to the active profile screen; a
@@ -159,8 +164,48 @@ GizaApp(navController, runtime, ui = GizaUiExtensions(colorSchemes = CivilistCol
 
 A host whose database is Giza's lineage -- civil.ist, forked at Giza's schema 65 -- opens its existing
 `aux.db` through the library's own migrations. A host on Bennu's numbering (Curare at 25, Mantra at 26)
-cannot: those numbers mean other tables. It imports once, through the importer Phases 8d and 9e
-describe, which is not built yet.
+cannot: those numbers mean other tables. It imports once (D11), through
+`mobi.giza.compose.database.importing`:
+
+```kotlin
+val ledger = LegacyImportLedger(database)
+when (ledger.onLaunch()) {                          // opens and verifies the library database; throws if it fails
+    NOT_IMPORTED -> if (oldFile.exists()) openLegacyReadOnly(oldFile.path).use { old ->
+        log(database.importLegacy(old))             // all or nothing; what came across, what was dropped and why
+    }
+    READY_TO_RETIRE -> ledger.retire(oldFile.path)  // false if a file survived: tried again next launch
+    IMPORTED, RETIRED -> Unit
+}
+```
+
+- Nothing is taken on the host's word. The import's own transaction writes a `LegacyImportRecord`, so
+  an import is recorded exactly when it committed. `onLaunch` opens the library database -- its key,
+  the state epoch, every FROST session against the ledger -- before it reads that record, and a
+  database that fails the check throws there, before anything is deleted.
+- The old file may go only in a launch after the import's, once that check has passed. `retire`
+  deletes the main file first and touches nothing else while it survives, since a `-wal` can hold
+  rows the main file lacks; then the `-wal`, `-shm` and `-journal`. Each is gone only when its
+  directory reads and does not name it, or that directory is itself proven gone: an error deleting
+  or looking is never taken for absence. It is recorded retired only then. A path that would reach
+  any of the library database's own files -- main, `-wal`, `-shm`, `-journal`, however spelled -- is
+  refused before anything is deleted.
+- An import goes only into an empty library database: a row in any table but the library's own
+  bookkeeping refuses it (`LegacyImportRefusedException`), and the old file stays. So the host imports
+  first, before anything else writes to the library database.
+- The old file is opened read-only and never written. A failure rolls the whole import back, so the
+  old database stays in charge; the host retries, or keeps its old build.
+- Tables and columns are matched by name, which holds for a Bennu-family schema: Curare's v26 is
+  column for column a subset of v74, and every one of its 45 tables is in the plan. What the library
+  has no table or column for, rows whose parent never came, rows its constraints refuse, and rows
+  with an enum name the library lacks (which Room could not read back) are dropped and counted in
+  the `LegacyImportReport`. A host table is only ever counted, whatever it is named.
+- Secrets (MLS state, key-package private keys, DKG randomness and shares) are sealed under the
+  library's key as they are inserted. One already sealed under another database's key is dropped.
+- Every FROST nonce is retired, and a signing session that had not finished comes in failed: if an
+  import fails and the old build signs on, a retry must not bring the same nonces. The group
+  proposes again. Finished sessions are authenticated into the ledger.
+- A table the library adds that a host's database could carry needs a line in
+  `LegacyImportPlan.Default`, or it is dropped as `NOT_IN_PLAN`.
 
 ## The canary (Phase 6)
 

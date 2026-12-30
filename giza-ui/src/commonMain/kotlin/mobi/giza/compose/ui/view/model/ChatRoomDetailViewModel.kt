@@ -133,12 +133,14 @@ class ChatRoomDetailViewModel(
                 val isDisbanded = group?.currentGroupState()?.isDisbanded == true
                 val canGovern = group != null && group.isLocalAdmin() && !isDisbanded && localChatRoom.chatRoom.leftGroupAt == null
 
-                val groupKeyState = chatRepository.groupKeyState(chatRoomId)
+                val localGroupKeyState = chatRepository.groupKeyState(chatRoomId)
+                val groupKeyState = localGroupKeyState?.keyState
                 // W5: a guarded group's subgroups have to be guarded, which Giza
-                // cannot certify -- docs/giza-wallet-removal.md.
-                val subgroupsNeedAWallet = groupKeyState?.birthCertificateJson
-                    ?.let { Event.fromJsonOrNull(it) }
-                    ?.let(WalletRefusal::isGuarded) == true
+                // cannot certify -- docs/giza-wallet-removal.md. Any one parent
+                // that decided so is enough.
+                val subgroupsNeedAWallet = localGroupKeyState?.parents.orEmpty().any { parent ->
+                    Event.fromJsonOrNull(parent.birthCertificateJson)?.let(WalletRefusal::isGuarded) == true
+                }
 
                 val shares = chatRepository.sharesSummary(localChatRoom)
                 // Who governs, and what this device may do about it, from the group's
@@ -183,7 +185,7 @@ class ChatRoomDetailViewModel(
                     groupKeyState = groupKeyState,
                     signedGroupKeyStateEvent = chatRepository.signedGroupKeyStateEvent(chatRoomId),
                     subgroups = chatRepository.subgroupsOf(chatRoomId),
-                    parentChatRoomId = chatRepository.parentOf(chatRoomId),
+                    parentChatRoomIds = chatRepository.parentsOf(chatRoomId),
                     canAddSubgroup = canSign && !subgroupsNeedAWallet,
                     groupNostrProfile = chatRepository.groupNostrProfile(chatRoomId),
                     groupPosts = chatRepository.groupPosts(chatRoomId),
@@ -237,6 +239,7 @@ class ChatRoomDetailViewModel(
                             ?: publicKey.take(SHORTENED_PUBLIC_KEY_LENGTH)
                     },
                     multiDeviceStatus = multiDeviceStatus,
+                    canSign = canSign,
                 )
             }
             localChatRoom?.let { observeShares(it.chatRoom.id) }

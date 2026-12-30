@@ -12,6 +12,7 @@ import fr.acinq.bitcoin.PrivateKey
 import fr.acinq.bitcoin.XonlyPublicKey
 import fr.acinq.bitcoin.crypto.frost.Frost
 import fr.acinq.bitcoin.crypto.frost.KeyMaterial
+import mobi.giza.compose.nostr.subgroup.SubgroupLineage
 import mobi.giza.compose.nostr.subgroup.SubgroupParentage
 import mobi.giza.compose.nostr.subgroup.SubgroupBirthCertificateEvent
 import fr.acinq.bitcoin.crypto.frost.Session
@@ -720,7 +721,7 @@ class SignedGroupKeyStateTest {
         listOf(creator, other).forEach { device ->
             createAdminRoom(device)
 
-            val adopted = GroupKeyStateManager.adopt(device.db, adminRoomId)
+            val adopted = GroupKeyStateManager.adopt(device.db, adminRoomId)?.keyState
             assertNotNull(adopted, "a room should adopt the state its group signed for it")
 
             assertEquals(adminRoomId, adopted.chatRoomId)
@@ -759,8 +760,8 @@ class SignedGroupKeyStateTest {
 
         createAdminRoom(creator)
 
-        val first = GroupKeyStateManager.adopt(creator.db, adminRoomId)
-        val second = GroupKeyStateManager.adopt(creator.db, adminRoomId)
+        val first = GroupKeyStateManager.adopt(creator.db, adminRoomId)?.keyState
+        val second = GroupKeyStateManager.adopt(creator.db, adminRoomId)?.keyState
 
         assertNotNull(first)
         assertNotNull(second)
@@ -1076,6 +1077,58 @@ class SignedGroupKeyStateTest {
             assertEquals(listOf("Sepedi", "isiZulu", "Setswana"), notes)
         }
     }
+
+    /**
+     * A wave of one kind is one line in the transcript, not one per event (Mantra,
+     * 226653d2). Three posts would otherwise file three identical "the group posted
+     * in its own name" lines under the session's own "the group signed 3 events",
+     * on every device.
+     */
+    @Test
+    fun `a batch of one kind files the session's line, not one per event`() = runBlocking {
+        val creator = device(members[0], signerIndex = 0)
+        val other = device(members[1], signerIndex = 1)
+
+        val session = FrostSigningManager.proposeSigningBatch(
+            database = creator.db,
+            localChatRoom = creator.room,
+            userPublicKey = creator.publicKey,
+            events = posts()
+        )
+        pump(creator, other)
+        FrostSigningManager.approve(other.db, other.room, session.id)
+        pump(creator, other)
+
+        listOf(creator, other).forEach { device ->
+            assertEquals(3, device.items(session.id).count { it.signature != null })
+            assertEquals(0, device.lines(ChatMessage.TYPE_GROUP_POST_SIGNED), "no line per post of a wave")
+            assertEquals(1, device.lines(ChatMessage.TYPE_FROST_COMPLETE), "the session's line speaks for them")
+        }
+    }
+
+    /** The control for the test above: a session of one post files that post's line. */
+    @Test
+    fun `a batch of one files that event's line`() = runBlocking {
+        val creator = device(members[0], signerIndex = 0)
+        val other = device(members[1], signerIndex = 1)
+
+        val session = FrostSigningManager.proposeSigningBatch(
+            database = creator.db,
+            localChatRoom = creator.room,
+            userPublicKey = creator.publicKey,
+            events = posts().take(1)
+        )
+        pump(creator, other)
+        FrostSigningManager.approve(other.db, other.room, session.id)
+        pump(creator, other)
+
+        listOf(creator, other).forEach { device ->
+            assertEquals(1, device.lines(ChatMessage.TYPE_GROUP_POST_SIGNED))
+        }
+    }
+
+    private suspend fun Device.lines(type: String) =
+        db.chatMessageDao().getChatMessagesByChatRoomId(roomId).count { it.chatMessage.messageType == type }
 
     /**
      * A proposal is the one place a remote party decides how much work everybody
@@ -1617,9 +1670,11 @@ class SignedGroupKeyStateTest {
             localChatRoom = creator.room,
             userPublicKey = creator.publicKey,
             key = ceremonyOn(creator),
-            parent = SubgroupParentage(
-                parentChatRoomId = parentRoomId,
-                certificate = certificate
+            lineage = SubgroupLineage.of(
+                SubgroupParentage(
+                    parentChatRoomId = parentRoomId,
+                    certificate = certificate
+                )
             )
         )
         pump(creator, other)
@@ -1632,9 +1687,10 @@ class SignedGroupKeyStateTest {
 
             // The whole join. Neither device was sent a row; both derived the
             // event from their own items, both re-ran `certifies` against the
-            // parent's id, and both wrote the same two columns.
-            assertEquals(parentRoomId, state.parentChatRoomId)
-            assertEquals(certificate.toJson(), state.birthCertificateJson)
+            // parent's id, and both wrote the same parent row.
+            val parents = device.db.groupKeyStateDao().getParentsByChatRoomId(state.chatRoomId)
+            assertEquals(listOf(parentRoomId), parents.map { it.parentChatRoomId })
+            assertEquals(certificate.toJson(), parents.single().birthCertificateJson)
             assertTrue(state.verifies())
         }
     }
@@ -1654,9 +1710,11 @@ class SignedGroupKeyStateTest {
                 localChatRoom = creator.room,
                 userPublicKey = creator.publicKey,
                 key = ceremonyOn(creator),
-                parent = SubgroupParentage(
-                    parentChatRoomId = parentRoomId,
-                    certificate = birthCertificate(subgroupChatRoomId = parentRoomId)
+                lineage = SubgroupLineage.of(
+                    SubgroupParentage(
+                        parentChatRoomId = parentRoomId,
+                        certificate = birthCertificate(subgroupChatRoomId = parentRoomId)
+                    )
                 )
             )
         }
@@ -1666,7 +1724,7 @@ class SignedGroupKeyStateTest {
     }
 
     @Test
-    fun `a state signed with no parentage keeps both columns null`() = runBlocking {
+    fun `a state signed with no parentage files no parent rows`() = runBlocking {
         val creator = device(members[0], signerIndex = 0)
         val other = device(members[1], signerIndex = 1)
 
@@ -1684,8 +1742,7 @@ class SignedGroupKeyStateTest {
         // does every top-level group made after.
         listOf(creator, other).forEach { device ->
             val state = assertNotNull(device.keyState())
-            assertNull(state.parentChatRoomId)
-            assertNull(state.birthCertificateJson)
+            assertTrue(device.db.groupKeyStateDao().getParentsByChatRoomId(state.chatRoomId).isEmpty())
         }
     }
 

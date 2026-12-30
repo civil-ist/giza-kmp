@@ -96,9 +96,8 @@ object MarmotGroupCreation {
      * appended to it, because MIP-01 has no field for one and the path is what
      * rebuilds the `TweakCache` a signing session needs.
      *
-     * [parentChatRoomId] is written onto the room when this is a subgroup. It is
-     * the verified value off the child's own key state -- never a claim off a
-     * proposal.
+     * A subgroup's parents come with its key state, which [GroupKeyStateManager.adopt]
+     * files with the room: the verified lineage, never a claim off a proposal.
      *
      * [name] is made [MarmotGroupName.bare] here rather than trusted from the
      * caller: the room is stored and sent under its bare name, and drawn in
@@ -117,7 +116,6 @@ object MarmotGroupCreation {
         userPublicKey: HexKey,
         keyPair: KeyPair,
         path: List<Long> = SharedKeyDerivation.MARMOT_ADMIN_GROUP_PATH,
-        parentChatRoomId: HexKey? = null,
         keyPackageLookupTimeout: Long = KEY_PACKAGE_LOOKUP_TIMEOUT,
         profile: MarmotProfile = MarmotProfile.DEFAULT_FOR_NEW_ROOMS,
         signer: NostrSigner? = null,
@@ -199,15 +197,6 @@ object MarmotGroupCreation {
 
         chatRepository.recordMarmotRouting(chatRoomId = groupId, routingId = created.routingId)
 
-        if (parentChatRoomId != null) {
-            // Written after the room exists rather than passed into its creation,
-            // because `getOrCreateChatRoom` is shared with every other way a room
-            // appears and none of them has a parent to hand it.
-            database.chatRoomDao().upsert(
-                localChatRoom.chatRoom.copy(parentChatRoomId = parentChatRoomId)
-            )
-        }
-
         // The room comes into existence already knowing what it signs with. The
         // group agreed that before any of this ran and this device has been
         // holding the signed statement since; this is simply the first moment
@@ -270,7 +259,6 @@ object MarmotGroupCreation {
         ceremony: DkgSession,
         ceremonyRoom: LocalChatRoom,
         keyPair: KeyPair,
-        parentChatRoomId: HexKey? = null,
         keyPackageLookupTimeout: Long = KEY_PACKAGE_LOOKUP_TIMEOUT,
         profile: MarmotProfile = MarmotProfile.DEFAULT_FOR_NEW_ROOMS,
         signer: NostrSigner? = null,
@@ -298,7 +286,6 @@ object MarmotGroupCreation {
             minimumAdmins = Quorum.minimumAdmins(ceremony.threshold),
             userPublicKey = ceremony.userPublicKey,
             keyPair = keyPair,
-            parentChatRoomId = parentChatRoomId,
             keyPackageLookupTimeout = keyPackageLookupTimeout,
             profile = profile,
             signer = signer,

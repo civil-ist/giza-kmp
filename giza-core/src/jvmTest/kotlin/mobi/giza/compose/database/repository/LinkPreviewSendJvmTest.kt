@@ -57,6 +57,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import mobi.giza.compose.database.cancelAndJoin
 import okio.Path.Companion.toPath
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.LinkPreviewRevokedException
@@ -1165,8 +1166,8 @@ class LinkPreviewSendJvmTest {
             val marmotEventRowB = assertNotNull(db.nostrEventDao().getNostrEventById(marmotEventIdB))
             assertOptOutDrainsInFlightHandoff(marmotEventRowB, "Marmot")
         } finally {
-            poolScope.cancel()
-            repoScope.cancel()
+            poolScope.cancelAndJoin()
+            repoScope.cancelAndJoin()
         }
     }
 
@@ -1290,8 +1291,8 @@ class LinkPreviewSendJvmTest {
             assertEquals(emptyList(), sentIds, "Opt-out must prevent preview-bearing NIP-17 and Marmot events from reaching sendEVENT")
             assertEquals(emptyList(), db.broadcastNostrEventRequestDao().getAllBroadcastNostrEventRequests())
         } finally {
-            vmScope.cancel()
-            repoScope.cancel()
+            vmScope.cancelAndJoin()
+            repoScope.cancelAndJoin()
             tempDir.deleteRecursively()
         }
     }
@@ -1455,7 +1456,7 @@ class LinkPreviewSendJvmTest {
 
             // Stop the live pump before exercising static DB status controls so the pump does not
             // re-claim the PENDING control row back into PROCESSING underneath the assertion.
-            vmScope.cancel()
+            vmScope.cancelAndJoin()
 
             // A previously revoked preview event stays blocked even if a fresh PROCESSING row appears.
             val revokedReinsertReqId = db.broadcastNostrEventRequestDao().upsert(
@@ -1519,8 +1520,8 @@ class LinkPreviewSendJvmTest {
             }
             assertEquals(emptyList(), sentIds)
         } finally {
-            vmScope.cancel()
-            repoScope.cancel()
+            vmScope.cancelAndJoin()
+            repoScope.cancelAndJoin()
             tempDir.deleteRecursively()
         }
     }
@@ -1710,7 +1711,7 @@ class LinkPreviewSendJvmTest {
                 )
             }
         } finally {
-            scope.cancel()
+            scope.cancelAndJoin()
         }
     }
 
@@ -1933,7 +1934,7 @@ class LinkPreviewSendJvmTest {
         assertEquals(newMReactionId.lowercase(), mReactionRow.eventId)
         assertEquals(newMIdA.lowercase(), mReactionRow.targetEventId)
         } finally {
-            scope.cancel()
+            scope.cancelAndJoin()
         }
     }
 
@@ -2095,7 +2096,7 @@ class LinkPreviewSendJvmTest {
             assertEquals("reply.jpg", db.chatAttachmentDao().getByMessage(newMReplyId.lowercase()).single().filename)
             assertEquals(2, db.chatAttachmentDao().getByChatRoomId(marmotRoomId).size)
         } finally {
-            scope.cancel()
+            scope.cancelAndJoin()
         }
     }
 }

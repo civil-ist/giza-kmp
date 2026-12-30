@@ -47,15 +47,15 @@ sealed interface ChatRoomDetailUIState {
          */
         val subgroups: List<SubgroupManager.Subgroup> = emptyList(),
         /**
-         * The group this room is a subgroup of, or null when it is nobody's
-         * child.
+         * The groups this room is a subgroup of, in canonical order, or none
+         * when it is nobody's child.
          *
-         * Verified: it comes off the room's key state, which only carries a
-         * parent whose certificate was checked. A member welcomed in after the
+         * Verified: they come off the room's lineage, which only carries parents
+         * whose certificates were checked. A member welcomed in after the
          * founding holds no state and so sees nothing here, even in a room that
          * really is a subgroup.
          */
-        val parentChatRoomId: HexKey? = null,
+        val parentChatRoomIds: List<HexKey> = emptyList(),
         /**
          * Whether this device could open a subgroup here at all.
          *
@@ -208,7 +208,19 @@ sealed interface ChatRoomDetailUIState {
          * to turn it on, or why it cannot synchronize across linked devices.
          */
         val multiDeviceStatus: MultiDeviceRoomStatus = MultiDeviceRoomStatus.NotApplicable,
-    ): ChatRoomDetailUIState
+        /**
+         * Whether this device holds a live FROST signing share for this room's key.
+         * False on a linked sibling device that only holds read-only group-signed metadata.
+         */
+        val canSign: Boolean = false,
+    ): ChatRoomDetailUIState {
+        /**
+         * True when the room has a verified [groupKeyState] but this device holds no signing share
+         * for it (e.g. a linked device showing read-only group-signed state).
+         */
+        val isReadOnlySigningDevice: Boolean
+            get() = groupKeyState != null && !canSign
+    }
 
     data class Error(
         val message: String

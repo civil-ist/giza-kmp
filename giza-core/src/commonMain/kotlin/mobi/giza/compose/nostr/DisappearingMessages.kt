@@ -112,7 +112,14 @@ object DisappearingMessages {
 
     /** Hidden pairing and coordination expires on relays; confirmed-link trust stays in encrypted local storage. */
     private val DEVICE_PROTOCOL_KINDS: Set<Kind> =
-        (MarmotDevicePairingKinds.ALL + MarmotDeviceGroupKinds.ALL + GroupEvent.KIND + DeliveryReceipt.KIND).toSet()
+        (
+            MarmotDevicePairingKinds.ALL +
+                MarmotDeviceGroupKinds.ALL +
+                mobi.giza.compose.managers.DeviceGroupSignedStateBridge.ALL_KINDS +
+                mobi.giza.compose.managers.DeviceCeremonyLeadership.CUSTODY_SYNC_KIND +
+                GroupEvent.KIND +
+                DeliveryReceipt.KIND
+            ).toSet()
 
     sealed interface ExpiryClass {
         /** Something a person wrote: it follows their policy, Off included. */

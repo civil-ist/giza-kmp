@@ -18,7 +18,9 @@ Written against `a4bb0745` on 2026-12-25. Paths are under
 | 4 | built, but for three items below. `giza-core` (the engine, 600 source files) and `giza-ui` (the screens, 400) are modules; `composeApp` keeps `GizaAppHost`, the launchers, the Android resources and manifest entries that are the app's, and the release configuration. Packages did not move. `Res` stays `mobi.giza.compose.resources`, now public, from `giza-ui`. Room's KSP and `schemas/` moved to `giza-core`, with the schema directory's name unchanged. What the split needed that the plan did not foresee: the desktop thumbnailer drew with Skia through Compose, so `giza-core` takes Skiko directly; the engine's Android components and permissions moved into `giza-core`'s own manifest, so a host gets them by merging; the DM-relay development knob is `giza-core`'s `BuildConfig`; a few `internal` declarations the screens use became public (the content parser, `SafeRemoteMediaHttpClient`, `DesktopProfileLock`); 27 smart casts across the module line became local values; tests of view models reach the engine's `…ForTest` hooks through Kotlin friend paths rather than by making them public; the fixtures both sides use live in `giza-core/src/testFixtures`; tests that read the source tree read every module through `SourceTree`, so a rule about the whole app cannot pass for code that moved out of view; `m3-audit.sh`'s colour exemptions stopped matching once a module path held a hyphen, and now grep from inside the UI folder. `jvmTest`: `giza-core` 2,753, `giza-ui` 753, `composeApp` 15, 0 failed (Phase 3's 3,519, plus 2 from splitting `FullTagTextJvmTest` out of the engine's bunker test); bridge 116; `m3Audit` numbers equal to Phase 0's; every audit clean; Android compiles, and a debug APK builds whose merged manifest carries the engine's receiver, service, permissions and NIP-55 query from `giza-core`. **Not done:** the `build-logic` convention plugin (the three modules repeat their KMP and Android setup); `explicitApi()` with a reviewed public surface; and moving the agent bridge onto `giza-core`. **The iOS framework now exports both modules without an iOS build** |
 | 5 | built, but for chat lines. **Engine:** `KindRegistry` holds the library's bands as code, and `KindRegistryJvmTest` reads every kind constant in `giza-core`'s source and fails on one outside them; `GizaExtensions` takes a host's `HostKind`s, refusing one inside the bands unless it is a retired wallet kind; `UnclaimedProposalRefusal` replaces the wallet rule at the signing gate, so a host's check declines with its own reason and a host that claims a wallet kind signs it; `DisappearingMessages.classOf` takes a host kind's expiry; `GizaRuntime(extensions = …)` installs them. Each rule takes the extensions as a parameter, which is what its tests pass; `WalletDeclineJvmTest` drives a claimed kind and a host's check through the real arrival path. **Screens:** `GizaUiExtensions` carries the host's `GizaColorSchemes` (six schemes and the brand pair, which `GizaTheme` now takes), its own destinations, which `GizaNavHost` adds to the graph, and `HostTopLevelDestination`s, which the navigation suite draws after the library's three. `GizaUiExtensionsJvmTest` draws a host's primary and opens a host's top-level screen from the bar. **Not done:** `lines`, the chat rendering of a host kind, which needs the chat-message type pipeline opened and waits for Curare (Phase 8) to need it; `SeedAccess`, which belongs with Phase 1's storage; and an e2e run of a host kind signed 2-of-3 in the bridge harness. Found on the way: the kind registry first called 30350–30369 free, missing the retired Lightning band; Mantra's 17 kinds need a band of their own, and 30500–30599 is clear. `jvmTest`: `giza-core` 2,769, `giza-ui` 755, `composeApp` 15, 0 failed; audits clean, with the navigation floor at 3 against 2. A click on a navigation item cannot be driven in the desktop test harness (its `popUpTo … saveState` meets a lifecycle the harness has not started), so the host item's route is driven through the controller, as the library's own items' tests already were |
 | 6 | built as far as it can go before Phase 1. `giza-marmot-core`, `giza-core` and `giza-ui` publish as `mobi.giza:*` at `giza.version` (0.1.0-SNAPSHOT), to a repository named by `-Pgiza.publish.url` and to Maven Local; `giza-marmot-core` was published locally as the check. Kotlin's ABI validation dumps each module's public surface to `api/`, and `checkKotlinAbi` runs in `check` and CI (D13). [library/adopting.md](./library/adopting.md) is the host checklist for the submodule route. **Blocked:** a published `giza-core` names `fr.acinq.phoenix:library:1.0.0` and `ac.cinema.libtorrent:libtorrent-kmp:0.1.0`, which exist only as composite builds, so nobody can resolve it until Phase 1 is done and libtorrent-kmp is published; and where it is published is Q2. The canary is the `host-canary-civilist` job in `ci.yml`: each PR builds civil.ist against its own checkout, and passes by skipping until civil.ist carries the `giza-kmp` submodule. The dumps hold about 17,000 lines for `giza-core`, because `explicitApi()` is still open |
-| 7–10 | not started; each needs its host repository |
+| 7 | done in code in civil.ist's tree (civil-ist/civilist-kmp#13, green but for its quorum approval), on the seams of #171, #174 and #183 |
+| 8 | **partly built.**<br>**8a:** everything is on `giza` (#172) except the invite screen's skip, which #172 counted as already in Giza and was not, and the test relay. Both are on `giza` too (#190), each test shown failing first. The test relay is a `wss://` name here, because Giza refuses cleartext to anything but loopback.<br>**8b:** nip30303 is gone from Curare (schema 25 → 26, ported from Bennu). Q4 is decided yes: Curare's round-1 and round-2 approval screens are gone, with Phases 1–4 of [automatic-key-ceremony.md](./automatic-key-ceremony.md) ported. Phases 5–7 (abandon, follow-through, a key state that signs itself) come with adoption. Group relay lists are in the library (civil-ist/giza-kmp#189).<br>**8c:** Kotlin 2.5.0, Compose 1.12.2 and AGP 9.5.1 are in Curare. AGP 9.5.1 needed Curare's `lightning-kmp-app` at the library's pin, which Q3 decided (a): 3ca351af descends from its e0d2b823 and only adds to the wallet library's API. The wallet library's own 173 tests pass there. quartz on the Magpie cohort was measured instead of ported: 156 import lines in 41 files break, all of them the `quartz.marmot` engine that adoption deletes.<br>**8d:** `GizaDatabase.importLegacy` and `LegacyImportLedger` are on `lib/legacy-import`. Curare's v26 is column for column a subset of v74, so the import matches by name. Secrets are sealed on insert, FROST nonces are retired, and unfinished sessions close. It is one transaction, so a failure leaves the old database in charge.<br>**Adoption is not started.** The curated lists need four seams the library lacks: `lines`, a host kind's proposal description, host kinds the group may propose, and room-detail rows. The wallet needs `SeedAccess` (Phase 1).<br>**Checks:** see [Phase 8 checks](#phase-8-checks) |
+| 9–10 | not started; each needs its host repository |
 
 **Order as built.** Phase 1 runs after Phase 5, not first. It is the one phase with keystore
 risk, and its last checks (an iOS build on a Mac, an Android install over a current build) cannot
@@ -416,16 +418,16 @@ needs regardless, so 8a can start right after Phase 0.
 | curated lists (31888–31890), 8.2k lines | stays in Curare, as a host feature on `claim`, `GroupSignable`, `lines` and host destinations | it is Curare's product |
 | group relay lists | the library (**ported**, see D1 of [group-nostr-profile-and-posts.md](./group-nostr-profile-and-posts.md)) | any group with a key can sign its own relay lists. It fits beside [group-nostr-profile-and-posts.md](./group-nostr-profile-and-posts.md) |
 | room type, convenient or robust | dropped, under [remove-convenient-groups.md](./remove-convenient-groups.md) | the library can still join, read and leave a convenient room. It will not make one |
-| DKG round approval screens | dropped, under [automatic-key-ceremony.md](./automatic-key-ceremony.md) | joining is the only approval. Curare's owners have to agree to this (Q4) |
+| DKG round approval screens | dropped, under [automatic-key-ceremony.md](./automatic-key-ceremony.md) | joining is the only approval. Curare's owners agreed (Q4, decided 2026-12-27) |
 | `nip30303` | deleted before adoption | it is dead code, and Curare's own `ceremony-creation.md` F13 already deletes it |
-| the personal Phoenix wallet | stays in Curare, reading its seed through `SeedAccess` | D9. Curare's `lightning-kmp-app` must be built against the same bitcoin-kmp fork as the library (Q3) |
+| the personal Phoenix wallet | stays in Curare, reading its seed through `SeedAccess` | D9. Curare's `lightning-kmp-app` is the library's pin (Q3, decided (a) 2026-12-27) |
 
 **8c. Toolchain.** Move to Kotlin 2.5.0, Compose MP 1.12.2 and AGP 9.5.1, and move quartz 1.15.2
 onto the Magpie cohort. Each is its own commit, before adoption.
 
-**8d. The import (D11).** The app keeps its last `CurareDatabase` as a read-only class for one
-release. On first launch, a `LegacyImport` reads it into the library's database through a library
-import API, in this order:
+**8d. The import (D11).** The app keeps its last database file for one release, and no Room class
+for it: `openLegacyReadOnly` opens the file read-only, and on first launch `GizaDatabase.importLegacy`
+reads it into the library's database, in this order:
 
 1. profiles;
 2. rooms, with their MLS state, taken through Phase 0's measured path;
@@ -437,13 +439,30 @@ import API, in this order:
 8. relays and settings.
 
 What has no counterpart is dropped and counted. A resync from the relays (8a) refills history. The
-old file is kept until the import is confirmed and the app has launched once more, and then it is
-deleted. An import that fails midway leaves the old database in charge, so the app either retries
+import's transaction records itself, and the old file is deleted only by a later launch that has
+opened and verified the library database (`LegacyImportLedger`), and recorded gone only once it is. An import that fails midway leaves the old database in charge, so the app either retries
 or runs the old build.
 
 **Checks:** an install over Curare's current build with a 2-of-3 and a 4-of-7 group; each group
 still signs, and every list entry is still there; a mixed group of Curare-library, Curare-old and
 Giza members, in each of Phase 0's matrix cells.
+
+### Phase 8 checks
+
+| check | state |
+|---|---|
+| 8a ports each land with a test that failed first | passed: `SkipInviteForNowJvmTest`, and `TestRelayJvmTest` against stubs. #172's own tests are on `giza` |
+| an import carries profiles, rooms with MLS state, memberships, DKG, FROST, signed events, nostr events, relays | passed in `LegacyImportJvmTest`, read back through the library's DAOs and after a cold reopen of a file-backed database |
+| what has no counterpart is dropped and counted | passed in `LegacyImportJvmTest`: a missing table, a missing column, a table outside the plan, orphans, a duplicate key and a missing required value, an enum name the library lacks, an oddly named host table, and secrets sealed under another key |
+| secrets arrive sealed | passed in `LegacyImportJvmTest`: text (MLS state, DKG randomness and shares) and blobs (a sender ratchet, a device group's state, its keys lowercased), each opened through the library's DAOs |
+| a failure midway leaves the old database in charge | passed: an injected failure leaves the library empty, and a retry succeeds. The source is opened read-only |
+| the old file goes only after the import committed and a later launch opened and verified the library database | passed in `LegacyImportLedgerJvmTest`, on real files: the importing launch cannot retire however often it asks; a failed import records nothing; a main file that will not delete leaves every sidecar as it was; a directory that cannot be read is not taken for absence; a retire cut short after the main file finishes next launch; an old database whose whole folder is gone retires; the library's own files are refused under any spelling, and it reopens intact; and a file-backed database whose FROST state fails its open-time check throws before the old file is touched. Curare doesn't call it yet |
+| an import never merges into a library database in use | passed in `LegacyImportJvmTest`: a single relay row, a key package of the same id as the old one's, or a table the library would never name refuses it |
+| Curare's own tests after each step | passed: 1,383 run, 0 failed after nip30303, Kotlin 2.5.0 and Compose 1.12.2 (1,471 before; the 88 gone are the document tests) |
+| an install over Curare's current build with a 2-of-3 and a 4-of-7 group, each still signing, every list entry still there | **needs a device**, and adoption first |
+| a mixed group of Curare-library, Curare-old and Giza members, in each of Phase 0's matrix cells | **needs devices and the network**. Phase 0's matrix is not measured either |
+| a real Curare MLS blob (quartz 1.15.2) opens, advances an epoch and sends under mls-kmp 1.7.0 after import | **needs a real Curare install** (Phase 0). The import keeps the blob byte for byte, sealed |
+| iOS | **needs a Mac**: `openLegacyReadOnly` uses the bundled driver's common API, unbuilt on iOS |
 
 ### Phase 9 — Mantra adopts · L
 
@@ -456,10 +475,48 @@ note. Porting is not the default:
 | Mantra change | proposal |
 |---|---|
 | two local profiles in one group, membership as a row (schema 23, 25), refusing a welcome another profile holds | **port.** [multiple-profiles.md](./multiple-profiles.md) names this collision and calls keying a room by `(id, userPublicKey)` the real fix. Mantra built it. It is the largest port in the plan, a migration of every table that references a room, and it gets its own plan |
-| subgroups with several parents, adoption, `subgroupFor` | port the several-parents model, and keep `subgroupFor` as Mantra's own tag through `claim` |
+| subgroups with several parents, adoption, `subgroupFor` | port the several-parents model, and keep `subgroupFor` as Mantra's own tag through `claim`. **Lineage ported** (`lib/subgroup-lineage`, schema 76): a key state writes and reads every parent as paired, repeated `parent_group`/`birth_certificate` tags sorted by parent id, so an older build still reads a true first pair; `GroupKeyStateParent` holds them, `GroupKeyStateDao.replace` rewrites them with the state, and a rotation (`generationTemplate`) re-signs every pair instead of dropping all but one. `MIGRATION_75_76` copies each row's one parent and drops the two columns and `ChatRoom.parentChatRoomId`; a legacy import carries a pre-76 host's pair across. Adoption, acceptance and disavowal are the next slice |
 | FROST proposal size, one transcript line per wave | compare with Giza's current code, and port what is still missing |
 | DKG ritual rows per profile (schema 22) | very likely covered by Giza's multiple-profiles work. Confirm it |
 | iOS Darwin engine, Room constructor without reflection | Giza has both |
+
+**9a as decided** (2026-12-29, against `origin/giza` 9562ba1a at schema 74 and Mantra `mantra` 314eed6d):
+
+| Mantra change | Giza today | decision | why |
+|---|---|---|---|
+| two local profiles in one group (Mantra's v24 → 26) | one `ChatRoom` row per group, so a Welcome for a room another profile holds is ignored without a word (`NostrDao`'s welcome branch) | **port, by its own plan: [two-profiles-in-one-group.md](./two-profiles-in-one-group.md)**, agreed 2026-12-29. Mantra did not re-key the room. It split a `ChatRoomMembership` row out of it, and Giza does the same. Slice 0, a loud refusal until then, now | 21 of the 28 tables with a foreign key to a room carry no owner, and most of them hold the group's work, so they need none. Mantra's import lands on the split as it is |
+| DKG ritual rows per profile (Mantra's "schema 22", `3c8489ad`) | **not covered**: `DkgSession`'s key is the wire id alone, and `ChillDkgRitualManager` hands a second local participant the first one's row, host key, randomness and share | **port, as slice 1 of that plan**, widened: `FrostSigningSession`, `ShareRefreshSession`, `ShareRepairSession` and `InboxKeyCeremony` have the same flaw, which Mantra did not fix | the plan expected Giza's multiple-profiles work to cover it. It does not. That work made several profiles possible, not two in one session |
+| subgroups with several parents, adoption | one parent, read from the first `parent_group` tag. Rotation (`generationTemplate`) rebuilds the key state from that one parent, so a Giza member rotating a two-parent child drops the other parents on every Mantra device | **port** the lineage (paired repeated tags on the key state, a `GroupKeyStateParent` table) as its own PR with a schema step; adoption, acceptance and disavowal after it | the rotation drop is data loss in a mixed group, so it lands before Mantra adopts. Old builds read the first pair, which is why Mantra wrote pairs |
+| — (found on the way) | a group's certificate naming itself as its own subgroup is filed and listed, a gap Mantra also had and fixed | **ported**: `lib/subgroup-self-parent`, refused in `SubgroupBirthCertificateEvent.certifies`, which every reader goes through | a guard with no schema |
+| `subgroupFor` | none | **stays Mantra's**, through a generic origin `(kind, id)` the library carries on a ritual and its birth certificate, without reading it. Not `claim` | `claim` is per kind, but `subgroupFor` is a tag on the library's own kinds (30329 and the ritual proposal), and it needs to be kept between the two steps |
+| FROST proposal size (`dbc79406`) | a count cap (64), no byte cap | **ported**: `lib/frost-proposal-bytes`. Proposing is capped at the chronicle page's 48 KiB, measured as it travels (escaped); arrival at 64 KiB, the Marmot decoder's own bound | Mantra's 64 KiB raw is over the bound an MDK peer holds a payload to, which is why the chronicle went to 48. Arrival stays at the decoder's bound so that an older build's proposal that decoded is not refused, splitting the group |
+| one transcript line per wave (`226653d2`) | one line per signed event, so a batch of posts files N identical lines | **ported**: `lib/frost-wave-lines`. A kind that repeats in a batch files no line of its own, and the session's completion line speaks for it | a library batch of one kind already shows it, and so will any host's |
+| iOS Darwin engine (`e6c3c8a2`) | in `giza-core` since Curare's `b9140c6a`, and media goes through Darwin too | nothing to port | |
+| Room constructor without reflection (`73b2c8ae`) | `@ConstructedBy(GizaDatabaseConstructor)` since `987df2c8` | nothing to port | |
+
+**9c needs more seams than Curare's lists did**, and they come before Mantra adopts, each as its own
+small library PR on the #200–#203 stack. Curare's lists are a projection of what the group signed,
+read through `ChatRepository.groupSignedEvents`. Mantra's documents also have:
+
+| need | why Curare did without it | proposed seam |
+|---|---|---|
+| member submissions: a member's unsigned `SubmissionEvent` with its payload, in the room for the group to take up | Curare's members only propose, through FROST | **built**, `lib/host-received`: `HostKind.received(event, room, sender)`, asked for a member's own event of a claimed kind, never the group's signature |
+| a chronicle of the documents for a member who joins late | Curare has none | **built**, `lib/host-chronicle-kinds`: `GizaExtensions.chronicle`, host kinds in apply order, carried by `ChronicleKinds` |
+| rows written as a signed document arrives, in `MantraDatabase` (D4) | Curare reads its rows straight off `GroupSignedEvent` | none, if Mantra projects its 16 tables from `groupSignedEvents` and the submissions; a change notice per room (`ChatRepository.observeGroupSignedEvents`) if reading on demand proves too slow |
+| `subgroupFor` | — | the generic origin above |
+
+**Mantra's integration branch.** `claude/giza-kmp-integration-plan-9ddbe1` in Mantra (its
+`docs/giza-to-mantra.md`) replayed 479 of Giza's commits into Mantra, Phases 0–16, at its schema 52,
+keeping the documents and the membership rows. It is neither merged nor released. What it settles here:
+
+- 9c starts from its document code, which already speaks the engine's API, rather than from `mantra`'s;
+- two profiles in one group: its `MembershipMlsGroupStateStore`, and the sender ratchet keyed
+  `(chatRoomId, userPublicKey)` with a two-profile test, are slices 2–3 done once on Giza's engine;
+- 9e: its fixture of a version-2 blob, which passes here too (below).
+
+Its D1 (2026-12-22) put Mantra's project kinds at 30404–30406. That is inside the library's band
+30370–30439, which no host can claim, so 9b's mapping stands: 30530–30532. 30404–30406 never left
+development devices.
 
 **9b. Kinds (D8).** NIP-30303 moves out of the library's bands, because 30330 is FROST's `DECLINE`
 and 30310–30312 are DKG's, to a band of its own: 30500–30599 is clear of all four apps (docs/kind-registry.md). Mantra reads both the old and the new numbers for one release, and tells
@@ -483,6 +540,27 @@ people affected are told before they update, not after.
 
 **Checks:** as Phase 8. Add a Mantra project signed by a group before the update, which is still
 readable after it, and a translation proposed after it, which signs under the new kind.
+
+### Phase 9 checks
+
+| check | state |
+|---|---|
+| each 9a row has a decision and a reason | passed: the table above |
+| the multiple-profiles port has its own plan | written and agreed 2026-12-29: [two-profiles-in-one-group.md](./two-profiles-in-one-group.md), the split, with slice 0 now |
+| each confirmed small port lands with a test that failed first | passed: `lib/frost-proposal-bytes` (two tests failed with the checks taken out; a control passed), `lib/frost-wave-lines` (3 lines where 0 were expected), `lib/subgroup-self-parent` (a self-certificate was filed) |
+| the library after each port | passed on each branch: `giza-core` 3,116–3,119 run (4 skipped), `giza-ui` 835, `composeApp` 15, 0 failed; `checkKotlinAbi`, Android compiles, layer, brand and wallet audits |
+| 9d: Kotlin 2.5.0, Compose MP 1.12.2, AGP 9.5.1 in Mantra, one commit each | passed on Mantra `claude/phase9-adopt-giza`: `jvmTest` 1,298 run, 0 failed after each (the baseline at 314eed6d is 1,298); Android compiles; m3-audit within budget; `lightning-kmp-app` at the library's 3ca351af, its library's 173 tests passing |
+| 9d: quartz onto the Magpie cohort | measured, not ported, as in Curare: quartz 2.38.0 breaks 111 `quartz.marmot` import lines in 35 files, which adoption deletes; about 25 lines of event classes that moved artifacts (NIP-17 relay lists, NIP-59 seals, zaps, long-form, NIP-51, NIP-28); and three utilities now in crypto-kmp |
+| 9b: the mapping | agreed 2026-12-29 (every kind up by 200, to 30500–30512 and 30530–30532) and committed on Mantra `claude/phase9b-kind-band` (96f598a2, Mantra's `docs/nip30303-kind-band.md`): 1,308 tests, 0 failed |
+| 9c's library seams | built on a stack over #200–#203: `lib/host-chronicle-kinds`, `lib/host-received`. At its tip `giza-core` 3,137 run (4 skipped), `giza-ui` 841, `composeApp` 15, 0 failed; `checkKotlinAbi`, Android compiles, m3Audit, layer, brand and wallet audits. The generic subgroup origin is not built |
+| 9e: a Mantra MLS state (quartz 1.14.0, version 2) under the library's mls-kmp 1.7.0 | passed in `MlsGroupStateCompatibilityTest` (`lib/mantra-v2-blob`), from Mantra's own fixture: it decodes, restores under `MarmotGroupPolicy` and re-saves, so the import keeps every group and marks none for rejoin. A real install's history **needs a device** |
+| Mantra builds on the library | passed on Mantra `claude/phase9-adopt-giza`: giza-kmp pinned at 25292c56 (the seam stack); Mantra's engine and screens deleted; `MantraHost` keeps every on-wire and on-disk name. JVM and Android compile; `m3Audit` and `librarySyncAudit` pass |
+| 9c: the documents as a host feature | passed: a `MantraDatabase` of Mantra's own (15 tables, `mantra-documents.db`, no foreign key to the library); the engine's apply arms reached through `HostKind.line` and `received`; 16 current and 10 old kinds claimed outside the library's bands, in chronicle order; then the helpers, the dialect catalogue and the fifteen screens as host destinations, with projects in the bar and filekit for uploads. `DocumentsJvmTest` drives `ChatMessage.applyInnerEvent` with Mantra's extensions (10 tests, all failing on the library alone). Mantra's `jvmTest` 293 run, 0 failed. The subgroup-origin UI waits on the generic origin seam. A chapter's limit is now the chronicle page (48 KiB, where Mantra had 64), so a forty-paragraph chapter fits 16 KiB |
+| 9e: the import | passed in `MantraLegacyImportJvmTest` (7) on a v26 file from Mantra's schema with a real quartz 1.14.0 blob. Mantra's v26 is reshaped on a copy first: its `ChatRoomMembership` folded back onto `ChatRoom` (a second local profile's counted, not imported, until two-profiles slice 2), `isUserMessage` from `senderIdentity`, one parent of several, and an MLS state that will not open cleared so the group is rejoined with its history. The documents go to `MantraDatabase`. A real install **needs a device** |
+| 9f: the wallet | passed in `MantraWalletJvmTest` (5): `MantraWallet` follows the active profile through `SeedAccess`, as Curare's |
+| a Mantra project signed before the update is still readable after it | passed in `ProjectApplyJvmTest` on `claude/phase9b-kind-band` (a project signed under 30330 is still a project); **needs devices** across the update |
+| a translation proposed after the update signs under the new kind | **needs devices**; the builders write only the new numbers (`DocumentKindsTest`) |
+| everything Phase 8's checks needed a device or a Mac for | **needs a device**, as there |
 
 ### Phase 10 — steady state
 
@@ -542,9 +620,16 @@ into something learned from a real host rather than guessed.
   `e0d2b823`; Giza's was `3ca351af`), must resolve one bitcoin-kmp `threshold` fork and one
   secp256k1-kmp with ChillDKG. A host's composite substitution can override the library's.
   `SeedAccess`'s tests should run in the host canary for exactly this reason.
+  **Decided for Curare (2026-12-27): (a).** Curare's Phoenix wallet builds against the library's
+  `lightning-kmp-app` (3ca351af, which descends from Curare's e0d2b823), so one bitcoin-kmp and one
+  secp256k1-kmp resolve and Phase 1 does not have to come first. It is also what lets Curare take
+  AGP 9.5.1, since its old pin applied 9.4.0.
 - **Q4, product choices Curare and Mantra inherit.** Automatic key ceremonies, robust-only groups
   and refusing unclaimed proposals are Giza's choices. Under D6 they become every host's. Their
   owners should agree to each before 8b and 9a, not discover them after updating.
+  **Decided for Curare (2026-12-27): yes.** Its DKG round-approval screens go, under
+  [automatic-key-ceremony.md](./automatic-key-ceremony.md), and joining is the only approval.
+
 - **Old MLS state.** Phase 0 settles it. If a 1.14.0 blob does not open, Mantra's people rejoin
   their groups, which is the cost constraint 2 exists to avoid. It has to be said to them
   beforehand.

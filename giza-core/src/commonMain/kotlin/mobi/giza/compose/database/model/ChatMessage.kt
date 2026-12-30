@@ -32,8 +32,13 @@ import com.vitorpamplona.quartz.nip65RelayList.AdvertisedRelayListEvent
 import com.vitorpamplona.quartz.nipC7Chats.ChatEvent
 import kotlin.time.Clock
 import kotlin.time.Instant
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.extension.GizaExtensions
+import mobi.giza.compose.extension.HostChatRoom
+import mobi.giza.compose.extension.HostExtensions
+import com.vitorpamplona.quartz.nip01Core.core.Kind
 import mobi.giza.compose.database.model.traits.LocalStoreEntity
 import mobi.giza.compose.database.model.traits.SoftDeletableEntity
 import mobi.giza.compose.database.model.traits.TimestampedEntity
@@ -96,10 +101,19 @@ internal val deferredRemoteDirectMessageMutex = Mutex()
         ),
     ],
     // The chat list reads the newest line of every room the user is in, once per
-    // room, and re-reads all of them each time a message lands anywhere. Without
-    // this that is a scan of every message this device holds, per room, per
-    // arrival -- work that grows with the whole history rather than with the room.
-    indices = [Index("chatRoomId"), Index("expiresAt"), Index("threadRootEventId")],
+    // room, and re-reads all of them each time a message lands anywhere; a transcript
+    // reads a room in the same order. `(chatRoomId, createdAt, id)` answers both from
+    // the index, without sorting the room's history each time, and serves a lookup
+    // by room alone as well (docs/android-performance.md, Phase 1.2). The three event
+    // columns are how ingestion finds a message, and how a cascading delete does.
+    indices = [
+        Index("chatRoomId", "createdAt", "id"),
+        Index("expiresAt"),
+        Index("threadRootEventId"),
+        Index("giftWrapPayloadId"),
+        Index("marmotGroupEventId"),
+        Index("marmotInnerEventId"),
+    ],
 )
 data class ChatMessage(
     @PrimaryKey(autoGenerate = true)
@@ -610,6 +624,13 @@ data class ChatMessage(
         const val TYPE_GROUP_POST_SIGNED = "groupPostSigned"
 
         /**
+         * The group signed an event of a kind a host claims, and the host said what it was
+         * (`HostKind.line`, docs/giza-library.md, Phase 8): a system line in the host's words, like
+         * the post's in the library's.
+         */
+        const val TYPE_GROUP_HOST_SIGNED = "groupHostSigned"
+
+        /**
          * The group signed one of its relay lists (`GroupRelaySet`): a system line
          * naming which, since the list itself is on the group's relays screen.
          *
@@ -744,6 +765,7 @@ data class ChatMessage(
             TYPE_GROUP_PROFILE_SIGNED,
             TYPE_GROUP_RELAYS_SIGNED,
             TYPE_GROUP_POST_SIGNED,
+            TYPE_GROUP_HOST_SIGNED,
             TYPE_GROUP_DM_FORGOTTEN,
             TYPE_LEGACY_GROUP_SCHEMA_SIGNED,
             TYPE_LEGACY_GROUP_ENTRY_CURATED,
@@ -867,6 +889,15 @@ data class ChatMessage(
         const val TYPE_FOUNDING_ADMINS_MISSING = "foundingAdminsMissing"
 
         /**
+         * A Welcome for a group this device already holds under another of its profiles, refused
+         * (docs/two-profiles-in-one-group.md, slice 0). Written into the room the other profile
+         * holds, the only room the device has for the group. The inviter's device sees nothing of
+         * this and believes the invite landed, so the line names the inviter, the invitee and the
+         * holder. Mantra's value, so its imported lines keep rendering as notices.
+         */
+        const val TYPE_WELCOME_REFUSED_OTHER_PROFILE = "welcomeRefusedOtherProfile"
+
+        /**
          * Every membership line, for the one check the transcript dispatches on.
          *
          * A type missing from here renders as a chat bubble -- silently, and looking
@@ -885,6 +916,7 @@ data class ChatMessage(
             TYPE_CHANGE_NOT_APPLIED,
             TYPE_CHANGE_REJECTED,
             TYPE_FOUNDING_ADMINS_MISSING,
+            TYPE_WELCOME_REFUSED_OTHER_PROFILE,
         )
 
         const val TYPE_UNDECRYPTABLE_OUTER_LAYER = "undecryptableOuterLayer"
@@ -1238,7 +1270,12 @@ data class ChatMessage(
                         )
 
                     // Device-group coordination is never an ordinary-room inner row or bubble.
-                    if (MarmotDeviceGroupKinds.isDeviceGroupKind(event.kind)) return null
+                    if (MarmotDeviceGroupKinds.isDeviceGroupKind(event.kind) ||
+                        mobi.giza.compose.managers.DeviceGroupSignedStateBridge.isSignedStateKind(event.kind) ||
+                        event.kind == mobi.giza.compose.managers.DeviceCeremonyLeadership.CUSTODY_SYNC_KIND
+                    ) {
+                        return null
+                    }
 
                     // A key ceremony's or a signing session's own message. Decided
                     // first: 30310-30312 were nip30303 document kinds too, and round
@@ -1518,6 +1555,7 @@ data class ChatMessage(
             createdAt: Instant,
             groupSignedEventId: HexKey? = null,
             authenticatedSender: HexKey = senderPublicKey,
+            extensions: GizaExtensions = HostExtensions.current,
         ): ChatMessage? {
             // The last resort: raw JSON in a bubble, the only trace an
             // unrecognised payload leaves.
@@ -1532,6 +1570,50 @@ data class ChatMessage(
                 createdAt = createdAt,
                 content = event.toJson(),
             )
+
+            // A kind a host claims and has a line for (`HostKind.line`). Above the library's arms:
+            // a host claims nothing in the library's bands but a retired wallet kind it signs
+            // itself, which it can say better than the library's refusal. Verified as the group's
+            // post is, so no member can put a line in the group's mouth. An event that fails is
+            // not the group signing anything, and goes on to the library's arms as it did before
+            // the host claimed the kind -- a member's wallet event is still refused as one, and a
+            // kind the library has no arm for is still unsupported.
+            //
+            // A host whose line throws is treated as one with no line, for the same arms: this runs
+            // inside the transaction that files the group's event, and an exception out of here
+            // would undo the filing and fail again on every retry, for one line's sake.
+            extensions.kinds[event.kind]?.line?.takeIf {
+                GroupSignedEvent.fromEvent(event, chatRoomId = groupId).verifies()
+            }?.let { hostLine ->
+                val room = object : HostChatRoom {
+                    override val chatRoomId: String = groupId
+
+                    override suspend fun signedEvents(kind: Kind): List<GroupSignedEvent> =
+                        database.groupSignedEventDao().getByChatRoomIdAndKind(groupId, kind)
+                }
+                // Wrapped, so a host's null (no line) is told apart from its failure (no answer).
+                val answer = try {
+                    Result.success(hostLine.line(event, room))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    logger.e("The host couldn't say a line for ${event.id} of kind ${event.kind}", e)
+                    null
+                }
+                if (answer == null) return@let
+                val content = answer.getOrNull() ?: return null
+                return ChatMessage(
+                    giftWrapPayloadId = null,
+                    messageType = TYPE_GROUP_HOST_SIGNED,
+                    marmotGroupEventId = marmotGroupEventId,
+                    marmotInnerEventId = marmotInnerEventId,
+                    senderPublicKey = senderPublicKey,
+                    isUserMessage = isUserMessage,
+                    chatRoomId = groupId,
+                    createdAt = createdAt,
+                    content = content,
+                )
+            }
 
             return when (event.kind) {
                 // First, above every content kind: protocol kinds are never

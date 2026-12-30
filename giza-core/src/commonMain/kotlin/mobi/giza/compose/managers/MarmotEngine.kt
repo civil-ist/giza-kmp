@@ -127,6 +127,11 @@ class MarmotEngine(
     private var historyRecoveryJob: Job? = null
     private var historyRecoveryRescheduleRequested = false
     internal var historyRecoveryBaseDelayMsForTest: Long = HISTORY_RECOVERY_BASE_DELAY_MS
+    private var remoteSignerRetryJob: Job? = null
+    private var remoteSignerRetryNextDelayMs: Long? = null
+    private var remoteSignerRetryTargetDelayMs: Long = Long.MAX_VALUE
+    private var remoteSignerRetrySleeping = false
+    internal var remoteSignerRetryDelayOverrideMsForTest: Long? = null
     private var deviceGroupRoomSyncJob: Job? = null
     private var deviceGroupRoomSyncRescheduleRequested = false
     private val knownOrdinaryRoomIds = hashSetOf<HexKey>()
@@ -923,6 +928,11 @@ class MarmotEngine(
             historyRecoveryRescheduleRequested = false
             historyRecoveryJob?.cancel()
             historyRecoveryJob = null
+            remoteSignerRetryNextDelayMs = null
+            remoteSignerRetryTargetDelayMs = Long.MAX_VALUE
+            remoteSignerRetrySleeping = false
+            remoteSignerRetryJob?.cancel()
+            remoteSignerRetryJob = null
             deviceGroupRoomSyncRescheduleRequested = false
             deviceGroupRoomSyncJob?.cancel()
             deviceGroupRoomSyncJob = null
@@ -956,6 +966,11 @@ class MarmotEngine(
             historyRecoveryRescheduleRequested = false
             historyRecoveryJob?.cancel()
             historyRecoveryJob = null
+            remoteSignerRetryNextDelayMs = null
+            remoteSignerRetryTargetDelayMs = Long.MAX_VALUE
+            remoteSignerRetrySleeping = false
+            remoteSignerRetryJob?.cancel()
+            remoteSignerRetryJob = null
             deviceGroupRoomSyncRescheduleRequested = false
             deviceGroupRoomSyncJob?.cancel()
             deviceGroupRoomSyncJob = null
@@ -1155,10 +1170,14 @@ class MarmotEngine(
                     }
                     deviceGroupRouter?.flushPendingInboundLinkWelcomes(flushOutbox = false)
                     deviceGroupRouter?.flushPendingWelcomes()
-                    deviceGroupRouter?.flushPendingAppEvents()
+                    val hasDeferredKpAfterRestore = deviceGroupRouter?.flushPendingAppEventsForRestore() == true
+                    val hasDeferredPairingAfterRestore = deviceGroupRouter?.restorePendingPairingContinuationsForRestore() == true
                     deviceGroupRouter?.flushPendingSiblingWelcomes()
                     deviceGroupRouter?.completePendingFirstCommit(flushOutbox = false)
                     deviceGroupRouter?.flushDeviceGroupOutbox()
+                    if (deviceGroupRouter != null && (hasDeferredKpAfterRestore || hasDeferredPairingAfterRestore)) {
+                        scheduleRemoteSignerRetryPump(deviceGroupRouter, 1_000L)
+                    }
                     val needsDisbandRetry = withStateTransitionLock {
                         recoverPendingDisbandRequestsLocked()
                     }
@@ -1301,6 +1320,96 @@ class MarmotEngine(
                     }
                     if (needsRestart) {
                         scheduleHistoryRecoveryPump(router)
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Launches a single-flight, engine-owned background retry pump for deferred remote-signer
+     * device-group work (pairing wraps, pending approvals, pending inbound Welcomes, and private
+     * KeyPackage issuance) armed at the earliest backoff deadline, independent of whether the
+     * Devices UI is open.
+     */
+    internal fun scheduleRemoteSignerRetryPump(
+        targetRouter: DeviceGroupRouter? = null,
+        delayMs: Long,
+    ) {
+        val router = targetRouter ?: initializedRouter ?: deviceGroupRouter ?: return
+        val effectiveDelayMs = (remoteSignerRetryDelayOverrideMsForTest ?: delayMs).coerceAtLeast(1L)
+        lifecycleLock.withLock {
+            if (!active) return@withLock
+            if (remoteSignerRetryJob?.isActive == true) {
+                val existingNext = remoteSignerRetryNextDelayMs
+                remoteSignerRetryNextDelayMs = if (existingNext == null) {
+                    effectiveDelayMs
+                } else {
+                    minOf(existingNext, effectiveDelayMs)
+                }
+                if (remoteSignerRetrySleeping && effectiveDelayMs < remoteSignerRetryTargetDelayMs) {
+                    // An earlier deadline arrived while sleeping; cancel current sleeper so finally restarts sooner.
+                    remoteSignerRetryJob?.cancel()
+                }
+                return@withLock
+            }
+            remoteSignerRetryNextDelayMs = null
+            remoteSignerRetryTargetDelayMs = effectiveDelayMs
+            remoteSignerRetrySleeping = false
+            remoteSignerRetryJob = scope.launch {
+                var currentDelayMs = effectiveDelayMs
+                try {
+                    while (active) {
+                        lifecycleLock.withLock { remoteSignerRetrySleeping = true }
+                        try {
+                            delay(currentDelayMs)
+                        } finally {
+                            lifecycleLock.withLock { remoteSignerRetrySleeping = false }
+                        }
+                        if (!active) break
+                        val nextDelayMs = try {
+                            router.runRemoteSignerRetryPass()
+                        } catch (e: CancellationException) {
+                            if (!active || coroutineContext[Job]?.isCancelled == true) {
+                                throw e
+                            }
+                            logger.w("Remote-signer retry pump hit dependency cancellation while active; retrying: ${e.message}", e)
+                            currentDelayMs.coerceAtMost(300_000L)
+                        } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
+                            logger.w("Remote-signer retry pump stopping after rollback exception: ${e.message}", e)
+                            null
+                        } catch (t: Throwable) {
+                            logger.w("Remote-signer retry pump pass failed; retrying: ${t.message}", t)
+                            (currentDelayMs * 2L).coerceAtMost(300_000L)
+                        }
+                        val scheduledNext = lifecycleLock.withLock {
+                            val pending = remoteSignerRetryNextDelayMs
+                            remoteSignerRetryNextDelayMs = null
+                            val resolved = when {
+                                !active -> null
+                                nextDelayMs != null && pending != null -> minOf(nextDelayMs, pending)
+                                nextDelayMs != null -> nextDelayMs
+                                else -> pending
+                            }
+                            val effectiveNext = resolved?.let { (remoteSignerRetryDelayOverrideMsForTest ?: it).coerceAtLeast(1L) }
+                            remoteSignerRetryTargetDelayMs = effectiveNext ?: Long.MAX_VALUE
+                            effectiveNext
+                        }
+                        if (scheduledNext == null) break
+                        currentDelayMs = scheduledNext
+                    }
+                } finally {
+                    val restartDelay = lifecycleLock.withLock {
+                        if (remoteSignerRetryJob === coroutineContext[Job]) {
+                            remoteSignerRetryJob = null
+                        }
+                        remoteSignerRetryTargetDelayMs = Long.MAX_VALUE
+                        val pending = remoteSignerRetryNextDelayMs
+                        remoteSignerRetryNextDelayMs = null
+                        if (active) pending else null
+                    }
+                    if (restartDelay != null) {
+                        scheduleRemoteSignerRetryPump(router, restartDelay)
                     }
                 }
             }

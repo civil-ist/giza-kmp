@@ -65,6 +65,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import mobi.giza.compose.ui.composable.widgets.LoadingDataIndicator
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -211,6 +213,7 @@ import fr.acinq.phoenix.PhoenixGlobal
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
@@ -231,10 +234,21 @@ fun GizaNavHost(
 ) {
     val logger = Logger.withTag("GizaNavHost")
 
-    val initStorageError = remember(runtime) {
-        runCatching { runtime.auxDatabaseManager.auxDatabase }.exceptionOrNull()?.let { err ->
-            classifyStorageIntegrityFailure(err) ?: throw err
+    // Off the main thread: building the database unwraps its key through the platform key store
+    // and takes the key directory's lock, which on a phone is long enough to stop the loading
+    // animation it would otherwise run beneath (docs/android-performance.md, Phase 1.0).
+    val storageOpen by produceState<StorageOpen?>(null, runtime) {
+        value = withContext(Dispatchers.IO) {
+            StorageOpen(runCatching { runtime.auxDatabaseManager.auxDatabase }.exceptionOrNull())
         }
+    }
+    val opened = storageOpen
+    if (opened == null) {
+        LoadingDataIndicator()
+        return
+    }
+    val initStorageError = opened.error?.let { err ->
+        classifyStorageIntegrityFailure(err) ?: throw err
     }
     if (initStorageError != null) {
         StorageIntegrityErrorScreen(failure = initStorageError)
@@ -271,6 +285,9 @@ fun GizaNavHost(
     val databaseGroupInboxRepository = runtime.groupInboxRepository
     val databaseMarmotRepository = runtime.marmotRepository
     val searchRepository = runtime.searchRepository
+    val deviceGroupGateway = remember(runtime) {
+        mobi.giza.compose.ui.view.state.RuntimeDeviceGroupGateway(runtime)
+    }
 
     val navigationViewModel: NavigationViewModel =  viewModel (
         factory = NavigationViewModel.factory(
@@ -1013,7 +1030,7 @@ fun GizaNavHost(
                     activeUserPublicKey = route.activeUserPublicKey,
                     nostrEventId = route.nostrEventId,
                     nostrRepository = databaseNostrRepository,
-                    hasLocalSecret = activeIdentityState?.supportsDeviceGroups == true,
+                    supportsDeviceGroups = activeIdentityState?.supportsDeviceGroups == true,
                     pendingDeviceLinks = pendingDeviceLinks,
                     hostProfileActions = ui.profileActions,
                     onNavigateToHostRoute = { navController.navigate(it) },
@@ -1374,6 +1391,10 @@ fun GizaNavHost(
             }
             composable<FrostSigningRoute> { backStackEntry ->
                 val route = backStackEntry.toRoute<FrostSigningRoute>()
+                val authorizer = rememberPlatformLocalAuthorizer(
+                    platformContext = runtime.gizaGlobal.platformContext,
+                    currentAccountPublicKey = { runtime.activeIdentity.value?.nostrPublicKey },
+                )
 
                 FrostSigningScreen(
                     activeUserPublicKey = route.activeUserPublicKey,
@@ -1382,6 +1403,8 @@ fun GizaNavHost(
                     chatRepository = databaseChatRepository,
                     frostSigningRepository = databaseFrostSigningRepository,
                     confederationRepository = databaseConfederationRepository,
+                    deviceGroupGateway = deviceGroupGateway,
+                    authorizer = authorizer,
                     onNavigateBack = {
                         navController.popBackStack()
                     }
@@ -1955,6 +1978,24 @@ fun GizaNavHost(
                             ),
                         )
                     },
+                    onOpenRotateRoomShares = { chatRoomId ->
+                        navController.navigate(
+                            GroupSharesRoute(
+                                activeUserPublicKey = route.activeUserPublicKey,
+                                chatRoomId = chatRoomId,
+                                relayHint = null,
+                            ),
+                        )
+                    },
+                    onOpenReviewRemoteSigning = { chatRoomId, sessionId ->
+                        navController.navigate(
+                            FrostSigningRoute(
+                                activeUserPublicKey = route.activeUserPublicKey,
+                                chatRoomId = chatRoomId,
+                                sessionId = sessionId,
+                            ),
+                        )
+                    },
                     onNavigateBack = { navController.popBackStack() },
                 )
             }
@@ -2018,3 +2059,6 @@ fun GizaNavHost(
     }
 
 }
+
+/** Whether the database could be built, read once off the main thread; [error] is null when it could. */
+private class StorageOpen(val error: Throwable?)

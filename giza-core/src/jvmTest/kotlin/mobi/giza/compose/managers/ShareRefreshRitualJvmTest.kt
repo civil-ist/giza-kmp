@@ -30,6 +30,7 @@ import mobi.giza.compose.bunker.GroupBunkerManager
 import mobi.giza.compose.bunker.GroupBunkerResponseGate
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
+import mobi.giza.compose.database.cancelAndJoin
 import mobi.giza.compose.database.model.ChatMessage
 import mobi.giza.compose.database.model.ChatRoom
 import mobi.giza.compose.database.model.DkgParticipantMessage
@@ -645,7 +646,7 @@ class ShareRefreshRitualJvmTest {
         return try {
             assertNotNull(mobi.giza.compose.database.repository.DatabaseChatRepository(device.db, scope).sharesSummary(device.room), "device ${device.index}")
         } finally {
-            scope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+            scope.cancelAndJoin()
         }
     }
 
@@ -969,7 +970,7 @@ class ShareRefreshRitualJvmTest {
         )
         dao.replace(base)
         val older = base.copy(announcedAt = kotlin.time.Instant.fromEpochSeconds(9_000), generation = null, publicSharesHash = null)
-        assertEquals(1, dao.replace(older).generation)
+        assertEquals(1, dao.replace(older).keyState.generation)
         assertEquals(1, dao.getByChatRoomId(group.roomId)?.generation)
     }
 

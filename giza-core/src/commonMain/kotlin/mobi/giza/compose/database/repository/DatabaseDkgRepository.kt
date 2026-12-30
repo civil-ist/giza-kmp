@@ -12,7 +12,9 @@ import mobi.giza.compose.database.model.GroupSignedEvent
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.database.model.intermdiate.LocalFrostSigningSession
 import mobi.giza.compose.database.model.types.DkgApprovalStep
+import mobi.giza.compose.managers.CeremonyLeadership
 import mobi.giza.compose.managers.ChillDkgRitualManager
+import mobi.giza.compose.managers.DeviceCeremonyLeadership
 import mobi.giza.compose.managers.FrostSigningManager
 import mobi.giza.compose.managers.GroupKeyStateManager
 import mobi.giza.compose.managers.SubgroupManager
@@ -95,6 +97,16 @@ class DatabaseDkgRepository(
     override suspend fun pendingApproval(session: DkgSession): DkgApprovalStep? =
         ChillDkgRitualManager.pendingApproval(database, session)
 
+    override suspend fun ceremonyLeadership(
+        userPublicKey: HexKey,
+        dkgSessionId: String?,
+    ): CeremonyLeadership = DeviceCeremonyLeadership.resolveForDkg(database, userPublicKey, dkgSessionId)
+
+    override suspend fun canAbandonCeremony(
+        userPublicKey: HexKey,
+        dkgSessionId: String,
+    ): Boolean = DeviceCeremonyLeadership.canAbandonDkg(database, userPublicKey, dkgSessionId)
+
     override suspend fun proposeGroupKeyState(
         localChatRoom: LocalChatRoom,
         userPublicKey: HexKey,
@@ -152,11 +164,11 @@ class DatabaseDkgRepository(
                     ?.thresholdPublicKey
                     ?.let { runCatching { SharedKeyDerivation.marmotGroupId(it) }.getOrNull() }
 
-                subjectRoomId?.let { GroupKeyStateManager.stateAmong(signedEvents, it) }
+                subjectRoomId?.let { GroupKeyStateManager.stateAmong(signedEvents, it)?.keyState }
             }
 
     override suspend fun adoptGroupKeyState(chatRoomId: String): GroupKeyState? = try {
-        GroupKeyStateManager.adopt(database = database, chatRoomId = chatRoomId)
+        GroupKeyStateManager.adopt(database = database, chatRoomId = chatRoomId)?.keyState
     } catch (e: Throwable) {
         // The room is made and usable either way; what it loses is the shortcut
         // from room to ceremony, and `FrostSigningManager.completedKey` still

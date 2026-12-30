@@ -25,10 +25,10 @@ import kotlin.time.Instant
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
+import mobi.giza.compose.database.cancelAndJoin
 import mobi.giza.compose.database.model.ChatAttachment
 import mobi.giza.compose.database.model.NostrEvent
 import mobi.giza.compose.database.model.Profile
@@ -255,7 +255,7 @@ class FileMessageFilingJvmTest {
             assertEquals(baselineCount, messagesAfter.size)
             assertTrue(messagesAfter.none { it.chatMessage.marmotInnerEventId == rumor.id })
         } finally {
-            scope.cancel()
+            scope.cancelAndJoin()
         }
     }
 }

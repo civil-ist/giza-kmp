@@ -38,6 +38,7 @@ import mobi.giza.compose.database.model.ChatRoom
 import mobi.giza.compose.database.model.DkgParticipantMessage
 import mobi.giza.compose.database.model.DkgSession
 import mobi.giza.compose.database.model.GroupKeyState
+import mobi.giza.compose.database.model.GroupKeyStateParent
 import mobi.giza.compose.database.model.GroupSignedEvent
 import mobi.giza.compose.database.model.MarmotGroupEvent
 import mobi.giza.compose.database.model.NostrEvent
@@ -309,6 +310,24 @@ class SubgroupManagerJvmTest {
 
         assertNull(SubgroupManager.record(db, parentRoomId, forged))
         assertNotNull(SubgroupManager.record(db, parentRoomId, certificate().also { record(it) }))
+    }
+
+    /**
+     * A group cannot be its own subgroup (giza-library.md Phase 9a; Mantra found the same gap). The
+     * certificate is otherwise sound -- signed by the room, its id derived from the key it names --
+     * so nothing but the loop can be what refuses it. Listed, it would put the group under itself in
+     * its own subgroups, and a key state carrying it would make the group its own parent.
+     */
+    @Test
+    fun `a group certifying itself as its own subgroup is refused`(): Unit = runBlocking {
+        seedRoom(parentRoomId)
+
+        val itself = certificate(subgroupMaterial = parentMaterial)
+        record(itself)
+
+        assertNull(SubgroupManager.record(db, parentRoomId, itself))
+        assertTrue(SubgroupManager.subgroupsOf(db, parentRoomId).isEmpty())
+        assertFalse(SubgroupBirthCertificateEvent.certifies(itself, parentRoomId, parentRoomId))
     }
 
     @Test
@@ -647,7 +666,7 @@ class SubgroupManagerJvmTest {
             path = path,
         ) + extraTags
         val parentCertificate = certificate(subgroupMaterial = parentMaterial, tags = tags, author = strangerMaterial)
-        db.groupKeyStateDao().upsert(
+        db.groupKeyStateDao().replace(
             GroupKeyState(
                 chatRoomId = parentRoomId,
                 dkgSessionId = "parent-ceremony",
@@ -655,9 +674,8 @@ class SubgroupManagerJvmTest {
                 derivationPath = SharedKeyDerivation.formatPath(path),
                 announcedBy = parentRoomId,
                 announcedAt = Instant.fromEpochSeconds(1_700_000_000),
-                parentChatRoomId = grandparentRoomId,
-                birthCertificateJson = parentCertificate.toJson(),
-            )
+            ),
+            listOf(GroupKeyStateParent(parentRoomId, grandparentRoomId, parentCertificate.toJson())),
         )
     }
 

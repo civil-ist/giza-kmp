@@ -20,9 +20,11 @@ import kotlinx.coroutines.flow.Flow
  *
  * A room with nothing said in it sorts on when it was created, so a freshly made room
  * appears at the top where the user left it rather than at the bottom under everything.
+ *
+ * This is everything after the room's own columns, shared by [CHAT_ROOM_WITH_LAST_MESSAGE] and
+ * [CHAT_ROOM_SUMMARY_WITH_LAST_MESSAGE].
  */
-private const val CHAT_ROOM_WITH_LAST_MESSAGE =
-    "SELECT ChatRoom.*, " +
+private const val CHAT_ROOM_WITH_LAST_MESSAGE_TAIL =
         "lastMessage.senderPublicKey AS lastMessage_senderPublicKey, " +
         "lastMessage.isUserMessage AS lastMessage_isUserMessage, " +
         "lastMessage.content AS lastMessage_content, " +
@@ -45,6 +47,25 @@ private const val CHAT_ROOM_WITH_LAST_MESSAGE =
         // (docs/link-previews.md, Phase 6). Keyed by the rumor, as the preview is.
         "LEFT JOIN ChatLinkPreview AS lastPreview " +
         "ON lastPreview.id = COALESCE(lastMessage.marmotInnerEventId, lastMessage.giftWrapPayloadId) "
+
+private const val CHAT_ROOM_WITH_LAST_MESSAGE = "SELECT ChatRoom.*, " + CHAT_ROOM_WITH_LAST_MESSAGE_TAIL
+
+/**
+ * [CHAT_ROOM_WITH_LAST_MESSAGE] with the room's MLS state left behind: every column of `ChatRoom`
+ * but `mlsGroupState`, which reads [ChatRoom.MLS_STATE_ELIDED] where there is state and null where
+ * there is none. The state is the largest thing a room holds, it is encrypted at rest, and it
+ * changes with every MLS message; a list that only asks "is this a group?" was loading and
+ * decrypting all of it, for every room, on every message (docs/android-performance.md, Phase 1.3).
+ */
+private const val CHAT_ROOM_SUMMARY_WITH_LAST_MESSAGE =
+    "SELECT ChatRoom.id, ChatRoom.userPublicKey, ChatRoom.subject, ChatRoom.description, " +
+        "CASE WHEN ChatRoom.mlsGroupState IS NULL THEN NULL ELSE '" + ChatRoom.MLS_STATE_ELIDED + "' END AS mlsGroupState, " +
+        "ChatRoom.initialGiftWrapPayloadId, ChatRoom.leftGroupAt, ChatRoom.joinedGroupAt, " +
+        "ChatRoom.chronicleRequestedAt, ChatRoom.lastReadMessageId, " +
+        "ChatRoom.notifications, ChatRoom.disappearingMessageSecs, ChatRoom.disappearingNoticeShownAt, " +
+        "ChatRoom.blossomServerUrl, ChatRoom.createdAt, ChatRoom.updatedAt, ChatRoom.savedAt, " +
+        "ChatRoom.viewedAt, ChatRoom.deletedAt, " +
+        CHAT_ROOM_WITH_LAST_MESSAGE_TAIL
 
 private const val ORDER_BY_LAST_ACTIVITY =
     "ORDER BY COALESCE(lastMessage.createdAt, ChatRoom.createdAt) DESC, ChatRoom.createdAt DESC"
@@ -81,6 +102,28 @@ interface ChatRoomDao {
     fun observeChatRoomListByUserPublicKey(userPublicKey: String): Flow<List<LocalChatRoom>>
 
     /**
+     * The chat list for display: [observeChatRoomListByUserPublicKey] without the MLS state (see
+     * [CHAT_ROOM_SUMMARY_WITH_LAST_MESSAGE]). `mlsGroupState != null` still says which rooms are
+     * groups; nothing may restore a group from these rows.
+     */
+    @Transaction
+    @Query(
+        CHAT_ROOM_SUMMARY_WITH_LAST_MESSAGE +
+            "WHERE ChatRoom.userPublicKey = :userPublicKey AND ChatRoom.deletedAt IS NULL " +
+            ORDER_BY_LAST_ACTIVITY
+    )
+    fun observeChatRoomSummaryListByUserPublicKey(userPublicKey: String): Flow<List<LocalChatRoom>>
+
+    /** [observeChatRoomSummaryListByUserPublicKey], once. */
+    @Transaction
+    @Query(
+        CHAT_ROOM_SUMMARY_WITH_LAST_MESSAGE +
+            "WHERE ChatRoom.userPublicKey = :userPublicKey AND ChatRoom.deletedAt IS NULL " +
+            ORDER_BY_LAST_ACTIVITY
+    )
+    suspend fun getChatRoomSummaryListByUserPublicKey(userPublicKey: String): List<LocalChatRoom>
+
+    /**
      * The subgroups of [parentChatRoomId] this device actually holds rooms for.
      *
      * Deliberately not the answer to "what subgroups does this group have" --
@@ -91,11 +134,16 @@ interface ChatRoomDao {
      *
      * Soft-deleted rooms are excluded like everywhere else: a room the user has
      * cleared away should not reappear because its parent lists it.
+     *
+     * Read off the verified lineage, `GroupKeyStateParent`, so a room with two
+     * parents is in both lists and a room whose state this device does not hold
+     * is in neither.
      */
     @Transaction
     @Query(
         CHAT_ROOM_WITH_LAST_MESSAGE +
-            "WHERE ChatRoom.parentChatRoomId = :parentChatRoomId AND ChatRoom.deletedAt IS NULL " +
+            "WHERE ChatRoom.id IN (SELECT chatRoomId FROM GroupKeyStateParent " +
+            "WHERE parentChatRoomId = :parentChatRoomId) AND ChatRoom.deletedAt IS NULL " +
             ORDER_BY_LAST_ACTIVITY
     )
     fun observeByParentChatRoomId(parentChatRoomId: String): Flow<List<LocalChatRoom>>
