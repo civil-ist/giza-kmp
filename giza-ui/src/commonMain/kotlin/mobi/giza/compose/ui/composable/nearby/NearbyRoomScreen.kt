@@ -162,10 +162,12 @@ fun NearbyRoomScreen(
                         maxBytes = BitchatChat.MAX_POST_BYTES,
                         enabled = chat != null,
                         countdown = { left -> stringResource(Res.string.nearby_room_bytes_left, left) },
-                    ) { text ->
-                        val current = chat ?: return@Composer
+                    ) { text, done ->
+                        val current = chat ?: return@Composer done(false)
                         writeScope.launch {
-                            if (!runCatching { current.post(text) }.getOrDefault(false)) notify(noOne)
+                            val posted = runCatching { current.post(text) }.getOrDefault(false)
+                            if (!posted) notify(noOne)
+                            done(posted)
                         }
                     }
                 }

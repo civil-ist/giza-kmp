@@ -205,7 +205,7 @@ fun BitchatConversationScreen(
                         hint = stringResource(Res.string.bitchat_message_hint),
                         sendDescription = stringResource(Res.string.bitchat_send),
                         maxBytes = null,
-                    ) { text ->
+                    ) { text, done ->
                         writeScope.launch {
                             val result = runCatching {
                                 chat?.send(fingerprint, text)
@@ -216,6 +216,8 @@ fun BitchatConversationScreen(
                                 BitchatChat.Sent.OUTBOX_FULL -> notify(outboxFull)
                                 else -> Unit
                             }
+                            // Kept in the field unless it is now a line, queued or sent.
+                            done(result.getOrNull().let { it != null && it != BitchatChat.Sent.OUTBOX_FULL })
                         }
                     }
                 }
@@ -300,6 +302,10 @@ private fun Line(message: MeshConversationMessage) {
 /**
  * A text field and a send button. With [maxBytes], it counts down the UTF-8 bytes left and refuses
  * past it, for the public room's uncompressed posts (D15).
+ *
+ * [onSend] gets the text and a callback to call once it knows: true when the text is now a line
+ * (queued, sent or posted), which clears the field, and false when it is not, which keeps it, so a
+ * full outbox or a post with nobody in range loses nothing the person typed. One send at a time.
  */
 @Composable
 internal fun Composer(
@@ -308,9 +314,10 @@ internal fun Composer(
     maxBytes: Int?,
     enabled: Boolean = true,
     countdown: (@Composable (Int) -> String)? = null,
-    onSend: (String) -> Unit,
+    onSend: (text: String, done: (kept: Boolean) -> Unit) -> Unit,
 ) {
     var draft by remember { mutableStateOf(String()) }
+    var sending by remember { mutableStateOf(false) }
     val bytes = draft.encodeToByteArray().size
     val fits = maxBytes == null || bytes <= maxBytes
     Row(
@@ -328,13 +335,17 @@ internal fun Composer(
         )
         IconButton(
             onClick = {
-                val sending = draft.trim()
-                if (sending.isNotEmpty() && fits) {
-                    onSend(sending)
-                    draft = String()
+                val text = draft.trim()
+                if (text.isNotEmpty() && fits && !sending) {
+                    sending = true
+                    onSend(text) { kept ->
+                        sending = false
+                        // Only what was sent: anything typed since stays.
+                        if (kept && draft.trim() == text) draft = String()
+                    }
                 }
             },
-            enabled = enabled && draft.isNotBlank() && fits,
+            enabled = enabled && draft.isNotBlank() && fits && !sending,
         ) {
             Icon(Icons.AutoMirrored.Filled.Send, contentDescription = sendDescription)
         }
