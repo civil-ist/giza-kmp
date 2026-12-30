@@ -35,4 +35,12 @@ class MessageTimeJvmTest {
         assertEquals(Instant.fromEpochSeconds(arrival.epochSeconds - 5), MessageTime.fromWrap(arrival.epochSeconds - 5, null, arrival))
         assertEquals(Instant.fromEpochSeconds(arrival.epochSeconds + skew), MessageTime.fromWrap(arrival.epochSeconds + 86_400, null, arrival))
     }
+
+    @Test
+    fun `a line is late once it reached this device more than a minute after it was sent`() {
+        val sent = arrival
+        assertEquals(false, MessageTime.arrivedLate(sent, Instant.fromEpochSeconds(sent.epochSeconds + 60)))
+        assertEquals(true, MessageTime.arrivedLate(sent, Instant.fromEpochSeconds(sent.epochSeconds + 61)))
+        assertEquals(false, MessageTime.arrivedLate(sent, Instant.fromEpochSeconds(sent.epochSeconds - 3_600)), "a line stored before its claim is not late")
+    }
 }

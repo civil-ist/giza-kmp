@@ -1278,17 +1278,16 @@ fun ChatTranscript(
                                                         onClick = copyMessage,
                                                     )
                                                 }
-                                                if (localChatMessage.chatMessage.isUserMessage) {
-                                                    DropdownMenuItem(
-                                                        text = {
-                                                            Text(stringResource(Res.string.message_info))
-                                                        },
-                                                        leadingIcon = {
-                                                            Icon(Icons.Default.Info, contentDescription = Decorative)
-                                                        },
-                                                        onClick = { viewModel.openDeliveryInfo(localChatMessage.chatMessage.id) },
-                                                    )
-                                                }
+                                                // Every message has a sent time; one this device sent has a delivery too.
+                                                DropdownMenuItem(
+                                                    text = {
+                                                        Text(stringResource(Res.string.message_info))
+                                                    },
+                                                    leadingIcon = {
+                                                        Icon(Icons.Default.Info, contentDescription = Decorative)
+                                                    },
+                                                    onClick = { viewModel.openDeliveryInfo(localChatMessage.chatMessage.id) },
+                                                )
                                                 if (NotesToSelf.canSaveToNotes(
                                                         isInNotesRoom = viewModel.localChatRoom.isNotesToSelf,
                                                         messageType = localChatMessage.chatMessage.messageType,

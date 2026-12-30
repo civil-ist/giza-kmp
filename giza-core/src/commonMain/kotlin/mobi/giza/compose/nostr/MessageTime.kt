@@ -32,6 +32,16 @@ object MessageTime {
         return if (createdAt > latest) latest else createdAt
     }
 
+    /** How much later than its sent time a line may reach this device before that is worth saying. */
+    const val LATE_ARRIVAL_SECONDS: Long = 60L
+
+    /**
+     * Whether a line dated [createdAt] that this device stored at [savedAt] arrived late enough to
+     * say so beside its sent time (docs/message-timestamps.md, Phase 4).
+     */
+    fun arrivedLate(createdAt: Instant, savedAt: Instant): Boolean =
+        savedAt.epochSeconds - createdAt.epochSeconds > LATE_ARRIVAL_SECONDS
+
     /**
      * The time for a line read off a gift wrap that this device cannot open, inside a group event
      * published at [publishedAtSeconds] (docs/message-timestamps.md, F4).
