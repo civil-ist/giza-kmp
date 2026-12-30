@@ -1038,6 +1038,10 @@ What the review of #223 found, and what changed. Each has a regression test besi
 Left as they were: `failQueuedBefore` and `deleteExpiredMessages` sweep every profile's rows, which
 is the rule (the outbox keeps a day whoever's it is).
 
+Still open from the review: `StayConnectedService`'s foreground type is not upgraded when Bluetooth
+permission arrives after it started, and the relays a gateway's peer names, once allowed by
+`RelayUrlSecurity`, still join the shared `RelayPool`.
+
 ### Phase 10: device runs
 
 Pairs to run:
