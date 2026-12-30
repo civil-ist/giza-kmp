@@ -11,6 +11,7 @@ import fr.acinq.bitcoin.ByteVector
 import fr.acinq.bitcoin.PublicKey
 import kotlin.time.Clock
 import kotlin.time.Instant
+import mobi.giza.compose.nostr.MessageTime
 import mobi.giza.compose.cryptography.storedsecret.SecretCapsule
 import mobi.giza.compose.cryptography.threshold.Dleq
 import mobi.giza.compose.cryptography.threshold.EcdhPartial
@@ -85,6 +86,7 @@ object StoredSecretRecoveryManager {
         StoredSecretManager.announce(
             database, secret.chatRoomId, ChatMessage.TYPE_STORED_SECRET_RECOVERY_REQUESTED,
             "asked to open “${secret.label}”.", userPublicKey, userPublicKey,
+            Clock.System.now(),
         )
         // The requester is a holder, and its own share counts: answered here, never sent.
         database.storedSecretDao().upsert(StoredSecretRecoveryAnswer(recovery.id, userPublicKey, approved = true))
@@ -185,10 +187,12 @@ object StoredSecretRecoveryManager {
         StoredSecretManager.announceOnce(
             database, secret.chatRoomId, ChatMessage.TYPE_STORED_SECRET_RECOVERY_REQUESTED,
             "asked to open “${secret.label}”.", event.pubKey, userPublicKey,
+            MessageTime.claimed(event.createdAt),
         )
         StoredSecretManager.announceOnce(
             database, secret.chatRoomId, ChatMessage.TYPE_STORED_SECRET_RECOVERY_APPROVAL_NEEDED,
             "A holder asks to open “${secret.label}”. Approve it to send your part.", userPublicKey, userPublicKey,
+            Clock.System.now(),
         )
         // Answers that arrived before the request did.
         database.marmotInnerEventDao()
@@ -223,6 +227,7 @@ object StoredSecretRecoveryManager {
                 StoredSecretManager.announceOnce(
                     database, secret.chatRoomId, ChatMessage.TYPE_STORED_SECRET_RECOVERED,
                     "opened “${secret.label}”.", userPublicKey, userPublicKey,
+                    Clock.System.now(),
                 )
             }
         }

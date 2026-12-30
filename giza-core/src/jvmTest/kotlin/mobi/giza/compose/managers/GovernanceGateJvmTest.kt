@@ -1525,6 +1525,7 @@ class GovernanceGateJvmTest {
             announceAdditions = false,
             priorIncarnations = PromotionManager.allMemberIncarnations(appGroup()),
             commitMembershipDelta = setOf(erin.hex),
+            commitCreatedAt = null,
         )
         assertTrue(
             PromotionManager.memberIncarnation(appGroup(), erin.hex, erinJoinedEpoch()) != currentIncarnation,
@@ -2798,6 +2799,7 @@ class GovernanceGateJvmTest {
             mlsGroup = appGroup(),
             commitMembershipDelta = setOf(dana.hex),
             accountInternalDeviceChange = true,
+            commitCreatedAt = null,
         )
 
         assertEquals(2, room().accountParticipants.size)
