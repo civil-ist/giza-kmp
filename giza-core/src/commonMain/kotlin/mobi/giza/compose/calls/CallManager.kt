@@ -21,8 +21,11 @@ import mobi.giza.compose.nostr.call.CallSignal
 import mobi.giza.compose.nostr.call.CallSignals
 
 /**
- * The one owner of a person's call: NIP-AC's state machine (nips#2301) for a call between two
- * people, over a [CallMediaEngine] it knows only as an interface. docs/p2p-voice-calls.md, D2.
+ * The one owner of a person's call: NIP-AC's state machine (nips#2301) over a [CallMediaEngine]
+ * it knows only as an interface. docs/p2p-voice-calls.md, D2, and docs/p2p-group-calls.md, G2.
+ *
+ * A call holds a *leg* -- one WebRTC connection and what it is waiting for -- per person it
+ * connects with; a call between two people is a call with one leg.
  *
  * The rules it keeps, from the NIP and from Amethyst's experience of it:
  *
@@ -31,7 +34,7 @@ import mobi.giza.compose.nostr.call.CallSignals
  * - **Ending is local.** [end] publishes nothing; the actions that end a call publish around it.
  * - **Two layers of candidate buffering.** A candidate for a call this device has no connection
  *   for yet -- it is still ringing -- waits in [earlyCandidates], keyed by sender; one for a
- *   connection with no remote description yet waits in its [Session]. Accepting drains the first
+ *   connection with no remote description yet waits in its [Leg]. Accepting drains the first
  *   into the second, and the remote description flushes it.
  * - **A second offer during a call gets `busy`.** The call under way is not disturbed.
  * - **Answering or declining tells this person's other devices.** The answer or reject is also
@@ -43,8 +46,8 @@ import mobi.giza.compose.nostr.call.CallSignals
  *   buries only that peer's offer, so a stranger cannot silence somebody else's call.
  * - **A cancelled start leaves nothing open.** A caller's scope cancelled while WebRTC makes a
  *   description closes the connection and releases the microphone before the cancellation goes on.
- *
- * Group calls (NIP-AC's mesh) are a later phase (D6): a group offer is not rung.
+ * - **The microphone is released once, with the call.** A leg that closes closes its connection;
+ *   only the call's end disposes the engine.
  */
 @OptIn(ExperimentalUuidApi::class)
 class CallManager(
@@ -73,27 +76,54 @@ class CallManager(
     /** Whether the platform put the call on hold: another call took the device (Telecom on Android). */
     val held: StateFlow<Boolean> = _held.asStateFlow()
 
-    private class Session(
-        val callId: String,
-        val peer: HexKey,
-        val callType: CallType,
-        val outgoing: Boolean,
-        val startedAt: Long,
-        val remoteOffer: String? = null,
-    ) {
+    /** One WebRTC connection of a call, to one person. */
+    private class Leg(val peer: HexKey, var remoteOffer: String? = null) {
         var rtc: RtcPeer? = null
         var remoteDescriptionSet = false
+
+        /** This side sent an offer on this leg and has not had its answer yet. */
+        var awaitingAnswer = false
         val pendingCandidates = mutableListOf<CallSignals.IceCandidate>()
         var connectedAt: Long? = null
     }
 
+    private class Call(
+        val callId: String,
+        val callType: CallType,
+        val caller: HexKey,
+        val outgoing: Boolean,
+        val startedAt: Long,
+        val roomId: String?,
+        val group: Boolean,
+    ) {
+        /** Everyone in the call but this person, and where each is. Insertion order is display order. */
+        val status = LinkedHashMap<HexKey, ParticipantState>()
+        val legs = LinkedHashMap<HexKey, Leg>()
+
+        /** This device is ringing for the call. */
+        var ringing = false
+        var connectedAt: Long? = null
+
+        /** Everyone audio has flowed with, for the call's record. */
+        val joined = LinkedHashSet<HexKey>()
+
+        /** The person the call is with, for [CallState.Active.peer]. */
+        val peer: HexKey get() = if (!outgoing) caller else status.keys.first()
+
+        /** Everyone the call's `p` tags name, as this person sends them: everyone but [me]. */
+        fun recipients(): Set<HexKey> = status.keys.toSet()
+    }
+
     private class EarlyCandidate(val callId: String, val candidate: CallSignals.IceCandidate, val at: Long)
 
-    private var session: Session? = null
+    private var call: Call? = null
     private val earlyCandidates = mutableMapOf<HexKey, MutableList<EarlyCandidate>>()
     private val completedCallIds = LinkedHashSet<String>()
-    private var timeoutJob: Job? = null
+    private val timers = mutableMapOf<String, Job>()
     private var resetJob: Job? = null
+
+    /** Signals a timeout handler hands out of the lock to be published. Under [mutex]. */
+    private val pendingTimeoutSignals = mutableListOf<OutgoingCallSignal>()
 
     // ---- what the person does ------------------------------------------------------------------
 
@@ -102,51 +132,55 @@ class CallManager(
         val out = mutex.withLock {
             if (!isFreeLocked()) return false
             val callId = newCallId()
-            val started = Session(callId, peer.lowercase(), callType, outgoing = true, startedAt = now())
-            session = started
+            val target = peer.lowercase()
+            val started = Call(callId, callType, me, outgoing = true, startedAt = now(), roomId = null, group = false)
+            started.status[target] = ParticipantState.RINGING
+            val leg = Leg(target).also { started.legs[target] = it }
+            call = started
             val sdp = try {
-                val rtc = engine.createPeer(iceServers(), listenerFor(callId))
-                started.rtc = rtc
-                rtc.createOffer()
+                val rtc = engine.createPeer(iceServers(), listenerFor(callId, target))
+                leg.rtc = rtc
+                rtc.createOffer().also { leg.awaitingAnswer = true }
             } catch (e: CancellationException) {
-                abandonLocked(started)
-                session = null
+                abandonLocked(started, leg)
+                call = null
                 throw e
             } catch (e: Throwable) {
                 logger.w(throwable = e) { "could not start a call" }
                 end(EndReason.ERROR)
                 return false
             }
-            _state.value = CallState.Offering(callId, started.peer, callType)
-            armTimeout(callId, ringTimeout) { onRingTimeoutLocked(callId) }
-            OutgoingCallSignal(CallSignal.Type.OFFER, callId, setOf(started.peer), setOf(started.peer), sdp, callType)
+            publishStateLocked()
+            armTimer(legTimer(target), callId, ringTimeout) { onLegRingTimeoutLocked(callId, target) }
+            OutgoingCallSignal(CallSignal.Type.OFFER, callId, started.recipients(), setOf(target), sdp, callType)
         }
-        publish(out) { delivered -> if (!delivered) failOffer(out.callId) }
+        publish(out) { delivered -> if (!delivered) failOffer(out.callId, peer.lowercase()) }
         return true
     }
 
     /** Answers the call that is ringing. */
     suspend fun accept() {
         val out = mutex.withLock {
-            val ringing = session?.takeIf { _state.value is CallState.Incoming } ?: return
+            val ringing = call?.takeIf { it.ringing } ?: return
+            val leg = ringing.legs[ringing.caller] ?: return
             var held = emptyList<CallSignals.IceCandidate>()
             val answer = try {
-                val rtc = engine.createPeer(iceServers(), listenerFor(ringing.callId))
-                ringing.rtc = rtc
-                val sdp = rtc.createAnswer(ringing.remoteOffer!!)
-                ringing.remoteDescriptionSet = true
-                drainEarlyCandidatesLocked(ringing)
-                held = ringing.pendingCandidates.toList()
-                flushPendingLocked(ringing)
+                val rtc = engine.createPeer(iceServers(), listenerFor(ringing.callId, leg.peer))
+                leg.rtc = rtc
+                val sdp = rtc.createAnswer(leg.remoteOffer!!)
+                leg.remoteDescriptionSet = true
+                drainEarlyCandidatesLocked(ringing.callId, leg)
+                held = leg.pendingCandidates.toList()
+                flushPendingLocked(ringing.callId, leg)
                 sdp
             } catch (e: CancellationException) {
                 // Still ringing: the person can answer again, and the next connection needs every
                 // candidate this one was given. Nothing new arrives meanwhile: this holds the lock.
-                abandonLocked(ringing)
-                ringing.remoteDescriptionSet = false
+                abandonLocked(ringing, leg)
+                leg.remoteDescriptionSet = false
                 if (held.isNotEmpty()) {
-                    ringing.pendingCandidates.clear()
-                    ringing.pendingCandidates += held
+                    leg.pendingCandidates.clear()
+                    leg.pendingCandidates += held
                 }
                 throw e
             } catch (e: Throwable) {
@@ -154,9 +188,12 @@ class CallManager(
                 end(EndReason.ERROR)
                 return
             }
-            _state.value = CallState.Connecting(ringing.callId, ringing.peer, ringing.callType, outgoing = false)
-            armTimeout(ringing.callId, connectTimeout) { onConnectTimeoutLocked(ringing.callId) }
-            OutgoingCallSignal(CallSignal.Type.ANSWER, ringing.callId, setOf(ringing.peer), setOf(ringing.peer, me), answer)
+            ringing.ringing = false
+            cancelTimer(RING_TIMER)
+            ringing.status[leg.peer] = ParticipantState.CONNECTING
+            publishStateLocked()
+            armTimer(legTimer(leg.peer), ringing.callId, connectTimeout) { onLegConnectTimeoutLocked(ringing.callId, leg.peer) }
+            OutgoingCallSignal(CallSignal.Type.ANSWER, ringing.callId, ringing.recipients(), ringing.recipients() + me, answer)
         }
         publish(out)
     }
@@ -164,7 +201,7 @@ class CallManager(
     /** Declines the call that is ringing. */
     suspend fun reject() {
         val out = mutex.withLock {
-            val ringing = session?.takeIf { _state.value is CallState.Incoming } ?: return
+            val ringing = call?.takeIf { it.ringing } ?: return
             end(EndReason.REJECTED)
             rejectTo(ringing)
         }
@@ -174,17 +211,13 @@ class CallManager(
     /** Ends the call, whatever state it is in; declines it if it is ringing. */
     suspend fun hangup() {
         val out = mutex.withLock {
-            val current = session ?: return
-            when (_state.value) {
-                is CallState.Incoming -> {
-                    end(EndReason.REJECTED)
-                    rejectTo(current)
-                }
-                is CallState.Active -> {
-                    end(EndReason.HANGUP)
-                    hangupTo(current)
-                }
-                else -> return
+            val current = call ?: return
+            if (current.ringing) {
+                end(EndReason.REJECTED)
+                rejectTo(current)
+            } else {
+                end(EndReason.HANGUP)
+                hangupTo(current, current.recipients())
             }
         }
         publish(out)
@@ -210,111 +243,128 @@ class CallManager(
     /** A NIP-AC event [mobi.giza.compose.nostr.call.CallSignalReceiver] passed on. */
     suspend fun onSignal(signal: CallSignal) {
         val fromSelf = signal.sender.equals(me, ignoreCase = true)
-        val out: OutgoingCallSignal? = mutex.withLock {
+        val out: List<OutgoingCallSignal> = mutex.withLock {
             when (signal.type) {
-                CallSignal.Type.OFFER -> if (fromSelf) null else onOfferLocked(signal)
+                CallSignal.Type.OFFER -> if (fromSelf) emptyList() else onOfferLocked(signal)
                 CallSignal.Type.ANSWER -> onAnswerLocked(signal, fromSelf)
                 CallSignal.Type.REJECT -> onRejectLocked(signal, fromSelf)
-                CallSignal.Type.HANGUP -> {
-                    if (!fromSelf) {
-                        if (matchesLocked(signal)) end(EndReason.PEER_HANGUP) else buryLocked(peerKey(signal.callId, signal.sender))
-                    }
-                    null
-                }
+                CallSignal.Type.HANGUP -> if (fromSelf) emptyList() else onHangupLocked(signal)
                 CallSignal.Type.ICE_CANDIDATE -> {
                     if (!fromSelf) onRemoteCandidateLocked(signal)
-                    null
+                    emptyList()
                 }
-                CallSignal.Type.RENEGOTIATE -> if (fromSelf) null else onRenegotiateLocked(signal)
+                CallSignal.Type.RENEGOTIATE -> if (fromSelf) emptyList() else onRenegotiateLocked(signal)
             }
         }
-        out?.let { publish(it) }
+        out.forEach { publish(it) }
     }
 
-    private fun onOfferLocked(offer: CallSignal): OutgoingCallSignal? {
-        if (offer.callId in completedCallIds || peerKey(offer.callId, offer.sender) in completedCallIds) return null
-        val current = _state.value
-        if (current is CallState.Active) {
-            if (current.callId == offer.callId) return null
+    private fun onOfferLocked(offer: CallSignal): List<OutgoingCallSignal> {
+        if (offer.callId in completedCallIds || peerKey(offer.callId, offer.sender) in completedCallIds) return emptyList()
+        val current = call
+        if (current != null) {
+            if (current.callId == offer.callId) return emptyList()
             logger.i { "busy: declining ${offer.callId.take(8)} from ${offer.sender.take(8)}" }
-            return OutgoingCallSignal(CallSignal.Type.REJECT, offer.callId, setOf(offer.sender), setOf(offer.sender), CallSignals.BUSY)
+            return listOf(OutgoingCallSignal(CallSignal.Type.REJECT, offer.callId, setOf(offer.sender), setOf(offer.sender), CallSignals.BUSY))
         }
         if (offer.isGroup) {
             logger.i { "group call ${offer.callId.take(8)} not rung: not supported yet (D6)" }
-            return null
+            return emptyList()
         }
         resetJob?.cancel()
-        val ringing = Session(
+        val ringing = Call(
             callId = offer.callId,
-            peer = offer.sender,
             callType = offer.callType ?: CallType.VOICE,
+            caller = offer.sender,
             outgoing = false,
             startedAt = now(),
-            remoteOffer = offer.content,
+            roomId = null,
+            group = false,
         )
-        session = ringing
-        _state.value = CallState.Incoming(ringing.callId, ringing.peer, ringing.callType)
+        ringing.ringing = true
+        ringing.status[offer.sender] = ParticipantState.RINGING
+        ringing.legs[offer.sender] = Leg(offer.sender, remoteOffer = offer.content)
+        call = ringing
+        publishStateLocked()
         // The callee's timeout is local: the caller's own ends its side (NIP-AC).
-        armTimeout(ringing.callId, ringTimeout) { if (isRingingLocked(ringing.callId)) end(EndReason.TIMEOUT) }
-        return null
+        armTimer(RING_TIMER, ringing.callId, ringTimeout) { if (call?.ringing == true) end(EndReason.TIMEOUT) }
+        return emptyList()
     }
 
-    private suspend fun onAnswerLocked(answer: CallSignal, fromSelf: Boolean): OutgoingCallSignal? {
-        val current = session?.takeIf { it.callId == answer.callId }
+    private suspend fun onAnswerLocked(answer: CallSignal, fromSelf: Boolean): List<OutgoingCallSignal> {
+        val current = call?.takeIf { it.callId == answer.callId }
         if (current == null) {
             // Another device answered a call whose offer has not reached this one yet.
             if (fromSelf) buryLocked(answer.callId)
-            return null
+            return emptyList()
         }
         if (fromSelf) {
             // Another of this person's devices answered; only a device still ringing cares.
-            if (_state.value is CallState.Incoming) end(EndReason.ANSWERED_ELSEWHERE)
-            return null
+            if (current.ringing) end(EndReason.ANSWERED_ELSEWHERE)
+            return emptyList()
         }
-        if (answer.sender != current.peer || _state.value !is CallState.Offering) return null
-        val rtc = current.rtc ?: return null
+        val leg = current.legs[answer.sender] ?: return emptyList()
+        if (!leg.awaitingAnswer) return emptyList()
+        val rtc = leg.rtc ?: return emptyList()
         try {
             rtc.setRemoteAnswer(answer.content)
-            current.remoteDescriptionSet = true
-            flushPendingLocked(current)
+            leg.awaitingAnswer = false
+            leg.remoteDescriptionSet = true
+            flushPendingLocked(current.callId, leg)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
             logger.w(throwable = e) { "the answer to ${current.callId.take(8)} did not apply" }
-            end(EndReason.ERROR)
-            return hangupTo(current)
+            return closeLegLocked(current, leg.peer, ParticipantState.UNREACHABLE, EndReason.ERROR, tell = true)
         }
-        _state.value = CallState.Connecting(current.callId, current.peer, current.callType, outgoing = true)
-        armTimeout(current.callId, connectTimeout) { onConnectTimeoutLocked(current.callId) }
-        return null
+        current.status[leg.peer] = ParticipantState.CONNECTING
+        publishStateLocked()
+        armTimer(legTimer(leg.peer), current.callId, connectTimeout) { onLegConnectTimeoutLocked(current.callId, leg.peer) }
+        return emptyList()
     }
 
-    private fun onRejectLocked(reject: CallSignal, fromSelf: Boolean): OutgoingCallSignal? {
-        val current = session?.takeIf { it.callId == reject.callId }
+    private fun onRejectLocked(reject: CallSignal, fromSelf: Boolean): List<OutgoingCallSignal> {
+        val current = call?.takeIf { it.callId == reject.callId }
         if (current == null) {
             if (fromSelf) buryLocked(reject.callId)
-            return null
+            return emptyList()
         }
         if (fromSelf) {
-            if (_state.value is CallState.Incoming) end(EndReason.REJECTED_ELSEWHERE)
-            return null
+            if (current.ringing) end(EndReason.REJECTED_ELSEWHERE)
+            return emptyList()
         }
-        if (reject.sender == current.peer && _state.value is CallState.Offering) {
-            end(if (reject.content == CallSignals.BUSY) EndReason.PEER_BUSY else EndReason.PEER_REJECTED)
+        val leg = current.legs[reject.sender] ?: return emptyList()
+        if (!leg.awaitingAnswer) return emptyList()
+        val busy = reject.content == CallSignals.BUSY
+        return closeLegLocked(
+            current,
+            leg.peer,
+            if (busy) ParticipantState.BUSY else ParticipantState.DECLINED,
+            if (busy) EndReason.PEER_BUSY else EndReason.PEER_REJECTED,
+            tell = false,
+        )
+    }
+
+    private fun onHangupLocked(hangup: CallSignal): List<OutgoingCallSignal> {
+        val current = call?.takeIf { it.callId == hangup.callId && hangup.sender in it.legs }
+        if (current == null) {
+            buryLocked(peerKey(hangup.callId, hangup.sender))
+            return emptyList()
         }
-        return null
+        return closeLegLocked(current, hangup.sender, ParticipantState.LEFT, EndReason.PEER_HANGUP, tell = false)
     }
 
     private suspend fun onRemoteCandidateLocked(signal: CallSignal) {
         val candidate = signal.iceCandidate() ?: return
-        val current = session
-        // The call's own peer: its candidates wait on the call, ringing or not, where a stranger's
+        // The call's own peer: its candidates wait on its leg, ringing or not, where a stranger's
         // burst into the early buffer cannot push them out.
-        if (current != null && current.callId == signal.callId && current.peer == signal.sender) {
-            if (current.remoteDescriptionSet && current.rtc != null) {
-                addCandidateLocked(current, candidate)
-            } else if (current.pendingCandidates.size < MAX_EARLY_CANDIDATES) {
-                current.pendingCandidates += candidate
+        val current = call?.takeIf { it.callId == signal.callId }
+        val leg = current?.legs?.get(signal.sender)
+        if (current != null && leg != null) {
+            if (leg.remoteDescriptionSet && leg.rtc != null) {
+                addCandidateLocked(current.callId, leg, candidate)
+            } else if (leg.pendingCandidates.size < MAX_EARLY_CANDIDATES) {
+                leg.pendingCandidates += candidate
             }
             return
         }
@@ -326,11 +376,12 @@ class CallManager(
         if (earlyCandidates.size > MAX_EARLY_PEERS) earlyCandidates.remove(earlyCandidates.keys.first())
     }
 
-    private suspend fun onRenegotiateLocked(offer: CallSignal): OutgoingCallSignal? {
-        val current = session ?: return null
-        val state = _state.value
-        if (!matchesLocked(offer) || (state !is CallState.Connecting && state !is CallState.Connected)) return null
-        val rtc = current.rtc ?: return null
+    private suspend fun onRenegotiateLocked(offer: CallSignal): List<OutgoingCallSignal> {
+        val current = call?.takeIf { it.callId == offer.callId } ?: return emptyList()
+        val leg = current.legs[offer.sender] ?: return emptyList()
+        val legState = current.status[leg.peer]
+        if (legState != ParticipantState.CONNECTING && legState != ParticipantState.CONNECTED) return emptyList()
+        val rtc = leg.rtc ?: return emptyList()
         // A voice call answers a renegotiation with its audio only: a peer turning its camera on
         // gets an answer that receives no video, which is all this slice can show (D6).
         val answer = try {
@@ -339,124 +390,171 @@ class CallManager(
             throw e
         } catch (e: Throwable) {
             logger.w(throwable = e) { "renegotiation of ${current.callId.take(8)} failed" }
-            return null
+            return emptyList()
         }
-        return OutgoingCallSignal(CallSignal.Type.ANSWER, current.callId, setOf(current.peer), setOf(current.peer), answer)
+        return listOf(OutgoingCallSignal(CallSignal.Type.ANSWER, current.callId, current.recipients(), setOf(leg.peer), answer))
     }
 
     // ---- what the engine reports ----------------------------------------------------------------
 
-    private fun listenerFor(callId: String) = object : RtcPeerListener {
+    private fun listenerFor(callId: String, peer: HexKey) = object : RtcPeerListener {
         override fun onIceCandidate(candidate: CallSignals.IceCandidate) {
-            scope.launch { onLocalCandidate(callId, candidate) }
+            scope.launch { onLocalCandidate(callId, peer, candidate) }
         }
 
         override fun onConnected() {
-            scope.launch { onRtcConnected(callId) }
+            scope.launch { onRtcConnected(callId, peer) }
         }
 
         override fun onFailed() {
-            scope.launch { onRtcFailed(callId) }
+            scope.launch { onRtcFailed(callId, peer) }
         }
     }
 
-    private suspend fun onLocalCandidate(callId: String, candidate: CallSignals.IceCandidate) {
+    private suspend fun onLocalCandidate(callId: String, peer: HexKey, candidate: CallSignals.IceCandidate) {
         val out = mutex.withLock {
-            val current = session?.takeIf { it.callId == callId && _state.value is CallState.Active } ?: return
-            OutgoingCallSignal(
-                CallSignal.Type.ICE_CANDIDATE,
-                callId,
-                setOf(current.peer),
-                setOf(current.peer),
-                CallSignals.encodeCandidate(candidate),
-            )
+            val current = call?.takeIf { it.callId == callId && peer in it.legs } ?: return
+            // NIP-AC: a candidate names only the peer its connection is with.
+            OutgoingCallSignal(CallSignal.Type.ICE_CANDIDATE, callId, setOf(peer), setOf(peer), CallSignals.encodeCandidate(candidate))
+                .takeIf { current.status[peer]?.live == true }
         }
-        publish(out)
+        out?.let { publish(it) }
     }
 
-    private suspend fun onRtcConnected(callId: String) = mutex.withLock {
-        val current = session?.takeIf { it.callId == callId } ?: return@withLock
-        val connecting = _state.value as? CallState.Connecting ?: return@withLock
-        timeoutJob?.cancel()
+    private suspend fun onRtcConnected(callId: String, peer: HexKey) = mutex.withLock {
+        val current = call?.takeIf { it.callId == callId } ?: return@withLock
+        val leg = current.legs[peer] ?: return@withLock
+        if (current.status[peer] != ParticipantState.CONNECTING) return@withLock
+        cancelTimer(legTimer(peer))
         val at = now()
-        current.connectedAt = at
-        _state.value = CallState.Connected(callId, current.peer, current.callType, connecting.outgoing, at)
+        leg.connectedAt = at
+        if (current.connectedAt == null) current.connectedAt = at
+        current.joined += peer
+        current.status[peer] = ParticipantState.CONNECTED
+        publishStateLocked()
     }
 
-    private suspend fun onRtcFailed(callId: String) {
+    private suspend fun onRtcFailed(callId: String, peer: HexKey) {
         val out = mutex.withLock {
-            val current = session?.takeIf { it.callId == callId } ?: return
-            val state = _state.value
-            if (state !is CallState.Connecting && state !is CallState.Connected) return
-            end(EndReason.CONNECTION_FAILED)
-            hangupTo(current)
+            val current = call?.takeIf { it.callId == callId } ?: return
+            val legState = current.status[peer]
+            if (peer !in current.legs || (legState != ParticipantState.CONNECTING && legState != ParticipantState.CONNECTED)) return
+            closeLegLocked(current, peer, ParticipantState.UNREACHABLE, EndReason.CONNECTION_FAILED, tell = true)
         }
-        publish(out)
+        out.forEach { publish(it) }
+    }
+
+    // ---- legs -----------------------------------------------------------------------------------
+
+    /**
+     * Closes [peer]'s leg of [current] as [as], telling them with a hangup when [tell], and ends
+     * the call with [reason] when nobody is left in it. Under [mutex].
+     */
+    private fun closeLegLocked(
+        current: Call,
+        peer: HexKey,
+        `as`: ParticipantState,
+        reason: EndReason,
+        tell: Boolean,
+    ): List<OutgoingCallSignal> {
+        val leg = current.legs.remove(peer) ?: return emptyList()
+        cancelTimer(legTimer(peer))
+        leg.rtc?.close()
+        current.status[peer] = `as`
+        earlyCandidates.remove(peer)
+        val out = if (tell) listOf(hangupTo(current, setOf(peer))) else emptyList()
+        if (current.ringing && current.legs.isEmpty()) {
+            end(reason)
+        } else if (!current.ringing && current.status.values.none { it.live }) {
+            end(reason)
+        } else {
+            publishStateLocked()
+        }
+        return out
     }
 
     // ---- timeouts -------------------------------------------------------------------------------
 
-    private fun armTimeout(callId: String, after: Duration, onTimeout: suspend () -> Unit) {
-        timeoutJob?.cancel()
-        timeoutJob = scope.launch {
+    private fun legTimer(peer: HexKey) = "leg:$peer"
+
+    private fun armTimer(key: String, callId: String, after: Duration, onTimeout: suspend () -> Unit) {
+        timers.remove(key)?.cancel()
+        timers[key] = scope.launch {
             delay(after)
             val out = mutex.withLock {
-                if (session?.callId != callId) return@launch
-                pendingTimeoutSignal = null
+                if (call?.callId != callId) return@launch
+                timers.remove(key)
+                pendingTimeoutSignals.clear()
                 onTimeout()
-                pendingTimeoutSignal
+                pendingTimeoutSignals.toList().also { pendingTimeoutSignals.clear() }
             }
-            out?.let { publish(it) }
+            out.forEach { publish(it) }
         }
     }
 
-    /** A timeout handler's signal, handed out of the lock to be published. Under [mutex]. */
-    private var pendingTimeoutSignal: OutgoingCallSignal? = null
+    private fun cancelTimer(key: String) {
+        timers.remove(key)?.cancel()
+    }
 
-    private fun onRingTimeoutLocked(callId: String) {
-        val current = session ?: return
-        if (_state.value !is CallState.Offering || current.callId != callId) return
-        end(EndReason.TIMEOUT)
+    private fun cancelAllTimers() {
+        timers.values.forEach { it.cancel() }
+        timers.clear()
+    }
+
+    private fun onLegRingTimeoutLocked(callId: String, peer: HexKey) {
+        val current = call?.takeIf { it.callId == callId } ?: return
+        val leg = current.legs[peer] ?: return
+        if (!leg.awaitingAnswer || current.status[peer] != ParticipantState.RINGING) return
         // NIP-AC: the caller's timeout hangs up, so the callee stops ringing at once.
-        pendingTimeoutSignal = hangupTo(current)
+        pendingTimeoutSignals += closeLegLocked(current, peer, ParticipantState.NO_ANSWER, EndReason.TIMEOUT, tell = true)
     }
 
-    private fun onConnectTimeoutLocked(callId: String) {
-        val current = session ?: return
-        if (_state.value !is CallState.Connecting || current.callId != callId) return
-        end(EndReason.CONNECTION_FAILED)
-        pendingTimeoutSignal = hangupTo(current)
+    private fun onLegConnectTimeoutLocked(callId: String, peer: HexKey) {
+        val current = call?.takeIf { it.callId == callId } ?: return
+        if (current.status[peer] != ParticipantState.CONNECTING) return
+        pendingTimeoutSignals += closeLegLocked(current, peer, ParticipantState.UNREACHABLE, EndReason.CONNECTION_FAILED, tell = true)
     }
 
-    private suspend fun failOffer(callId: String) = mutex.withLock {
-        if (session?.callId == callId && _state.value is CallState.Offering) {
+    private suspend fun failOffer(callId: String, peer: HexKey) = mutex.withLock {
+        val current = call?.takeIf { it.callId == callId } ?: return@withLock
+        if (current.legs[peer]?.awaitingAnswer == true && current.status[peer] == ParticipantState.RINGING) {
             logger.w { "no relay took the offer for ${callId.take(8)}" }
-            end(EndReason.CONNECTION_FAILED)
+            closeLegLocked(current, peer, ParticipantState.UNREACHABLE, EndReason.CONNECTION_FAILED, tell = false)
         }
     }
 
     // ---- helpers, all under [mutex] -------------------------------------------------------------
 
-    private fun isFreeLocked(): Boolean = when (_state.value) {
-        CallState.Idle, is CallState.Ended -> true
-        else -> false
-    }.also { free -> if (free) resetJob?.cancel() }
+    private fun isFreeLocked(): Boolean = (call == null).also { free -> if (free) resetJob?.cancel() }
 
-    private fun isRingingLocked(callId: String) = (_state.value as? CallState.Incoming)?.callId == callId
-
-    private fun matchesLocked(signal: CallSignal): Boolean {
-        val current = session ?: return false
-        return current.callId == signal.callId && current.peer == signal.sender && _state.value is CallState.Active
+    /** Writes [call] out as the [CallState] the screens follow. */
+    private fun publishStateLocked() {
+        val current = call ?: return
+        val participants = current.status.toMap()
+        _state.value = when {
+            current.ringing -> CallState.Incoming(
+                current.callId, current.peer, current.callType, participants, current.roomId, current.group,
+            )
+            current.connectedAt != null && participants.values.any { it == ParticipantState.CONNECTED } -> CallState.Connected(
+                current.callId, current.peer, current.callType, current.outgoing, current.connectedAt!!, participants, current.roomId, current.group,
+            )
+            current.outgoing && participants.values.none { it == ParticipantState.CONNECTING || it == ParticipantState.CONNECTED } ->
+                CallState.Offering(current.callId, current.peer, current.callType, participants, current.roomId, current.group)
+            else -> CallState.Connecting(
+                current.callId, current.peer, current.callType, current.outgoing, participants, current.roomId, current.group,
+            )
+        }
     }
 
-    private fun rejectTo(current: Session) =
-        OutgoingCallSignal(CallSignal.Type.REJECT, current.callId, setOf(current.peer), setOf(current.peer, me), "")
+    private fun rejectTo(current: Call) =
+        OutgoingCallSignal(CallSignal.Type.REJECT, current.callId, current.recipients(), current.recipients() + me, "")
 
-    /** Closes what a start or an answer opened, without ending the call: a cancelled caller. */
-    private fun abandonLocked(target: Session) {
-        target.rtc?.close()
-        target.rtc = null
-        engine.dispose()
+    /** Closes what a start or an answer opened on [leg], without ending the call: a cancelled caller. */
+    private fun abandonLocked(target: Call, leg: Leg) {
+        leg.rtc?.close()
+        leg.rtc = null
+        leg.awaitingAnswer = false
+        if (target.legs.values.none { it.rtc != null }) engine.dispose()
     }
 
     /** Remembers a call as over, so its offer never rings: a call id, or a [peerKey]. */
@@ -468,43 +566,44 @@ class CallManager(
     /** A call id as one peer's, for a hangup that only that peer's offer should heed. */
     private fun peerKey(callId: String, peer: HexKey) = "$callId/${peer.lowercase()}"
 
-    private fun hangupTo(current: Session) =
-        OutgoingCallSignal(CallSignal.Type.HANGUP, current.callId, setOf(current.peer), setOf(current.peer), "")
+    /** A hangup naming everyone in [current], wrapped to [to]. */
+    private fun hangupTo(current: Call, to: Set<HexKey>) =
+        OutgoingCallSignal(CallSignal.Type.HANGUP, current.callId, current.recipients(), to, "")
 
-    private fun drainEarlyCandidatesLocked(target: Session) {
-        val buffered = earlyCandidates.remove(target.peer) ?: return
-        target.pendingCandidates += buffered.filter { it.callId == target.callId }.map { it.candidate }
+    private fun drainEarlyCandidatesLocked(callId: String, leg: Leg) {
+        val buffered = earlyCandidates.remove(leg.peer) ?: return
+        leg.pendingCandidates += buffered.filter { it.callId == callId }.map { it.candidate }
     }
 
-    private suspend fun flushPendingLocked(target: Session) {
-        val pending = target.pendingCandidates.toList()
-        target.pendingCandidates.clear()
-        pending.forEach { addCandidateLocked(target, it) }
+    private suspend fun flushPendingLocked(callId: String, leg: Leg) {
+        val pending = leg.pendingCandidates.toList()
+        leg.pendingCandidates.clear()
+        pending.forEach { addCandidateLocked(callId, leg, it) }
     }
 
-    private suspend fun addCandidateLocked(target: Session, candidate: CallSignals.IceCandidate) {
+    private suspend fun addCandidateLocked(callId: String, leg: Leg, candidate: CallSignals.IceCandidate) {
         try {
-            target.rtc?.addIceCandidate(candidate)
+            leg.rtc?.addIceCandidate(candidate)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
-            logger.d(throwable = e) { "a candidate for ${target.callId.take(8)} did not apply" }
+            logger.d(throwable = e) { "a candidate for ${callId.take(8)} did not apply" }
         }
     }
 
     /** Ends the current call here and nowhere else. Under [mutex]. */
     private fun end(reason: EndReason) {
-        val ended = session ?: return
-        timeoutJob?.cancel()
-        timeoutJob = null
-        session = null
-        ended.rtc?.close()
+        val ended = call ?: return
+        cancelAllTimers()
+        call = null
+        ended.legs.values.forEach { it.rtc?.close() }
+        ended.legs.clear()
         engine.dispose()
         _muted.value = false
         _held.value = false
         buryLocked(ended.callId)
-        earlyCandidates.remove(ended.peer)
-        _state.value = CallState.Ended(ended.callId, ended.peer, reason)
+        ended.status.keys.forEach { earlyCandidates.remove(it) }
+        _state.value = CallState.Ended(ended.callId, ended.peer, reason, ended.roomId, ended.group)
         logger.i { "call ${ended.callId.take(8)} ended: $reason" }
 
         val record = CallRecord(
@@ -515,6 +614,10 @@ class CallManager(
             startedAt = ended.startedAt,
             durationSeconds = ended.connectedAt?.let { now() - it },
             reason = reason,
+            roomId = ended.roomId,
+            group = ended.group,
+            caller = ended.caller,
+            joined = ended.joined.toSet(),
         )
         scope.launch {
             runCatching { onFinished(record) }.onFailure { e ->
@@ -555,6 +658,7 @@ class CallManager(
         /** NIP-AC: an ended call is shown about two seconds, then the state is idle again. */
         val ENDED_DISPLAY: Duration = 2.seconds
 
+        private const val RING_TIMER = "ring"
         private const val MAX_COMPLETED = 256
         private const val MAX_EARLY_CANDIDATES = 64
         private const val MAX_EARLY_PEERS = 16
