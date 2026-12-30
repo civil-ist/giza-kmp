@@ -173,7 +173,7 @@ class CeremonyAcrossDevicesJvmTest {
             fun stored() = runBlocking {
                 assertNotNull(
                     member.db.dkgSessionDao()
-                        .getMessage(session.id, DkgRitualEvents.HOST_KEY, network.coordinator.publicKey)
+                        .getMessage(session.id, member.publicKey, DkgRitualEvents.HOST_KEY, network.coordinator.publicKey)
                 )
             }
             val first = stored().createdAt

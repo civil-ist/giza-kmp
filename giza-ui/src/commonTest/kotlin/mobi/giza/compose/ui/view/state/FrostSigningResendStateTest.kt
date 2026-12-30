@@ -83,6 +83,7 @@ class FrostSigningResendStateTest {
 
     private val item = FrostSigningItem(
         sessionId = "s".repeat(64),
+        userPublicKey = alice,
         itemIndex = 0,
         unsignedEventJson = "{}",
         eventId = "e".repeat(64),

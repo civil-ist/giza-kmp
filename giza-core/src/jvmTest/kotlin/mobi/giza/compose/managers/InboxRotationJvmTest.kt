@@ -49,8 +49,8 @@ class InboxRotationJvmTest {
         val proposer = device(by)
         InboxKeyRitualManager.propose(proposer.db, proposer.room(), proposer.publicKey, proposer.secret)
         harness.pump()
-        val session = proposer.db.frostSigningSessionDao().getSessionsForChatRoom(harness.roomId).single()
-        FrostSigningManager.approve(device(approver).db, device(approver).room(), session.id)
+        val session = proposer.db.frostSigningSessionDao().getSessionsForChatRoom(harness.roomId, proposer.publicKey).single()
+        FrostSigningManager.approve(device(approver).db, device(approver).room(), session.id, device(approver).publicKey)
         harness.pump()
         assertEquals(InboxKeyState.ANNOUNCED, proposer.keys().single().state)
     }
@@ -129,9 +129,9 @@ class InboxRotationJvmTest {
         harness.pump()
         assertEquals(InboxKeyState.ANNOUNCED, alice.keys().first { it.generation == 1 }.state)
 
-        FrostSigningManager.approve(bob.db, bob.room(), reply)
+        FrostSigningManager.approve(bob.db, bob.room(), reply, bob.publicKey)
         harness.pump()
-        assertEquals(FrostSigningStage.COMPLETE, alice.db.frostSigningSessionDao().getSessionById(reply)?.stage)
+        assertEquals(FrostSigningStage.COMPLETE, alice.db.frostSigningSessionDao().getSessionById(reply, alice.publicKey)?.stage)
         assertEquals(2, alice.db.groupInboxDao().getPublicationsFor(reply).size, "Zola's wrap and the group's copy")
     }
 

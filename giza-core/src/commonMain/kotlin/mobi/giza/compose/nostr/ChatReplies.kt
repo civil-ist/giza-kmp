@@ -1,7 +1,6 @@
 package mobi.giza.compose.nostr
 
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
-import kotlin.time.Instant
 import mobi.giza.compose.database.model.ChatMessage
 import mobi.giza.compose.database.model.intermdiate.LocalChatMessage
 
@@ -193,18 +192,22 @@ object ChatReplies {
 
     /**
      * Counts newly arrived visible messages since the reader left bottom, using both seen IDs and
-     * a timestamp floor so collapsed runs, deletions, and older history backfills never drift the badge.
+     * an arrival floor so collapsed runs, deletions, and older history paging in never drift the badge.
+     *
+     * The floor is a row id, which follows arrival, not a time: a line is dated when it was sent
+     * (docs/message-timestamps.md), so one that arrives late lands above the reader with an older
+     * time and is still new to them -- the read marks count it the same way.
      */
     fun countUnreadSinceBaseline(
         visibleMessages: List<LocalChatMessage>,
         baselineMessageIds: Set<Long>,
-        baselineNewestCreatedAt: Instant?,
+        baselineNewestId: Long?,
     ): Int {
         if (visibleMessages.isEmpty()) return 0
         return visibleMessages.count { item ->
             val msg = item.chatMessage
             msg.id !in baselineMessageIds &&
-                (baselineNewestCreatedAt == null || msg.createdAt >= baselineNewestCreatedAt)
+                (baselineNewestId == null || msg.id > baselineNewestId)
         }
     }
 

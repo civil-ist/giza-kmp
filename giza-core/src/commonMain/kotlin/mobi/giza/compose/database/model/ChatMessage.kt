@@ -50,6 +50,7 @@ import mobi.giza.compose.managers.GroupKeyStateManager
 import mobi.giza.compose.managers.SubgroupManager
 import mobi.giza.compose.managers.MarmotGroupName
 import mobi.giza.compose.nostr.MarmotDirectMessage
+import mobi.giza.compose.nostr.MessageTime
 import mobi.giza.compose.nostr.chronicle.ChronicleEvent
 import mobi.giza.compose.nostr.chronicle.ChronicleRequestEvent
 import mobi.giza.compose.nostr.dkg.DkgRitualEvents
@@ -193,7 +194,12 @@ data class ChatMessage(
      */
     val dkgSessionId: String? = null,
 
-    override val createdAt: Instant = Clock.System.now(),
+    /**
+     * When this line happened, and no default: its author's claim for somebody's message or a
+     * caption about their event, this device's clock for what it did or concluded. A default of
+     * now is how captions came to be dated when they were received (docs/message-timestamps.md).
+     */
+    override val createdAt: Instant,
     override val updatedAt: Instant = createdAt,
     override val savedAt: Instant = Clock.System.now(),
     override val viewedAt: Instant? = null,
@@ -1070,6 +1076,7 @@ data class ChatMessage(
             wrap: Event,
             filedAs: HexKey,
             senderIdentity: HexKey?,
+            publishedAt: Long?,
         ): ChatMessage = ChatMessage(
             giftWrapPayloadId = null,
             messageType = TYPE_UNDECRYPTABLE_OUTER_LAYER,
@@ -1079,7 +1086,7 @@ data class ChatMessage(
             directMessageRecipientPublicKey = wrap.tags.firstTagValue("p"),
             isUserMessage = false,
             chatRoomId = chatRoomId,
-            createdAt = Instant.fromEpochSeconds(wrap.createdAt),
+            createdAt = MessageTime.fromWrap(wrap.createdAt, publishedAt),
             content = "",
         )
 
@@ -1091,6 +1098,8 @@ data class ChatMessage(
             wrap: Event,
             filedAs: HexKey,
             senderIdentity: HexKey?,
+            // The kind:445's time, which a wrap this device cannot open is checked against.
+            publishedAt: Long?,
             signer: NostrSigner? = null,
             preClassified: MarmotDirectMessage.Delivery? = null,
         ): ChatMessage? {
@@ -1103,7 +1112,7 @@ data class ChatMessage(
                     return null
                 }
                 if (recipientPublicKey == null || recipientPublicKey.equals(activeHex, ignoreCase = true)) {
-                    return deferredDirectMessage(groupEventId, chatRoomId, wrap, filedAs, senderIdentity)
+                    return deferredDirectMessage(groupEventId, chatRoomId, wrap, filedAs, senderIdentity, publishedAt)
                 }
             }
 
@@ -1142,7 +1151,7 @@ data class ChatMessage(
                             directMessageRecipientPublicKey = recipientPublicKey,
                             isUserMessage = false,
                             chatRoomId = chatRoomId,
-                            createdAt = Instant.fromEpochSeconds(wrap.createdAt),
+                            createdAt = MessageTime.fromWrap(wrap.createdAt, publishedAt),
                             content = "",
                         )
                     } else {
@@ -1170,7 +1179,7 @@ data class ChatMessage(
                         directMessageRecipientPublicKey = recipientPublicKey,
                         isUserMessage = false,
                         chatRoomId = chatRoomId,
-                        createdAt = Instant.fromEpochSeconds(wrap.createdAt),
+                        createdAt = MessageTime.fromWrap(wrap.createdAt, publishedAt),
                         content = ""
                     )
                 }
@@ -1207,7 +1216,7 @@ data class ChatMessage(
                         directMessageRecipientPublicKey = recipientPublicKey,
                         isUserMessage = false,
                         chatRoomId = chatRoomId,
-                        createdAt = Instant.fromEpochSeconds(opened.rumor.createdAt),
+                        createdAt = MessageTime.claimed(opened.rumor.createdAt),
                         content = opened.rumor.content
                     )
                 }
@@ -1228,6 +1237,7 @@ data class ChatMessage(
             wrap = pending.wrap,
             filedAs = pending.filedAs,
             senderIdentity = pending.senderIdentity,
+            publishedAt = database.marmotGroupEventDao().getMarmotGroupEventById(pending.groupEventId)?.createdAt?.epochSeconds,
             preClassified = delivery,
         )
 
@@ -1344,7 +1354,7 @@ data class ChatMessage(
                     // that is the id the line for a message we cannot read hangs off.
                     if (event.kind == GiftWrapEvent.KIND) {
                         if (deferDirectMessage) {
-                            return deferredDirectMessage(groupEvent.id, groupEventResult.groupId, event, event.id, senderIdentity)
+                            return deferredDirectMessage(groupEvent.id, groupEventResult.groupId, event, event.id, senderIdentity, groupEvent.createdAt)
                         }
                         return directMessage(
                             database = database,
@@ -1354,6 +1364,7 @@ data class ChatMessage(
                             wrap = event,
                             filedAs = event.id,
                             senderIdentity = senderIdentity,
+                            publishedAt = groupEvent.createdAt,
                             signer = signer,
                         )
                     }
@@ -1365,7 +1376,7 @@ data class ChatMessage(
                             return null
                         }
                         if (deferDirectMessage) {
-                            return deferredDirectMessage(groupEvent.id, groupEventResult.groupId, wrap, event.id, senderIdentity)
+                            return deferredDirectMessage(groupEvent.id, groupEventResult.groupId, wrap, event.id, senderIdentity, groupEvent.createdAt)
                         }
                         return directMessage(
                             database = database,
@@ -1375,6 +1386,7 @@ data class ChatMessage(
                             wrap = wrap,
                             filedAs = event.id,
                             senderIdentity = senderIdentity,
+                            publishedAt = groupEvent.createdAt,
                             signer = signer,
                         )
                     }
@@ -1429,7 +1441,7 @@ data class ChatMessage(
                         marmotInnerEventId = event.id,
                         senderPublicKey = event.pubKey,
                         isUserMessage = senderIdentity == activeKeyPair.pubKey.toHex(),
-                        createdAt = Instant.fromEpochSeconds(event.createdAt),
+                        createdAt = MessageTime.claimed(event.createdAt),
                         authenticatedSender = senderIdentity ?: event.pubKey,
                     )
                 }
@@ -1442,7 +1454,7 @@ data class ChatMessage(
                         senderPublicKey = groupEvent.pubKey,
                         isUserMessage = senderIdentity == activeKeyPair.pubKey.toHex(),
                         chatRoomId = groupEventResult.groupId,
-                        createdAt = Instant.fromEpochSeconds(groupEvent.createdAt),
+                        createdAt = MessageTime.claimed(groupEvent.createdAt),
                         content = "Pending Commit in epoch ${groupEventResult.epoch}", // TODO: Figure out what to do here...
                     )
                 }
@@ -1455,7 +1467,7 @@ data class ChatMessage(
                         senderPublicKey = groupEvent.pubKey,
                         isUserMessage = senderIdentity == activeKeyPair.pubKey.toHex(),
                         chatRoomId = groupEventResult.groupId,
-                        createdAt = Instant.fromEpochSeconds(groupEvent.createdAt),
+                        createdAt = MessageTime.claimed(groupEvent.createdAt),
                         content = "Processed Commit in epoch ${groupEventResult.newEpoch}", // TODO: Figure out what to do here...
                     )
                 }
@@ -1495,7 +1507,7 @@ data class ChatMessage(
                         senderPublicKey = groupEvent.pubKey,
                         isUserMessage = senderIdentity == activeKeyPair.pubKey.toHex(),
                         chatRoomId = groupEventResult.groupId,
-                        createdAt = Instant.fromEpochSeconds(groupEvent.createdAt),
+                        createdAt = MessageTime.claimed(groupEvent.createdAt),
                         content = "Proposal staged: ${groupEventResult.senderLeafIndex}", // TODO: Figure out what to do here...
                     )
                 }
@@ -1508,7 +1520,7 @@ data class ChatMessage(
                         senderPublicKey = groupEvent.pubKey,
                         isUserMessage = senderIdentity == activeKeyPair.pubKey.toHex(),
                         chatRoomId = groupEventResult.groupId,
-                        createdAt = Instant.fromEpochSeconds(groupEvent.createdAt),
+                        createdAt = MessageTime.claimed(groupEvent.createdAt),
                         content = "Undecryptable Message", // TODO: Figure out what to do here...
                     )
                 }

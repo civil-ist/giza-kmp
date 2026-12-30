@@ -148,8 +148,8 @@ class ConfederationWithoutCoordinatorPremiseJvmTest {
         val alice = devices[0]
         InboxKeyRitualManager.propose(alice.db, alice.room(), alice.publicKey, alice.secret)
         b.pump()
-        val announcement = alice.db.frostSigningSessionDao().getSessionsForChatRoom(b.roomId).single()
-        FrostSigningManager.approve(devices[1].db, devices[1].room(), announcement.id)
+        val announcement = alice.db.frostSigningSessionDao().getSessionsForChatRoom(b.roomId, alice.publicKey).single()
+        FrostSigningManager.approve(devices[1].db, devices[1].room(), announcement.id, devices[1].publicKey)
         b.pump()
         val bInbox = alice.keys().single().publicKey
 

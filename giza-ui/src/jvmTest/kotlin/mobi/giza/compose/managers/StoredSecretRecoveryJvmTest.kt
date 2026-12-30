@@ -93,7 +93,7 @@ class StoredSecretRecoveryJvmTest {
             assertEquals(setOf(bob.publicKey, carol.publicKey), answers.filter { it.approved }.map { it.holderPublicKey }.toSet(), "device ${device.index}")
         }
         // And no share moved: Carol's is still hers alone and unchanged.
-        assertTrue(carol.db.dkgSessionDao().getSessionById(secret.id)!!.secretShare != null)
+        assertTrue(carol.db.dkgSessionDao().getSessionById(secret.id, carol.publicKey)!!.secretShare != null)
 
         StoredSecretRecoveryManager.forget(bob.db, request.id, bob.publicKey)
         assertNull(StoredSecretRecoveryManager.open(bob.db, request.id, bob.publicKey, bob.privateKey), "forgotten means gone")

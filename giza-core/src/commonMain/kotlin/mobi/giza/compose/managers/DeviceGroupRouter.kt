@@ -4523,7 +4523,7 @@ class DeviceGroupRouter(
         val snapshotPinned = current.pinnedDkgLeaderBySession
         val activePinnedForWire = linkedMapOf<HexKey, PinnedDkgLeader>()
         for ((sessionId, pin) in snapshotPinned) {
-            val isTerminal = DeviceCeremonyLeadership.isTerminalCeremonySession(database, sessionId) == true
+            val isTerminal = DeviceCeremonyLeadership.isTerminalCeremonySession(database, sessionId, stores.ownerPublicKey) == true
             if (!isTerminal && activePinnedForWire.size < CeremonyCustodyPayloadV1.MAX_HELD_KEYS) {
                 activePinnedForWire[sessionId] = pin
             }
@@ -6498,7 +6498,7 @@ class DeviceGroupRouter(
                 val ownSlot = groups.trust().ownSlot
                 val terminalPinnedSessions = if (payload.pinnedDkgLeaders.isNotEmpty()) {
                     stores.loadCeremonyLeadership().pinnedDkgLeaderBySession.keys.filterTo(HashSet()) { sessionId ->
-                        DeviceCeremonyLeadership.isTerminalCeremonySession(database, sessionId) == true
+                        DeviceCeremonyLeadership.isTerminalCeremonySession(database, sessionId, stores.ownerPublicKey) == true
                     }
                 } else {
                     emptySet()

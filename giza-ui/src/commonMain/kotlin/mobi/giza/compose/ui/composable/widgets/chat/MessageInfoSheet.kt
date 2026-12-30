@@ -16,7 +16,9 @@ import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import mobi.giza.compose.database.model.BroadcastNostrEventRequest
 import mobi.giza.compose.database.model.BroadcastStatus
 import mobi.giza.compose.database.model.intermdiate.LocalChatMessage
+import mobi.giza.compose.extensions.toFormattedTimeAndDateString
 import mobi.giza.compose.nostr.DeliveryStatus
+import mobi.giza.compose.nostr.MessageTime
 import mobi.giza.compose.resources.Res
 import mobi.giza.compose.resources.notes_to_self_info_explanation
 import mobi.giza.compose.resources.message_delivered
@@ -24,7 +26,10 @@ import mobi.giza.compose.resources.message_delivered_to_n_of_m
 import mobi.giza.compose.resources.message_info
 import mobi.giza.compose.resources.message_info_explanation
 import mobi.giza.compose.resources.message_info_no_recipients
+import mobi.giza.compose.resources.message_info_received_at
 import mobi.giza.compose.resources.message_info_recipients
+import mobi.giza.compose.resources.message_info_sent_at
+import mobi.giza.compose.resources.message_info_when
 import mobi.giza.compose.resources.message_not_sent
 import mobi.giza.compose.resources.message_sending
 import mobi.giza.compose.resources.message_sent
@@ -44,9 +49,11 @@ import mobi.giza.compose.ui.theme.spacing
 import org.jetbrains.compose.resources.stringResource
 
 /**
- * Where a message this device sent has got to, for each person it was for and each relay it went
- * to (docs/delivery-receipts.md, Phase 5). Everything it shows is already in [message], so it has
- * no loading or error state of its own: it is loaded, or it has no recipients to show.
+ * When a message was sent, and when it reached this device if that was later
+ * (docs/message-timestamps.md, Phase 4); and, for one this device sent, where it has got to, for
+ * each person it was for and each relay it went to (docs/delivery-receipts.md, Phase 5).
+ * Everything it shows is already in [message], so it has no loading or error state of its own: it
+ * is loaded, or it has no recipients to show.
  */
 @Composable
 fun MessageInfoSheet(
@@ -70,11 +77,27 @@ internal fun MessageInfoSheetContent(
     isNotesToSelf: Boolean = false,
 ) {
     val status = message.deliveryStatus
+    val line = message.chatMessage
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.itemGap),
     ) {
         Text(stringResource(Res.string.message_info), style = MaterialTheme.typography.titleMedium)
+
+        // The bubble shows the one time, the sent time; this is where arriving late is said.
+        Text(stringResource(Res.string.message_info_when), style = MaterialTheme.typography.titleSmall)
+        ListItem(
+            headlineContent = { Text(stringResource(Res.string.message_info_sent_at, line.createdAt.toFormattedTimeAndDateString())) },
+            supportingContent = if (MessageTime.arrivedLate(line.createdAt, line.savedAt)) {
+                { Text(stringResource(Res.string.message_info_received_at, line.savedAt.toFormattedTimeAndDateString())) }
+            } else {
+                null
+            },
+            colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surface),
+        )
+
+        // Somebody else's message has no delivery for this device to follow.
+        if (!line.isUserMessage) return@Column
 
         ListItem(
             headlineContent = { Text(if (isNotesToSelf) notesStatusText(status) else statusText(status)) },

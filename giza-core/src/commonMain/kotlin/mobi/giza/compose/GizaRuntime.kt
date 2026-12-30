@@ -50,6 +50,9 @@ import mobi.giza.compose.notifications.NotificationDispatcher
 import mobi.giza.compose.notifications.PlatformNotifier
 import mobi.giza.compose.notifications.VisibleConversation
 import mobi.giza.compose.notifications.platformNotifier
+import mobi.giza.compose.notifications.HostReminderSync
+import mobi.giza.compose.notifications.ReminderScheduler
+import mobi.giza.compose.notifications.platformReminderScheduler
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.model.title
 import mobi.giza.compose.database.repository.DatabaseChatRepository
@@ -250,6 +253,9 @@ class GizaRuntime(
         manager
     }
 
+    /** Profiles' recovery phrases, read only, for a host's own wallet (docs/giza-library.md, D9). */
+    val seedAccess: mobi.giza.compose.identity.SeedAccess by lazy { mobi.giza.compose.identity.SeedAccess(phoenixGlobal) }
+
     val auxDatabaseManager: AuxDatabaseManager = AuxDatabaseManager(gizaGlobal, host.legacyNames)
 
     val nostrRepository: DatabaseNostrRepository by lazy {
@@ -273,7 +279,7 @@ class GizaRuntime(
     }
 
     val dkgRepository: DatabaseDkgRepository by lazy {
-        DatabaseDkgRepository(database = auxDatabaseManager.auxDatabase, ioScope)
+        DatabaseDkgRepository(database = auxDatabaseManager.auxDatabase, ioScope, activeIdentity = activeIdentity)
     }
 
     val frostSigningRepository: DatabaseFrostSigningRepository by lazy {
@@ -369,6 +375,22 @@ class GizaRuntime(
                 if (identity == null || !identity.canSign) return@collectLatest
                 notificationDispatcher.run(identity.nostrPublicKey)
             }
+        }
+    }
+
+    /** Where the host's reminders are scheduled, on this platform. */
+    val reminderScheduler: ReminderScheduler by lazy { platformReminderScheduler(gizaGlobal.platformContext) }
+
+    /**
+     * The host's daily reminders ([mobi.giza.compose.extension.GizaExtensions.reminders]), kept scheduled as the host declares
+     * them, for as long as the process lives. Nothing for a host with none. Started on first read,
+     * beside [notifications].
+     */
+    val reminders: Job by lazy {
+        ioScope.launch {
+            val declared = extensions.reminders ?: return@launch
+            // Retries its own failures, so it ends only with the process.
+            HostReminderSync(declared, reminderScheduler).run()
         }
     }
 

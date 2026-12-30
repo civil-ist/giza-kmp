@@ -90,7 +90,7 @@ class LegacyImportJvmTest {
         target.importLegacy(source)
 
         assertEquals("plain-mls-state", target.chatRoomDao().getMlsGroupState(roomId))
-        val dkg = target.dkgSessionDao().getSessionById("dkg")!!
+        val dkg = target.dkgSessionDao().getSessionById("dkg", user)!!
         assertEquals("the-share", dkg.secretShare)
         assertEquals("r1-random", dkg.round1Random)
 
@@ -109,14 +109,36 @@ class LegacyImportJvmTest {
 
         assertEquals(1, report.closedSigningSessions)
         // getSessionById checks each session's MAC and the ledger; an unauthenticated row throws.
-        val open = target.frostSigningSessionDao().getSessionById("open")!!
+        val open = target.frostSigningSessionDao().getSessionById("open", user)!!
         assertEquals(FrostSigningStage.FAILED, open.stage)
         assertTrue(open.failureReason!!.contains("propose it again"))
-        assertEquals(FrostSigningStage.COMPLETE, target.frostSigningSessionDao().getSessionById("signed")!!.stage)
+        assertEquals(FrostSigningStage.COMPLETE, target.frostSigningSessionDao().getSessionById("signed", user)!!.stage)
 
         for (session in listOf("open", "signed")) {
-            val items = target.frostSigningSessionDao().getItems(session)
+            val items = target.frostSigningSessionDao().getItems(session, user)
             assertEquals(listOf(""), items.map { it.nonceRandom }, "$session kept a nonce")
+        }
+    }
+
+    /**
+     * A legacy source keys its sessions by id alone, so a session's children carry no owner. Each
+     * takes its parent's, which a source like that has exactly one of
+     * (docs/two-profiles-in-one-group.md, D3); one whose parent never came has none, and is dropped.
+     */
+    @Test
+    fun `a child with no owner takes its session's, and one with no session is dropped`(): Unit = runBlocking {
+        seedLegacy()
+        source.execSQL(
+            "INSERT INTO `FrostSigningItem` (`sessionId`, `itemIndex`, `unsignedEventJson`, `eventId`, `nonceRandom`) " +
+                "VALUES ('a-session-that-never-came', 0, '{}', '${"e".repeat(64)}', 'a-live-nonce')",
+        )
+
+        val report = target.importLegacy(source)
+
+        assertEquals(2, report.imported["FrostSigningItem"])
+        assertEquals(1, report.drop("FrostSigningItem", LegacyImportDrop.Reason.ORPHANED).rows)
+        for (session in listOf("open", "signed")) {
+            assertEquals(1, target.frostSigningSessionDao().getItems(session, user).size, "$session's item is its owner's")
         }
     }
 
@@ -212,8 +234,8 @@ class LegacyImportJvmTest {
         val drop = report.drop("DkgSession", LegacyImportDrop.Reason.UNKNOWN_VALUE)
         assertEquals("stage" to 1L, drop.column to drop.rows)
         assertEquals(1, report.imported["DkgSession"])
-        assertEquals(null, target.dkgSessionDao().getSessionById("odd"))
-        assertEquals("the-share", target.dkgSessionDao().getSessionById("dkg")!!.secretShare)
+        assertEquals(null, target.dkgSessionDao().getSessionById("odd", user))
+        assertEquals("the-share", target.dkgSessionDao().getSessionById("dkg", user)!!.secretShare)
     }
 
     @Test
@@ -336,8 +358,8 @@ class LegacyImportJvmTest {
 
             val reopened = open()
             try {
-                assertEquals(FrostSigningStage.FAILED, reopened.frostSigningSessionDao().getSessionById("open")!!.stage)
-                assertEquals(FrostSigningStage.COMPLETE, reopened.frostSigningSessionDao().getSessionById("signed")!!.stage)
+                assertEquals(FrostSigningStage.FAILED, reopened.frostSigningSessionDao().getSessionById("open", user)!!.stage)
+                assertEquals(FrostSigningStage.COMPLETE, reopened.frostSigningSessionDao().getSessionById("signed", user)!!.stage)
                 assertEquals("plain-mls-state", reopened.chatRoomDao().getMlsGroupState(roomId))
                 assertFalse(reopened.isEmptyForLegacyImport())
             } finally {

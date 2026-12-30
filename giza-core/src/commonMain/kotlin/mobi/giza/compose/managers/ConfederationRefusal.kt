@@ -204,8 +204,8 @@ object ConfederationRefusal {
      * who it names, what an acceptance shows and to whom, and -- as warnings rather than refusals
      * -- each listed group whose public profile this device cannot find.
      */
-    suspend fun notes(database: GizaDatabase, chatRoomId: String, sessionId: String, events: List<Event>): List<String> {
-        val carried = Carried.from(database.confederationDao().getSigning(sessionId))
+    suspend fun notes(database: GizaDatabase, chatRoomId: String, sessionId: String, userPublicKey: HexKey, events: List<Event>): List<String> {
+        val carried = Carried.from(database.confederationDao().getSigning(sessionId, userPublicKey))
         if (!involves(events, carried)) return emptyList()
         val rumor = carried.rumor ?: return emptyList()
         if (rumor.kind in ConfederationKinds.CHANGE_KINDS) return ConfederationChangeRefusal.notes(database, chatRoomId, rumor)
@@ -234,10 +234,11 @@ object ConfederationRefusal {
     }
 
     /** Keeps what a session over a statement must remember past its proposal. */
-    suspend fun remember(database: GizaDatabase, sessionId: String, carried: Carried, refusal: String?) {
+    suspend fun remember(database: GizaDatabase, sessionId: String, userPublicKey: HexKey, carried: Carried, refusal: String?) {
         database.confederationDao().upsertSigning(
             ConfederationSigning(
                 sessionId = sessionId,
+                userPublicKey = userPublicKey,
                 rumorJson = carried.rumorJson,
                 invitationJson = carried.invitationJson,
                 refusal = refusal,
@@ -246,14 +247,14 @@ object ConfederationRefusal {
     }
 
     /** The reason this device declined [sessionId], if it was a confederation refusal. */
-    suspend fun reasonFor(database: GizaDatabase, sessionId: String): String? =
-        database.confederationDao().getSigning(sessionId)?.refusal
+    suspend fun reasonFor(database: GizaDatabase, sessionId: String, userPublicKey: HexKey): String? =
+        database.confederationDao().getSigning(sessionId, userPublicKey)?.refusal
 
     /** Whether [sessionId] is a session over a confederation statement. */
-    suspend fun isStatementSession(database: GizaDatabase, sessionId: String): Boolean =
-        database.confederationDao().getSigning(sessionId)?.rumorJson != null
+    suspend fun isStatementSession(database: GizaDatabase, sessionId: String, userPublicKey: HexKey): Boolean =
+        database.confederationDao().getSigning(sessionId, userPublicKey)?.rumorJson != null
 
     /** The tags a resent proposal has to carry again, so a member who missed it can check it. */
-    suspend fun carriedTagsFor(database: GizaDatabase, sessionId: String): Array<Array<String>> =
-        database.confederationDao().getSigning(sessionId)?.let { Carried.from(it).toTags() } ?: emptyArray()
+    suspend fun carriedTagsFor(database: GizaDatabase, sessionId: String, userPublicKey: HexKey): Array<Array<String>> =
+        database.confederationDao().getSigning(sessionId, userPublicKey)?.let { Carried.from(it).toTags() } ?: emptyArray()
 }

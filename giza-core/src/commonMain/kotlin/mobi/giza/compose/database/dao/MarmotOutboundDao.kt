@@ -638,6 +638,7 @@ abstract class MarmotOutboundDao(
                 giftWrapPayloadId = null,
                 marmotGroupEventId = null,
                 marmotInnerEventId = null,
+                createdAt = Clock.System.now(),
             )
         )
     }
@@ -1110,7 +1111,7 @@ abstract class MarmotOutboundDao(
 
         // A robust group keeps at least two admins, and never fewer than its
         // quorum: they are its share holders. docs/member-admin-promotion.md, R3.
-        val floor = AdminGovernance.adminFloor(database, localChatRoom.chatRoom.id, group)
+        val floor = AdminGovernance.adminFloor(database, localChatRoom.chatRoom.id, group, localChatRoom.chatRoom.userPublicKey)
         if (!AdminGovernance.keepsFloor(group, memberPublicKey, floor)) {
             throw IllegalStateException("A group with a shared key needs at least $floor admins, so ${memberName(memberPublicKey)} can't be removed")
         }
@@ -1213,7 +1214,7 @@ abstract class MarmotOutboundDao(
         // away once it lands (docs/member-admin-promotion.md, Phase 9).
         if (AdminGovernance.isKeyedRoom(group)) {
             check(AdminGovernance.keyedChangesAllowed(group)) { KEYED_ROOM_REFUSAL }
-            val floor = AdminGovernance.adminFloor(database, localChatRoom.chatRoom.id, group)
+            val floor = AdminGovernance.adminFloor(database, localChatRoom.chatRoom.id, group, localChatRoom.chatRoom.userPublicKey)
             if (!AdminGovernance.keepsFloor(group, adminPublicKey, floor)) {
                 throw IllegalStateException("A group with a shared key needs at least $floor admins. Make someone else an admin first")
             }
@@ -1281,7 +1282,7 @@ abstract class MarmotOutboundDao(
 
     /** Whether [memberPublicKey] holds a live share of the room's key. */
     private suspend fun holdsLiveShare(localChatRoom: LocalChatRoom, memberPublicKey: HexKey): Boolean =
-        runCatching { ShareRefreshManager.liveIdOf(database, localChatRoom, memberPublicKey) != null }.getOrDefault(false)
+        runCatching { ShareRefreshManager.liveIdOf(database, localChatRoom, localChatRoom.chatRoom.userPublicKey, memberPublicKey) != null }.getOrDefault(false)
 
     /** The room's live group, when this device may change who administers it. */
     private suspend fun governedGroup(localChatRoom: LocalChatRoom): MlsGroup {
@@ -1349,11 +1350,11 @@ abstract class MarmotOutboundDao(
                 if (proposal.epoch != group.epoch || proposal.stage != GovernanceProposalStage.SIGNING) {
                     return@any false
                 }
-                val session = database.frostSigningSessionDao().getSessionById(proposal.frostSigningSessionId)
+                val session = database.frostSigningSessionDao().getSessionById(proposal.frostSigningSessionId, localChatRoom.chatRoom.userPublicKey)
                 if (session?.stage == FrostSigningStage.FAILED) {
                     return@any false
                 }
-                val isActivationStatement = database.frostSigningSessionDao().getItems(proposal.frostSigningSessionId).any { item ->
+                val isActivationStatement = database.frostSigningSessionDao().getItems(proposal.frostSigningSessionId, localChatRoom.chatRoom.userPublicKey).any { item ->
                     val parsed = Event.fromJsonOrNull(item.unsignedEventJson)?.let { GovernanceStatementEvent.parse(it) }
                     parsed != null &&
                         parsed.change.adds.isEmpty() &&
@@ -1452,7 +1453,7 @@ abstract class MarmotOutboundDao(
         return database.governanceProposalDao().getForRoom(localChatRoom.chatRoom.id)
             .filter { it.stage == GovernanceProposalStage.SIGNING && it.epoch == group.epoch }
             .filter { proposal ->
-                val session = database.frostSigningSessionDao().getSessionById(proposal.frostSigningSessionId)
+                val session = database.frostSigningSessionDao().getSessionById(proposal.frostSigningSessionId, localChatRoom.chatRoom.userPublicKey)
                 val signing = session != null && session.stage != FrostSigningStage.FAILED
                 if (!signing) database.governanceProposalDao().markStaleIfSigning(proposal.id, Clock.System.now())
                 signing

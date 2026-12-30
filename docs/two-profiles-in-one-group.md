@@ -1,6 +1,6 @@
 # Two of the device's profiles in one group
 
-**Agreed 2026-12-29: the split (D1), with slice 0 now.** Slice 0 is on `lib/welcome-other-profile`; slices 1–5 are not built. The largest port in
+**Agreed 2026-12-29: the split (D1), with slice 0 now.** Slice 0 is on `lib/welcome-other-profile`; slice 1 is built on `lib/sessions-per-profile` (schema 77); slices 2–5 are not built. The largest port in
 [giza-library.md](./giza-library.md) Phase 9a (row 1), from Mantra, which built it at its schema
 24 → 26. Written against `origin/giza` 9562ba1a (schema 74) and Mantra `mantra` 314eed6d.
 
@@ -58,7 +58,8 @@ profiles. It becomes `senderIdentity`, backfilled from the membership, as Mantra
 `KeyShareGeneration`, `FrostSigningItem`, `FrostSignerMessage` and the ceremony messages each gain the
 owner in their key and a composite foreign key. Every DAO read by session id takes the profile. The
 one exception, as in Mantra, is a public value that is the same on every row (a ceremony's
-threshold key). `StoredSecret` and `InboxKey` already carry the owner in their keys.
+threshold key). `InboxKey` already carries the owner in its key; `StoredSecret` and `InboxSigning`
+do not, and are listed under slice 1 as built.
 
 ## D4 — the crypto state is a membership's
 
@@ -84,11 +85,44 @@ each lands.
 | # | slice | schema |
 |---|---|---|
 | 0 | **Refuse loudly, now.** A Welcome for a room another local profile holds, deleted or not, is refused, with a line in the holder's room naming the inviter, the invitee and the holder (Mantra's `679d5249`). Slice 4 replaces the refusal | none |
-| 1 | The sessions are a profile's (D3), with a two-profiles-in-one-session test for each kind | +1 |
+| 1 | **Built** (`lib/sessions-per-profile`, schema 77; 75 went to the read-path indexes and 76 to subgroup lineage). The sessions are a profile's (D3), with two-profiles-in-one-session tests for the founding ceremony, FROST signing and a share refresh; share repair and the inbox-key ceremony are keyed the same way but have no such test yet | +1 |
 | 2 | The membership row (D1, D2, D5): one table rebuild with foreign keys off, through-Room migration tests on a real v74 file, and `ChatRoomDao` reads that hand back a member's state | +1 |
 | 3 | The engine and screens read the membership: `RoomMlsGroupStateStore` by owner, the ratchet (D4), about 113 `findChatRoomById` callers and 65 `.mlsGroupState` reads | +1 |
-| 4 | The second profile joins: the Welcome branch asks for this profile's membership, not whether the room exists, and `SiblingRoomMaterializer`'s two refusals do the same | none |
+| 4 | The second profile joins: the Welcome branch asks for this profile's membership, not whether the room exists, and `SiblingRoomMaterializer`'s two refusals do the same. First `StoredSecret` and `InboxSigning` take the owner (see slice 1 as built) | +1 |
 | 5 | `senderIdentity` (D2) | +1 |
+
+### Slice 1 as built
+
+- **Keys.** The five sessions are `(id, userPublicKey)`. Their children, the key-share generations
+  and rosters, `ConfederationSigning`, `ShareRefreshConfirmation` and `FrostSigningSessionLedger`
+  carry the owner in their key; every child with a parent has a composite foreign key.
+- **Reads.** Every DAO read by session or room names the owner. The exceptions name no state:
+  `getCeremonyThresholdPublicKey` (public, the same on every row), and `getOwnersOf` /
+  `getOwnersOfSession` / `getAwaitingBindingForKey`, for what the group decides as a whole -- a
+  signed key state, a scrub, a binding, payload retention -- which each profile then applies to its
+  own rows. `completedKey` and `canSign` take the asking profile, as in Mantra.
+- **Who asks.** A repository reads and approves as its `activeIdentity`. Never as the key a host
+  seed derives: a remote signer's seed is device-local, and a local identity that was once remote
+  keeps it, so neither is the profile's key (`DkgApprovalAsTheProfileJvmTest`).
+  Engine code holding a room and no profile uses the room's holder, `chatRoom.userPublicKey`,
+  which is the profile while a room has one (slices 2–3 replace it with the membership).
+- **Migration 76 → 77.** Backups by `CREATE TABLE ... AS SELECT` first, so no cascade can reach a
+  row; each child takes its parent's owner, and one with no parent is dropped. A ledger row whose
+  session was already gone keeps `''`, so it still diverges. Sealed secrets keep their AAD.
+- **The ledger digest** stays over (`sessionId`, `stateAuthMac`), ordered by both, so a migrated
+  file's epoch MAC still verifies; the cold-open check compares sessions and ledger owner included.
+- **Not yet the profile's.** `StoredSecret` is keyed by its id alone, so a second profile in the
+  same deal finds the first one's row and stores no share of its own, and an acknowledgement pairs
+  the caller's holder row with the row owner's share. `InboxSigning` is keyed by its session alone.
+  Sealed-secret AADs name a row by its old wire identity, without the owner. None of this is
+  reachable while a room has one local profile; all of it must be the profile's before slice 4 lets a
+  second one join.
+- **Governance follow-through** runs as the active profile over every proposal on the phone. A
+  rotation owed after an admin change is left for the room holder's own pass, since rotating as
+  anyone else failed and marked it done for good, and the running-refresh count it waits on is
+  that profile's.
+- **Import.** `LegacyImportPlan.Default` is unchanged: no column changes meaning. A source whose
+  session children carry no owner (every Bennu-family v74) has each take its imported parent's.
 
 At slice 2, the import (#191) gains a line for `ChatRoomMembership` in `LegacyImportPlan.Default`.
 Mantra's v26 then lands with its memberships, and Curare's single-owner rooms become one membership

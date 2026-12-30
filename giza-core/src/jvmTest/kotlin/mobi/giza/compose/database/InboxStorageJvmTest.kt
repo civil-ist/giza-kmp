@@ -81,10 +81,10 @@ class InboxStorageJvmTest {
     @Test
     fun `a ceremony message delivered twice is kept once, as first received`() = runBlocking {
         completedCeremonyAndKey()
-        val first = InboxKeyCeremonyMessage("c".repeat(64), admin, InboxKeyRitualEvents.HOST_KEY, "first")
+        val first = InboxKeyCeremonyMessage("c".repeat(64), admin, admin, InboxKeyRitualEvents.HOST_KEY, "first")
         assertTrue(db.inboxKeyDao().insertMessage(first) > 0)
         assertEquals(-1L, db.inboxKeyDao().insertMessage(first.copy(payload = "second")))
-        assertEquals("first", db.inboxKeyDao().getMessage("c".repeat(64), admin, InboxKeyRitualEvents.HOST_KEY)?.payload)
+        assertEquals("first", db.inboxKeyDao().getMessage("c".repeat(64), admin, admin, InboxKeyRitualEvents.HOST_KEY)?.payload)
     }
 
     @Test
@@ -311,8 +311,8 @@ class InboxStorageJvmTest {
         // D3: a threshold-1 key any one admin holds, found by the signing path, would let one
         // admin sign as the group. It lives where nothing that signs looks.
         completedCeremonyAndKey()
-        assertEquals(emptyList(), db.dkgSessionDao().getKeyHoldingSessions())
-        assertNull(FrostSigningManager.completedKey(db, room))
-        assertEquals(false, FrostSigningManager.canSign(db, room))
+        assertEquals(emptyList(), db.dkgSessionDao().getKeyHoldingSessions(admin))
+        assertNull(FrostSigningManager.completedKey(db, room, admin))
+        assertEquals(false, FrostSigningManager.canSign(db, room, admin))
     }
 }

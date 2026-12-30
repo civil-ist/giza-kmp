@@ -18,21 +18,28 @@ import kotlin.time.Instant
  * live on [DkgSession] because there is only ever one of each.
  */
 @Entity(
-    primaryKeys = ["sessionId", "participantPublicKey", "kind"],
+    primaryKeys = ["sessionId", "userPublicKey", "participantPublicKey", "kind"],
     foreignKeys = [
         ForeignKey(
             entity = DkgSession::class,
-            parentColumns = ["id"],
-            childColumns = ["sessionId"],
+            parentColumns = ["id", "userPublicKey"],
+            childColumns = ["sessionId", "userPublicKey"],
             onDelete = ForeignKey.CASCADE,
         )
     ],
     indices = [
-        Index("sessionId"),
+        Index("sessionId", "userPublicKey"),
     ],
 )
 data class DkgParticipantMessage(
     val sessionId: String,
+
+    /**
+     * Whose view of the ritual it is in: the profile that received it, and so the [DkgSession]
+     * row it belongs to. A message is an input to that profile's recomputation, beside its own
+     * randomness (docs/two-profiles-in-one-group.md, D3).
+     */
+    val userPublicKey: HexKey,
 
     /** The member's nostr public key — who sent it. */
     val participantPublicKey: HexKey,

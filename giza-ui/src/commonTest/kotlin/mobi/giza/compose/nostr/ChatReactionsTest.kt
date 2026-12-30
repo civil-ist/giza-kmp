@@ -79,6 +79,7 @@ class ChatReactionsTest {
             chatRoomId = "room",
             content = "hello",
             messageType = ChatMessage.TYPE_MESSAGE,
+            createdAt = kotlin.time.Clock.System.now(),
         )
         assertEquals(targetId, ChatReactions.targetEventIdFor(base))
         assertNull(ChatReactions.targetEventIdFor(base.copy(messageType = ChatMessage.TYPE_DIRECT_MESSAGE)))

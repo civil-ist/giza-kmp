@@ -104,6 +104,9 @@ GizaApp(navController, runtime, ui = GizaUiExtensions(colorSchemes = CivilistCol
   activity, and **must keep backups off**: `android:allowBackup="false"` and data-extraction rules that
   exclude everything, because `aux.db` holds FROST shares and a copied share cannot be rotated away from
   (docs/frost-share-refresh.md, Phase 5).
+- **Notification taps:** the activity hands its intent to `NotificationTaps.openedFrom(intent::getStringExtra)`
+  in `onCreate` and `onNewIntent`, rather than reading the extras itself, so a room's tap and a
+  reminder's both arrive (iOS's `notificationTapped` already does this).
 - **iOS:** the host's framework exports `giza-core` and `giza-ui`, as `composeApp`'s does, because the
   Swift side calls `PlatformNotifier_iosKt`, `BackgroundSync_iosKt` and `NostrConnectDeepLinks_iosKt`.
   The background-task identifiers are the host's own, in its Info.plist and its Swift.
@@ -121,14 +124,32 @@ GizaApp(navController, runtime, ui = GizaUiExtensions(colorSchemes = CivilistCol
   from the broadcast screen, which sends nothing else it does not know is public, to relays the host
   names beside the group's own). Curare's curated lists use the last three.
 - **Screens and items:** `GizaUiExtensions.destinations` adds the host's routes to the graph,
-  `topLevelDestinations` adds items after Messages, Search and Profile, `profileActions` rows on the
-  signed-in profile's screen, and `roomDetailRows` rows on a group's detail screen, under its posts
-  (Curare's curated schemas and entries).
+  `topLevelDestinations` adds items after Messages, Search and Profile, and `roomDetailRows` rows on a
+  group's detail screen, under its posts (Curare's curated schemas and entries).
+- **Profile rows:** `GizaUiExtensions.profileActions` adds rows to the active profile screen; a
+  `HostProfileAction`'s `supportingText` is a line under its label: a `Flow<String?>` for the signed-in
+  key, collected by the screen. One that throws shows the label alone and is logged.
+- **Reminders:** `GizaExtensions(reminders = HostReminders)` declares daily notifications as a flow of
+  `HostReminder`s -- a key (`[A-Za-z0-9._-]`, at most 64), the identity's key as 64 lowercase hex, a
+  local time in whole minutes, a title and text from the host's strings, and a route key; anything else
+  is refused when it is built. At most `HostReminders.MAX` (32) are scheduled, the first of a longer
+  list. The runtime keeps each platform's schedule equal to the newest list: Android's inexact
+  alarms on a channel of their own (`host_reminders`), restored after a reboot or a change of zone;
+  iOS's repeating calendar triggers; the desktop's timers while it runs. A tap opens
+  `GizaUiExtensions.notificationRoute(routeKey, key)` once that identity is the active one; a key it
+  returns null for, or a route that throws, opens nothing. **The words are fixed text**,
+  never what a person wrote: a reminder shows on a locked screen. `GizaApp` starts `runtime.reminders`;
+  a host without the library's screens reads it itself.
 - **Colours:** `GizaColorSchemes`, the six schemes and the brand pair. Spacing, type, shape and motion
   stay the library's (D14).
 - **QR mark:** `GizaUiExtensions.qrLogo` is the mark in the middle of every QR code, a `HostQrLogo`
   (a painter, and the colour behind it, the brand pair's by default). Null draws codes with none.
   Left alone, a host's codes carry the library's mark.
+- **A wallet of its own** reads the phrase of the profile it runs as through `runtime.seedAccess`
+  (`SeedAccess.phraseOf(identity)`), never through a `SeedManager` of its own (D9): the words for a
+  phrase profile, `None` for any other or for a seed the device no longer holds, and `Unreadable`
+  when the store would not open, which is never to be taken for no phrase. Curare's Phoenix wallet
+  is the first.
 - **Data of its own** goes in the host's own database. The library's database takes no host tables
   (D4). `GizaExtensions(lifecycle = HostLifecycleHooks)` keeps it in step with a forgotten profile
   or a wipe. `HostDatabaseKeyFiles` gives the host the at-rest primitives `aux.db`'s key is kept with

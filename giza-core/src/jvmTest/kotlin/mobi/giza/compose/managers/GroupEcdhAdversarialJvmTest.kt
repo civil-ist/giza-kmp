@@ -435,6 +435,7 @@ class GroupEcdhAdversarialJvmTest {
             device.db.keyShareDao().upsert(
                 KeyShareGeneration(
                     dkgSessionId = net.ceremonyId,
+                    userPublicKey = device.publicKey,
                     generation = 1,
                     secretShare = newShares[net.idOf[device.index]].value.toHex(),
                     publicShares = publicShares,
@@ -444,7 +445,7 @@ class GroupEcdhAdversarialJvmTest {
             )
             device.db.keyShareDao().upsert(
                 net.members.indices.map { i ->
-                    KeyShareMember(net.ceremonyId, 1, net.idOf[i], net.members[i], net.hostKeys[i], ShareStanding.LIVE)
+                    KeyShareMember(net.ceremonyId, device.publicKey, 1, net.idOf[i], net.members[i], net.hostKeys[i], ShareStanding.LIVE)
                 },
             )
         }

@@ -223,9 +223,13 @@ object GroupKeyStateManager {
         // `replace` re-stamps what it files, so the row is compared on what it says.
         if (filed.keyState.generation == state.generation && filed.keyState.announcedAt == state.announcedAt) {
             // Bindings first: one that enrolls a new id extends the table, and the
-            // table has to be the one the group signed before older shares go.
-            applyBindings(database, state)
-            retireOlderShares(database, state)
+            // table has to be the one the group signed before older shares go. The state is
+            // the group's, and every profile here holding the key applies it to its own rows
+            // (docs/two-profiles-in-one-group.md, D3).
+            database.dkgSessionDao().getOwnersOf(state.dkgSessionId).forEach { owner ->
+                applyBindings(database, state, owner)
+                retireOlderShares(database, state, owner)
+            }
         }
         return filed
     }
@@ -238,9 +242,9 @@ object GroupKeyStateManager {
      * a device behind the group, or one that disagrees with it about who holds
      * what, keeps what it has and says so.
      */
-    private suspend fun retireOlderShares(database: GizaDatabase, state: GroupKeyState) {
+    private suspend fun retireOlderShares(database: GizaDatabase, state: GroupKeyState, userPublicKey: HexKey) {
         val generation = state.generation ?: return
-        val key = database.dkgSessionDao().getSessionById(state.dkgSessionId) ?: return
+        val key = database.dkgSessionDao().getSessionById(state.dkgSessionId, userPublicKey) ?: return
         val shares = ShareGenerations.at(database, key, generation)
         if (shares == null || ShareGenerations.active(database, key).generation != generation) {
             logger.w("The group signs with generation $generation of ${key.id}, which this device does not hold; keeping what it has")
@@ -251,7 +255,7 @@ object GroupKeyStateManager {
             logger.w("The group's generation $generation of ${key.id} has a public-share table this device disagrees with; keeping what it has")
             return
         }
-        FrostSigningManager.failRotated(database, key.id, generation)
+        FrostSigningManager.failRotated(database, key.id, key.userPublicKey, generation)
         ShareGenerations.wipeBefore(database, key, generation)
     }
 
@@ -262,14 +266,14 @@ object GroupKeyStateManager {
      * working share, and binding it elsewhere would leave two holders of one point.
      * Then any repair that was waiting on the binding goes on.
      */
-    private suspend fun applyBindings(database: GizaDatabase, state: GroupKeyState) {
+    private suspend fun applyBindings(database: GizaDatabase, state: GroupKeyState, userPublicKey: HexKey) {
         val generation = state.generation ?: return
         val bindings = GroupKeyStateEvent.MemberBinding.decodeAll(state.memberBindings)
         if (bindings.isEmpty()) return
         // A binding of the next id is an enrollment: the id joins the table first
         // (docs/member-admin-promotion.md, Phase 8).
-        bindings.forEach { binding -> PromotionManager.enrollNewId(database, state, binding) }
-        val members = database.keyShareDao().getMembers(state.dkgSessionId, generation)
+        bindings.forEach { binding -> PromotionManager.enrollNewId(database, state, userPublicKey, binding) }
+        val members = database.keyShareDao().getMembers(state.dkgSessionId, userPublicKey, generation)
         val changed = bindings.mapNotNull { binding ->
             val row = members.firstOrNull { it.participantId == binding.participantId } ?: return@mapNotNull null
             if (row.memberPublicKey.equals(binding.memberPublicKey, ignoreCase = true) &&
@@ -709,7 +713,7 @@ object GroupKeyStateManager {
         if (unsigned.kind != GroupKeyStateEvent.KIND) return false
 
         // 2
-        val key = database.dkgSessionDao().getSessionById(session.dkgSessionId) ?: return false
+        val key = database.dkgSessionDao().getSessionById(session.dkgSessionId, session.userPublicKey) ?: return false
         if (key.userPublicKey != session.userPublicKey || key.stage != DkgRitualStage.COMPLETE) return false
         val thresholdPublicKey = key.thresholdPublicKey ?: return false
 
@@ -786,9 +790,9 @@ object GroupKeyStateManager {
         if (tags.retiredIds.sorted() != active.roster.filter { it.standing == ShareStanding.RETIRED }.map { it.participantId }.sorted()) return false
 
         val refreshId = tags.refreshId ?: return false
-        val row = database.keyShareDao().getGeneration(key.id, generation) ?: return false
+        val row = database.keyShareDao().getGeneration(key.id, key.userPublicKey, generation) ?: return false
         if (row.refreshSessionId != refreshId) return false
-        val refresh = database.shareRefreshDao().getSessionById(refreshId) ?: return false
+        val refresh = database.shareRefreshDao().getSessionById(refreshId, key.userPublicKey) ?: return false
         if (refresh.stage != ShareRefreshStage.COMPLETE || refresh.dkgSessionId != key.id || refresh.baseGeneration + 1 != generation) return false
 
         if (signed != null) {

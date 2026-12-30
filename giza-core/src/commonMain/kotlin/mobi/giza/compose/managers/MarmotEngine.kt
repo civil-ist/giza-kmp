@@ -3124,6 +3124,8 @@ class MarmotEngine(
             priorIncarnations = priorIncarnations,
             commitMembershipDelta = commitMembershipDelta,
             accountInternalDeviceChange = accountInternalDeviceChange,
+            // This device's own commit, dated now.
+            commitCreatedAt = null,
         )
         check(active) { "The profile's Marmot engine has been retired" }
         database.marmotOutboundDao().continueDisband(localChatRoom)

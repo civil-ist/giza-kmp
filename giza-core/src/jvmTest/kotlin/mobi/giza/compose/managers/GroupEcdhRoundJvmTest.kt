@@ -206,12 +206,12 @@ class GroupEcdhRoundJvmTest {
         net.devices.forEach { device ->
             device.db.keyShareDao().upsert(
                 KeyShareGeneration(
-                    dkgSessionId = net.ceremonyId, generation = 1, secretShare = newShares[net.idOf[device.index]].value.toHex(),
+                    dkgSessionId = net.ceremonyId, userPublicKey = device.publicKey, generation = 1, secretShare = newShares[net.idOf[device.index]].value.toHex(),
                     publicShares = publicShares, state = ShareGenerationState.ACTIVE, activatedAt = Clock.System.now(),
                 )
             )
             device.db.keyShareDao().upsert(net.members.indices.map { i ->
-                KeyShareMember(net.ceremonyId, 1, net.idOf[i], net.members[i], net.hostKeys[i], ShareStanding.LIVE)
+                KeyShareMember(net.ceremonyId, device.publicKey, 1, net.idOf[i], net.members[i], net.hostKeys[i], ShareStanding.LIVE)
             })
         }
     }
