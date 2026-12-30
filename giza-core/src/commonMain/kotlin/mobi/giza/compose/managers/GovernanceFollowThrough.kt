@@ -42,7 +42,8 @@ object GovernanceFollowThrough {
             database.groupSignedEventDao().observeByKind(GroupKeyStateEvent.KIND),
             database.groupSignedEventDao().observeByKind(GovernanceStatementEvent.KIND),
             // A rotation abandoned or failed releases what waited on it, with no key state filed.
-            database.shareRefreshDao().observeRunningCount(),
+            // This profile's: the pass acts as it, and another profile's rotation holds nothing of its.
+            database.shareRefreshDao().observeRunningCount(keyPair.pubKey.toHexKey()),
         ) { _, _, _, _, _ -> Unit }
             .conflate()
             .collect {
@@ -175,6 +176,10 @@ object GovernanceFollowThrough {
         val member = proposal.thenRotateWithout ?: return
         val room = database.chatRoomDao().findChatRoomById(proposal.chatRoomId) ?: return
         val me = keyPair.pubKey.toHexKey()
+        // Another profile on the phone runs this pass over the same table. The change is the room
+        // holder's, and rotating as anyone else fails and marks it done for good, so it waits for
+        // that profile's own pass (docs/two-profiles-in-one-group.md).
+        if (!room.chatRoom.userPublicKey.equals(me, ignoreCase = true)) return
         val privateKey = hostKeySeed ?: return
         val failure = runCatching {
             val rotation = ShareRefreshManager.proposeWithout(database, room, me, privateKey, member)

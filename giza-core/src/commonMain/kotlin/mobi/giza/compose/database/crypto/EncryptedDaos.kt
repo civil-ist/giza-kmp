@@ -733,7 +733,7 @@ internal class EncryptedShareRefreshDao(
             RowSecretCodec.decryptShareRefreshSession(holder.requireCipher(), it)
         }
 
-    override fun observeRunningCount(): Flow<Int> = delegate.observeRunningCount()
+    override fun observeRunningCount(userPublicKey: HexKey): Flow<Int> = delegate.observeRunningCount(userPublicKey)
 
     override fun observeSessionsForRoom(chatRoomId: String, userPublicKey: HexKey): Flow<List<ShareRefreshSession>> =
         delegate.observeSessionsForRoom(chatRoomId, userPublicKey).map { list ->

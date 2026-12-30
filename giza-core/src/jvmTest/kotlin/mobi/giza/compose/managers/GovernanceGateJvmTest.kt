@@ -624,6 +624,30 @@ class GovernanceGateJvmTest {
         assertTrue(GovernanceFollowThrough.rotationsOwed(db).isEmpty())
     }
 
+    /**
+     * Another profile signed in on the phone runs the same pass over the same table. The change
+     * is the room holder's, so it waits for that profile: rotating as the wrong one would fail
+     * and mark it done, and the rotation would never be asked for again
+     * (docs/two-profiles-in-one-group.md).
+     */
+    @Test
+    fun `another profile's pass leaves a rotation owed to the room's own profile`() = runBlocking {
+        governedRoom()
+        appIsAdmin()
+        val prepared = GovernanceManager.prepare(appGroup(), routingId, ::demoteDana)
+        val signed = statement(prepared.commitEvent, prepared.change, prepared.epoch)
+        val proposal = GovernanceManager.record(db, room(), userHex, prepared, signed.id, "s", thenRotateWithout = dana.hex)
+        GovernanceManager.publish(db, proposal, signed)
+        okTheLatestCommit()
+
+        GovernanceFollowThrough.pass(db, KeyPair())
+        assertEquals(mobi.giza.compose.database.model.GovernanceProposalStage.APPLIED, db.governanceProposalDao().getById(proposal.id)!!.stage)
+        assertTrue(lines(ChatMessage.TYPE_CHANGE_NOT_APPLIED).isEmpty(), "nothing is said in a room that is not theirs")
+
+        GovernanceFollowThrough.pass(db, user)
+        assertEquals(mobi.giza.compose.database.model.GovernanceProposalStage.DONE, db.governanceProposalDao().getById(proposal.id)!!.stage)
+    }
+
     @Test
     fun `a demotion that landed while nobody watched still owes its rotation`() = runBlocking {
         governedRoom()

@@ -62,6 +62,12 @@ class CeremonyNetwork private constructor(
         val publicKey: HexKey = keys.pubKey.toHexKey()
         val privateKey: ByteArray get() = keys.privKey!!
 
+        /**
+         * What the app hands the ritual as `nostrPrivateKey`: the identity's host-key seed. The
+         * profile's own secret unless it is a remote signer, or a local identity that kept one.
+         */
+        var hostKeySeed: ByteArray = keys.privKey!!
+
         override fun toString() = publicKey.take(8)
     }
 
@@ -106,7 +112,7 @@ class CeremonyNetwork private constructor(
         database = from.db,
         localChatRoom = room(from),
         userPublicKey = from.publicKey,
-        nostrPrivateKey = from.privateKey,
+        nostrPrivateKey = from.hostKeySeed,
         threshold = threshold,
         parentChatRoomId = parentChatRoomId,
         participantPublicKeys = participants,
@@ -120,12 +126,12 @@ class CeremonyNetwork private constructor(
             sessionId = sessionId,
             userPublicKey = device.publicKey,
             step = step,
-            nostrPrivateKey = device.privateKey,
+            nostrPrivateKey = device.hostKeySeed,
         )
 
     /** What the app does once per activation; see `ChillDkgRitualManager.resumeRunning`. */
     suspend fun resume(device: Device): Int =
-        ChillDkgRitualManager.resumeRunning(device.db, device.publicKey, device.privateKey)
+        ChillDkgRitualManager.resumeRunning(device.db, device.publicKey, device.hostKeySeed)
 
     /**
      * Hands every message queued so far to every device that has not had it.
@@ -158,7 +164,7 @@ class CeremonyNetwork private constructor(
                     localChatRoom = room(receiver),
                     innerEvent = event,
                     userPublicKey = receiver.publicKey,
-                    nostrPrivateKey = receiver.privateKey,
+                    nostrPrivateKey = receiver.hostKeySeed,
                 )
             } else {
                 FrostSigningManager.processSigningPayload(

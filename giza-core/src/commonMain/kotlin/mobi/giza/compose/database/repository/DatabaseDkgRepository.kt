@@ -26,8 +26,6 @@ import co.touchlab.kermit.Logger
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import com.vitorpamplona.quartz.nip01Core.core.toHexKey
-import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -293,8 +291,10 @@ class DatabaseDkgRepository(
                 database = database,
                 localChatRoom = localChatRoom,
                 sessionId = sessionId,
-                // The profile whose key this is: approving is publishing as it.
-                userPublicKey = KeyPair(nostrPrivateKey).pubKey.toHexKey(),
+                // The active profile's row. Not the key the seed derives: a remote signer's host seed is
+                // device-local, and a local identity that was once remote keeps that seed, so neither
+                // derives the profile's key (Identity.hostKeySeed).
+                userPublicKey = activePublicKey ?: localChatRoom.chatRoom.userPublicKey,
                 step = step,
                 nostrPrivateKey = nostrPrivateKey
             )
