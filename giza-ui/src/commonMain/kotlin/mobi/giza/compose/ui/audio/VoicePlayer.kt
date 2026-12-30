@@ -150,7 +150,9 @@ class VoicePlayer(
                 _state.value = State()
             }
             is Command.Failed -> {
-                // A later command may already have moved on from the loop that failed.
+                // A later command may already have moved on from the loop that failed. The loop is
+                // assigned by startLoop inside handle(), on this coroutine, so a loop that fails at
+                // once is assigned before its Failed is taken off the channel.
                 if (loop !== command.loop) return
                 loop = null
                 release()

@@ -89,7 +89,14 @@ private object AndroidAudio : PlatformAudio {
             track.release()
             throw IllegalStateException("audio focus refused")
         }
-        track.play()
+        try {
+            track.play()
+        } catch (e: Exception) {
+            // Focus taken and no output to use it: give both back.
+            track.release()
+            focus?.abandon()
+            throw e
+        }
         AndroidSink(track, rate, focus, context?.let { BecomingNoisy(it, onInterrupted) })
     }.onFailure { Logger.withTag("PlatformAudio").w("No audio output: ${it.message}") }.getOrNull()
 }

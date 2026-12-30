@@ -80,9 +80,10 @@ data class VoiceNoteMeta(val durationSeconds: Int, val waveform: List<Int>) {
             var waveform: String? = null
             for (i in 1 until tag.size) {
                 val field = tag[i]
+                // The first of each, as for kind-15 tags, so both paths read a message the same way.
                 when (field.substringBefore(' ')) {
-                    DURATION -> duration = field.substringAfter(' ', "")
-                    WAVEFORM -> waveform = field.substringAfter(' ', "")
+                    DURATION -> if (duration == null) duration = field.substringAfter(' ', "")
+                    WAVEFORM -> if (waveform == null) waveform = field.substringAfter(' ', "")
                 }
             }
             return parse(duration, waveform)

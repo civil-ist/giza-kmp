@@ -267,7 +267,11 @@ object OggOpusReader {
     /** RFC 6716 bounds a packet at 1275 bytes per frame and 120 ms; this is comfortably above. */
     private const val MAX_PACKET_BYTES = 255 * 64
 
-    /** An hour of 20 ms packets, four times the longest recording (D4); half an hour at 10 ms. */
+    /**
+     * An hour of 20 ms packets, four times the longest recording (D4); half an hour at 10 ms. A
+     * bound on what is held, so it counts packets rather than time: a stream of 2.5 ms frames,
+     * which no voice encoder writes, is refused past seven and a half minutes.
+     */
     internal const val MAX_PACKETS = 180_000
 
     /** Every packet at Opus's longest, 120 ms: no honest granule is larger. */

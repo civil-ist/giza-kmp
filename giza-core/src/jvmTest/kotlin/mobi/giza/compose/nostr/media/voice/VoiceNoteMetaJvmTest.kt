@@ -3,7 +3,9 @@ package mobi.giza.compose.nostr.media.voice
 import com.vitorpamplona.marmot.appComponents.EncryptedMediaReferenceV2
 import com.vitorpamplona.marmot.appComponents.EncryptedMediaV2
 import com.vitorpamplona.marmot.appComponents.MediaLocatorV2
+import mobi.giza.compose.database.model.voiceNote
 import mobi.giza.compose.media.audio.Waveform
+import mobi.giza.compose.nostr.media.AttachmentRecords
 import kotlin.math.PI
 import kotlin.math.sin
 import kotlin.test.Test
@@ -18,13 +20,13 @@ class VoiceNoteMetaJvmTest {
 
     private val meta = VoiceNoteMeta(12, List(64) { it % 101 })
 
-    private fun reference() = EncryptedMediaReferenceV2(
+    private fun reference(mediaType: String = VoiceNoteMeta.MEDIA_TYPE, filename: String = VoiceNoteMeta.FILENAME) = EncryptedMediaReferenceV2(
         locators = listOf(MediaLocatorV2("webtorrent-v1", "magnet:?xt=urn:btih:" + "ab".repeat(20))),
         ciphertextSha256 = ByteArray(32) { 1 },
         plaintextSha256 = ByteArray(32) { 2 },
         nonce = ByteArray(EncryptedMediaV2.NONCE_LENGTH) { 3 },
-        mediaType = VoiceNoteMeta.MEDIA_TYPE,
-        filename = VoiceNoteMeta.FILENAME,
+        mediaType = mediaType,
+        filename = filename,
     )
 
     @Test
@@ -49,6 +51,36 @@ class VoiceNoteMetaJvmTest {
     fun `kind-15 tags round trip`() {
         val tags = (listOf(arrayOf("file-type", "audio/ogg")) + meta.fileMessageTags()).toTypedArray()
         assertEquals(meta, VoiceNoteMeta.fromFileMessageTags(tags))
+    }
+
+    @Test
+    fun `a repeated field reads the same in both forms - the first wins`() {
+        val imeta = arrayOf("imeta", "duration 5", "waveform 1 2 3", "duration 9", "waveform 7 7 7")
+        val kind15 = arrayOf(arrayOf("duration", "5"), arrayOf("waveform", "1 2 3"), arrayOf("duration", "9"), arrayOf("waveform", "7 7 7"))
+        assertEquals(VoiceNoteMeta(5, listOf(1, 2, 3)), VoiceNoteMeta.fromImeta(imeta))
+        assertEquals(VoiceNoteMeta.fromImeta(imeta), VoiceNoteMeta.fromFileMessageTags(kind15))
+    }
+
+    @Test
+    fun `the fields on a file that is not audio are not kept - it is not a voice message`() {
+        val sentAt = kotlin.time.Instant.fromEpochSeconds(1_800_000_000)
+        val photo = meta.appendTo(reference(mediaType = "image/jpeg", filename = "photo.jpg").toImetaTag())
+        val fromGroup = AttachmentRecords.fromGroupMessage("e".repeat(64), "c".repeat(64), arrayOf(photo), epoch = 7, sentAt = sentAt).single()
+        assertNull(fromGroup.durationSeconds)
+        assertNull(fromGroup.waveform)
+        val voice = AttachmentRecords.fromGroupMessage("e".repeat(64), "c".repeat(64), arrayOf(meta.appendTo(reference().toImetaTag())), epoch = 7, sentAt = sentAt).single()
+        assertEquals(meta, voice.voiceNote)
+
+        fun fileMessage(type: String) = AttachmentRecords.fromFileMessage(
+            "f".repeat(64), "c".repeat(64), "https://blossom.example/" + "a".repeat(64),
+            (listOf(
+                arrayOf("file-type", type), arrayOf("x", "a".repeat(64)), arrayOf("ox", "b".repeat(64)),
+                arrayOf("decryption-nonce", "00"), arrayOf("decryption-key", "00"), arrayOf("encryption-algorithm", "aes-gcm"),
+            ) + meta.fileMessageTags()).toTypedArray(),
+            sentAt,
+        )
+        assertNull(assertNotNull(fileMessage("image/png")).voiceNote)
+        assertEquals(meta, assertNotNull(fileMessage("audio/ogg")).voiceNote)
     }
 
     @Test
