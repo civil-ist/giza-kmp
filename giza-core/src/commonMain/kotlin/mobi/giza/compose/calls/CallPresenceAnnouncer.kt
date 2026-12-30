@@ -16,6 +16,13 @@ class CallPresenceAnnouncer(private val announce: suspend (roomId: String, notic
     suspend fun follow(states: Flow<CallState>) = states.collect { onState(it) }
 
     suspend fun onState(state: CallState) {
+        // A state flow keeps only the latest state: a call's end can be overtaken by the next call,
+        // or by idle, before it is seen. Any call said joined that is no longer the call has ended.
+        val current = (state as? CallState.Active)?.callId
+        joined.keys.filter { it != current }.forEach { ended ->
+            val room = joined.remove(ended) ?: return@forEach
+            announce(room, CallPresence.Notice(ended, joined = false))
+        }
         when (state) {
             is CallState.Offering, is CallState.Connecting, is CallState.Connected -> {
                 val active = state as CallState.Active
@@ -23,10 +30,6 @@ class CallPresenceAnnouncer(private val announce: suspend (roomId: String, notic
                 if (!active.group || active.callId in joined) return
                 joined[active.callId] = room
                 announce(room, CallPresence.Notice(active.callId, joined = true))
-            }
-            is CallState.Ended -> {
-                val room = joined.remove(state.callId) ?: return
-                announce(room, CallPresence.Notice(state.callId, joined = false))
             }
             else -> Unit
         }

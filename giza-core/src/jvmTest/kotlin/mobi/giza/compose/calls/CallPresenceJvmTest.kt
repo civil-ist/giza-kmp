@@ -95,6 +95,25 @@ class CallPresenceJvmTest {
         assertEquals(emptyList(), said, "a call that only rang, and a one-to-one call, say nothing")
     }
 
+    @Test
+    fun `a call whose end was overtaken by the next call, or by idle, is still said left`() = runTest {
+        val said = mutableListOf<Pair<String, CallPresence.Notice>>()
+        val announcer = CallPresenceAnnouncer { room, notice -> said += room to notice }
+        val next = "33333333-0000-0000-0000-000000000000"
+        announcer.onState(CallState.Connected(callId, alice, CallType.VOICE, outgoing = false, connectedAt = 1, roomId = "room", group = true))
+        announcer.onState(CallState.Offering(next, bob, CallType.VOICE, roomId = "other", group = true))
+        announcer.onState(CallState.Idle)
+        assertEquals(
+            listOf(
+                "room" to CallPresence.Notice(callId, true),
+                "room" to CallPresence.Notice(callId, false),
+                "other" to CallPresence.Notice(next, true),
+                "other" to CallPresence.Notice(next, false),
+            ),
+            said,
+        )
+    }
+
     // ---- from the group -----------------------------------------------------------------------
 
     private val db: GizaDatabase = getRoomDatabase(Room.inMemoryDatabaseBuilder<GizaDatabase>())

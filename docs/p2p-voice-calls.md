@@ -80,8 +80,8 @@ Nothing from either path is written to the `NostrEvent` table.
 
 **Who may call.** Only someone the user has a one-to-one conversation with: their own unnamed
 NIP-17 room with just that person (`CallLines.roomOf`), the rule that also shows the call button. An offer from anyone else is dropped without ringing, just as a file
-offer from a non-member is dropped (`PeerSignalRouter.mayTalkAbout`). Fellow members of a Marmot
-group ring only once group calls do (D6); the app has no block list yet, so there is nobody
+offer from a non-member is dropped (`PeerSignalRouter.mayTalkAbout`). Fellow members of a group
+ring too, now that group calls do ([p2p-group-calls.md](./p2p-group-calls.md), G5); the app has no block list yet, so there is nobody
 blocked to drop. A normal user
 preference, not a flag, sets who can call: *people you chat with* (the default) or *nobody*.
 

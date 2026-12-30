@@ -6,9 +6,12 @@ the same pieces: NIP-AC signalling in ephemeral gift wraps, libwebrtc behind `Ca
 STUN by default and no call server. The new part is NIP-AC's **full mesh**, where every person in
 the call holds one WebRTC connection to every other person.
 
-Written against `071f5950` on 2026-12-30. **Nothing here is built yet.** The phases are planned
-as small PRs, each with its own tests (see [Phases](#phases)). The defaults for the
-[open questions](#open-questions) are the ones the plan is written on.
+Written against `071f5950` on 2026-12-30. **Built through Phase 5, and Phase 7,** on
+`claude/p2p-calls-group-chats-b0be55`, one commit per phase, on Android and desktop. No device run
+has been made yet, and iOS still waits for its binding to compile on a Mac.
+[What was built](#what-was-built) lists the code, where it departs from the plan, and what is
+left: Phase 0's device checks, Phase 6's device runs, and G10. The defaults for the
+[open questions](#open-questions) are the ones the plan is written on, and the ones built.
 
 ## Where things stand
 
@@ -397,3 +400,53 @@ Tests run in `jvmTest` on `runTest` or an injected clock, never with real waitin
   that harder.
 - **Load at the cap.** If Phase 0 shows that eight people overload mid-range phones, the cap
   drops. The design doesn't change.
+
+## What was built
+
+One commit per phase, on `claude/p2p-calls-group-chats-b0be55`.
+
+| Phase | Commit | Code | Tests |
+|---|---|---|---|
+| 1 | `d4c4cc3e` | `CallManager` holds a `Call` with a `Leg` per peer; the engine is disposed once, at the end. `CallState` gains `participants`, `roomId`, `group`; `CallRecord` gains `joined` | every S/R/B case unchanged, plus one dispose per call |
+| 2 | `b1a3d348` | Group start, mesh, invite, partial disconnects, glare in a room, the `room` hint (`CallRooms.hintOf`), ICE restart, the bitrate cap. Engines report every reconnect and drops, and gain `createIceRestartOffer`, `setMaxBitrate`, `audioLevel` | `GroupCallManagerJvmTest` (G1–G9, G4–G7), three- and four-person `CallPipelineJvmTest`, three real libwebrtc engines meshing in `WebRtcJavaLoopbackJvmTest` |
+| 3 | `95ad047f` | `CallTargets` (the button's option, an offer's room); the receiver's room, cap and rate checks; `MembershipFence` announces changes and fences group wraps; Room v77 (`ringForGroupCalls`, `groupNoticeSeen`) | `CallTargetsJvmTest`, `CallSignalReceiverJvmTest`, `CallMembershipJvmTest`, `GroupCallPreferenceMigrationJvmTest` |
+| 4 | `acf16c6f` | `CallTitle` and `CallTitles`; Android's notification and Telecom take a group's name; quiet calls neither ring nor take the screen; desktop beeps only when ringing; iOS keeps a quiet call off CallKit | `CallTitlesJvmTest` |
+| 5 | `561c40f3` | `CallButton` from `CallTargets`, `GroupCallPicker`, the participant list and grid with the speaking ring, `AddPersonSheet`, the group notice, *Ring for group calls*, group call lines under the group's retention | `CallLinesJvmTest`; the screens compiled and the M3 audit passes, no UI test |
+| 7 | `76d152de` | Kind 30436 `CallPresence`, `CallPresenceAnnouncer`, `CallPresenceStore`, `CallManager.joinCall`, the room's *Call in progress* banner | `CallPresenceJvmTest`, a late joiner in `CallPipelineJvmTest`, joining in `GroupCallManagerJvmTest` |
+
+**Where it departs from the plan.**
+
+- **The higher key offers too, after four seconds (G1).** NIP-AC has only the lower key offer.
+  Followed to the letter, that deadlocks: an invitee never hears the members who answered before
+  they were rung, and a member whose offer arrived after another's answer never hears that
+  answer. Each would wait for an offer that cannot come. So the higher key waits
+  `MESH_FALLBACK` for the lower key's offer and then offers itself. When two offers cross, the
+  lower key's stands. An Amethyst peer still gets the NIP-AC order in the usual case.
+- **A room hint that names none of this person's rooms rings nowhere (G4).** The plan fell back
+  to matching by people. That could ring a call meant for another group in this one.
+- **No "return to call" banner (Phase 5).** The call screen covers the app for as long as the call
+  lasts, so there is nothing to return to. The banner built is Phase 7's *Call in progress*.
+- **The group notice is remembered per identity, in `CallPreferences` (G9).** The plan read it
+  off the call history, but a call line's content is encrypted at rest and cannot be searched.
+- **An unreadable group state expires a call line under the NIP-17 day (G8).** That is the side
+  where a line disappears, rather than one where it stays when the group meant it to go.
+- **Quiet calls still register with Telecom (G6).** A self-managed call does not ring by itself.
+  Registering it keeps routing and hold the same as for any other call. A quiet call's
+  notification uses the system's own *Answer* label; *Join* is on the app's screen.
+- **The ongoing notification shows the group's name, not a count (Phase 4).**
+- **Presence is kept in memory (Phase 7).** A notice is worth hours at most, and the group's
+  history brings recent ones back after a restart.
+- **The rate limit is three new calls per caller in thirty seconds.** An offer for a call already
+  counted, such as a member's mesh offer, is never held back.
+
+**What is left.**
+
+1. **Phase 0's checks, all of which need devices or other machines:** Amethyst interop, mesh cost
+   on a phone, remote-signer throughput, Telecom on Auto and Wear, and relays. Only the loopback
+   mesh ran here, in `WebRtcJavaLoopbackJvmTest`. The cap stays 8 until the phone measurement.
+2. **G10 is not built.** Candidates trickle for a remote signer as for a local key. Bundling them
+   into the SDP waits for Phase 0's measurement of how much a bunker can sign.
+3. **Phase 6's device runs.**
+4. **iOS:** the changes to `IosWebRtcCallMediaEngine` and `IosCallRinger` are written but, like
+   the rest of that binding, have never been compiled.
+
