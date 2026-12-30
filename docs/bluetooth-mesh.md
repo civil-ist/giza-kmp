@@ -606,6 +606,38 @@ covers the cases above, plus signatures surviving a relay's re-encode.
     frames on virtual time. It covers multi-hop delivery, a relay storm bounded by dedup, and a
     peer appearing and leaving mid-transfer.
 
+**Built.** `mesh/noise/`: `NoiseHandshake` written from the Noise specification on crypto-kmp, not
+a port, and `NoiseSession` with bitchat's framing and window. It passes the specification's own
+cacophony vector for `Noise_XX_25519_ChaChaPoly_SHA256`, handshake and transport (check 3, on the
+JVM).
+
+`mesh/engine/` splits Sonar's engine in two. `MeshEngine` works on opaque **links**: any
+connection, in either GATT role, that carries frames. `MeshRadio`'s `RadioEvent` and
+`RadioCommand` are the surface Phases 5 and 6 implement: discovered, link up and down, received;
+dial, disconnect, write. GATT service instances, subscriptions and the write queue stay in the
+drivers.
+
+The engine covers:
+
+- dial gating (cap, backoff, connect timeout);
+- the announce burst and heartbeat, verification, peer-id derivation and trust-on-first-use
+  pinning;
+- the direct and relayed peer table;
+- deduplication by canonical bytes, and TTL relaying within a per-link budget, directed packets
+  going only to the recipient's link when there is one;
+- fragmenting at 205-byte chunks;
+- Noise per peer, with queued sends, simultaneous-open tie-break by peer id, non-destructive
+  replacement and an offer of a new session when the peer lost its own;
+- `0x21` both ways;
+- liveness with the freeze guard.
+
+`MeshEngineJvmTest` runs 16 scenarios on `MeshSimulator`, among them seven hops with a 5 KB
+payload in fragments, a six-node full mesh, 40% loss, a restart and three impersonations.
+
+Not yet: multiple links to one peer are all kept rather than deduplicated (harmless, since
+deduplication absorbs the copies), and source routing (v2 `HAS_ROUTE`) is decoded but never
+originated.
+
 ### Phase 3: who is nearby
 
 - **`mesh/identity/`.**
