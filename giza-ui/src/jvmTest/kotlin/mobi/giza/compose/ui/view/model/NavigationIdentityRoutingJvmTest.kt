@@ -22,6 +22,7 @@ import kotlinx.coroutines.withTimeout
 import okio.Path.Companion.toPath
 import org.junit.Rule
 import org.junit.rules.TemporaryFolder
+import mobi.giza.compose.database.GENESIS_AT
 import mobi.giza.compose.database.model.Profile
 import mobi.giza.compose.database.model.UnsignedNostrEvent
 import mobi.giza.compose.database.model.intermdiate.LocalAccount
@@ -187,6 +188,44 @@ class NavigationIdentityRoutingJvmTest {
 
         assertEquals(
             NavigationUIState.ProfileLoaded(publicKey = identity.nostrPublicKey),
+            viewModel.navigationUIState.value,
+        )
+    }
+
+    /**
+     * A key the device has met before already has the indexer's "LOADING..." placeholder
+     * profile when its nsec signs in. That placeholder is not a profile: the account must
+     * go and fetch its kind 0, not land on a home screen that has none to show.
+     */
+    @Test
+    fun `a key the device has seen before still fetches its profile on sign-in`() {
+        val identity = nostrSecretIdentity()
+        val placeholderProfile = Profile(
+            displayName = "LOADING...",
+            publicKey = identity.nostrPublicKey,
+            nostrEventId = "e".repeat(64),
+            createdAt = GENESIS_AT,
+            updatedAt = at,
+            savedAt = at,
+        )
+        val signedIn = syncedAccount(identity.nostrPublicKey).let { account ->
+            account.copy(
+                unsignedNostrEvent = account.unsignedNostrEvent!!.copy(signedAt = GENESIS_AT),
+                profile = placeholderProfile,
+            )
+        }
+        val scope = CoroutineScope(Job())
+        val viewModel = NavigationViewModel(
+            activeIdentityStateFlow = MutableStateFlow<Identity?>(identity),
+            initialNavigationUIState = stranded,
+            nostrRepository = Device(listOf(signedIn)),
+            scope = scope,
+        ).also { scope.cancel() }
+
+        runBlocking { viewModel.loadNostrProfile(SovereignWalletStartupRoute) }
+
+        assertEquals(
+            NavigationUIState.UnqueuedProfileSynchronization(unsignedNostrEvent = signedIn.unsignedNostrEvent!!),
             viewModel.navigationUIState.value,
         )
     }

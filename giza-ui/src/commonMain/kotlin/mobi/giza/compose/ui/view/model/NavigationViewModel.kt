@@ -136,7 +136,13 @@ class NavigationViewModel(
         // smart-cast where it is read (docs/giza-library.md, Phase 4).
         val unsignedNostrEvent = localAccount?.unsignedNostrEvent
         val broadcastNostrEventRequest = localAccount?.broadcastNostrEventRequest
-        val profile = localAccount?.profile
+        // Only a profile read off a kind 0. The indexer plants a "LOADING..." placeholder
+        // for the author of any event it sees, so a key the device has met before -- a
+        // contact of another profile here, say -- already has one when its nsec signs in.
+        // Counted, that placeholder beside the GENESIS_AT account read as ProfileLoaded:
+        // the sign-in sync was never queued, and the home screen, finding no kind 0, said
+        // "Something went wrong" for good. Unresolved, it is no profile, which is what it is.
+        val profile = localAccount?.profile?.takeIf { it.isResolved() }
         val nostrEvent = localAccount?.nostrEvent
         updateNavigationStateUnlessIntegrityFailed {
             if (localAccount == null) {
