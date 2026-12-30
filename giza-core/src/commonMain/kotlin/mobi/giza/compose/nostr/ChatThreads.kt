@@ -1,5 +1,6 @@
 package mobi.giza.compose.nostr
 
+import mobi.giza.compose.diagnostics.traceSection
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import kotlin.time.Instant
 import mobi.giza.compose.database.model.ChatMessage
@@ -77,7 +78,7 @@ object ChatThreads {
      * Partitions a room's full message list (newest-first) into main-channel messages
      * and thread buckets keyed by root `marmotInnerEventId`.
      */
-    fun partitionTranscript(messages: List<LocalChatMessage>): PartitionedTranscript {
+    fun partitionTranscript(messages: List<LocalChatMessage>): PartitionedTranscript = traceSection("partitionTranscript") {
         val rootsById = linkedMapOf<HexKey, LocalChatMessage>()
         for (item in messages) {
             val msg = item.chatMessage

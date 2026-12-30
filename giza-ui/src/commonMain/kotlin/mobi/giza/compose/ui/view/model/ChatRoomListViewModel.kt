@@ -279,6 +279,8 @@ class ChatRoomListViewModel(
     fun RenderFeed(
         onNavigateToDirectMessageDetail: (mobi.giza.compose.ui.composable.navigation.routes.Route) -> Unit
     ) {
+        // The chat list is what a cold start is for: its first rows are "fully drawn".
+        mobi.giza.compose.ui.platform.ReportDrawnWhen { chatRoomListUIState !is ChatRoomListUIState.Loading }
         Column(
             modifier = Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally

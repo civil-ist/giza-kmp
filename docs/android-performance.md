@@ -157,9 +157,12 @@ Nothing below should land on intuition alone.
   1. cold start to the chat list
   2. opening the largest room
   3. opening a thread in it
-- **A JVM test that counts transcript emissions** while a burst of 100 relay acknowledgements
-  lands in another room. Today that number is about 100. It becomes the regression check for
-  Phase 2.
+- **A JVM test that counts transcript emissions** while a burst of relay acknowledgements lands
+  in another room. It lands with Phase 2.4, which is what makes it pass.
+
+**Done:** the `benchmark` build type, `traceSection` (`giza-core/…/diagnostics/PerfTrace.kt`)
+around `partitionTranscript` and `resolveDecisions`, `ReportDrawnWhen` on the chat list, and
+`docs/scripts/perf-trace.sh`.
 
 **Exit:** a baseline table for those three journeys on this phone, filled in in this document.
 
