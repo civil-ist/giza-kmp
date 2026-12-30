@@ -12,8 +12,10 @@ bitchat traffic, it relays other people's packets, and bitchat and Sonar phones 
 A person who turns it on can also talk to bitchat users who don't have Giza (D14) and join the
 public channel everyone nearby shares (D15).
 
-Written against `0c6919dc6` on 2026-12-30. **Nothing is built.** No Bluetooth code exists in the
-repository today. The only Bluetooth references are call audio routing (`AudioRoute.BLUETOOTH`).
+Written against `0c6919dc6` on 2026-12-30, when nothing was built. **Phases 0–5 and 7–9 are built
+now** (each has its "Built" note below, and [After review](#after-review) what changed when #223 was
+reviewed). Phase 6, the iOS radio, needs a Mac; Phase 10, device runs, has not happened, so none of
+it has yet run on a phone.
 
 Read [delivery-receipts.md](./delivery-receipts.md) and [chat-wire.md](./chat-wire.md) before
 Phase 4. They define what "sent" and "delivered" mean, and what a message's identity is. This plan
@@ -428,8 +430,9 @@ unless they type it.
 
   Stock iOS refuses to bind a bare npub received over the mesh, so Giza always sends the signed
   form. A remote signer could not make `b`, which is one more reason the key is a local one.
-- **That pubkey is a separate nearby key, not the profile's npub.** There is one per device. It
-  is stored like the mesh keys and is never a profile. Favourites are usually strangers met on
+- **That pubkey is a separate nearby key, not the profile's npub.** There is one per profile on
+  each device, never shared between profiles, since one key under two profiles would tie them
+  together. It is stored like the mesh keys and is never a profile. Favourites are usually strangers met on
   the mesh, and handing them the profile's npub would tie the person's Giza contacts, relays and
   groups to someone they met on a train.
 - **Sending.** Out of range, once both have favourited, a message goes as NIP-17 to their pubkey.
@@ -1001,7 +1004,39 @@ tests for each rule.
 `MeshGatewayJvmTest` covers each rule, a failed publish handed over again, and the sender asking
 carol but not bob, once, and nobody after a relay took the event.
 
-The gateway setting is in `MeshPreferences`, but `NearbySettingsScreen` does not show it yet.
+`NearbySettingsScreen` shows the gateway setting as a switch.
+
+### After review
+
+What the review of #223 found, and what changed. Each has a regression test beside the code.
+
+- **Hostile input.** The responder's write of message 2 runs `ee` against the peer's ephemeral key;
+  a small-order one made X25519 throw past the engine and end the runtime's only radio collector.
+  `NoiseHandshake.writeMessage` maps it as `readMessage` did, and the runtime logs and passes over any
+  event that throws. An unsigned LEAVE counts only from the neighbour it names and is never relayed.
+  Session state is made only for peers whose announce we hold.
+- **Across days and profiles.** With bitchat on, the runtime returned at UTC midnight and nothing
+  restarted it; it now runs a day at a time, keeping a stable key and binding it each day. Mesh keys,
+  bindings and the nearby key are kept per profile, and a cached binding is used only when it
+  verifies for this profile, key and day.
+- **Bounds.** The runtime's work queue and each Android link's write queue are bounded; gateway
+  uplinks have their own queue and per-peer and overall rate limits. An event too large for any peer
+  is never filed as a handoff, and handoffs are filed only while the sender has the mesh on.
+- **Opt-outs.** Mesh and gateway sends take the link-preview opt-out guard a relay socket send takes.
+  Nearby settings write one column each, so turning the mesh off cannot be undone by another save.
+- **Commits.** A mesh copy of our own event no longer goes through relay reconciliation, which could
+  have confirmed a commit no relay took (D1).
+- **bitchat.** Split parts are filed by number, once each and in order. Conversation writes and
+  deliveries each run under a lock, so a block cannot be undone by a queued line and a line cannot go
+  both ways. The nearby key's inbox takes only mutual favourites. The composer keeps the draft until
+  the text is a line.
+- **Android radio.** GATT callbacks are matched to their connection, a disconnect closes the
+  client, and Bluetooth turned off and on stops and restarts the radio. Compiled only.
+- **API.** `LocalChatMessage`'s and `ActiveProfileScreen`'s old signatures stay as hidden overloads.
+  The ABI dump lists hidden declarations as removed; the bytecode keeps them.
+
+Left as they were: `failQueuedBefore` and `deleteExpiredMessages` sweep every profile's rows, which
+is the rule (the outbox keeps a day whoever's it is).
 
 ### Phase 10: device runs
 

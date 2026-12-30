@@ -1832,6 +1832,7 @@ public final class mobi/giza/compose/ui/GizaAppKt {
 }
 
 public final class mobi/giza/compose/ui/composable/ActiveProfileScreenKt {
+	public static final synthetic fun ActiveProfileScreen (Lmobi/giza/compose/ui/view/state/ActiveProfileUIState;Ljava/lang/String;Ljava/lang/String;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function1;Lmobi/giza/compose/repository/NostrRepository;ZILjava/util/List;Lkotlin/jvm/functions/Function1;Lmobi/giza/compose/ui/composable/SignOutDependencies;Landroidx/compose/runtime/Composer;III)V
 	public static final fun ActiveProfileScreen (Lmobi/giza/compose/ui/view/state/ActiveProfileUIState;Ljava/lang/String;Ljava/lang/String;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function1;Lmobi/giza/compose/repository/NostrRepository;ZILjava/util/List;Lkotlin/jvm/functions/Function1;Lmobi/giza/compose/ui/composable/SignOutDependencies;ZLandroidx/compose/runtime/Composer;III)V
 }
 

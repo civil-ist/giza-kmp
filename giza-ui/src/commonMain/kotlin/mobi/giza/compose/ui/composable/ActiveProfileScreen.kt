@@ -113,6 +113,37 @@ import mobi.giza.compose.ui.composable.widgets.ScreenStateTransition
 import mobi.giza.compose.ui.composable.widgets.NavigateBackButton
 import mobi.giza.compose.ui.theme.ConformancePreviews
 
+/** The signature from before the Nearby row, for code built against it (D13). */
+@Deprecated("Kept for binary compatibility", level = DeprecationLevel.HIDDEN)
+@Composable
+fun ActiveProfileScreen(
+    initialActiveProfileUIState: ActiveProfileUIState = ActiveProfileUIState.Loading,
+    activeUserPublicKey: HexKey,
+    nostrEventId: HexKey,
+    onNavigateBack: () -> Unit,
+    onNavigateToRoute: (Route) -> Unit,
+    nostrRepository: NostrRepository,
+    supportsDeviceGroups: Boolean = true,
+    pendingDeviceLinks: Int = 0,
+    hostProfileActions: List<HostProfileAction> = emptyList(),
+    onNavigateToHostRoute: (Any) -> Unit = {},
+    signOut: SignOutDependencies? = null,
+) = ActiveProfileScreen(
+    initialActiveProfileUIState = initialActiveProfileUIState,
+    activeUserPublicKey = activeUserPublicKey,
+    nostrEventId = nostrEventId,
+    onNavigateBack = onNavigateBack,
+    onNavigateToRoute = onNavigateToRoute,
+    nostrRepository = nostrRepository,
+    supportsDeviceGroups = supportsDeviceGroups,
+    pendingDeviceLinks = pendingDeviceLinks,
+    hostProfileActions = hostProfileActions,
+    onNavigateToHostRoute = onNavigateToHostRoute,
+    signOut = signOut,
+    nearbyAvailable = false,
+)
+
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun ActiveProfileScreen(

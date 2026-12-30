@@ -2448,7 +2448,6 @@ public abstract interface class mobi/giza/compose/database/dao/MentionDao {
 
 public abstract interface class mobi/giza/compose/database/dao/MeshConversationDao {
 	public abstract fun advance (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
-	public abstract fun append (JLjava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun blocked (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun byNostrKey (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun countQueued (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -2468,6 +2467,7 @@ public abstract interface class mobi/giza/compose/database/dao/MeshConversationD
 	public abstract fun observeBroadcasts (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public abstract fun observeMessages (Ljava/lang/String;Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public abstract fun queued (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun setParts (JLjava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun trimBroadcasts (ILkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun unreadTheirs (Ljava/lang/String;Ljava/lang/String;JLkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun upsert (Lmobi/giza/compose/database/model/MeshConversation;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -2476,6 +2476,7 @@ public abstract interface class mobi/giza/compose/database/dao/MeshConversationD
 public abstract interface class mobi/giza/compose/database/dao/MeshHandoffDao {
 	public abstract fun allOwed (Lkotlin/time/Instant;ILkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun allOwed$default (Lmobi/giza/compose/database/dao/MeshHandoffDao;Lkotlin/time/Instant;ILkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+	public abstract fun delete (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun deleteAll (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun deleteExpired (Lkotlin/time/Instant;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun forChatMessage (JLkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -2484,18 +2485,24 @@ public abstract interface class mobi/giza/compose/database/dao/MeshHandoffDao {
 	public abstract fun markDelivered (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/time/Instant;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun markSent (Ljava/lang/String;Ljava/lang/String;Lkotlin/time/Instant;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun observeOwedRecipients (Lkotlin/time/Instant;)Lkotlinx/coroutines/flow/Flow;
-	public abstract fun owedTo (Ljava/lang/String;Lkotlin/time/Instant;ILkotlin/coroutines/Continuation;)Ljava/lang/Object;
-	public static synthetic fun owedTo$default (Lmobi/giza/compose/database/dao/MeshHandoffDao;Ljava/lang/String;Lkotlin/time/Instant;ILkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+	public abstract fun owedTo (Ljava/lang/String;Lkotlin/time/Instant;Lkotlin/time/Instant;ILkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun owedTo$default (Lmobi/giza/compose/database/dao/MeshHandoffDao;Ljava/lang/String;Lkotlin/time/Instant;Lkotlin/time/Instant;ILkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 }
 
 public final class mobi/giza/compose/database/dao/MeshHandoffDao$DefaultImpls {
 	public static synthetic fun allOwed$default (Lmobi/giza/compose/database/dao/MeshHandoffDao;Lkotlin/time/Instant;ILkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
-	public static synthetic fun owedTo$default (Lmobi/giza/compose/database/dao/MeshHandoffDao;Ljava/lang/String;Lkotlin/time/Instant;ILkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+	public static synthetic fun owedTo$default (Lmobi/giza/compose/database/dao/MeshHandoffDao;Ljava/lang/String;Lkotlin/time/Instant;Lkotlin/time/Instant;ILkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 }
 
 public abstract interface class mobi/giza/compose/database/dao/MeshPreferencesDao {
 	public abstract fun get (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun insertDefaults (Lmobi/giza/compose/database/model/MeshPreferences;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun observe (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
+	public abstract fun setBitchatChat (Ljava/lang/String;ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun setEnabled (Ljava/lang/String;ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun setGateway (Ljava/lang/String;ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun setNearbyName (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun setVisibility (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun upsert (Lmobi/giza/compose/database/model/MeshPreferences;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 }
 
@@ -5689,11 +5696,12 @@ public final class mobi/giza/compose/database/model/MeshConversationMessage {
 	public static final field SENT Ljava/lang/String;
 	public static final field TRANSPORT_MESH Ljava/lang/String;
 	public static final field TRANSPORT_NOSTR Ljava/lang/String;
-	public fun <init> (JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/time/Instant;Lkotlin/time/Instant;Lkotlin/time/Instant;)V
-	public synthetic fun <init> (JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/time/Instant;Lkotlin/time/Instant;Lkotlin/time/Instant;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/time/Instant;Lkotlin/time/Instant;Lkotlin/time/Instant;Ljava/lang/String;)V
+	public synthetic fun <init> (JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/time/Instant;Lkotlin/time/Instant;Lkotlin/time/Instant;Ljava/lang/String;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun component1 ()J
 	public final fun component10 ()Lkotlin/time/Instant;
 	public final fun component11 ()Lkotlin/time/Instant;
+	public final fun component12 ()Ljava/lang/String;
 	public final fun component2 ()Ljava/lang/String;
 	public final fun component3 ()Ljava/lang/String;
 	public final fun component4 ()Ljava/lang/String;
@@ -5702,8 +5710,8 @@ public final class mobi/giza/compose/database/model/MeshConversationMessage {
 	public final fun component7 ()Ljava/lang/String;
 	public final fun component8 ()Ljava/lang/String;
 	public final fun component9 ()Lkotlin/time/Instant;
-	public final fun copy (JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/time/Instant;Lkotlin/time/Instant;Lkotlin/time/Instant;)Lmobi/giza/compose/database/model/MeshConversationMessage;
-	public static synthetic fun copy$default (Lmobi/giza/compose/database/model/MeshConversationMessage;JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/time/Instant;Lkotlin/time/Instant;Lkotlin/time/Instant;ILjava/lang/Object;)Lmobi/giza/compose/database/model/MeshConversationMessage;
+	public final fun copy (JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/time/Instant;Lkotlin/time/Instant;Lkotlin/time/Instant;Ljava/lang/String;)Lmobi/giza/compose/database/model/MeshConversationMessage;
+	public static synthetic fun copy$default (Lmobi/giza/compose/database/model/MeshConversationMessage;JLjava/lang/String;Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/time/Instant;Lkotlin/time/Instant;Lkotlin/time/Instant;Ljava/lang/String;ILjava/lang/Object;)Lmobi/giza/compose/database/model/MeshConversationMessage;
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getContent ()Ljava/lang/String;
 	public final fun getCreatedAt ()Lkotlin/time/Instant;
@@ -5711,6 +5719,7 @@ public final class mobi/giza/compose/database/model/MeshConversationMessage {
 	public final fun getFingerprint ()Ljava/lang/String;
 	public final fun getId ()J
 	public final fun getMessageId ()Ljava/lang/String;
+	public final fun getParts ()Ljava/lang/String;
 	public final fun getSentAt ()Lkotlin/time/Instant;
 	public final fun getState ()Ljava/lang/String;
 	public final fun getTransport ()Ljava/lang/String;
@@ -6801,12 +6810,14 @@ public final class mobi/giza/compose/database/model/intermdiate/LocalBroadcastNo
 }
 
 public final class mobi/giza/compose/database/model/intermdiate/LocalChatMessage {
-	public fun <init> (Lmobi/giza/compose/database/model/ChatMessage;Lmobi/giza/compose/database/model/Profile;Lmobi/giza/compose/database/model/ChatMessageBroadcastNostrEventReceiptRelation;Ljava/util/List;Lmobi/giza/compose/database/model/ChatMessageBroadcastNostrEventRequestRelation;Ljava/util/List;Lmobi/giza/compose/database/model/ChatMessageNostrEventRelation;Ljava/util/List;Lmobi/giza/compose/database/model/ChatLinkPreview;Ljava/util/List;Ljava/util/List;Lmobi/giza/compose/database/model/ChatLinkPreview;)V
-	public synthetic fun <init> (Lmobi/giza/compose/database/model/ChatMessage;Lmobi/giza/compose/database/model/Profile;Lmobi/giza/compose/database/model/ChatMessageBroadcastNostrEventReceiptRelation;Ljava/util/List;Lmobi/giza/compose/database/model/ChatMessageBroadcastNostrEventRequestRelation;Ljava/util/List;Lmobi/giza/compose/database/model/ChatMessageNostrEventRelation;Ljava/util/List;Lmobi/giza/compose/database/model/ChatLinkPreview;Ljava/util/List;Ljava/util/List;Lmobi/giza/compose/database/model/ChatLinkPreview;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public synthetic fun <init> (Lmobi/giza/compose/database/model/ChatMessage;Lmobi/giza/compose/database/model/Profile;Lmobi/giza/compose/database/model/ChatMessageBroadcastNostrEventReceiptRelation;Ljava/util/List;Lmobi/giza/compose/database/model/ChatMessageBroadcastNostrEventRequestRelation;Ljava/util/List;Lmobi/giza/compose/database/model/ChatMessageNostrEventRelation;Ljava/util/List;Lmobi/giza/compose/database/model/ChatLinkPreview;Lmobi/giza/compose/database/model/ChatLinkPreview;)V
+	public synthetic fun <init> (Lmobi/giza/compose/database/model/ChatMessage;Lmobi/giza/compose/database/model/Profile;Lmobi/giza/compose/database/model/ChatMessageBroadcastNostrEventReceiptRelation;Ljava/util/List;Lmobi/giza/compose/database/model/ChatMessageBroadcastNostrEventRequestRelation;Ljava/util/List;Lmobi/giza/compose/database/model/ChatMessageNostrEventRelation;Ljava/util/List;Lmobi/giza/compose/database/model/ChatLinkPreview;Lmobi/giza/compose/database/model/ChatLinkPreview;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (Lmobi/giza/compose/database/model/ChatMessage;Lmobi/giza/compose/database/model/Profile;Lmobi/giza/compose/database/model/ChatMessageBroadcastNostrEventReceiptRelation;Ljava/util/List;Lmobi/giza/compose/database/model/ChatMessageBroadcastNostrEventRequestRelation;Ljava/util/List;Lmobi/giza/compose/database/model/ChatMessageNostrEventRelation;Ljava/util/List;Lmobi/giza/compose/database/model/ChatLinkPreview;Lmobi/giza/compose/database/model/ChatLinkPreview;Ljava/util/List;Ljava/util/List;)V
+	public synthetic fun <init> (Lmobi/giza/compose/database/model/ChatMessage;Lmobi/giza/compose/database/model/Profile;Lmobi/giza/compose/database/model/ChatMessageBroadcastNostrEventReceiptRelation;Ljava/util/List;Lmobi/giza/compose/database/model/ChatMessageBroadcastNostrEventRequestRelation;Ljava/util/List;Lmobi/giza/compose/database/model/ChatMessageNostrEventRelation;Ljava/util/List;Lmobi/giza/compose/database/model/ChatLinkPreview;Lmobi/giza/compose/database/model/ChatLinkPreview;Ljava/util/List;Ljava/util/List;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun component1 ()Lmobi/giza/compose/database/model/ChatMessage;
-	public final fun component10 ()Ljava/util/List;
+	public final fun component10 ()Lmobi/giza/compose/database/model/ChatLinkPreview;
 	public final fun component11 ()Ljava/util/List;
-	public final fun component12 ()Lmobi/giza/compose/database/model/ChatLinkPreview;
+	public final fun component12 ()Ljava/util/List;
 	public final fun component2 ()Lmobi/giza/compose/database/model/Profile;
 	public final fun component3 ()Lmobi/giza/compose/database/model/ChatMessageBroadcastNostrEventReceiptRelation;
 	public final fun component4 ()Ljava/util/List;
@@ -6815,8 +6826,10 @@ public final class mobi/giza/compose/database/model/intermdiate/LocalChatMessage
 	public final fun component7 ()Lmobi/giza/compose/database/model/ChatMessageNostrEventRelation;
 	public final fun component8 ()Ljava/util/List;
 	public final fun component9 ()Lmobi/giza/compose/database/model/ChatLinkPreview;
-	public final fun copy (Lmobi/giza/compose/database/model/ChatMessage;Lmobi/giza/compose/database/model/Profile;Lmobi/giza/compose/database/model/ChatMessageBroadcastNostrEventReceiptRelation;Ljava/util/List;Lmobi/giza/compose/database/model/ChatMessageBroadcastNostrEventRequestRelation;Ljava/util/List;Lmobi/giza/compose/database/model/ChatMessageNostrEventRelation;Ljava/util/List;Lmobi/giza/compose/database/model/ChatLinkPreview;Ljava/util/List;Ljava/util/List;Lmobi/giza/compose/database/model/ChatLinkPreview;)Lmobi/giza/compose/database/model/intermdiate/LocalChatMessage;
-	public static synthetic fun copy$default (Lmobi/giza/compose/database/model/intermdiate/LocalChatMessage;Lmobi/giza/compose/database/model/ChatMessage;Lmobi/giza/compose/database/model/Profile;Lmobi/giza/compose/database/model/ChatMessageBroadcastNostrEventReceiptRelation;Ljava/util/List;Lmobi/giza/compose/database/model/ChatMessageBroadcastNostrEventRequestRelation;Ljava/util/List;Lmobi/giza/compose/database/model/ChatMessageNostrEventRelation;Ljava/util/List;Lmobi/giza/compose/database/model/ChatLinkPreview;Ljava/util/List;Ljava/util/List;Lmobi/giza/compose/database/model/ChatLinkPreview;ILjava/lang/Object;)Lmobi/giza/compose/database/model/intermdiate/LocalChatMessage;
+	public final synthetic fun copy (Lmobi/giza/compose/database/model/ChatMessage;Lmobi/giza/compose/database/model/Profile;Lmobi/giza/compose/database/model/ChatMessageBroadcastNostrEventReceiptRelation;Ljava/util/List;Lmobi/giza/compose/database/model/ChatMessageBroadcastNostrEventRequestRelation;Ljava/util/List;Lmobi/giza/compose/database/model/ChatMessageNostrEventRelation;Ljava/util/List;Lmobi/giza/compose/database/model/ChatLinkPreview;Lmobi/giza/compose/database/model/ChatLinkPreview;)Lmobi/giza/compose/database/model/intermdiate/LocalChatMessage;
+	public final fun copy (Lmobi/giza/compose/database/model/ChatMessage;Lmobi/giza/compose/database/model/Profile;Lmobi/giza/compose/database/model/ChatMessageBroadcastNostrEventReceiptRelation;Ljava/util/List;Lmobi/giza/compose/database/model/ChatMessageBroadcastNostrEventRequestRelation;Ljava/util/List;Lmobi/giza/compose/database/model/ChatMessageNostrEventRelation;Ljava/util/List;Lmobi/giza/compose/database/model/ChatLinkPreview;Lmobi/giza/compose/database/model/ChatLinkPreview;Ljava/util/List;Ljava/util/List;)Lmobi/giza/compose/database/model/intermdiate/LocalChatMessage;
+	public static synthetic fun copy$default (Lmobi/giza/compose/database/model/intermdiate/LocalChatMessage;Lmobi/giza/compose/database/model/ChatMessage;Lmobi/giza/compose/database/model/Profile;Lmobi/giza/compose/database/model/ChatMessageBroadcastNostrEventReceiptRelation;Ljava/util/List;Lmobi/giza/compose/database/model/ChatMessageBroadcastNostrEventRequestRelation;Ljava/util/List;Lmobi/giza/compose/database/model/ChatMessageNostrEventRelation;Ljava/util/List;Lmobi/giza/compose/database/model/ChatLinkPreview;Lmobi/giza/compose/database/model/ChatLinkPreview;ILjava/lang/Object;)Lmobi/giza/compose/database/model/intermdiate/LocalChatMessage;
+	public static synthetic fun copy$default (Lmobi/giza/compose/database/model/intermdiate/LocalChatMessage;Lmobi/giza/compose/database/model/ChatMessage;Lmobi/giza/compose/database/model/Profile;Lmobi/giza/compose/database/model/ChatMessageBroadcastNostrEventReceiptRelation;Ljava/util/List;Lmobi/giza/compose/database/model/ChatMessageBroadcastNostrEventRequestRelation;Ljava/util/List;Lmobi/giza/compose/database/model/ChatMessageNostrEventRelation;Ljava/util/List;Lmobi/giza/compose/database/model/ChatLinkPreview;Lmobi/giza/compose/database/model/ChatLinkPreview;Ljava/util/List;Ljava/util/List;ILjava/lang/Object;)Lmobi/giza/compose/database/model/intermdiate/LocalChatMessage;
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getBroadcastNostrEventReceipts ()Ljava/util/List;
 	public final fun getBroadcastNostrEventRequests ()Ljava/util/List;
@@ -7621,6 +7634,7 @@ public final class mobi/giza/compose/database/repository/DatabaseNostrRepository
 	public fun getRecentSearches (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun getTerminalBroadcastRequestIds ()Lkotlinx/coroutines/flow/Flow;
 	public fun guardLinkPreviewSocketSend (Ljava/lang/String;JLkotlin/jvm/functions/Function1;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun guardMeshSend (Ljava/lang/String;Lkotlin/jvm/functions/Function1;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun isDeliveryReceiptBroadcastEnabled (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun isMeshSendAuthorized (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun markLinkPreviewBroadcastRevoked (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -12701,8 +12715,8 @@ public abstract interface class mobi/giza/compose/mesh/BitchatRelays {
 }
 
 public abstract interface class mobi/giza/compose/mesh/MeshKeyStateStore {
-	public abstract fun load ()Lmobi/giza/compose/mesh/identity/MeshKeyState;
-	public abstract fun save (Lmobi/giza/compose/mesh/identity/MeshKeyState;)V
+	public abstract fun load (Ljava/lang/String;)Lmobi/giza/compose/mesh/identity/MeshKeyState;
+	public abstract fun save (Ljava/lang/String;Lmobi/giza/compose/mesh/identity/MeshKeyState;)V
 }
 
 public final class mobi/giza/compose/mesh/MeshRuntime {
@@ -12823,6 +12837,8 @@ public final class mobi/giza/compose/mesh/bitchat/BitchatChat$Sent : java/lang/E
 public final class mobi/giza/compose/mesh/bitchat/BitchatConversations {
 	public static final field BROADCAST_CAP I
 	public static final field Companion Lmobi/giza/compose/mesh/bitchat/BitchatConversations$Companion;
+	public static final field MAX_ASSEMBLED_CHARS I
+	public static final field MAX_PARTS I
 	public static final field OUTBOX_LIMIT I
 	public fun <init> (Lmobi/giza/compose/database/GizaDatabase;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function2;)V
 	public synthetic fun <init> (Lmobi/giza/compose/database/GizaDatabase;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function2;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
@@ -12831,6 +12847,7 @@ public final class mobi/giza/compose/mesh/bitchat/BitchatConversations {
 	public final fun ensure (Ljava/lang/String;Lmobi/giza/compose/mesh/bitchat/BitchatPeerKeys;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun isBlocked (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun markRead (Ljava/lang/String;Ljava/lang/String;JLkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun mine (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun noteClaim (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun noteFavouriteSent (Ljava/lang/String;Ljava/lang/String;ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun observeBroadcasts (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
@@ -12856,6 +12873,13 @@ public final class mobi/giza/compose/mesh/bitchat/BitchatConversations$Companion
 }
 
 public abstract interface class mobi/giza/compose/mesh/bitchat/BitchatConversations$Inbound {
+}
+
+public final class mobi/giza/compose/mesh/bitchat/BitchatConversations$Inbound$Duplicate : mobi/giza/compose/mesh/bitchat/BitchatConversations$Inbound {
+	public static final field INSTANCE Lmobi/giza/compose/mesh/bitchat/BitchatConversations$Inbound$Duplicate;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
 }
 
 public final class mobi/giza/compose/mesh/bitchat/BitchatConversations$Inbound$Favourite : mobi/giza/compose/mesh/bitchat/BitchatConversations$Inbound {
@@ -13084,8 +13108,15 @@ public final class mobi/giza/compose/mesh/carrier/MeshCarrier$Companion {
 }
 
 public final class mobi/giza/compose/mesh/carrier/MeshGateway {
+	public static final field ALL_PER_MINUTE I
+	public static final field Companion Lmobi/giza/compose/mesh/carrier/MeshGateway$Companion;
+	public static final field PER_PEER_PER_MINUTE I
+	public static final field RETRY_AFTER_SECONDS J
 	public fun <init> (Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function3;Lkotlin/jvm/functions/Function0;)V
-	public final fun onUplink (ZLjava/lang/String;Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun onUplink (Ljava/lang/String;ZLjava/lang/String;Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
+public final class mobi/giza/compose/mesh/carrier/MeshGateway$Companion {
 }
 
 public abstract interface class mobi/giza/compose/mesh/carrier/MeshGateway$Outcome {
@@ -13113,7 +13144,7 @@ public final class mobi/giza/compose/mesh/carrier/MeshHandoffPlanner {
 	public static final field INSTANCE Lmobi/giza/compose/mesh/carrier/MeshHandoffPlanner;
 	public static final field MAX_LIFETIME_SECONDS J
 	public final fun expiresAt ([[Ljava/lang/String;J)J
-	public final fun plan (Ljava/lang/String;Ljava/util/Collection;Ljava/lang/String;Ljava/lang/Long;Z[[Ljava/lang/String;J)Ljava/util/List;
+	public final fun plan (Ljava/lang/String;Ljava/util/Collection;Ljava/lang/String;Ljava/lang/Long;Z[[Ljava/lang/String;JZI)Ljava/util/List;
 }
 
 public final class mobi/giza/compose/mesh/carrier/MeshInboundPolicy {
@@ -13287,7 +13318,9 @@ public final class mobi/giza/compose/mesh/engine/MeshGattProfile {
 	public static final field CCC_DESCRIPTOR_UUID Ljava/lang/String;
 	public static final field CHARACTERISTIC_UUID Ljava/lang/String;
 	public static final field INSTANCE Lmobi/giza/compose/mesh/engine/MeshGattProfile;
+	public static final field MAX_QUEUED_FRAMES I
 	public static final field REQUESTED_MTU I
+	public static final field RETRY_START_MS J
 	public static final field SERVICE_UUID Ljava/lang/String;
 	public static final field STUCK_OPERATION_MS J
 }
@@ -13461,8 +13494,8 @@ public final class mobi/giza/compose/mesh/identity/MeshBinding {
 
 public final class mobi/giza/compose/mesh/identity/MeshIdentityStore {
 	public static final field INSTANCE Lmobi/giza/compose/mesh/identity/MeshIdentityStore;
-	public final fun load (Lfr/acinq/phoenix/PhoenixGlobal;)Lmobi/giza/compose/mesh/identity/MeshKeyState;
-	public final fun write (Lfr/acinq/phoenix/PhoenixGlobal;Lmobi/giza/compose/mesh/identity/MeshKeyState;)V
+	public final fun load (Lfr/acinq/phoenix/PhoenixGlobal;Ljava/lang/String;)Lmobi/giza/compose/mesh/identity/MeshKeyState;
+	public final fun write (Lfr/acinq/phoenix/PhoenixGlobal;Ljava/lang/String;Lmobi/giza/compose/mesh/identity/MeshKeyState;)V
 }
 
 public final class mobi/giza/compose/mesh/identity/MeshKeyRotation {
