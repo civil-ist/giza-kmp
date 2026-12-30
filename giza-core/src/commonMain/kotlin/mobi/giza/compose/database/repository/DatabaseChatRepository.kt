@@ -1183,6 +1183,8 @@ class DatabaseChatRepository(
                 messageType = ChatMessage.TYPE_AGENT_APPROVAL_REPLY,
                 directMessageRecipientPublicKey = null,
                 threadRootEventId = normalizedRoot,
+                // The inner event's own time, so this device shows what every other one does.
+                createdAt = Instant.fromEpochSeconds(createdAt),
             )
         )
     }
@@ -1437,6 +1439,9 @@ class DatabaseChatRepository(
                         replyToMessageId = effectiveReplyToMessageId,
                         replyToEventId = normalizedReplyToEventId,
                         threadRootEventId = normalizedThreadRootId,
+                        // The inner event's time, after any bump above: the time every other
+                        // member and the sender's other devices see (docs/message-timestamps.md, F2).
+                        createdAt = Instant.fromEpochSeconds(effectiveCreatedAt),
                     )
                 )
                 marmotInnerEventId
@@ -1579,6 +1584,8 @@ class DatabaseChatRepository(
                         replyToMessageId = effectiveReplyToMessageId,
                         replyToEventId = canonicalReplyToEventId,
                         expiresAt = payload.expiresAt,
+                        // The rumor's time, as the recipients file it (docs/message-timestamps.md, F2).
+                        createdAt = payload.createdAt,
                     )
                 )
                 giftWrapPayloadId
