@@ -1612,9 +1612,19 @@ data class ChatMessage(
 
             // A member's own event of a host's kind, not the group's signature on one (`HostKind.received`):
             // Mantra's submissions. From the sender the room authenticated, and never an event the
-            // group's key verifies, which is the group speaking and `line`'s to say.
+            // group's key verifies, which is the group speaking and `line`'s to say. A host whose
+            // filing throws is one with no `received`, as a host whose line throws is one with no line.
             hostKind?.received?.takeIf { !groupSigned }?.let { hostReceived ->
-                val content = hostReceived.received(event, hostRoom, authenticatedSender) ?: return null
+                val answer = try {
+                    Result.success(hostReceived.received(event, hostRoom, authenticatedSender))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    logger.e("The host couldn't file ${event.id} of kind ${event.kind}", e)
+                    null
+                }
+                if (answer == null) return@let
+                val content = answer.getOrNull() ?: return null
                 return ChatMessage(
                     giftWrapPayloadId = null,
                     messageType = TYPE_HOST_RECEIVED,

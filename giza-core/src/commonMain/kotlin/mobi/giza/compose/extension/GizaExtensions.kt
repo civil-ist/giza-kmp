@@ -61,7 +61,8 @@ data class HostKind(
      * submissions, a member putting work in front of the group to take up. The host files it where it
      * keeps its own data and returns the room's line, or null for none. Asked only for an event whose
      * sender the room authenticated, and never for one the group's key verifies, which is [line]'s.
-     * Without one, such an event shows as an unsupported one.
+     * Never on a retired wallet kind, whose member's event the library refuses itself. Without one,
+     * or when it throws, such an event goes on to the library's arms, as before the host claimed it.
      */
     val received: HostReceived? = null,
 )
@@ -181,6 +182,8 @@ class GizaExtensions(
         require(keptOnDevice.isEmpty()) { "a host chronicles no kind it keeps on the device, not $keptOnDevice" }
         val wallet = chronicle.filter { RetiredKinds.isRetired(it) }
         require(wallet.isEmpty()) { "a host chronicles no retired wallet kind, not $wallet" }
+        val takesWallet = kinds.filter { it.received != null && RetiredKinds.isRetired(it.kind) }.map { it.kind }
+        require(takesWallet.isEmpty()) { "a host takes no member's event of a retired wallet kind, not $takesWallet" }
         kinds.forEach { claimed ->
             require(!KindRegistry.isLibraryKind(claimed.kind) || RetiredKinds.isRetired(claimed.kind)) {
                 "kind ${claimed.kind} is the library's (docs/kind-registry.md): a host claims a kind outside " +

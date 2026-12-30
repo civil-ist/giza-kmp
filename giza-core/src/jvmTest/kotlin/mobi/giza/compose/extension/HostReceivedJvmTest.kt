@@ -9,6 +9,7 @@ import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerSync
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -17,6 +18,7 @@ import kotlinx.coroutines.runBlocking
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
 import mobi.giza.compose.database.model.ChatMessage
+import mobi.giza.compose.nostr.RetiredKinds
 
 /**
  * A member's own event of a kind a host claims (giza-library.md, Phase 9c): Mantra's submissions, a
@@ -101,5 +103,27 @@ class HostReceivedJvmTest {
 
         assertEquals("unsupported", apply(signedBy(member, "chapter 3"), linesOnly)?.messageType)
         assertEquals("unsupported", apply(signedBy(member, "chapter 3"), GizaExtensions.NONE)?.messageType)
+    }
+
+    @Test
+    fun `a host whose filing throws is read as one with no received, not a failed filing`(): Unit = runBlocking {
+        val throwing = GizaExtensions(
+            kinds = listOf(HostKind(kind = submissionKind, received = { _, _, _ -> error("the host's store is closed") })),
+        )
+
+        // Inside the transaction that files the group's event: a throw here would undo the filing
+        // and fail again on every retry, for one line's sake.
+        assertEquals("unsupported", apply(signedBy(member, "chapter 3"), throwing)?.messageType)
+    }
+
+    @Test
+    fun `a host takes no member's event of a retired wallet kind, which the library refuses itself`() {
+        val walletKind = RetiredKinds.ANNOUNCEMENTS.first()
+
+        assertFailsWith<IllegalArgumentException> {
+            GizaExtensions(kinds = listOf(HostKind(kind = walletKind, received = { _, _, _ -> "taken" })))
+        }
+        // Signing one itself, and saying the group's signature on one, is still a host's to do.
+        GizaExtensions(kinds = listOf(HostKind(kind = walletKind, line = { _, _ -> "signed" })))
     }
 }
