@@ -9,6 +9,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlinx.coroutines.test.runTest
+import mobi.giza.compose.calls.CallRoom
+import mobi.giza.compose.calls.CallRooms
 
 /** docs/p2p-voice-calls.md, Phase 0 and 1: what NIP-AC says a client may act on (S12, S13, S2). */
 class CallSignalReceiverJvmTest {
@@ -21,13 +23,16 @@ class CallSignalReceiverJvmTest {
 
     private var clock = start
     private val delivered = mutableListOf<CallSignal>()
+    private val rooms = mutableListOf<CallRoom?>()
     private val friends = mutableSetOf<HexKey>(alice.pubKey)
+    private var ongoing: String? = null
 
     private val receiver = CallSignalReceiver(
         signer = bob,
         now = { clock },
-        mayRing = { it in friends },
-        deliver = { delivered += it },
+        roomOf = { offer -> if (offer.sender in friends) CallRoom("room-${offer.sender.take(4)}", setOf(offer.sender, bob.pubKey), group = false) else null },
+        deliver = { signal, room -> delivered += signal; rooms += room },
+        isOngoing = { it == ongoing },
     )
 
     private suspend fun wrapFrom(
@@ -36,8 +41,10 @@ class CallSignalReceiverJvmTest {
         to: HexKey = bob.pubKey,
         at: Long = start,
         content: String = "v=0\r\n",
+        id: String = callId,
+        others: List<HexKey> = emptyList(),
     ) = CallSignalWraps.wrap(
-        CallSignalWraps.sign(from, type, listOf(to), callId, content, at, CallType.VOICE.takeIf { type == CallSignal.Type.OFFER }),
+        CallSignalWraps.sign(from, type, listOf(to) + others, id, content, at, CallType.VOICE.takeIf { type == CallSignal.Type.OFFER }),
         bob.pubKey,
         at,
     )
@@ -81,5 +88,39 @@ class CallSignalReceiverJvmTest {
     fun `the user's own answer from another device always passes (multi-device)`() = runTest {
         friends.clear()
         assertTrue(receiver.receive(wrapFrom(bob, type = CallSignal.Type.ANSWER)))
+    }
+
+    // ---- docs/p2p-group-calls.md, G5 --------------------------------------------------------
+
+    @Test
+    fun `an offer that rings carries the room it rings in`() = runTest {
+        assertTrue(receiver.receive(wrapFrom(alice)))
+        assertEquals("room-${alice.pubKey.take(4)}", rooms.single()?.roomId)
+    }
+
+    @Test
+    fun `an offer naming more people than a call holds is dropped before any room is looked for (G3)`() = runTest {
+        val crowd = (1..CallRooms.MAX_MESH).map { "%064x".format(0x100 + it) }
+        assertFalse(receiver.receive(wrapFrom(alice, others = crowd)))
+        assertTrue(delivered.isEmpty())
+    }
+
+    @Test
+    fun `a caller starting call after call is held to NIP-AC's rate limit`() = runTest {
+        repeat(CallSignalReceiver.MAX_NEW_CALLS) { n ->
+            assertTrue(receiver.receive(wrapFrom(alice, id = "0000000$n-0000-0000-0000-000000000000")))
+        }
+        assertFalse(receiver.receive(wrapFrom(alice, id = "99999999-0000-0000-0000-000000000000")))
+        // A call already counted -- its own mesh offers -- is never held back.
+        assertTrue(receiver.receive(wrapFrom(alice, id = "00000000-0000-0000-0000-000000000000", content = "again")))
+        clock = start + CallSignalReceiver.RATE_WINDOW_SECONDS + 1
+        assertTrue(receiver.receive(wrapFrom(alice, id = "99999999-0000-0000-0000-000000000000", at = clock)))
+    }
+
+    @Test
+    fun `an offer for the call under way passes without a room, whoever may ring (G1)`() = runTest {
+        ongoing = callId
+        assertTrue(receiver.receive(wrapFrom(stranger)))
+        assertEquals(listOf<CallRoom?>(null), rooms)
     }
 }

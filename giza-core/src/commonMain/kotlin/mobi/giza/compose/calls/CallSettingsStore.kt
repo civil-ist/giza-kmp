@@ -23,6 +23,16 @@ class CallSettingsStore(private val database: GizaDatabase) {
         database.callPreferencesDao().setWhoCanCall(userPublicKey, who)
     }
 
+    /** Whether group calls ring, or are shown quietly (docs/p2p-group-calls.md, G6). */
+    suspend fun setRingForGroupCalls(userPublicKey: HexKey, ring: Boolean) {
+        database.callPreferencesDao().setRingForGroupCalls(userPublicKey, ring)
+    }
+
+    /** Records that the group-call notice was seen (docs/p2p-group-calls.md, G9). */
+    suspend fun setGroupNoticeSeen(userPublicKey: HexKey) {
+        database.callPreferencesDao().setGroupNoticeSeen(userPublicKey)
+    }
+
     /**
      * Saves the servers, or returns what is wrong with them and saves nothing. Blank fields mean
      * "the default" for STUN and "none" for TURN; a TURN server without a username and password
@@ -100,4 +110,13 @@ object CallSettings {
 
     /** Whether [preferences] let a call ring at all; who may ring within that is the runtime's check. */
     fun ringsAtAll(preferences: CallPreferences): Boolean = preferences.whoCanCall != CallPreferences.WHO_NOBODY
+
+    /**
+     * [room] as [preferences] have it ring: a group call is shown quietly when the room is muted or
+     * group calls are set not to ring (docs/p2p-group-calls.md, G6). Null when nothing rings.
+     */
+    fun ringing(preferences: CallPreferences, room: CallRoom?): CallRoom? {
+        if (room == null || !ringsAtAll(preferences)) return null
+        return if (room.group && !preferences.ringForGroupCalls) room.copy(quiet = true) else room
+    }
 }

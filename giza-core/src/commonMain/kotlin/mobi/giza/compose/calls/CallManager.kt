@@ -136,6 +136,12 @@ class CallManager(
         /** The `room` tag of the call's events, for a group call (G4). */
         val roomHint: String? get() = if (group) roomId?.let(CallRooms::hintOf) else null
 
+        /** The room whose members alone the call's wraps go to, for a group call (G5). */
+        val groupRoomId: String? get() = if (group) roomId else null
+
+        /** Members removed from the room during the call: never let back in by it (G5). */
+        val removed = mutableSetOf<HexKey>()
+
         /** Everyone the call's `p` tags name, as this person sends them: everyone but this person. */
         fun recipients(): Set<HexKey> = status.keys.toSet()
     }
@@ -201,7 +207,7 @@ class CallManager(
             publishStateLocked()
             offers.map { (peer, sdp) ->
                 armTimer(legTimer(peer), callId, ringTimeout) { onLegRingTimeoutLocked(callId, peer) }
-                OutgoingCallSignal(CallSignal.Type.OFFER, callId, started.recipients(), setOf(peer), sdp, callType, started.roomHint)
+                OutgoingCallSignal(CallSignal.Type.OFFER, callId, started.recipients(), setOf(peer), sdp, callType, started.roomHint, started.groupRoomId)
             }
         }
         out.forEach { offer -> publish(offer) { delivered -> if (!delivered) failOffer(offer.callId, offer.wrapTo.single()) } }
@@ -240,7 +246,7 @@ class CallManager(
             applyBitrateLocked(current)
             publishStateLocked()
             armTimer(legTimer(target), current.callId, ringTimeout) { onLegRingTimeoutLocked(current.callId, target) }
-            OutgoingCallSignal(CallSignal.Type.OFFER, current.callId, current.recipients(), setOf(target), sdp, current.callType, current.roomHint)
+            OutgoingCallSignal(CallSignal.Type.OFFER, current.callId, current.recipients(), setOf(target), sdp, current.callType, current.roomHint, current.groupRoomId)
         }
         publish(out) { delivered -> if (!delivered) failOffer(out.callId, peer.lowercase()) }
         return true
@@ -338,29 +344,47 @@ class CallManager(
     }
 
     /**
-     * The room's members changed (G5): someone removed leaves the call at once, with nothing more
-     * sent to them or taken from them, and someone added may be invited.
+     * The room's members are now [members] (G5): someone no longer among them leaves the call at
+     * once, with nothing more sent to them or taken from them, and someone new may be invited.
      */
     suspend fun onMembersChanged(roomId: String, members: Set<HexKey>) {
         val out = mutex.withLock {
             val current = call?.takeIf { it.roomId == roomId && it.group } ?: return
             val now = members.map { it.lowercase() }.filter { it != self }.toSet()
             current.roomMembers.clear()
-            current.roomMembers += now
-            val removed = current.status.keys.filter { it !in now && current.status[it]?.live == true }
-            removed.flatMap { peer ->
-                if (call !== current) return@flatMap emptyList()
-                if (peer in current.legs) {
-                    closeLegLocked(current, peer, ParticipantState.LEFT, EndReason.PEER_HANGUP, tell = false)
-                } else {
-                    current.status[peer] = ParticipantState.LEFT
-                    settleLocked(current, EndReason.PEER_HANGUP)
-                    emptyList()
-                }
-            }
+            current.roomMembers += now - current.removed
+            removeLocked(current, current.status.keys.filter { it !in now }.toSet())
         }
         out.forEach { publish(it) }
     }
+
+    /** [keys] are being removed from [roomId] (G5): out of the call now, before the commit lands. */
+    suspend fun onMembersLeft(roomId: String, keys: Set<HexKey>) {
+        val out = mutex.withLock {
+            val current = call?.takeIf { it.roomId == roomId && it.group } ?: return
+            removeLocked(current, keys.map { it.lowercase() }.filter { it != self }.toSet())
+        }
+        out.forEach { publish(it) }
+    }
+
+    private fun removeLocked(current: Call, keys: Set<HexKey>): List<OutgoingCallSignal> {
+        current.removed += keys
+        current.roomMembers -= keys
+        return keys.filter { current.status[it]?.live == true }.flatMap { peer ->
+            if (call !== current) return@flatMap emptyList()
+            if (peer in current.legs) {
+                closeLegLocked(current, peer, ParticipantState.LEFT, EndReason.PEER_HANGUP, tell = false)
+            } else {
+                cancelTimer(legTimer(peer))
+                current.status[peer] = ParticipantState.LEFT
+                settleLocked(current, EndReason.PEER_HANGUP)
+                emptyList()
+            }
+        }
+    }
+
+    /** Whether [callId] is the call under way: its offers are the call's own, never a new ring. */
+    fun isOngoing(callId: String): Boolean = (_state.value as? CallState.Active)?.callId == callId
 
     private suspend fun onOfferLocked(offer: CallSignal, room: CallRoom?): List<OutgoingCallSignal> {
         if (offer.callId in completedCallIds || peerKey(offer.callId, offer.sender) in completedCallIds) return emptyList()
@@ -588,7 +612,7 @@ class CallManager(
             logger.w(throwable = e) { "renegotiation of ${current.callId.take(8)} failed" }
             return emptyList()
         }
-        return listOf(OutgoingCallSignal(CallSignal.Type.ANSWER, current.callId, current.recipients(), setOf(leg.peer), answer, roomHint = current.roomHint))
+        return listOf(OutgoingCallSignal(CallSignal.Type.ANSWER, current.callId, current.recipients(), setOf(leg.peer), answer, roomHint = current.roomHint, roomId = current.groupRoomId))
     }
 
     // ---- joining a call -------------------------------------------------------------------------
@@ -648,7 +672,7 @@ class CallManager(
             armTimer(legTimer(callerLeg.peer), ringing.callId, connectTimeout) { onLegConnectTimeoutLocked(ringing.callId, callerLeg.peer) }
         }
         // NIP-AC: a group answer goes to every member, and to this person's own devices.
-        out += OutgoingCallSignal(CallSignal.Type.ANSWER, ringing.callId, ringing.recipients(), ringing.recipients() + self, answer, roomHint = ringing.roomHint)
+        out += OutgoingCallSignal(CallSignal.Type.ANSWER, ringing.callId, ringing.recipients(), ringing.recipients() + self, answer, roomHint = ringing.roomHint, roomId = ringing.groupRoomId)
         if (ringing.group) {
             for (leg in ringing.legs.values.toList()) {
                 if (call !== ringing) break
@@ -685,7 +709,7 @@ class CallManager(
         current.status[leg.peer] = ParticipantState.CONNECTING
         armTimer(legTimer(leg.peer), current.callId, connectTimeout) { onLegConnectTimeoutLocked(current.callId, leg.peer) }
         applyBitrateLocked(current)
-        return listOf(OutgoingCallSignal(CallSignal.Type.ANSWER, current.callId, current.recipients(), setOf(leg.peer), sdp, roomHint = current.roomHint))
+        return listOf(OutgoingCallSignal(CallSignal.Type.ANSWER, current.callId, current.recipients(), setOf(leg.peer), sdp, roomHint = current.roomHint, roomId = current.groupRoomId))
     }
 
     /**
@@ -718,7 +742,7 @@ class CallManager(
         current.status[peer] = ParticipantState.CONNECTING
         armTimer(legTimer(peer), current.callId, connectTimeout) { onLegConnectTimeoutLocked(current.callId, peer) }
         applyBitrateLocked(current)
-        return listOf(OutgoingCallSignal(CallSignal.Type.OFFER, current.callId, current.recipients(), setOf(peer), sdp, current.callType, current.roomHint))
+        return listOf(OutgoingCallSignal(CallSignal.Type.OFFER, current.callId, current.recipients(), setOf(peer), sdp, current.callType, current.roomHint, current.groupRoomId))
     }
 
     // ---- what the engine reports ----------------------------------------------------------------
@@ -745,7 +769,7 @@ class CallManager(
         val out = mutex.withLock {
             val current = call?.takeIf { it.callId == callId && peer in it.legs } ?: return
             // NIP-AC: a candidate names only the peer its connection is with.
-            OutgoingCallSignal(CallSignal.Type.ICE_CANDIDATE, callId, setOf(peer), setOf(peer), CallSignals.encodeCandidate(candidate))
+            OutgoingCallSignal(CallSignal.Type.ICE_CANDIDATE, callId, setOf(peer), setOf(peer), CallSignals.encodeCandidate(candidate), roomId = current.groupRoomId)
                 .takeIf { current.status[peer]?.live == true }
         }
         out?.let { publish(it) }
@@ -802,7 +826,7 @@ class CallManager(
         }
         leg.awaitingAnswer = true
         logger.i { "restarting ICE to ${peer.take(8)} in ${callId.take(8)}" }
-        pendingTimeoutSignals += OutgoingCallSignal(CallSignal.Type.RENEGOTIATE, callId, current.recipients(), setOf(peer), sdp, roomHint = current.roomHint)
+        pendingTimeoutSignals += OutgoingCallSignal(CallSignal.Type.RENEGOTIATE, callId, current.recipients(), setOf(peer), sdp, roomHint = current.roomHint, roomId = current.groupRoomId)
     }
 
     // ---- legs -----------------------------------------------------------------------------------
@@ -873,12 +897,12 @@ class CallManager(
 
     /** Whether [key] may be in [current]: one of its people, or a member of its room (G5). */
     private fun admitsLocked(current: Call, key: HexKey): Boolean =
-        key != self && (key in current.status || key in current.roomMembers)
+        key != self && key !in current.removed && (key in current.status || key in current.roomMembers)
 
     /** Adds the members of the room that [named] names and the call does not know yet, as invited. */
     private fun admitNamedLocked(current: Call, named: Set<HexKey>) {
         for (key in named) {
-            if (key != self && key !in current.status && key in current.roomMembers) current.status[key] = ParticipantState.INVITED
+            if (key != self && key !in current.status && key !in current.removed && key in current.roomMembers) current.status[key] = ParticipantState.INVITED
         }
     }
 
@@ -974,7 +998,7 @@ class CallManager(
     }
 
     private fun rejectTo(current: Call) =
-        OutgoingCallSignal(CallSignal.Type.REJECT, current.callId, current.recipients(), current.recipients() + self, "", roomHint = current.roomHint)
+        OutgoingCallSignal(CallSignal.Type.REJECT, current.callId, current.recipients(), current.recipients() + self, "", roomHint = current.roomHint, roomId = current.groupRoomId)
 
     /** Remembers a call as over, so its offer never rings: a call id, or a [peerKey]. */
     private fun buryLocked(key: String) {
@@ -987,7 +1011,7 @@ class CallManager(
 
     /** A hangup naming everyone in [current], wrapped to [to]. */
     private fun hangupTo(current: Call, to: Set<HexKey>) =
-        OutgoingCallSignal(CallSignal.Type.HANGUP, current.callId, current.recipients(), to, "", roomHint = current.roomHint)
+        OutgoingCallSignal(CallSignal.Type.HANGUP, current.callId, current.recipients(), to, "", roomHint = current.roomHint, roomId = current.groupRoomId)
 
     private fun drainEarlyCandidatesLocked(callId: String, leg: Leg) {
         val buffered = earlyCandidates.remove(leg.peer) ?: return

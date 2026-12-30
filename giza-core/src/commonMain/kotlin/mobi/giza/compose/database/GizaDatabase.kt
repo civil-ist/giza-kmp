@@ -485,7 +485,7 @@ internal class LinkPreviewDispatchRegistry {
         UnsignedNostrEvent::class,
         Zap::class
     ],
-    version = 76,
+    version = 77,
     autoMigrations = [
         // v2 only adds the DkgSession/DkgParticipantMessage tables, so Room can
         // generate the migration itself — nothing existing changes shape.
@@ -882,6 +882,10 @@ internal class LinkPreviewDispatchRegistry {
         // onto `GroupKeyStateParent`, so a key state can name every parent it was signed with
         // (docs/giza-library.md, 9a). It copies before it drops, which no AutoMigration can
         // express, and drops `ChatRoom.parentChatRoomId`, a cache of one parent of several.
+        // v77 adds `CallPreferences.ringForGroupCalls`, on by default: whether a group call rings
+        // or is shown quietly (docs/p2p-group-calls.md, G6); and `groupNoticeSeen`, off: whether
+        // the person was told everyone in a group call sees their address (G9).
+        AutoMigration(from = 76, to = 77),
     ]
 )
 @OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)

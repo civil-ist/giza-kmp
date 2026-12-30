@@ -51,7 +51,13 @@ class CallPipelineJvmTest {
 
         init {
             subscribers.getOrPut(signer.pubKey) { mutableListOf() } +=
-                CallSignalReceiver(signer, now, mayRing = { true }, deliver = { manager.onSignal(it, room) })
+                CallSignalReceiver(
+                    signer,
+                    now,
+                    roomOf = { offer -> room ?: CallRoom("direct", offer.groupMembers, group = false) },
+                    deliver = manager::onSignal,
+                    isOngoing = manager::isOngoing,
+                )
         }
 
         val state get() = manager.state.value

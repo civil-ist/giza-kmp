@@ -6,9 +6,13 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -36,6 +40,15 @@ import kotlinx.coroutines.withContext
 class MembershipFence {
     private val lock = Mutex()
     private val members = mutableMapOf<String, Set<HexKey>>()
+
+    private val _changes = MutableSharedFlow<MembershipChange>(extraBufferCapacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+
+    /**
+     * Each withdrawal and each settled roster, as it happens: what a call follows to drop someone
+     * removed from its room at once (docs/p2p-group-calls.md, G5). A listener that falls behind
+     * loses the oldest; the next roster corrects it.
+     */
+    val changes: SharedFlow<MembershipChange> = _changes.asSharedFlow()
 
     /** Monotonic token identifying each active [changing] invocation so overlaps never clobber one another. */
     private var nextWithdrawalToken = 0L
@@ -96,6 +109,7 @@ class MembershipFence {
             unsettledWithdrawn.remove(chatRoomId)
             running.filter { it.chatRoomId == chatRoomId && it.key !in now }
         }
+        _changes.tryEmit(MembershipChange.Members(chatRoomId, now))
         leaving.forEach { it.job.cancel() }
         leaving.forEach { it.job.join() }
     }
@@ -121,6 +135,7 @@ class MembershipFence {
             activeWithdrawals.getOrPut(chatRoomId) { mutableMapOf() }[token] = lowered
             token to running.filter { it.chatRoomId == chatRoomId && it.key in lowered }
         }
+        _changes.tryEmit(MembershipChange.Leaving(chatRoomId, lowered))
         var applyEntered = false
         try {
             stopping.forEach { it.job.cancel() }
@@ -148,6 +163,7 @@ class MembershipFence {
                         else -> emptyList()
                     }
                 }
+                settledMembers?.let { _changes.tryEmit(MembershipChange.Members(chatRoomId, it)) }
                 extraLeaving.forEach { it.job.cancel() }
                 extraLeaving.forEach { it.job.join() }
             }
@@ -158,4 +174,15 @@ class MembershipFence {
         /** The process's fence: commits are applied once per process, whichever identity runs. */
         val shared = MembershipFence()
     }
+}
+
+/** What [MembershipFence.changes] reports. */
+sealed interface MembershipChange {
+    val chatRoomId: String
+
+    /** [keys] are being removed from [chatRoomId]: nothing more for them, from now. */
+    data class Leaving(override val chatRoomId: String, val keys: Set<HexKey>) : MembershipChange
+
+    /** [chatRoomId]'s members are now [keys]. */
+    data class Members(override val chatRoomId: String, val keys: Set<HexKey>) : MembershipChange
 }

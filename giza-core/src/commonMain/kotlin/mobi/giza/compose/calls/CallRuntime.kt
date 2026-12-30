@@ -9,6 +9,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -16,8 +17,11 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import mobi.giza.compose.identity.Identity
+import mobi.giza.compose.nostr.call.CallSignal
 import mobi.giza.compose.nostr.call.CallSignalInbox
 import mobi.giza.compose.nostr.call.CallSignalReceiver
+import mobi.giza.compose.nostr.media.MembershipChange
+import mobi.giza.compose.nostr.media.MembershipFence
 import mobi.giza.compose.nostr.media.WrapPublisher
 
 /** What the screens ask of calls. docs/p2p-voice-calls.md, D8. */
@@ -54,21 +58,24 @@ interface Calls {
  *
  * [run] follows the active identity, as `MediaRuntime` does for files: for one that can sign, on a
  * platform with an engine, it starts a [CallManager] whose signalling goes to each peer's DM
- * relays, and drains [CallSignalInbox] into it. An offer rings only when [mayRing] says so -- by
- * default, someone the user has a chat with, unless their settings say nobody (D1) -- and each
- * call takes its ICE servers from [iceServers] as it starts, so a changed setting applies to the
- * next call (D4). A change of identity hangs up and starts again,
- * so one profile never answers a call to another.
+ * relays, and drains [CallSignalInbox] into it. An offer for a new call rings only in the room
+ * [roomOf] finds for it -- the one-to-one conversation with the caller, or a group whose people the
+ * offer names, unless the user's settings say nobody (D1; docs/p2p-group-calls.md, G4-G6) -- and
+ * each call takes its ICE servers from [iceServers] as it starts, so a changed setting applies to
+ * the next call (D4). Someone removed from a group leaves its call as the commit lands, through
+ * [membership] (G5). A change of identity hangs up and starts again, so one profile never answers
+ * a call to another.
  */
 class CallRuntime(
     private val engineFactory: () -> CallMediaEngine?,
     private val publisher: () -> WrapPublisher,
     private val scope: CoroutineScope,
-    private val mayRing: suspend (me: HexKey, caller: HexKey) -> Boolean,
+    private val roomOf: suspend (me: HexKey, offer: CallSignal) -> CallRoom?,
     private val iceServers: suspend (me: HexKey) -> List<IceServer> = { IceServer.DEFAULT_STUN },
     private val onFinished: suspend (me: HexKey, record: CallRecord) -> Unit = { _, _ -> },
     private val history: suspend () -> Boolean = { false },
     private val now: () -> Long = { Clock.System.now().epochSeconds },
+    private val membership: Flow<MembershipChange> = MembershipFence.shared.changes,
 ) : Calls {
     private val logger = Logger.withTag("CallRuntime")
 
@@ -122,14 +129,23 @@ class CallRuntime(
         val receiver = CallSignalReceiver(
             signer = signer,
             now = now,
-            mayRing = { caller -> mayRing(me, caller) },
+            roomOf = { offer -> roomOf(me, offer) },
             deliver = started::onSignal,
+            isOngoing = started::isOngoing,
         )
         try {
             manager = started
             _available.value = true
             coroutineScope {
                 launch { CallSignalInbox.forwardTo(receiver) }
+                launch {
+                    membership.collect { change ->
+                        when (change) {
+                            is MembershipChange.Leaving -> started.onMembersLeft(change.chatRoomId, change.keys)
+                            is MembershipChange.Members -> started.onMembersChanged(change.chatRoomId, change.keys)
+                        }
+                    }
+                }
                 launch { started.muted.collect { _muted.value = it } }
                 launch { started.held.collect { _held.value = it } }
                 started.state.collect { _state.value = it }

@@ -9,6 +9,8 @@ import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import mobi.giza.compose.calls.CallRoom
+import mobi.giza.compose.calls.CallRooms
 
 /**
  * Where call wraps arrive, between the live subscription that hears them and the call engine that
@@ -44,26 +46,37 @@ object CallSignalInbox {
 
 /**
  * Opens call wraps for one identity and passes on what NIP-AC says a client may act on.
- * docs/p2p-voice-calls.md, D1 and Phase 0.
+ * docs/p2p-voice-calls.md, D1 and Phase 0, and docs/p2p-group-calls.md, G5.
  *
  * - **Fresh only.** NIP-AC: an event older than [CallSignals.MAX_AGE_SECONDS] MUST be discarded.
  *   One from further ahead than [CallSignals.CLOCK_SLACK_SECONDS] is a clock nobody should ring for.
  * - **Once.** The same event arrives from every relay that carried it; the first is kept.
- * - **An offer rings only if [mayRing] says so.** Giza rings for people the user has a chat with,
- *   where NIP-AC suggests people they follow. Everything else in a call -- answers, candidates,
- *   hangups -- is passed on whoever sent it, and the call engine drops what names no call of
- *   its own. The user's own events always pass: another of their devices answered or declined.
+ * - **An offer for a new call rings only in a room [roomOf] finds for it**: the one-to-one
+ *   conversation with the caller, or a group whose people the offer names (G4, G5). Giza rings
+ *   for people the user has a chat with, where NIP-AC suggests people they follow. It also names
+ *   at most [mobi.giza.compose.calls.CallRooms.MAX_MESH] people, and its caller starts at most
+ *   [MAX_NEW_CALLS] calls in [RATE_WINDOW_SECONDS] -- NIP-AC's rate limit, so nobody can make a
+ *   phone ring without pause.
+ * - **An offer for the call under way is the call's own** ([isOngoing]): a member connecting to
+ *   this person, passed on without a room. Everything else in a call -- answers, candidates,
+ *   hangups -- is passed on whoever sent it, and the call engine drops what names no call of its
+ *   own or comes from outside it. The user's own events always pass: another of their devices
+ *   answered or declined.
  */
 class CallSignalReceiver(
     private val signer: NostrSigner,
     private val now: () -> Long,
-    private val mayRing: suspend (caller: HexKey) -> Boolean,
-    private val deliver: suspend (CallSignal) -> Unit,
+    private val roomOf: suspend (CallSignal) -> CallRoom?,
+    private val deliver: suspend (CallSignal, CallRoom?) -> Unit,
+    private val isOngoing: (callId: String) -> Boolean = { false },
     private val me: HexKey = signer.pubKey,
 ) {
     private val logger = Logger.withTag("CallSignalReceiver")
     private val mutex = Mutex()
     private val seen = LinkedHashMap<HexKey, Long>()
+
+    /** The new calls each caller started lately: call id to when, for the rate limit. */
+    private val started = mutableMapOf<HexKey, LinkedHashMap<String, Long>>()
 
     /** Whether [wrap] was a call event for this identity that was passed on. */
     suspend fun receive(wrap: Event): Boolean {
@@ -92,15 +105,43 @@ class CallSignalReceiver(
         if (!fresh) return false
 
         val fromSelf = signal.sender.equals(me, ignoreCase = true)
-        if (signal.type == CallSignal.Type.OFFER && !fromSelf && !mayRing(signal.sender)) {
-            logger.d { "$tag dropped: not someone who may ring this identity" }
-            return false
+        var room: CallRoom? = null
+        if (signal.type == CallSignal.Type.OFFER && !fromSelf && !isOngoing(signal.callId)) {
+            if (signal.groupMembers.size > CallRooms.MAX_MESH) {
+                logger.d { "$tag dropped: names more people than a call holds" }
+                return false
+            }
+            if (!withinRate(signal.sender, signal.callId, at)) {
+                logger.d { "$tag dropped: too many calls from one caller" }
+                return false
+            }
+            room = roomOf(signal)
+            if (room == null) {
+                logger.d { "$tag dropped: no conversation of this identity's that it may ring in" }
+                return false
+            }
         }
-        deliver(signal)
+        deliver(signal, room)
         return true
     }
 
-    private companion object {
-        const val MAX_SEEN = 512
+    /** Whether [caller] may start [callId] now: a call already counted always may. */
+    private suspend fun withinRate(caller: HexKey, callId: String, at: Long): Boolean = mutex.withLock {
+        val calls = started.getOrPut(caller) { LinkedHashMap() }
+        calls.entries.removeAll { at - it.value > RATE_WINDOW_SECONDS }
+        if (callId in calls) return@withLock true
+        if (calls.size >= MAX_NEW_CALLS) return@withLock false
+        calls[callId] = at
+        if (started.size > MAX_CALLERS) started.remove(started.keys.first())
+        true
+    }
+
+    companion object {
+        private const val MAX_SEEN = 512
+        private const val MAX_CALLERS = 256
+
+        /** How many new calls one caller may start within [RATE_WINDOW_SECONDS]. */
+        const val MAX_NEW_CALLS = 3
+        const val RATE_WINDOW_SECONDS = 30L
     }
 }

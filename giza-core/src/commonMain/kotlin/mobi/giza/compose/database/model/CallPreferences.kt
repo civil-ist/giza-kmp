@@ -1,5 +1,6 @@
 package mobi.giza.compose.database.model
 
+import androidx.room3.ColumnInfo
 import androidx.room3.Entity
 import androidx.room3.PrimaryKey
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
@@ -27,6 +28,20 @@ data class CallPreferences(
     val turnServer: String? = null,
     val turnUsername: String? = null,
     val turnCredential: String? = null,
+
+    /**
+     * Whether a group call rings, or is shown quietly -- a notification with no ringtone -- as it
+     * is in a muted room (docs/p2p-group-calls.md, G6). A one-to-one call always rings.
+     */
+    @ColumnInfo(defaultValue = "1")
+    val ringForGroupCalls: Boolean = true,
+
+    /**
+     * Whether the person has seen, before a group call, that everyone in it can see their network
+     * address (docs/p2p-group-calls.md, G9). Once per identity.
+     */
+    @ColumnInfo(defaultValue = "0")
+    val groupNoticeSeen: Boolean = false,
 ) {
     companion object {
         /** Calls ring from someone the user has a one-to-one conversation with. */

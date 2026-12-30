@@ -419,8 +419,8 @@ class GizaRuntime(
 
     /**
      * Voice calls, for the identity running (docs/p2p-voice-calls.md, Phase 4): NIP-AC signalling
-     * over each peer's DM relays, this platform's libwebrtc, and rings only for someone the user
-     * has a direct-message room with (D1).
+     * over each peer's DM relays, this platform's libwebrtc, and rings only in a conversation the
+     * user has with the caller -- one to one, or a group (D1; docs/p2p-group-calls.md, G4-G6).
      */
     val calls: mobi.giza.compose.calls.CallRuntime by lazy {
         mobi.giza.compose.calls.CallRuntime(
@@ -432,10 +432,13 @@ class GizaRuntime(
                 )
             },
             scope = ioScope,
-            // Someone with a one-to-one room, unless this identity's settings say nobody (D1).
-            mayRing = { me, caller ->
-                mobi.giza.compose.calls.CallSettings.ringsAtAll(callSettings.get(me)) &&
-                    mobi.giza.compose.calls.CallLines.roomOf(auxDatabaseManager.auxDatabase, me, caller) != null
+            // The conversation an offer rings in -- the one-to-one room with the caller, or a group
+            // whose people it names -- unless this identity's settings say nobody (D1; G4-G6).
+            roomOf = { me, offer ->
+                mobi.giza.compose.calls.CallSettings.ringing(
+                    callSettings.get(me),
+                    mobi.giza.compose.calls.CallTargets.roomFor(auxDatabaseManager.auxDatabase, me, offer),
+                )
             },
             // STUN, the default unless set, and TURN if the person set one (D4).
             iceServers = { me -> mobi.giza.compose.calls.CallSettings.iceServersOf(callSettings.get(me)) },
@@ -444,7 +447,7 @@ class GizaRuntime(
                 mobi.giza.compose.calls.CallLines.write(
                     database = auxDatabaseManager.auxDatabase,
                     me = me,
-                    room = mobi.giza.compose.calls.CallLines.roomOf(auxDatabaseManager.auxDatabase, me, record.peer),
+                    room = record.roomId ?: mobi.giza.compose.calls.CallLines.roomOf(auxDatabaseManager.auxDatabase, me, record.peer),
                     record = record,
                 )
             },
