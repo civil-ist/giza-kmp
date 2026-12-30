@@ -195,8 +195,8 @@ object InboxReplies {
      * the device that proposed a reply never got it out. New wraps of the same seals; the group's
      * side files them as the one message they are.
      */
-    suspend fun sendAgain(database: GizaDatabase, sessionId: String): Boolean {
-        val session = database.frostSigningSessionDao().getSessionById(sessionId) ?: return false
+    suspend fun sendAgain(database: GizaDatabase, sessionId: String, userPublicKey: HexKey): Boolean {
+        val session = database.frostSigningSessionDao().getSessionById(sessionId, userPublicKey) ?: return false
         val seals = database.groupSignedEventDao().getByChatRoomIdAndKind(session.chatRoomId, InboxSeal.KIND)
             .filter { it.frostSigningSessionId == sessionId }
             .map { it.toEvent() }
@@ -225,7 +225,7 @@ object InboxReplies {
         // profile change signs a voucher in the same batch, after them, which goes nowhere from here
         // (docs/confederation-profile.md, D5).
         val signedById = seals.associateBy { it.id }
-        val ordered = database.frostSigningSessionDao().getItems(session.id).sortedBy { it.itemIndex }
+        val ordered = database.frostSigningSessionDao().getItems(session.id, session.userPublicKey).sortedBy { it.itemIndex }
             .filter { Event.fromJsonOrNull(it.unsignedEventJson)?.kind == InboxSeal.KIND }
             .map { signedById[it.eventId] }
         if (ordered.size != manifest.seals.size) return false

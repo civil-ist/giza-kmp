@@ -211,12 +211,19 @@ class DatabaseConfederationRepository(
     override fun observePendingChange(chatRoomId: String, confederationId: HexKey): Flow<FrostSigningSession?> =
         pendingProfileSession(chatRoomId) { rumor -> rumor.kind == ConfederationKinds.CHANGE && ConfederationChangeStatements.confederationOf(rumor) == confederationId }
 
+    /** The active profile's signing sessions in [chatRoomId] (docs/two-profiles-in-one-group.md, D3). */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private fun activeSessionsForChatRoom(chatRoomId: String) =
+        activeIdentity.map { it?.nostrPublicKey }.distinctUntilChanged().flatMapLatest { me ->
+            me?.let { database.frostSigningSessionDao().observeSessionsForChatRoom(chatRoomId, it) } ?: flowOf(emptyList())
+        }
+
     private fun pendingProfileSession(chatRoomId: String, matches: (Event) -> Boolean): Flow<FrostSigningSession?> =
-        database.frostSigningSessionDao().observeSessionsForChatRoom(chatRoomId).map { sessions ->
+        activeSessionsForChatRoom(chatRoomId).map { sessions ->
             sessions.firstOrNull { local ->
                 local.session.stage != FrostSigningStage.COMPLETE &&
                     local.session.stage != FrostSigningStage.FAILED &&
-                    ConfederationRefusal.Carried.from(database.confederationDao().getSigning(local.session.id)).rumor
+                    ConfederationRefusal.Carried.from(database.confederationDao().getSigning(local.session.id, local.session.userPublicKey)).rumor
                         ?.takeIf { it.kind in ConfederationKinds.CHANGE_KINDS }?.let(matches) == true
             }?.session
         }
@@ -269,11 +276,11 @@ class DatabaseConfederationRepository(
 
     /** A session still signing a statement about [proposalId] in [chatRoomId]: its statement rides beside it. */
     override fun observePendingAnswer(chatRoomId: String, proposalId: HexKey): Flow<FrostSigningSession?> =
-        database.frostSigningSessionDao().observeSessionsForChatRoom(chatRoomId).map { sessions ->
+        activeSessionsForChatRoom(chatRoomId).map { sessions ->
             sessions.firstOrNull { local ->
                 local.session.stage != FrostSigningStage.COMPLETE &&
                     local.session.stage != FrostSigningStage.FAILED &&
-                    ConfederationRefusal.Carried.from(database.confederationDao().getSigning(local.session.id)).rumor
+                    ConfederationRefusal.Carried.from(database.confederationDao().getSigning(local.session.id, local.session.userPublicKey)).rumor
                         ?.let { ConfederationStatements.proposalIdOf(it) } == proposalId
             }?.session
         }

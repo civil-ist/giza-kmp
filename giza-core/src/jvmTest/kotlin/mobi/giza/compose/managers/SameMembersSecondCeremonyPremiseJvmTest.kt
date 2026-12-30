@@ -61,7 +61,7 @@ class SameMembersSecondCeremonyPremiseJvmTest {
             network.devices.forEach { device ->
                 assertEquals(
                     2,
-                    device.db.dkgSessionDao().getKeyHoldingSessions().size,
+                    device.db.dkgSessionDao().getKeyHoldingSessions(device.publicKey).size,
                     "$device holds a share of each",
                 )
             }
@@ -214,7 +214,7 @@ class SameMembersSecondCeremonyPremiseJvmTest {
         subject: String,
         threshold: Int,
     ) = network.coordinator.db.dkgSessionDao().let { dao ->
-        val first = assertNotNull(dao.getSessionById(firstSessionId))
+        val first = assertNotNull(dao.getSessionById(firstSessionId, network.coordinator.publicKey))
         dao.upsert(first.copy(stage = DkgRitualStage.FAILED))
         try {
             network.propose(threshold = threshold, subject = subject)

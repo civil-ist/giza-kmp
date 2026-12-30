@@ -225,7 +225,7 @@ class LegacyImportLedgerJvmTest {
             try {
                 assertEquals(
                     FrostSigningStage.COMPLETE,
-                    restarted.frostSigningSessionDao().getSessionById("signed")!!.stage,
+                    restarted.frostSigningSessionDao().getSessionById("signed", LegacyFixture.user)!!.stage,
                 )
                 assertEquals(LegacyImportLedger.State.READY_TO_RETIRE, LegacyImportLedger(restarted, "three", FileSystem.SYSTEM).onLaunch())
             } finally {

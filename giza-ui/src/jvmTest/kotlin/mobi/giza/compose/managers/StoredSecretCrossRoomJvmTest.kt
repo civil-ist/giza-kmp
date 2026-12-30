@@ -91,7 +91,7 @@ class StoredSecretCrossRoomJvmTest {
         )
         device.db.dkgSessionDao().upsert(key)
         network.holders.forEachIndexed { i, member ->
-            device.db.dkgSessionDao().upsert(DkgParticipantMessage(sessionId = otherKeyId, participantPublicKey = member, kind = DkgRitualEvents.HOST_KEY, payload = network.hostKeys[i]))
+            device.db.dkgSessionDao().upsert(DkgParticipantMessage(sessionId = otherKeyId, userPublicKey = device.publicKey, participantPublicKey = member, kind = DkgRitualEvents.HOST_KEY, payload = network.hostKeys[i]))
         }
         return LocalChatRoom(chatRoom = room) to key
     }
@@ -101,7 +101,7 @@ class StoredSecretCrossRoomJvmTest {
 
     private suspend fun assertStillHeld(secret: StoredSecret) = network.devices.forEach { device ->
         assertEquals(StoredSecretState.HELD, device.secret(secret.id)!!.state, "device ${device.index}")
-        assertNotNull(device.db.dkgSessionDao().getSessionById(secret.id)!!.secretShare, "device ${device.index} kept its share")
+        assertNotNull(device.db.dkgSessionDao().getSessionById(secret.id, device.publicKey)!!.secretShare, "device ${device.index} kept its share")
     }
 
     @Test
@@ -191,7 +191,7 @@ class StoredSecretCrossRoomJvmTest {
         val postId = EventHasher.hashId(pubKey = author, createdAt = createdAt, kind = 1, tags = emptyArray(), content = "spoof")
         val post = Event(postId, author, createdAt, 1, emptyArray(), "spoof", "")
 
-        val dealtKey = assertNotNull(bob.db.dkgSessionDao().getSessionById(secret.id))
+        val dealtKey = assertNotNull(bob.db.dkgSessionDao().getSessionById(secret.id, bob.publicKey))
         assertEquals("A stored key belonging to another group", StoredSecretRefusal.of(bob.db, dealtKey, listOf(post), otherRoomId))
 
         val crossSessionId = "ff".repeat(32)
@@ -202,7 +202,7 @@ class StoredSecretCrossRoomJvmTest {
             tags = arrayOf(FrostKeyTag.assemble(secret.id), FrostSessionIdTag.assemble(crossSessionId)),
         )
         FrostSigningManager.processSigningPayload(bob.db, bobsOther, proposal, bob.publicKey, bob.privateKey)
-        assertNull(bob.db.frostSigningSessionDao().getSessionById(crossSessionId))
+        assertNull(bob.db.frostSigningSessionDao().getSessionById(crossSessionId, bob.publicKey))
     }
 
     @Test
@@ -234,6 +234,7 @@ class StoredSecretCrossRoomJvmTest {
                 listOf(
                     FrostSigningItem(
                         sessionId = sessionId,
+                        userPublicKey = bob.publicKey,
                         itemIndex = 0,
                         unsignedEventJson = post.toJson(),
                         eventId = post.id,
@@ -257,8 +258,8 @@ class StoredSecretCrossRoomJvmTest {
             ),
         )
         FrostSigningManager.processSigningPayload(bob.db, bobsOther, resentProposal, bob.publicKey, bob.privateKey)
-        assertEquals(FrostSigningStage.FAILED, bob.db.frostSigningSessionDao().getSessionById(replaySessionId)!!.stage)
-        assertTrue(bob.db.frostSigningSessionDao().getMessagesForSession(replaySessionId).isEmpty())
+        assertEquals(FrostSigningStage.FAILED, bob.db.frostSigningSessionDao().getSessionById(replaySessionId, bob.publicKey)!!.stage)
+        assertTrue(bob.db.frostSigningSessionDao().getMessagesForSession(replaySessionId, bob.publicKey).isEmpty())
 
         val lateNonce = event(
             kind = FrostSigningEvents.NONCE,
@@ -267,20 +268,20 @@ class StoredSecretCrossRoomJvmTest {
             tags = arrayOf(FrostSessionIdTag.assemble(replaySessionId)),
         )
         FrostSigningManager.processSigningPayload(bob.db, bobsOther, lateNonce, bob.publicKey, bob.privateKey)
-        assertEquals(FrostSigningStage.FAILED, bob.db.frostSigningSessionDao().getSessionById(replaySessionId)!!.stage)
+        assertEquals(FrostSigningStage.FAILED, bob.db.frostSigningSessionDao().getSessionById(replaySessionId, bob.publicKey)!!.stage)
 
         // 2. Startup resumeAnswered / resumeAt must fail stale sessions locally without publishing.
         val resumeAnsweredId = "dd".repeat(32)
         seedStaleApprovedSession(resumeAnsweredId)
-        FrostSigningManager.resumeAnswered(bob.db, bobsOther)
-        assertEquals(FrostSigningStage.FAILED, bob.db.frostSigningSessionDao().getSessionById(resumeAnsweredId)!!.stage)
-        assertTrue(bob.db.frostSigningSessionDao().getMessagesForSession(resumeAnsweredId).isEmpty())
+        FrostSigningManager.resumeAnswered(bob.db, bobsOther, bob.publicKey)
+        assertEquals(FrostSigningStage.FAILED, bob.db.frostSigningSessionDao().getSessionById(resumeAnsweredId, bob.publicKey)!!.stage)
+        assertTrue(bob.db.frostSigningSessionDao().getMessagesForSession(resumeAnsweredId, bob.publicKey).isEmpty())
 
         val resumeAtId = "cc".repeat(32)
         seedStaleApprovedSession(resumeAtId)
-        FrostSigningManager.resumeAt(bob.db, bobsOther, secret.id, 0)
-        assertEquals(FrostSigningStage.FAILED, bob.db.frostSigningSessionDao().getSessionById(resumeAtId)!!.stage)
-        assertTrue(bob.db.frostSigningSessionDao().getMessagesForSession(resumeAtId).isEmpty())
+        FrostSigningManager.resumeAt(bob.db, bobsOther, secret.id, bob.publicKey, 0)
+        assertEquals(FrostSigningStage.FAILED, bob.db.frostSigningSessionDao().getSessionById(resumeAtId, bob.publicKey)!!.stage)
+        assertTrue(bob.db.frostSigningSessionDao().getMessagesForSession(resumeAtId, bob.publicKey).isEmpty())
 
         assertTrue(
             bob.db.marmotInnerEventDao()
@@ -295,16 +296,16 @@ class StoredSecretCrossRoomJvmTest {
         val (alice, bob) = network.devices
         val (bobsOther, _) = otherRoom(bob)
 
-        val bobDealtKey = assertNotNull(bob.db.dkgSessionDao().getSessionById(secret.id))
+        val bobDealtKey = assertNotNull(bob.db.dkgSessionDao().getSessionById(secret.id, bob.publicKey))
         val legitSession = FrostSigningManager.proposeSigning(
             bob.db, bob.room, bob.publicKey, kind = 1, tags = arrayOf(), content = "Legit treasury post",
             key = bobDealtKey,
         )
         network.pump()
-        FrostSigningManager.approve(bob.db, bob.room, legitSession.id)
+        FrostSigningManager.approve(bob.db, bob.room, legitSession.id, bob.publicKey)
 
-        val beforeSession = assertNotNull(bob.db.frostSigningSessionDao().getSessionById(legitSession.id))
-        val beforeItems = bob.db.frostSigningSessionDao().getItems(legitSession.id)
+        val beforeSession = assertNotNull(bob.db.frostSigningSessionDao().getSessionById(legitSession.id, bob.publicKey))
+        val beforeItems = bob.db.frostSigningSessionDao().getItems(legitSession.id, bob.publicKey)
         val beforeNonce = beforeItems.single().nonceRandom
         assertTrue(beforeSession.stage != FrostSigningStage.FAILED && beforeSession.stage != FrostSigningStage.COMPLETE)
         assertTrue(beforeNonce.isNotEmpty())
@@ -334,10 +335,10 @@ class StoredSecretCrossRoomJvmTest {
         FrostSigningManager.processSigningPayload(bob.db, bobsOther, wrongRoomNonce, bob.publicKey, bob.privateKey)
 
         // Legitimate Room A session and its live nonce remain completely untouched.
-        val afterSession = assertNotNull(bob.db.frostSigningSessionDao().getSessionById(legitSession.id))
+        val afterSession = assertNotNull(bob.db.frostSigningSessionDao().getSessionById(legitSession.id, bob.publicKey))
         assertEquals(beforeSession.stage, afterSession.stage)
         assertEquals(beforeSession.signApprovedAt, afterSession.signApprovedAt)
-        assertEquals(beforeNonce, bob.db.frostSigningSessionDao().getItems(legitSession.id).single().nonceRandom)
+        assertEquals(beforeNonce, bob.db.frostSigningSessionDao().getItems(legitSession.id, bob.publicKey).single().nonceRandom)
         assertTrue(
             bob.db.marmotInnerEventDao()
                 .getByChatRoomAndKinds(otherRoomId, FrostSigningEvents.ALL.toList())
@@ -347,7 +348,7 @@ class StoredSecretCrossRoomJvmTest {
         // Room A can still finish signing normally.
         network.pump()
         network.approveAllSigning()
-        assertEquals(FrostSigningStage.COMPLETE, bob.db.frostSigningSessionDao().getSessionById(legitSession.id)!!.stage)
+        assertEquals(FrostSigningStage.COMPLETE, bob.db.frostSigningSessionDao().getSessionById(legitSession.id, bob.publicKey)!!.stage)
     }
 
     @Test
@@ -356,25 +357,25 @@ class StoredSecretCrossRoomJvmTest {
         val (alice, bob) = network.devices
         val (bobsOther, _) = otherRoom(bob)
 
-        val bobDealtKey = assertNotNull(bob.db.dkgSessionDao().getSessionById(secret.id))
+        val bobDealtKey = assertNotNull(bob.db.dkgSessionDao().getSessionById(secret.id, bob.publicKey))
         val legitSession = FrostSigningManager.proposeSigning(
             bob.db, bob.room, bob.publicKey, kind = 1, tags = arrayOf(), content = "Legit resend test",
             key = bobDealtKey,
         )
         network.pump()
-        FrostSigningManager.approve(bob.db, bob.room, legitSession.id)
+        FrostSigningManager.approve(bob.db, bob.room, legitSession.id, bob.publicKey)
 
-        val beforeSession = assertNotNull(bob.db.frostSigningSessionDao().getSessionById(legitSession.id))
-        val beforeNonce = bob.db.frostSigningSessionDao().getItems(legitSession.id).single().nonceRandom
+        val beforeSession = assertNotNull(bob.db.frostSigningSessionDao().getSessionById(legitSession.id, bob.publicKey))
+        val beforeNonce = bob.db.frostSigningSessionDao().getItems(legitSession.id, bob.publicKey).single().nonceRandom
         assertTrue(beforeNonce.isNotEmpty())
 
         // 1. Passing Room A's session with Room B's LocalChatRoom must return false / 0 without mutation or publishing.
-        assertEquals(false, FrostSigningManager.resend(bob.db, bobsOther, legitSession.id))
-        assertEquals(0, FrostSigningManager.resendAll(bob.db, bobsOther, listOf(legitSession.id)))
-        val afterWrongRoom = assertNotNull(bob.db.frostSigningSessionDao().getSessionById(legitSession.id))
+        assertEquals(false, FrostSigningManager.resend(bob.db, bobsOther, legitSession.id, bob.publicKey))
+        assertEquals(0, FrostSigningManager.resendAll(bob.db, bobsOther, listOf(legitSession.id), bob.publicKey))
+        val afterWrongRoom = assertNotNull(bob.db.frostSigningSessionDao().getSessionById(legitSession.id, bob.publicKey))
         assertEquals(beforeSession.stage, afterWrongRoom.stage)
         assertNull(afterWrongRoom.resentAt)
-        assertEquals(beforeNonce, bob.db.frostSigningSessionDao().getItems(legitSession.id).single().nonceRandom)
+        assertEquals(beforeNonce, bob.db.frostSigningSessionDao().getItems(legitSession.id, bob.publicKey).single().nonceRandom)
 
         // 2. Stale cross-room dealt session persisted in otherRoomId with Bob as coordinator fails locally before broadcast.
         val staleSessionId = "ba".repeat(32)
@@ -398,6 +399,7 @@ class StoredSecretCrossRoomJvmTest {
             listOf(
                 FrostSigningItem(
                     sessionId = staleSessionId,
+                    userPublicKey = bob.publicKey,
                     itemIndex = 0,
                     unsignedEventJson = post.toJson(),
                     eventId = post.id,
@@ -406,11 +408,11 @@ class StoredSecretCrossRoomJvmTest {
             )
         )
         assertTrue(FrostSigningManager.membersOwing(bob.db, staleSession).isEmpty())
-        assertEquals(false, FrostSigningManager.resend(bob.db, bobsOther, staleSessionId))
-        val failedStale = assertNotNull(bob.db.frostSigningSessionDao().getSessionById(staleSessionId))
+        assertEquals(false, FrostSigningManager.resend(bob.db, bobsOther, staleSessionId, bob.publicKey))
+        val failedStale = assertNotNull(bob.db.frostSigningSessionDao().getSessionById(staleSessionId, bob.publicKey))
         assertEquals(FrostSigningStage.FAILED, failedStale.stage)
         assertNull(failedStale.resentAt)
-        assertEquals(0, FrostSigningManager.resendAll(bob.db, bobsOther, listOf(staleSessionId)))
+        assertEquals(0, FrostSigningManager.resendAll(bob.db, bobsOther, listOf(staleSessionId), bob.publicKey))
 
         assertTrue(
             bob.db.marmotInnerEventDao()
@@ -425,7 +427,7 @@ class StoredSecretCrossRoomJvmTest {
         val governed = StoredSecretNetwork(n = 3, t = 2, ceremonyRoomId = preCeremonyRoomId)
         try {
             val (alice, bob) = governed.all()
-            val aliceCeremonyKey = assertNotNull(alice.db.dkgSessionDao().getSessionById(governed.ceremonyId))
+            val aliceCeremonyKey = assertNotNull(alice.db.dkgSessionDao().getSessionById(governed.ceremonyId, alice.publicKey))
             assertEquals(preCeremonyRoomId, aliceCeremonyKey.chatRoomId)
 
             val nsecKey = KeyPair()
@@ -446,7 +448,7 @@ class StoredSecretCrossRoomJvmTest {
             }
 
             // Sign as the stored NSEC.
-            val dealtKey = assertNotNull(bob.db.dkgSessionDao().getSessionById(dealt.id))
+            val dealtKey = assertNotNull(bob.db.dkgSessionDao().getSessionById(dealt.id, bob.publicKey))
             val signSession = FrostSigningManager.proposeSigning(
                 bob.db, bob.room, bob.publicKey, kind = 1, tags = arrayOf(), content = "Hello from governed stored nsec",
                 key = dealtKey,
@@ -483,7 +485,7 @@ class StoredSecretCrossRoomJvmTest {
             governed.approveAllSigning()
             governed.devices.forEach { device ->
                 assertEquals(StoredSecretState.RETIRED, device.secret(dealt.id)!!.state)
-                assertNull(device.db.dkgSessionDao().getSessionById(dealt.id)!!.secretShare)
+                assertNull(device.db.dkgSessionDao().getSessionById(dealt.id, device.publicKey)!!.secretShare)
             }
         } finally {
             governed.close()
@@ -520,7 +522,7 @@ class StoredSecretCrossRoomJvmTest {
             }
 
             // GroupKeyState pinning rejects a ceremony key that does not match GroupKeyState.
-            val mismatchKey = assertNotNull(alice.db.dkgSessionDao().getSessionById(governed.ceremonyId))
+            val mismatchKey = assertNotNull(alice.db.dkgSessionDao().getSessionById(governed.ceremonyId, alice.publicKey))
             alice.db.groupKeyStateDao().upsert(
                 GroupKeyState(
                     chatRoomId = governed.roomId,
@@ -666,7 +668,7 @@ class StoredSecretCrossRoomJvmTest {
                         participantPublicKeys = DkgSession.formatParticipants(governed.holders.toSet()),
                     )
                 )
-                assertEquals(governed.ceremonyId, FrostSigningManager.completedKey(device.db, governed.roomId)?.id)
+                assertEquals(governed.ceremonyId, FrostSigningManager.completedKey(device.db, governed.roomId, device.publicKey)?.id)
             }
 
             val dealt = StoredSecretManager.deal(
@@ -688,7 +690,7 @@ class StoredSecretCrossRoomJvmTest {
             governed.approveAllSigning()
             governed.devices.forEach {
                 assertEquals(StoredSecretState.RETIRED, it.secret(dealt.id)!!.state)
-                assertNull(it.db.dkgSessionDao().getSessionById(dealt.id)!!.secretShare)
+                assertNull(it.db.dkgSessionDao().getSessionById(dealt.id, it.publicKey)!!.secretShare)
             }
         } finally {
             governed.close()
@@ -711,9 +713,9 @@ class StoredSecretCrossRoomJvmTest {
 
         FrostSigningManager.processSigningPayload(bob.db, bobsOther, proposal, bob.publicKey, bob.privateKey)
 
-        assertNull(bob.db.frostSigningSessionDao().getSessionById(sessionId))
-        assertTrue(bob.db.frostSigningSessionDao().getItems(sessionId).isEmpty())
-        assertTrue(bob.db.frostSigningSessionDao().getMessagesForSession(sessionId).isEmpty())
+        assertNull(bob.db.frostSigningSessionDao().getSessionById(sessionId, bob.publicKey))
+        assertTrue(bob.db.frostSigningSessionDao().getItems(sessionId, bob.publicKey).isEmpty())
+        assertTrue(bob.db.frostSigningSessionDao().getMessagesForSession(sessionId, bob.publicKey).isEmpty())
         assertEquals(beforeTranscript, bob.db.chatMessageDao().getChatMessagesByChatRoomId(otherRoomId).size)
         assertTrue(
             bob.db.marmotInnerEventDao()

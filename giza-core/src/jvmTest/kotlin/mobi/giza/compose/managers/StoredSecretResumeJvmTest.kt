@@ -87,11 +87,11 @@ class StoredSecretResumeJvmTest {
     @Test
     fun `a deal that names the room's own key is ignored, and the room's share is untouched`() = runBlocking<Unit> {
         val (alice, bob) = network.all()
-        val roomKey = bob.db.dkgSessionDao().getSessionById(network.ceremonyId)!!
+        val roomKey = bob.db.dkgSessionDao().getSessionById(network.ceremonyId, bob.publicKey)!!
 
         // A well-formed deal in every other respect, whose secret id is the room key's id.
         val secretId = network.ceremonyId
-        val holders = StoredSecretManager.holdersOf(alice.db, alice.db.dkgSessionDao().getSessionById(network.ceremonyId)!!)
+        val holders = StoredSecretManager.holdersOf(alice.db, alice.db.dkgSessionDao().getSessionById(network.ceremonyId, alice.publicKey)!!)
         val material = SecretDealer.deal(PrivateKey(ByteVector32("4".repeat(64))), holders.size, network.t, ByteArray(32) { 9 })
         val host = ChillDkgRitualManager.deriveHostSecretKey(alice.privateKey)
         val body = StoredSecretDeal(
@@ -112,7 +112,7 @@ class StoredSecretResumeJvmTest {
 
         StoredSecretManager.process(bob.db, bob.room, deal, bob.publicKey, bob.privateKey)
 
-        val after = bob.db.dkgSessionDao().getSessionById(network.ceremonyId)!!
+        val after = bob.db.dkgSessionDao().getSessionById(network.ceremonyId, bob.publicKey)!!
         assertEquals(roomKey.secretShare, after.secretShare, "the room's share is the room's")
         assertEquals(KeyOrigin.CEREMONY, after.origin)
         assertNull(bob.secret(secretId))
@@ -127,7 +127,7 @@ class StoredSecretResumeJvmTest {
             arrayOf(arrayOf("dkg_session", secret.id)), "walking away", "",
         )
         ChillDkgRitualManager.processRitualPayload(bob.db, bob.room, failure, bob.publicKey, bob.privateKey)
-        val key = bob.db.dkgSessionDao().getSessionById(secret.id)!!
+        val key = bob.db.dkgSessionDao().getSessionById(secret.id, bob.publicKey)!!
         assertEquals(DkgRitualStage.COMPLETE, key.stage)
         assertNotNull(key.secretShare)
         assertEquals(StoredSecretState.HELD, bob.secret(secret.id)!!.state)
@@ -140,7 +140,7 @@ class StoredSecretResumeJvmTest {
         network.pump()
         network.approveAllSigning()
         // Carol's device died between COMPLETE and the record's effect: put it back as it was.
-        val session = carol.db.frostSigningSessionDao().getSessionsForChatRoom(network.roomId).single()
+        val session = carol.db.frostSigningSessionDao().getSessionsForChatRoom(network.roomId, carol.publicKey).single()
         assertEquals(FrostSigningStage.COMPLETE, session.stage)
         carol.db.storedSecretDao().upsert(carol.secret(dealt.id)!!.copy(state = StoredSecretState.AWAITING_RECORD))
 
@@ -182,18 +182,18 @@ class StoredSecretResumeJvmTest {
     fun `a secret left RETIRED with an unwiped share before a crash is wiped on restart`() = runBlocking<Unit> {
         val secret = held()
         val (_, bob) = network.devices
-        assertNotNull(bob.db.dkgSessionDao().getSessionById(secret.id)!!.secretShare)
+        assertNotNull(bob.db.dkgSessionDao().getSessionById(secret.id, bob.publicKey)!!.secretShare)
 
         // Simulate a crash after marking the row RETIRED but before wiping the share.
         bob.db.storedSecretDao().upsert(bob.secret(secret.id)!!.copy(state = StoredSecretState.RETIRED))
 
         assertTrue(StoredSecretManager.resume(bob.db, bob.publicKey, bob.privateKey) >= 1)
-        val wiped = bob.db.dkgSessionDao().getSessionById(secret.id)!!
+        val wiped = bob.db.dkgSessionDao().getSessionById(secret.id, bob.publicKey)!!
         assertNull(wiped.secretShare)
         assertEquals("", wiped.round1Random)
         assertEquals("", wiped.round2AuxRandom)
         assertTrue(
-            bob.db.keyShareDao().getGenerations(secret.id)
+            bob.db.keyShareDao().getGenerations(secret.id, bob.publicKey)
                 .all { it.secretShare == null && it.state == ShareGenerationState.WIPED }
         )
         assertDealSanitized(bob, secret)
@@ -208,7 +208,7 @@ class StoredSecretResumeJvmTest {
             StoredSecretType.NSEC, "Failing", KeyPair().privKey!!.toHex(),
         )
         network.pump()
-        assertNotNull(bob.db.dkgSessionDao().getSessionById(dealt.id)!!.secretShare)
+        assertNotNull(bob.db.dkgSessionDao().getSessionById(dealt.id, bob.publicKey)!!.secretShare)
 
         // Simulate a crash after marking the row FAILED but before wiping the share.
         bob.db.storedSecretDao().upsert(
@@ -216,12 +216,12 @@ class StoredSecretResumeJvmTest {
         )
 
         assertTrue(StoredSecretManager.resume(bob.db, bob.publicKey, bob.privateKey) >= 1)
-        val wiped = bob.db.dkgSessionDao().getSessionById(dealt.id)!!
+        val wiped = bob.db.dkgSessionDao().getSessionById(dealt.id, bob.publicKey)!!
         assertNull(wiped.secretShare)
         assertEquals("", wiped.round1Random)
         assertEquals("", wiped.round2AuxRandom)
         assertTrue(
-            bob.db.keyShareDao().getGenerations(dealt.id)
+            bob.db.keyShareDao().getGenerations(dealt.id, bob.publicKey)
                 .all { it.secretShare == null && it.state == ShareGenerationState.WIPED }
         )
         assertDealSanitized(bob, dealt)
@@ -232,9 +232,9 @@ class StoredSecretResumeJvmTest {
     fun `terminal crash cleanup detects a surviving DEAL even when every primary share is already clear`() = runBlocking<Unit> {
         val secret = held(StoredSecretType.OPAQUE)
         val (_, bob) = network.devices
-        val key = bob.db.dkgSessionDao().getSessionById(secret.id)!!
+        val key = bob.db.dkgSessionDao().getSessionById(secret.id, bob.publicKey)!!
         bob.db.dkgSessionDao().upsert(key.copy(secretShare = null, round1Random = "", round2AuxRandom = ""))
-        bob.db.keyShareDao().getGenerations(secret.id).forEach { row ->
+        bob.db.keyShareDao().getGenerations(secret.id, bob.publicKey).forEach { row ->
             bob.db.keyShareDao().upsert(row.copy(secretShare = null, state = ShareGenerationState.WIPED))
         }
         bob.db.storedSecretDao().upsert(
@@ -258,9 +258,9 @@ class StoredSecretResumeJvmTest {
         val (_, bob) = network.devices
 
         // Simulate crash after commit (rows cleared and RETIRED) but before WAL truncation verified.
-        val key = bob.db.dkgSessionDao().getSessionById(secret.id)!!
+        val key = bob.db.dkgSessionDao().getSessionById(secret.id, bob.publicKey)!!
         bob.db.dkgSessionDao().upsert(key.copy(secretShare = null, round1Random = "", round2AuxRandom = ""))
-        bob.db.keyShareDao().getGenerations(secret.id).forEach { row ->
+        bob.db.keyShareDao().getGenerations(secret.id, bob.publicKey).forEach { row ->
             bob.db.keyShareDao().upsert(row.copy(secretShare = null, state = ShareGenerationState.WIPED))
         }
         bob.db.storedSecretDao().upsert(bob.secret(secret.id)!!.copy(state = StoredSecretState.RETIRED, walScrubPending = true))
@@ -911,7 +911,7 @@ class StoredSecretResumeJvmTest {
 
         assertTrue(StoredSecretManager.resume(bob.db, bob.publicKey, bob.privateKey) >= 1)
         assertEquals(StoredSecretState.FAILED, bob.secret(dealt.id)!!.state)
-        assertNull(bob.db.dkgSessionDao().getSessionById(dealt.id)?.secretShare)
+        assertNull(bob.db.dkgSessionDao().getSessionById(dealt.id, bob.publicKey)?.secretShare)
         assertEquals(0, StoredSecretManager.resume(bob.db, bob.publicKey, bob.privateKey))
     }
 
@@ -940,7 +940,7 @@ class StoredSecretResumeJvmTest {
         assertTrue(failedRow.walScrubPending)
         val failedGen = failedRow.walScrubGeneration
         assertTrue(failedGen >= 1L)
-        assertNull(bob.db.dkgSessionDao().getSessionById(failing.id)!!.secretShare)
+        assertNull(bob.db.dkgSessionDao().getSessionById(failing.id, bob.publicKey)!!.secretShare)
 
         val roomSessionA = FrostSigningSession(
             id = "f1".repeat(32),
@@ -966,7 +966,7 @@ class StoredSecretResumeJvmTest {
         assertEquals(StoredSecretState.FAILED, afterRaceA.state)
         assertTrue(afterRaceA.walScrubPending)
         assertEquals(failedGen, afterRaceA.walScrubGeneration)
-        assertNull(bob.db.dkgSessionDao().getSessionById(failing.id)!!.secretShare)
+        assertNull(bob.db.dkgSessionDao().getSessionById(failing.id, bob.publicKey)!!.secretShare)
 
         StoredSecretWalScrub.verifyScrub = { it.scrubFreedPagesVerified() }
         assertTrue(StoredSecretManager.resume(bob.db, bob.publicKey, bob.privateKey) >= 1)
@@ -986,7 +986,7 @@ class StoredSecretResumeJvmTest {
         assertTrue(retiredRow.walScrubPending)
         val retiredGen = retiredRow.walScrubGeneration
         assertTrue(retiredGen >= 1L)
-        assertNull(bob.db.dkgSessionDao().getSessionById(retiredSecret.id)!!.secretShare)
+        assertNull(bob.db.dkgSessionDao().getSessionById(retiredSecret.id, bob.publicKey)!!.secretShare)
 
         val recordAuthor = network.keyMaterial.thresholdPublicKey.xOnly().value.toHex()
         val roomSessionB = FrostSigningSession(
@@ -1009,7 +1009,7 @@ class StoredSecretResumeJvmTest {
         assertEquals(StoredSecretState.RETIRED, afterRaceB.state)
         assertTrue(afterRaceB.walScrubPending)
         assertEquals(retiredGen, afterRaceB.walScrubGeneration)
-        assertNull(bob.db.dkgSessionDao().getSessionById(retiredSecret.id)!!.secretShare)
+        assertNull(bob.db.dkgSessionDao().getSessionById(retiredSecret.id, bob.publicKey)!!.secretShare)
 
         StoredSecretWalScrub.verifyScrub = { it.scrubFreedPagesVerified() }
         assertTrue(StoredSecretManager.resume(bob.db, bob.publicKey, bob.privateKey) >= 1)

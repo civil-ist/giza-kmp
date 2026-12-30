@@ -52,8 +52,17 @@ interface PlatformNotifier {
 /** The notifier for this platform. */
 expect fun platformNotifier(platformContext: PlatformContext): PlatformNotifier
 
-/** A notification somebody tapped: the room to open, for the identity it was posted for. */
-data class NotificationTap(val userPublicKey: String, val chatRoomId: String)
+/**
+ * A notification somebody tapped, for the identity it was posted for: a room's, or a host's
+ * reminder, which opens a route the host's screens resolve by its key.
+ */
+sealed interface NotificationTap {
+    val userPublicKey: String
+
+    data class Room(override val userPublicKey: String, val chatRoomId: String) : NotificationTap
+
+    data class HostRoute(override val userPublicKey: String, val routeKey: String) : NotificationTap
+}
 
 /**
  * Taps waiting to be turned into navigation. A platform puts one here -- from an intent, from a
@@ -66,7 +75,23 @@ object NotificationTaps {
     val pending: StateFlow<NotificationTap?> = _pending.asStateFlow()
 
     fun opened(userPublicKey: String, chatRoomId: String) {
-        _pending.value = NotificationTap(userPublicKey, chatRoomId)
+        _pending.value = NotificationTap.Room(userPublicKey, chatRoomId)
+    }
+
+    fun openedHostRoute(userPublicKey: String, routeKey: String) {
+        _pending.value = NotificationTap.HostRoute(userPublicKey, routeKey)
+    }
+
+    /**
+     * Reads a tap out of whatever a platform carried it in -- an intent's extras, a notification's
+     * user info -- and queues it. False when [extra] holds no tap. A launcher calls this rather
+     * than reading the extras itself, so a new kind of tap needs no change there.
+     */
+    fun openedFrom(extra: (String) -> String?): Boolean {
+        val userPublicKey = extra(EXTRA_USER_PUBLIC_KEY) ?: return false
+        extra(EXTRA_CHAT_ROOM_ID)?.let { opened(userPublicKey, it); return true }
+        extra(EXTRA_HOST_ROUTE)?.let { openedHostRoute(userPublicKey, it); return true }
+        return false
     }
 
     fun consumed(tap: NotificationTap) {
@@ -76,4 +101,5 @@ object NotificationTaps {
     /** The extras a platform carries a tap in. */
     const val EXTRA_USER_PUBLIC_KEY = "mobi.giza.notification.userPublicKey"
     const val EXTRA_CHAT_ROOM_ID = "mobi.giza.notification.chatRoomId"
+    const val EXTRA_HOST_ROUTE = "mobi.giza.notification.hostRoute"
 }

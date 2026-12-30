@@ -170,6 +170,7 @@ class GovernanceSignatureEpochJvmTest {
             listOf(
                 FrostSigningItem(
                     sessionId = sessionId,
+                    userPublicKey = alice.hex,
                     itemIndex = 0,
                     eventId = "e".repeat(64),
                     unsignedEventJson = "{}",
@@ -179,14 +180,14 @@ class GovernanceSignatureEpochJvmTest {
             )
         )
 
-        FrostSigningManager.broadcastCompletedSignatureIfMissing(db, sessionId)
+        FrostSigningManager.broadcastCompletedSignatureIfMissing(db, sessionId, alice.hex)
         val firstPass = db.marmotInnerEventDao()
             .getByChatRoomAndKinds(roomId, listOf(FrostSigningEvents.SIGNATURE))
         assertEquals(1, firstPass.size)
         assertEquals("11".repeat(64), firstPass.first().content)
 
         // Second call must not duplicate the 30324 inner event.
-        FrostSigningManager.broadcastCompletedSignatureIfMissing(db, sessionId)
+        FrostSigningManager.broadcastCompletedSignatureIfMissing(db, sessionId, alice.hex)
         val secondPass = db.marmotInnerEventDao()
             .getByChatRoomAndKinds(roomId, listOf(FrostSigningEvents.SIGNATURE))
         assertEquals(1, secondPass.size)
@@ -359,6 +360,7 @@ class GovernanceSignatureEpochJvmTest {
             db.dkgSessionDao().upsert(
                 DkgParticipantMessage(
                     sessionId = dkgSessionId,
+                    userPublicKey = alice.hex,
                     participantPublicKey = pk,
                     kind = DkgRitualEvents.HOST_KEY,
                     payload = hostKeys[idx],
@@ -400,6 +402,7 @@ class GovernanceSignatureEpochJvmTest {
             listOf(
                 FrostSigningItem(
                     sessionId = sessionId,
+                    userPublicKey = alice.hex,
                     itemIndex = 0,
                     eventId = unsignedId,
                     unsignedEventJson = unsignedEvent.toJson(),
@@ -428,15 +431,15 @@ class GovernanceSignatureEpochJvmTest {
 
         // First resumeAnswered hits the isSigned fast path + complete(), transitioning to COMPLETE,
         // yet MUST defer SIGNATURE while proposal is PUBLISHED (unconfirmed on relay).
-        FrostSigningManager.resumeAnswered(db, localRoom)
-        assertEquals(FrostSigningStage.COMPLETE, db.frostSigningSessionDao().getSessionById(sessionId)?.stage)
+        FrostSigningManager.resumeAnswered(db, localRoom, alice.hex)
+        assertEquals(FrostSigningStage.COMPLETE, db.frostSigningSessionDao().getSessionById(sessionId, alice.hex)?.stage)
         assertTrue(
             db.marmotInnerEventDao().getByChatRoomAndKinds(roomId, listOf(FrostSigningEvents.SIGNATURE)).isEmpty(),
             "isSigned fast path must not broadcast SIGNATURE while governance commit is PUBLISHED (unconfirmed)",
         )
 
         // Second resumeAnswered hits the COMPLETE sweep while STILL PUBLISHED -> still 0 broadcasts.
-        FrostSigningManager.resumeAnswered(db, localRoom)
+        FrostSigningManager.resumeAnswered(db, localRoom, alice.hex)
         assertTrue(
             db.marmotInnerEventDao().getByChatRoomAndKinds(roomId, listOf(FrostSigningEvents.SIGNATURE)).isEmpty(),
             "COMPLETE sweep must not broadcast SIGNATURE while governance commit is PUBLISHED (unconfirmed)",
@@ -444,8 +447,8 @@ class GovernanceSignatureEpochJvmTest {
 
         // Once relay confirmation advances proposal to APPLIED, GovernanceFollowThrough repair queues SIGNATURE once.
         db.governanceProposalDao().upsert(proposal.copy(stage = GovernanceProposalStage.APPLIED))
-        FrostSigningManager.broadcastCompletedSignatureIfMissing(db, sessionId)
-        FrostSigningManager.broadcastCompletedSignatureIfMissing(db, sessionId)
+        FrostSigningManager.broadcastCompletedSignatureIfMissing(db, sessionId, alice.hex)
+        FrostSigningManager.broadcastCompletedSignatureIfMissing(db, sessionId, alice.hex)
         assertEquals(
             1,
             db.marmotInnerEventDao().getByChatRoomAndKinds(roomId, listOf(FrostSigningEvents.SIGNATURE)).size,
@@ -553,6 +556,7 @@ class GovernanceSignatureEpochJvmTest {
             listOf(
                 FrostSigningItem(
                     sessionId = sessionId,
+                    userPublicKey = alice.hex,
                     itemIndex = 0,
                     eventId = proposalId,
                     unsignedEventJson = "{}",
@@ -598,7 +602,7 @@ class GovernanceSignatureEpochJvmTest {
 
         // Repeated GovernanceFollowThrough and backfill passes remain idempotent (still 1 queued SIGNATURE).
         GovernanceFollowThrough.pass(db, alice.keyPair)
-        FrostSigningManager.broadcastCompletedSignatureIfMissing(db, sessionId)
+        FrostSigningManager.broadcastCompletedSignatureIfMissing(db, sessionId, alice.hex)
         assertEquals(
             1,
             db.marmotInnerEventDao().getByChatRoomAndKinds(roomId, listOf(FrostSigningEvents.SIGNATURE)).size,

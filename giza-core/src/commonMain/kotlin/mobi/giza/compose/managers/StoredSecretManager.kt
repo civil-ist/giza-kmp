@@ -17,6 +17,7 @@ import fr.acinq.bitcoin.PrivateKey
 import fr.acinq.bitcoin.PublicKey
 import kotlin.time.Clock
 import kotlin.time.Instant
+import mobi.giza.compose.nostr.MessageTime
 import mobi.giza.compose.bunker.GroupBunkerKeyLifecycle
 import mobi.giza.compose.cryptography.storedsecret.SecretCapsule
 import mobi.giza.compose.cryptography.storedsecret.SecretDealer
@@ -106,7 +107,7 @@ object StoredSecretManager {
         if (name.isEmpty()) throw DealRefused("A stored secret needs a label")
         if (name.length > MAX_LABEL_LENGTH) throw DealRefused("A label is at most $MAX_LABEL_LENGTH characters")
 
-        val roomKey = FrostSigningManager.completedKey(database, room.id)
+        val roomKey = FrostSigningManager.completedKey(database, room.id, userPublicKey)
             ?: throw IllegalStateException("This group has no key to hold a secret with")
         val holders = holdersOf(database, roomKey)
         check(holders.any { it.member == userPublicKey }) { "Only a holder of the group's key can store a secret with it" }
@@ -238,7 +239,7 @@ object StoredSecretManager {
         // The id is the dealer's to choose, and a dealt key is filed under it beside the room's
         // own: one that names a key this device already holds -- the room's, above all -- is
         // refused before anything is written, or the upsert below would replace that key's share.
-        if (database.dkgSessionDao().getSessionById(secretId) != null) {
+        if (database.dkgSessionDao().getSessionById(secretId, userPublicKey) != null) {
             logger.w("A deal names ${secretId.take(8)}, a key this device already holds; ignoring")
             return
         }
@@ -250,7 +251,7 @@ object StoredSecretManager {
 
         // A member who is not a holder learns that a secret was stored, and nothing about it.
         if (hostPublic !in slots) {
-            announceOnce(database, localChatRoom.chatRoom.id, ChatMessage.TYPE_STORED_SECRET_DEALT, "stored a secret with the group's admins.", event.pubKey, userPublicKey)
+            announceOnce(database, localChatRoom.chatRoom.id, ChatMessage.TYPE_STORED_SECRET_DEALT, "stored a secret with the group's admins.", event.pubKey, userPublicKey, MessageTime.claimed(event.createdAt))
             return
         }
 
@@ -268,7 +269,7 @@ object StoredSecretManager {
         }.getOrNull()?.split(":")?.takeIf { it.size == 2 && it[1] == secretId }
             ?.let { runCatching { PrivateKey(ByteVector32(it[0])) }.getOrNull() }
 
-        val roomKey = FrostSigningManager.completedKey(database, localChatRoom.chatRoom.id)
+        val roomKey = FrostSigningManager.completedKey(database, localChatRoom.chatRoom.id, userPublicKey)
         val expected = roomKey?.let { holdersOf(database, it) }
         val thresholdPublicKey = runCatching { PublicKey(ByteVector(deal.thresholdPublicKey.hexToByteArray())) }.getOrNull()
         val publicShares = runCatching { deal.publicShares.map { PublicKey(ByteVector(it.hexToByteArray())) } }.getOrNull()
@@ -338,6 +339,7 @@ object StoredSecretManager {
                     "“${deal.label.take(MAX_LABEL_LENGTH)}” couldn't be stored: $reason",
                     userPublicKey,
                     userPublicKey,
+                    Clock.System.now(),
                 )
             }
             return refuse(reason)
@@ -373,7 +375,7 @@ object StoredSecretManager {
             // Generation 0's ids are read the way a ceremony's are: from each holder's host key.
             deal.holders.forEach { holder ->
                 database.dkgSessionDao().upsert(
-                    DkgParticipantMessage(sessionId = secretId, participantPublicKey = holder.member, kind = DkgRitualEvents.HOST_KEY, payload = holder.host)
+                    DkgParticipantMessage(sessionId = secretId, userPublicKey = userPublicKey, participantPublicKey = holder.member, kind = DkgRitualEvents.HOST_KEY, payload = holder.host)
                 )
             }
             database.storedSecretDao().upsert(
@@ -398,7 +400,7 @@ object StoredSecretManager {
                 deal.holders.mapIndexed { id, holder -> StoredSecretHolder(secretId, id, holder.member, holder.host) }
             )
         }
-        announceOnce(database, localChatRoom.chatRoom.id, ChatMessage.TYPE_STORED_SECRET_DEALT, "stored “${deal.label}” with the group's admins.", event.pubKey, userPublicKey)
+        announceOnce(database, localChatRoom.chatRoom.id, ChatMessage.TYPE_STORED_SECRET_DEALT, "stored “${deal.label}” with the group's admins.", event.pubKey, userPublicKey, MessageTime.claimed(event.createdAt))
 
         sendAck(database, localChatRoom, secretId, share, userPublicKey)
 
@@ -433,7 +435,7 @@ object StoredSecretManager {
         if (secret.state != StoredSecretState.DEALING) return
         val holder = database.storedSecretDao().getHolders(secretId).firstOrNull { it.memberPublicKey == event.pubKey } ?: return
         if (holder.ackedAt != null) return
-        val key = database.dkgSessionDao().getSessionById(secretId) ?: return
+        val key = database.dkgSessionDao().getSessionById(secretId, userPublicKey) ?: return
         val expected = key.publicShareList()?.getOrNull(holder.participantId) ?: return
         val proof = StoredSecretEvents.value(event.tags, StoredSecretEvents.PROOF_TAG)
             ?.let { runCatching { ByteVector64(it) }.getOrNull() }
@@ -510,6 +512,7 @@ object StoredSecretManager {
                         announceOnce(
                             database, secret.chatRoomId, ChatMessage.TYPE_STORED_SECRET_HELD,
                             "The group now holds \u201c${secret.label}\u201d.", session.coordinatorPublicKey, secret.userPublicKey,
+                            Clock.System.now(),
                         )
                     }
                 }
@@ -548,7 +551,7 @@ object StoredSecretManager {
                 val current = database.storedSecretDao().getById(secret.id) ?: return@withWriteTransaction false to null
                 when (current.state) {
                     StoredSecretState.HELD -> {
-                        val cleared = clearShareRows(database, current.id)
+                        val cleared = clearShareRows(database, current.id, current.userPublicKey)
                         val updated = update(database, current) {
                             it.copy(
                                 state = StoredSecretState.RETIRED,
@@ -559,7 +562,7 @@ object StoredSecretManager {
                         true to if (updated.walScrubPending) updated.walScrubGeneration else null
                     }
                     StoredSecretState.RETIRED -> {
-                        val cleared = clearShareRows(database, current.id)
+                        val cleared = clearShareRows(database, current.id, current.userPublicKey)
                         val updated = if (cleared) {
                             update(database, current) {
                                 it.copy(
@@ -581,6 +584,7 @@ object StoredSecretManager {
             announceOnce(
                 database, secret.chatRoomId, ChatMessage.TYPE_STORED_SECRET_RETIRED,
                 "The group no longer holds \u201c${secret.label}\u201d. Every admin's share of it is deleted.", session.coordinatorPublicKey, secret.userPublicKey,
+                Clock.System.now(),
             )
         }
     }
@@ -626,7 +630,7 @@ object StoredSecretManager {
      */
     private suspend fun signedFor(database: GizaDatabase, secretId: HexKey, session: mobi.giza.compose.database.model.FrostSigningSession): StoredSecret? {
         val secret = database.storedSecretDao().getById(secretId) ?: return null
-        val key = database.dkgSessionDao().getSessionById(session.dkgSessionId) ?: return null
+        val key = database.dkgSessionDao().getSessionById(session.dkgSessionId, session.userPublicKey) ?: return null
         if (session.chatRoomId != secret.chatRoomId || !FrostSigningManager.isRoomCeremonyKey(database, secret.chatRoomId, key)) {
             logger.w("A signature about ${secretId.take(8)} from another group's key; ignoring")
             return null
@@ -649,7 +653,7 @@ object StoredSecretManager {
                 when (current.state) {
                     StoredSecretState.HELD, StoredSecretState.RETIRED -> false to null
                     StoredSecretState.FAILED -> {
-                        val cleared = clearShareRows(database, current.id)
+                        val cleared = clearShareRows(database, current.id, current.userPublicKey)
                         val updated = if (cleared) {
                             update(database, current) {
                                 it.copy(
@@ -663,7 +667,7 @@ object StoredSecretManager {
                         false to if (updated.walScrubPending) updated.walScrubGeneration else null
                     }
                     else -> {
-                        val cleared = clearShareRows(database, current.id)
+                        val cleared = clearShareRows(database, current.id, current.userPublicKey)
                         val updated = update(database, current) {
                             it.copy(
                                 state = StoredSecretState.FAILED,
@@ -679,15 +683,15 @@ object StoredSecretManager {
         }
         if (scrubGeneration != null) scrubSecretIfVerified(database, secret.id, scrubGeneration)
         if (transitioned) {
-            announceOnce(database, secret.chatRoomId, ChatMessage.TYPE_STORED_SECRET_FAILED, "“${secret.label}” couldn't be stored: $reason", actor, secret.userPublicKey)
+            announceOnce(database, secret.chatRoomId, ChatMessage.TYPE_STORED_SECRET_FAILED, "“${secret.label}” couldn't be stored: $reason", actor, secret.userPublicKey, Clock.System.now())
         }
     }
 
-    private suspend fun hasUnwipedShare(database: GizaDatabase, secretId: HexKey): Boolean {
-        val key = database.dkgSessionDao().getSessionById(secretId)?.takeIf { it.origin == KeyOrigin.DEALT }
+    private suspend fun hasUnwipedShare(database: GizaDatabase, secretId: HexKey, userPublicKey: HexKey): Boolean {
+        val key = database.dkgSessionDao().getSessionById(secretId, userPublicKey)?.takeIf { it.origin == KeyOrigin.DEALT }
         if (key != null) {
             if (key.secretShare != null || key.round1Random.isNotEmpty() || key.round2AuxRandom.isNotEmpty()) return true
-            if (database.keyShareDao().getGenerations(key.id).any { it.secretShare != null || it.state != ShareGenerationState.WIPED }) return true
+            if (database.keyShareDao().getGenerations(key.id, key.userPublicKey).any { it.secretShare != null || it.state != ShareGenerationState.WIPED }) return true
         }
         val secret = database.storedSecretDao().getById(secretId) ?: return false
         if (dealRows(database, secret).any { it.content.isNotEmpty() || StoredSecretEvents.parseShares(it.tags).isNotEmpty() }) return true
@@ -780,12 +784,12 @@ object StoredSecretManager {
         return true
     }
 
-    private suspend fun clearShareRows(database: GizaDatabase, secretId: HexKey): Boolean {
+    private suspend fun clearShareRows(database: GizaDatabase, secretId: HexKey, userPublicKey: HexKey): Boolean {
         var modified = false
         val now = Clock.System.now()
-        val key = database.dkgSessionDao().getSessionById(secretId)?.takeIf { it.origin == KeyOrigin.DEALT }
+        val key = database.dkgSessionDao().getSessionById(secretId, userPublicKey)?.takeIf { it.origin == KeyOrigin.DEALT }
         if (key != null) {
-            database.keyShareDao().getGenerations(key.id)
+            database.keyShareDao().getGenerations(key.id, key.userPublicKey)
                 .filter { it.secretShare != null || it.state != ShareGenerationState.WIPED }
                 .forEach { row ->
                     database.keyShareDao().upsert(row.copy(secretShare = null, state = ShareGenerationState.WIPED, wipedAt = now, updatedAt = now))
@@ -834,7 +838,11 @@ object StoredSecretManager {
         val chatRoomId = database.storedSecretDao().getById(secretId)?.chatRoomId
         val performWipe: suspend () -> Pair<Boolean, Long?> = {
             database.withWriteTransaction {
-                val didClear = clearShareRows(database, secretId)
+                // The stored secret's owner's share; with no row left to say whose, every
+                // profile's here (docs/two-profiles-in-one-group.md, D3).
+                val owners = database.storedSecretDao().getById(secretId)?.userPublicKey?.let(::listOf)
+                    ?: database.dkgSessionDao().getOwnersOf(secretId)
+                val didClear = owners.map { clearShareRows(database, secretId, it) }.any { it }
                 val current = database.storedSecretDao().getById(secretId)
                 val updated = if (didClear && current != null) {
                     update(database, current) {
@@ -894,10 +902,10 @@ object StoredSecretManager {
                     .onFailure { logger.e("Could not resume stored secret ${secret.id.take(8)}", it) }
             }
             // Signatures the room's key finished about any of them.
-            database.frostSigningSessionDao().getSessionsForChatRoom(chatRoomId)
-                .filter { it.stage == FrostSigningStage.COMPLETE && it.userPublicKey == userPublicKey }
+            database.frostSigningSessionDao().getSessionsForChatRoom(chatRoomId, userPublicKey)
+                .filter { it.stage == FrostSigningStage.COMPLETE }
                 .forEach { session ->
-                    val statements = database.frostSigningSessionDao().getItems(session.id).mapNotNull { item ->
+                    val statements = database.frostSigningSessionDao().getItems(session.id, session.userPublicKey).mapNotNull { item ->
                         val unsigned = Event.fromJsonOrNull(item.unsignedEventJson) ?: return@mapNotNull null
                         if (unsigned.kind !in StoredSecretEvents.STATEMENTS || item.signature == null) return@mapNotNull null
                         Event(item.eventId, unsigned.pubKey, unsigned.createdAt, unsigned.kind, unsigned.tags, unsigned.content, item.signature)
@@ -906,13 +914,13 @@ object StoredSecretManager {
                     val before = statements.mapNotNull { StoredSecretStatement.decode(it.content)?.secret }
                         .associateWith { id ->
                             val row = database.storedSecretDao().getById(id)
-                            Triple(row?.state, row?.walScrubPending, hasUnwipedShare(database, id))
+                            Triple(row?.state, row?.walScrubPending, hasUnwipedShare(database, id, userPublicKey))
                         }
                     runCatching { onSigned(database, session, statements) }
                         .onFailure { logger.e("Could not resume signed session ${session.id.take(8)}", it) }
                     moved += before.count { (id, prev) ->
                         val row = database.storedSecretDao().getById(id)
-                        Triple(row?.state, row?.walScrubPending, hasUnwipedShare(database, id)) != prev
+                        Triple(row?.state, row?.walScrubPending, hasUnwipedShare(database, id, userPublicKey)) != prev
                     }
                 }
         }
@@ -944,7 +952,7 @@ object StoredSecretManager {
                     }
                 }
             }
-            val shareWiped = if (hasUnwipedShare(database, secret.id)) {
+            val shareWiped = if (hasUnwipedShare(database, secret.id, secret.userPublicKey)) {
                 wipeShare(database, secret.id)
             } else {
                 val current = database.storedSecretDao().getById(secret.id)
@@ -958,7 +966,7 @@ object StoredSecretManager {
         }
         if (before.state == StoredSecretState.DEALING) {
             val mine = database.storedSecretDao().getHolders(secret.id).firstOrNull { it.memberPublicKey == userPublicKey }
-            val share = database.dkgSessionDao().getSessionById(secret.id)?.secretShare
+            val share = database.dkgSessionDao().getSessionById(secret.id, secret.userPublicKey)?.secretShare
             if (mine != null && mine.ackedAt == null && mine.declinedAt == null && share != null) {
                 sendAck(database, room, secret.id, PrivateKey(ByteVector32(share)), userPublicKey)
             }
@@ -1023,7 +1031,17 @@ object StoredSecretManager {
         return Event(id = id, pubKey = author, createdAt = createdAt, kind = kind, tags = tags, content = content, sig = "")
     }
 
-    internal suspend fun announce(database: GizaDatabase, chatRoomId: String, messageType: String, content: String, actor: HexKey, userPublicKey: HexKey) {
+    internal suspend fun announce(
+        database: GizaDatabase,
+        chatRoomId: String,
+        messageType: String,
+        content: String,
+        actor: HexKey,
+        userPublicKey: HexKey,
+        // When it happened: the member's message for what they did, this device's clock for what
+        // this device did or concluded (docs/message-timestamps.md, Phase 2).
+        at: Instant,
+    ) {
         database.chatMessageDao().upsert(
             ChatMessage(
                 senderPublicKey = actor,
@@ -1034,13 +1052,22 @@ object StoredSecretManager {
                 chatRoomId = chatRoomId,
                 content = content,
                 messageType = messageType,
+                createdAt = at,
             )
         )
     }
 
     /** [announce], once: a redelivered message writes no second line. */
-    internal suspend fun announceOnce(database: GizaDatabase, chatRoomId: String, messageType: String, content: String, actor: HexKey, userPublicKey: HexKey) {
+    internal suspend fun announceOnce(
+        database: GizaDatabase,
+        chatRoomId: String,
+        messageType: String,
+        content: String,
+        actor: HexKey,
+        userPublicKey: HexKey,
+        at: Instant,
+    ) {
         if (database.chatMessageDao().countLines(chatRoomId, messageType, actor, content) > 0) return
-        announce(database, chatRoomId, messageType, content, actor, userPublicKey)
+        announce(database, chatRoomId, messageType, content, actor, userPublicKey, at)
     }
 }

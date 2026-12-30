@@ -69,6 +69,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import mobi.giza.compose.nostr.DmRelayRouting
 import mobi.giza.compose.database.GENESIS_AT
@@ -151,6 +153,16 @@ class DatabaseChatRepository(
 ): mobi.giza.compose.repository.ChatRepository {
     val logger = Logger.withTag(TAG)
 
+    /**
+     * Whose ceremony and signing rows a screen reads: the active profile's. Each is one row per
+     * profile taking part (docs/two-profiles-in-one-group.md, D3).
+     */
+    private val activePublicKey: HexKey? get() = activeIdentity.value?.nostrPublicKey
+
+    /** The active profile, or with none [chatRoomId]'s holder, who is the profile while a room has one. */
+    private suspend fun readerOf(chatRoomId: String): HexKey? =
+        activePublicKey ?: database.chatRoomDao().findChatRoomById(chatRoomId)?.chatRoom?.userPublicKey
+
     @kotlin.concurrent.Volatile
     internal var beforeLinkPreviewEnqueueWriteForTest: (suspend () -> Unit)? = null
     internal var sendClockEpochSecondsForTest: (() -> Long)? = null
@@ -184,13 +196,13 @@ class DatabaseChatRepository(
     )
 
     override suspend fun finishFoundingInvite(chatRoomId: String): MarmotGroupCreation.FoundingInvite {
-        val (ceremony, ceremonyRoom) = MarmotGroupCreation.ceremonyOf(database, chatRoomId)
+        val (ceremony, ceremonyRoom) = MarmotGroupCreation.ceremonyOf(database, chatRoomId, checkNotNull(activePublicKey) { "No identity is signed in" })
             ?: return MarmotGroupCreation.FoundingInvite.NothingToDo
         return finishFoundingInvite(ceremony, ceremonyRoom)
     }
 
     override suspend fun uninvitedFounders(localChatRoom: LocalChatRoom): Set<HexKey> = try {
-        MarmotGroupCreation.ceremonyOf(database, localChatRoom.chatRoom.id)
+        MarmotGroupCreation.ceremonyOf(database, localChatRoom.chatRoom.id, activePublicKey ?: return emptySet())
             ?.let { (ceremony, ceremonyRoom) ->
                 MarmotGroupCreation.uninvitedFounders(database, localChatRoom, ceremony, ceremonyRoom)
             }
@@ -204,7 +216,7 @@ class DatabaseChatRepository(
         // The room's own ceremonies, not a subgroup's it hosted: a subgroup's key
         // makes the subgroup's room, which is not one of this room's groups. Every
         // one that finished, since the same people may have made several groups here.
-        database.dkgSessionDao().getOwnSessionsForChatRoom(chatRoomId)
+        database.dkgSessionDao().getOwnSessionsForChatRoom(chatRoomId, readerOf(chatRoomId) ?: return emptyList())
             .filter { it.stage == DkgRitualStage.COMPLETE }
             .mapNotNull { ceremony ->
                 val roomId = ceremony.thresholdPublicKey
@@ -222,7 +234,7 @@ class DatabaseChatRepository(
 
     override suspend fun groupsMadeIn(chatRoomId: String): List<GroupMadeHere> = try {
         val roomSubject = database.chatRoomDao().findChatRoomById(chatRoomId)?.chatRoom?.subject
-        database.dkgSessionDao().getOwnSessionsForChatRoom(chatRoomId)
+        database.dkgSessionDao().getOwnSessionsForChatRoom(chatRoomId, readerOf(chatRoomId) ?: return emptyList())
             .filter { it.stage != DkgRitualStage.FAILED }
             .map { ceremony ->
                 val roomId = ceremony.thresholdPublicKey
@@ -442,7 +454,7 @@ class DatabaseChatRepository(
     }
 
     override suspend fun groupDmRow(chatRoomId: String, userPublicKey: HexKey): mobi.giza.compose.repository.model.GroupDmRow? {
-        val key = FrostSigningManager.completedKey(database, chatRoomId) ?: return null
+        val key = FrostSigningManager.completedKey(database, chatRoomId, userPublicKey) ?: return null
         val receives = mobi.giza.compose.managers.GroupDmRelays.relaysOf(database, chatRoomId) != null
         val admin = RoomAdmins.of(database, chatRoomId)?.admins?.contains(userPublicKey) == true &&
             ShareGenerations.active(database, key).signerIds.containsKey(userPublicKey)
@@ -461,7 +473,7 @@ class DatabaseChatRepository(
         val roomId = localChatRoom.chatRoom.id
         val user = localChatRoom.chatRoom.userPublicKey
         val holds = database.inboxKeyDao().getKeys(roomId, user).any { it.secretKey != null }
-        val running = database.inboxKeyDao().getRunningCeremoniesIn(roomId).any { it.userPublicKey == user && it.isParticipant() }
+        val running = database.inboxKeyDao().getRunningCeremoniesIn(roomId, user).any { it.isParticipant() }
         val canSetUp = !holds && !running &&
             mobi.giza.compose.managers.InboxKeyRitualManager.refusal(database, localChatRoom, user) == null
         if (!holds && !running && !canSetUp) return null
@@ -505,7 +517,7 @@ class DatabaseChatRepository(
     }
 
     override suspend fun canSign(chatRoomId: String): Boolean = try {
-        FrostSigningManager.canSign(database, chatRoomId)
+        FrostSigningManager.canSign(database, chatRoomId, activePublicKey ?: return false)
     } catch (e: Throwable) {
         logger.e("Error reading whether $chatRoomId can sign", e)
         false
@@ -547,7 +559,7 @@ class DatabaseChatRepository(
             // Ignore named group/ceremony rooms, NIP-17 rooms hosting a DKG ceremony,
             // and keyed/governed groups so a 2-person group is never mistaken for a DM.
             if (!localChatRoom.chatRoom.subject.isNullOrBlank()) continue
-            if (database.dkgSessionDao().getOwnSessionsForChatRoom(localChatRoom.chatRoom.id).isNotEmpty()) continue
+            if (database.dkgSessionDao().getOwnSessionsForChatRoom(localChatRoom.chatRoom.id, userPublicKey).isNotEmpty()) continue
 
             if (localChatRoom.chatRoom.mlsGroupState != null) {
                 val mlsGroup = runCatching { localChatRoom.chatRoom.toMlsGroup() }.getOrNull() ?: continue
@@ -1186,6 +1198,8 @@ class DatabaseChatRepository(
                 messageType = ChatMessage.TYPE_AGENT_APPROVAL_REPLY,
                 directMessageRecipientPublicKey = null,
                 threadRootEventId = normalizedRoot,
+                // The inner event's own time, so this device shows what every other one does.
+                createdAt = Instant.fromEpochSeconds(createdAt),
             )
         )
     }
@@ -1447,6 +1461,9 @@ class DatabaseChatRepository(
                         replyToMessageId = effectiveReplyToMessageId,
                         replyToEventId = normalizedReplyToEventId,
                         threadRootEventId = normalizedThreadRootId,
+                        // The inner event's time, after any bump above: the time every other
+                        // member and the sender's other devices see (docs/message-timestamps.md, F2).
+                        createdAt = Instant.fromEpochSeconds(effectiveCreatedAt),
                     )
                 )
                 marmotInnerEventId
@@ -1589,6 +1606,8 @@ class DatabaseChatRepository(
                         replyToMessageId = effectiveReplyToMessageId,
                         replyToEventId = canonicalReplyToEventId,
                         expiresAt = payload.expiresAt,
+                        // The rumor's time, as the recipients file it (docs/message-timestamps.md, F2).
+                        createdAt = payload.createdAt,
                     )
                 )
                 giftWrapPayloadId
@@ -1962,7 +1981,7 @@ class DatabaseChatRepository(
     override suspend fun adminFloor(chatRoomId: String): Int {
         val room = database.chatRoomDao().findChatRoomById(chatRoomId) ?: return 1
         val group = runCatching { room.chatRoom.toMlsGroup() }.getOrNull() ?: return 1
-        return AdminGovernance.adminFloor(database, chatRoomId, group)
+        return AdminGovernance.adminFloor(database, chatRoomId, group, activePublicKey ?: room.chatRoom.userPublicKey)
     }
 
     override suspend fun governanceStatus(chatRoomId: String): GovernanceStatus? {
@@ -1992,7 +2011,7 @@ class DatabaseChatRepository(
             else -> {
                 // A row whose state this build cannot read has no rules to read either.
                 val group = runCatching { chatRoom.toMlsGroup() }.getOrNull() ?: return emptyMap()
-                val context = AdminGovernance.context(group, me, AdminGovernance.adminFloor(database, chatRoom.id, group))
+                val context = AdminGovernance.context(group, me, AdminGovernance.adminFloor(database, chatRoom.id, group, me))
                 val engine = database.marmotEngine
                 context.copy(
                     hasLeft = hasLeft,
@@ -2014,14 +2033,15 @@ class DatabaseChatRepository(
      * docs/admin-change-rotation.md, Phase 3.
      */
     private suspend fun withShares(localChatRoom: LocalChatRoom, context: MemberActionContext): MemberActionContext {
-        val key = AdminGovernance.keyOf(database, localChatRoom.chatRoom.id) ?: return context
+        val me = activePublicKey ?: localChatRoom.chatRoom.userPublicKey
+        val key = AdminGovernance.keyOf(database, localChatRoom.chatRoom.id, me) ?: return context
         val holders = ShareGenerations.active(database, key).roster
             .filter { it.standing == ShareStanding.LIVE }
             .map { it.memberPublicKey }
             .toSet()
-        val pending = AdminGovernance.adminChangeHold(database, localChatRoom)?.let { hold ->
+        val pending = AdminGovernance.adminChangeHold(database, localChatRoom, me)?.let { hold ->
             val waitingOn = (hold as? RotationHold.Running)
-                ?.let { database.shareRefreshDao().getSessionById(it.refreshId) }
+                ?.let { database.shareRefreshDao().getSessionById(it.refreshId, me) }
                 ?.let { ShareRefreshManager.progress(database, it)?.waitingOn }
                 .orEmpty()
             MemberActionBlocker.RotationPending(waitingOn.toSet())
@@ -2069,16 +2089,19 @@ class DatabaseChatRepository(
     }
 
     override suspend fun holdsShare(localChatRoom: LocalChatRoom, memberPublicKey: HexKey): Boolean =
-        runCatching { ShareRefreshManager.liveIdOf(database, localChatRoom, memberPublicKey) != null }.getOrDefault(false)
+        runCatching {
+            ShareRefreshManager.liveIdOf(database, localChatRoom, activePublicKey ?: localChatRoom.chatRoom.userPublicKey, memberPublicKey) != null
+        }.getOrDefault(false)
 
     /** The key the room's Shares section is about: the one its key state names, else the one this device signs it with. */
     private suspend fun shareKeyOf(localChatRoom: LocalChatRoom): DkgSession? {
         val roomId = localChatRoom.chatRoom.id
-        return GroupKeyStateManager.keyStateFor(database, roomId)?.dkgSessionId?.let { database.dkgSessionDao().getSessionById(it) }
+        val me = activePublicKey ?: localChatRoom.chatRoom.userPublicKey
+        return GroupKeyStateManager.keyStateFor(database, roomId)?.dkgSessionId?.let { database.dkgSessionDao().getSessionById(it, me) }
             ?.takeIf { it.stage == DkgRitualStage.COMPLETE }
-            ?: FrostSigningManager.completedKey(database, roomId)
+            ?: FrostSigningManager.completedKey(database, roomId, me)
             ?: database.dkgSessionDao()
-                .getCompletedSessionsForUser(localChatRoom.chatRoom.userPublicKey.lowercase())
+                .getCompletedSessionsForUser(me)
                 .firstOrNull { key ->
                     val threshold = key.thresholdPublicKey ?: return@firstOrNull false
                     mobi.giza.compose.managers.SharedKeyDerivation.marmotGroupId(threshold).equals(roomId, ignoreCase = true)
@@ -2093,8 +2116,8 @@ class DatabaseChatRepository(
         if (shares.roster.isEmpty()) return null
         val names = localChatRoom.localParticipants.associate { it.participant.participantPublicKey to it.profile?.humanReadableNameOrPubkey() }
         fun nameOf(member: HexKey) = names[member] ?: member.take(8)
-        val refreshes = database.shareRefreshDao().getSessionsForKey(key.id)
-        val repairs = database.shareRepairDao().getSessionsForKey(key.id)
+        val refreshes = database.shareRefreshDao().getSessionsForKey(key.id, key.userPublicKey)
+        val repairs = database.shareRepairDao().getSessionsForKey(key.id, key.userPublicKey)
         val pending = refreshes.mapNotNull { session ->
             when (ShareRefreshManager.pendingApproval(database, session)) {
                 ShareRefreshApprovalStep.DEAL -> {
@@ -2233,8 +2256,8 @@ class DatabaseChatRepository(
         val signed = GroupKeyStateManager.signedStateFor(database, localChatRoom.chatRoom.id)
         if ((signed?.keyState?.generation ?: 0) >= generation) return null
         val signing = database.frostSigningSessionDao()
-        val open = signing.getOpenSessionsForKey(key.id).firstOrNull { session ->
-            (session.generation ?: 0) == generation && signing.getItems(session.id).singleOrNull()
+        val open = signing.getOpenSessionsForKey(key.id, key.userPublicKey).firstOrNull { session ->
+            (session.generation ?: 0) == generation && signing.getItems(session.id, session.userPublicKey).singleOrNull()
                 ?.let { Event.fromJsonOrNull(it.unsignedEventJson)?.kind } == GroupKeyStateEvent.KIND
         } ?: return null
         return SharesSummary.Running(
@@ -2246,11 +2269,16 @@ class DatabaseChatRepository(
         )
     }
 
-    override fun observeSharesInputs(chatRoomId: String): Flow<Unit> = combine(
-        database.groupKeyStateDao().observeByChatRoomId(chatRoomId),
-        database.frostSigningSessionDao().observeSessionsForChatRoom(chatRoomId),
-        database.shareRefreshDao().observeSessionsForRoom(chatRoomId),
-    ) { _, _, _ -> }
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    override fun observeSharesInputs(chatRoomId: String): Flow<Unit> =
+        activeIdentity.map { it?.nostrPublicKey }.distinctUntilChanged().flatMapLatest { me ->
+            if (me == null) return@flatMapLatest flowOf(Unit)
+            combine(
+                database.groupKeyStateDao().observeByChatRoomId(chatRoomId),
+                database.frostSigningSessionDao().observeSessionsForChatRoom(chatRoomId, me),
+                database.shareRefreshDao().observeSessionsForRoom(chatRoomId, me),
+            ) { _, _, _ -> }
+        }
 
     private fun failureOf(t: Throwable?): String? = t?.let { it.message ?: it::class.simpleName ?: "Unknown error" }
 
@@ -2280,13 +2308,13 @@ class DatabaseChatRepository(
     }.getOrNull()
 
     override suspend fun approveShares(localChatRoom: LocalChatRoom, approval: SharesSummary.PendingApproval): String? {
-        val (_, privateKey) = privateKeyOrNull() ?: return "This identity cannot sign"
+        val (me, privateKey) = privateKeyOrNull() ?: return "This identity cannot sign"
         return failureOf(runCatching {
             when (approval.kind) {
                 SharesSummary.PendingApproval.Kind.REFRESH_DEAL ->
-                    ShareRefreshManager.approve(database, localChatRoom, approval.sessionId, privateKey)
+                    ShareRefreshManager.approve(database, localChatRoom, approval.sessionId, me, privateKey)
                 SharesSummary.PendingApproval.Kind.REPAIR_HELP ->
-                    ShareRepairManager.approve(database, localChatRoom, approval.sessionId, privateKey)
+                    ShareRepairManager.approve(database, localChatRoom, approval.sessionId, me, privateKey)
             }
         }.exceptionOrNull())
     }
@@ -2298,7 +2326,9 @@ class DatabaseChatRepository(
     }
 
     override suspend fun abandonRotation(localChatRoom: LocalChatRoom, sessionId: String): String? =
-        failureOf(runCatching { ShareRefreshManager.abandon(database, localChatRoom, sessionId) }.exceptionOrNull())
+        failureOf(runCatching {
+            ShareRefreshManager.abandon(database, localChatRoom, sessionId, activePublicKey ?: error("No identity is signed in"))
+        }.exceptionOrNull())
 
     override suspend fun askToBeRepaired(localChatRoom: LocalChatRoom): String? {
         val (me, privateKey) = privateKeyOrNull() ?: return "This identity cannot sign"
@@ -2307,7 +2337,7 @@ class DatabaseChatRepository(
         val hasMissingLiveShare = shares.secretShare == null && shares.roster.any {
             it.memberPublicKey.equals(me, ignoreCase = true) && it.standing == ShareStanding.LIVE
         }
-        val openOwnRepairs = database.shareRepairDao().getSessionsForKey(key.id)
+        val openOwnRepairs = database.shareRepairDao().getSessionsForKey(key.id, me)
             .filter {
                 it.targetPublicKey.equals(me, ignoreCase = true) &&
                     it.generation == shares.generation &&
@@ -2320,13 +2350,13 @@ class DatabaseChatRepository(
             }.getOrElse { return failureOf(it) }
             if (recovered) {
                 openOwnRepairs.forEach { openRepair ->
-                    ShareRepairManager.abandon(database, openRepair.id)
+                    ShareRepairManager.abandon(database, openRepair.id, openRepair.userPublicKey)
                 }
                 return null
             }
         }
         for (openRepair in openOwnRepairs) {
-            if (!ShareRepairManager.abandon(database, openRepair.id)) {
+            if (!ShareRepairManager.abandon(database, openRepair.id, openRepair.userPublicKey)) {
                 val leadership = DeviceCeremonyLeadership.resolveForShareRepairTarget(
                     database = database,
                     userPublicKey = me,

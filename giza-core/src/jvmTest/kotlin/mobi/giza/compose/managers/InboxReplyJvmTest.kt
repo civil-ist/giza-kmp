@@ -57,8 +57,8 @@ class InboxReplyJvmTest {
         alice = devices[0]; bob = devices[1]; carol = devices[2]; dineo = devices[3]
         InboxKeyRitualManager.propose(alice.db, alice.room(), alice.publicKey, alice.secret)
         harness.pump()
-        val announcement = alice.db.frostSigningSessionDao().getSessionsForChatRoom(harness.roomId).single()
-        FrostSigningManager.approve(bob.db, bob.room(), announcement.id)
+        val announcement = alice.db.frostSigningSessionDao().getSessionsForChatRoom(harness.roomId, alice.publicKey).single()
+        FrostSigningManager.approve(bob.db, bob.room(), announcement.id, bob.publicKey)
         harness.pump()
 
         val e = alice.keys().single().publicKey
@@ -71,7 +71,7 @@ class InboxReplyJvmTest {
     private suspend fun conversationId(): String = alice.db.groupInboxDao().getMessages(harness.roomId).first { !it.outgoing }.conversationId
 
     private suspend fun session(on: GroupInboxHarness.Device, id: String): FrostSigningSession =
-        assertNotNull(on.db.frostSigningSessionDao().getSessionById(id))
+        assertNotNull(on.db.frostSigningSessionDao().getSessionById(id, on.publicKey))
 
     /** Zola announces a decoupled key, and Alice's device has heard it. */
     private suspend fun zolaAnnounces(on: GroupInboxHarness.Device) {
@@ -97,8 +97,8 @@ class InboxReplyJvmTest {
         announced()
         val sessionId = InboxReplies.propose(alice.db, alice.room(), alice.publicKey, conversationId(), "Yes, on Thursday.").id
         harness.pump()
-        assertTrue(FrostSigningManager.isAwaitingApproval(session(bob, sessionId), bob.db.frostSigningSessionDao().getItems(sessionId)), "Bob is asked")
-        FrostSigningManager.approve(bob.db, bob.room(), sessionId)
+        assertTrue(FrostSigningManager.isAwaitingApproval(session(bob, sessionId), bob.db.frostSigningSessionDao().getItems(sessionId, bob.publicKey)), "Bob is asked")
+        FrostSigningManager.approve(bob.db, bob.room(), sessionId, bob.publicKey)
         harness.pump()
         assertEquals(FrostSigningStage.COMPLETE, session(alice, sessionId).stage)
 
@@ -120,7 +120,7 @@ class InboxReplyJvmTest {
         zolaAnnounces(alice)
         val sessionId = InboxReplies.propose(alice.db, alice.room(), alice.publicKey, conversationId(), "To your new key").id
         harness.pump()
-        FrostSigningManager.approve(bob.db, bob.room(), sessionId)
+        FrostSigningManager.approve(bob.db, bob.room(), sessionId, bob.publicKey)
         harness.pump()
         assertEquals("To your new key", zolaOpens(zolaEncryption, sessionId).content)
     }
@@ -130,7 +130,7 @@ class InboxReplyJvmTest {
         announced()
         val sessionId = InboxReplies.propose(alice.db, alice.room(), alice.publicKey, conversationId(), "For the record").id
         harness.pump()
-        FrostSigningManager.approve(bob.db, bob.room(), sessionId)
+        FrostSigningManager.approve(bob.db, bob.room(), sessionId, bob.publicKey)
         harness.pump()
 
         val copy = alice.db.groupInboxDao().getPublicationsFor(sessionId).single { it.recipientPublicKey == harness.roomId }
@@ -145,10 +145,10 @@ class InboxReplyJvmTest {
         announced()
         val sessionId = InboxReplies.propose(alice.db, alice.room(), alice.publicKey, conversationId(), "Again").id
         harness.pump()
-        FrostSigningManager.approve(bob.db, bob.room(), sessionId)
+        FrostSigningManager.approve(bob.db, bob.room(), sessionId, bob.publicKey)
         harness.pump()
         val first = alice.db.groupInboxDao().getPublicationsFor(sessionId).map { it.eventId }.toSet()
-        assertTrue(InboxReplies.sendAgain(alice.db, sessionId))
+        assertTrue(InboxReplies.sendAgain(alice.db, sessionId, alice.publicKey))
         val all = alice.db.groupInboxDao().getPublicationsFor(sessionId).map { it.eventId }.toSet()
         assertEquals(4, all.size, "new wraps of the same seals")
         assertTrue(all.containsAll(first))
@@ -247,7 +247,7 @@ class InboxReplyJvmTest {
         val sealed = assertNotNull(alice.db.groupInboxDao().getSigning(sessionId)?.manifest)
         assertNull(InboxReplyManifest.open(sealed, Crypto.sha256("any key dineo could have".encodeToByteArray())))
 
-        val items = alice.db.frostSigningSessionDao().getItems(sessionId).map { Event.fromJson(it.unsignedEventJson) }
+        val items = alice.db.frostSigningSessionDao().getItems(sessionId, alice.publicKey).map { Event.fromJson(it.unsignedEventJson) }
         assertEquals("A private reply from the group's inbox", ProposedEvent.summarize(items.first()).label)
         items.forEach { seal ->
             assertTrue("Private words" !in seal.content && zolaKey !in seal.content && seal.tags.none { zolaKey in it })

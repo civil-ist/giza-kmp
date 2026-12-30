@@ -175,6 +175,7 @@ class DatabaseStateRollbackJvmTest {
                 listOf(
                     FrostSigningItem(
                         sessionId = sessionId,
+                        userPublicKey = user,
                         itemIndex = 0,
                         eventId = "a4".repeat(32),
                         unsignedEventJson = """{"kind":1,"content":"pre-partial"}""",
@@ -214,8 +215,8 @@ class DatabaseStateRollbackJvmTest {
 
             // Simulate FROST partial-signing atomic advance.
             db2.withMonotonicStateAdvance {
-                val s = assertNotNull(db2.frostSigningSessionDao().getSessionById(sessionId))
-                val items = db2.frostSigningSessionDao().getItems(sessionId)
+                val s = assertNotNull(db2.frostSigningSessionDao().getSessionById(sessionId, user))
+                val items = db2.frostSigningSessionDao().getItems(sessionId, user)
                 db2.frostSigningSessionDao().upsertSessionAndItems(
                     s.copy(ownPartialSignedAt = Instant.fromEpochSeconds(1_700_000_200L)),
                     items.map { it.copy(nonceRandom = "") },
@@ -237,7 +238,7 @@ class DatabaseStateRollbackJvmTest {
         val rolledBack = openPersistent(appDir)
         try {
             assertFailsWith<DatabaseStateRollbackException> {
-                rolledBack.frostSigningSessionDao().getSessionById(sessionId)
+                rolledBack.frostSigningSessionDao().getSessionById(sessionId, user)
             }
         } finally {
             rolledBack.close()
@@ -366,6 +367,7 @@ class DatabaseStateRollbackJvmTest {
                     listOf(
                         FrostSigningItem(
                             sessionId = sessionId,
+                            userPublicKey = user,
                             itemIndex = 0,
                             eventId = "c4".repeat(32),
                             unsignedEventJson = """{"kind":1,"content":"live-nonce"}""",
@@ -389,8 +391,8 @@ class DatabaseStateRollbackJvmTest {
                 db.useWriterConnection { tx ->
                     tx.immediateTransaction {
                         db.withMonotonicStateAdvance {
-                            val s = assertNotNull(db.frostSigningSessionDao().getSessionById(sessionId))
-                            val items = db.frostSigningSessionDao().getItems(sessionId)
+                            val s = assertNotNull(db.frostSigningSessionDao().getSessionById(sessionId, user))
+                            val items = db.frostSigningSessionDao().getItems(sessionId, user)
                             db.frostSigningSessionDao().upsertSessionAndItems(
                                 s.copy(ownPartialSignedAt = Instant.fromEpochSeconds(1_700_000_200L)),
                                 items.map { it.copy(nonceRandom = "") },
@@ -417,9 +419,9 @@ class DatabaseStateRollbackJvmTest {
         restoreDbAndDek(dirA, preCommitSnapshot)
         openPersistent(dirA).let { quarantined ->
             try {
-                val s = assertNotNull(quarantined.frostSigningSessionDao().getSessionById(sessionId))
+                val s = assertNotNull(quarantined.frostSigningSessionDao().getSessionById(sessionId, user))
                 assertEquals(FrostSigningStage.FAILED, s.stage, "Ambiguous pre-commit restore MUST fail in-flight FROST session")
-                assertEquals("", quarantined.frostSigningSessionDao().getItems(sessionId).single().nonceRandom, "Live FROST nonce MUST be wiped")
+                assertEquals("", quarantined.frostSigningSessionDao().getItems(sessionId, user).single().nonceRandom, "Live FROST nonce MUST be wiped")
                 val report = assertNotNull(quarantined.lastAmbiguousRecoveryReport())
                 assertEquals(1L, report.previousEpoch)
                 assertEquals(2L, report.recoveredEpoch)
@@ -444,7 +446,7 @@ class DatabaseStateRollbackJvmTest {
         openPersistent(dirA).let { blocked ->
             try {
                 val err = assertFailsWith<DatabaseStateRollbackException> {
-                    blocked.frostSigningSessionDao().getSessionById(sessionId)
+                    blocked.frostSigningSessionDao().getSessionById(sessionId, user)
                 }
                 assertFalse(err.isAmbiguousPendingRecovery)
             } finally {
@@ -459,7 +461,7 @@ class DatabaseStateRollbackJvmTest {
         restoreDbAndDek(dirA, committedPostSqliteSnapshot)
         openPersistent(dirA).let { recovered ->
             try {
-                val items = recovered.frostSigningSessionDao().getItems(sessionId)
+                val items = recovered.frostSigningSessionDao().getItems(sessionId, user)
                 assertEquals("", items.single().nonceRandom, "wiped FROST nonce must stay wiped")
                 assertNull(recovered.lastAmbiguousRecoveryReport(), "Committed C+1 recovery must not trigger quarantine")
                 assertEquals(2L, recovered.secretCipherHolder.currentCommittedStateEpoch())
@@ -622,6 +624,7 @@ class DatabaseStateRollbackJvmTest {
             db1.dkgSessionDao().upsert(
                 DkgParticipantMessage(
                     sessionId = dkgId,
+                    userPublicKey = usHex,
                     participantPublicKey = peerHex,
                     kind = DkgRitualEvents.HOST_KEY,
                     payload = peerHex,
@@ -630,6 +633,7 @@ class DatabaseStateRollbackJvmTest {
             db1.dkgSessionDao().upsert(
                 DkgParticipantMessage(
                     sessionId = dkgId,
+                    userPublicKey = usHex,
                     participantPublicKey = usHex,
                     kind = DkgRitualEvents.HOST_KEY,
                     payload = usHex,
@@ -654,6 +658,7 @@ class DatabaseStateRollbackJvmTest {
                     listOf(
                         FrostSigningItem(
                             sessionId = sid,
+                            userPublicKey = usHex,
                             itemIndex = 0,
                             eventId = sid,
                             unsignedEventJson = """{"kind":1,"content":"$sid"}""",
@@ -672,10 +677,10 @@ class DatabaseStateRollbackJvmTest {
 
             // Reopen both wraps in a single reopenInbox sweep: each wrap MUST advance its own epoch!
             assertEquals(2, db1.nostrDao().reopenInbox(us))
-            assertEquals(FrostSigningStage.FAILED, db1.frostSigningSessionDao().getSessionById(session1)?.stage)
-            assertEquals(FrostSigningStage.FAILED, db1.frostSigningSessionDao().getSessionById(session2)?.stage)
-            assertEquals("", db1.frostSigningSessionDao().getItems(session1).single().nonceRandom)
-            assertEquals("", db1.frostSigningSessionDao().getItems(session2).single().nonceRandom)
+            assertEquals(FrostSigningStage.FAILED, db1.frostSigningSessionDao().getSessionById(session1, usHex)?.stage)
+            assertEquals(FrostSigningStage.FAILED, db1.frostSigningSessionDao().getSessionById(session2, usHex)?.stage)
+            assertEquals("", db1.frostSigningSessionDao().getItems(session1, usHex).single().nonceRandom)
+            assertEquals("", db1.frostSigningSessionDao().getItems(session2, usHex).single().nonceRandom)
             assertEquals(3L, db1.secretCipherHolder.currentCommittedStateEpoch())
             assertEquals(
                 PlatformStateEpochSnapshot(committedEpoch = 3L, pendingEpoch = null),
@@ -715,6 +720,7 @@ class DatabaseStateRollbackJvmTest {
                 db.dkgSessionDao().upsert(
                     DkgParticipantMessage(
                         sessionId = dkgId,
+                        userPublicKey = usHex,
                         participantPublicKey = peerHex,
                         kind = DkgRitualEvents.HOST_KEY,
                         payload = peerHex,
@@ -723,6 +729,7 @@ class DatabaseStateRollbackJvmTest {
                 db.dkgSessionDao().upsert(
                     DkgParticipantMessage(
                         sessionId = dkgId,
+                        userPublicKey = usHex,
                         participantPublicKey = usHex,
                         kind = DkgRitualEvents.HOST_KEY,
                         payload = usHex,
@@ -747,6 +754,7 @@ class DatabaseStateRollbackJvmTest {
                         listOf(
                             FrostSigningItem(
                                 sessionId = sid,
+                                userPublicKey = usHex,
                                 itemIndex = 0,
                                 eventId = sid,
                                 unsignedEventJson = """{"kind":1,"content":"$sid"}""",
@@ -760,7 +768,7 @@ class DatabaseStateRollbackJvmTest {
                 db.flushPendingStateEpochCommit()
                 assertEquals(1, db.nostrDao().reopenInbox(us))
                 assertEquals(2L, db.secretCipherHolder.currentCommittedStateEpoch())
-                assertEquals("f2".repeat(32), db.frostSigningSessionDao().getItems(session2).single().nonceRandom)
+                assertEquals("f2".repeat(32), db.frostSigningSessionDao().getItems(session2, usHex).single().nonceRandom)
                 db.scrubFreedPagesVerified()
             } finally {
                 db.close()
@@ -775,7 +783,7 @@ class DatabaseStateRollbackJvmTest {
                 db.flushPendingStateEpochCommit()
                 assertEquals(1, db.nostrDao().reopenInbox(us))
                 assertEquals(3L, db.secretCipherHolder.currentCommittedStateEpoch())
-                assertEquals("", db.frostSigningSessionDao().getItems(session2).single().nonceRandom)
+                assertEquals("", db.frostSigningSessionDao().getItems(session2, usHex).single().nonceRandom)
             } finally {
                 db.close()
             }
@@ -786,7 +794,7 @@ class DatabaseStateRollbackJvmTest {
         openPersistent(appDirB).let { rolledBack ->
             try {
                 assertFailsWith<DatabaseStateRollbackException> {
-                    rolledBack.frostSigningSessionDao().getItems(session2)
+                    rolledBack.frostSigningSessionDao().getItems(session2, usHex)
                 }
             } finally {
                 rolledBack.close()
@@ -939,6 +947,7 @@ class DatabaseStateRollbackJvmTest {
             db.dkgSessionDao().upsert(
                 DkgParticipantMessage(
                     sessionId = dkgId,
+                    userPublicKey = usHex,
                     participantPublicKey = peerHex,
                     kind = DkgRitualEvents.HOST_KEY,
                     payload = peerHex,
@@ -947,6 +956,7 @@ class DatabaseStateRollbackJvmTest {
             db.dkgSessionDao().upsert(
                 DkgParticipantMessage(
                     sessionId = dkgId,
+                    userPublicKey = usHex,
                     participantPublicKey = usHex,
                     kind = DkgRitualEvents.HOST_KEY,
                     payload = usHex,
@@ -971,6 +981,7 @@ class DatabaseStateRollbackJvmTest {
                     listOf(
                         FrostSigningItem(
                             sessionId = sid,
+                            userPublicKey = usHex,
                             itemIndex = 0,
                             eventId = sid,
                             unsignedEventJson = """{"kind":1,"content":"$sid"}""",
@@ -1016,8 +1027,8 @@ class DatabaseStateRollbackJvmTest {
                 repository.reopenInbox(publicUs)
             }
             // Wrap 1 committed in SQLite (session1 failed), wrap 2 was NEVER processed (session2 still live)!
-            assertEquals(FrostSigningStage.FAILED, db.frostSigningSessionDao().getSessionById(session1)?.stage)
-            assertEquals(FrostSigningStage.COLLECTING_PARTIAL_SIGNATURES, db.frostSigningSessionDao().getSessionById(session2)?.stage)
+            assertEquals(FrostSigningStage.FAILED, db.frostSigningSessionDao().getSessionById(session1, usHex)?.stage)
+            assertEquals(FrostSigningStage.COLLECTING_PARTIAL_SIGNATURES, db.frostSigningSessionDao().getSessionById(session2, usHex)?.stage)
 
             // 2. Structural latch check: while prior flush failed, ANY new nested outer-@Transaction write MUST fail closed!
             assertFailsWith<DatabaseStateRollbackException> {
@@ -1034,7 +1045,7 @@ class DatabaseStateRollbackJvmTest {
             assertTrue(db.flushPendingStateEpochCommit())
             assertEquals(2L, db.secretCipherHolder.currentCommittedStateEpoch())
             assertEquals(1, repository.reopenInbox(publicUs))
-            assertEquals(FrostSigningStage.FAILED, db.frostSigningSessionDao().getSessionById(session2)?.stage)
+            assertEquals(FrostSigningStage.FAILED, db.frostSigningSessionDao().getSessionById(session2, usHex)?.stage)
             assertEquals(3L, db.secretCipherHolder.currentCommittedStateEpoch())
             assertEquals(
                 PlatformStateEpochSnapshot(committedEpoch = 3L, pendingEpoch = null),
@@ -1269,6 +1280,7 @@ class DatabaseStateRollbackJvmTest {
                     listOf(
                         FrostSigningItem(
                             sessionId = sessionId,
+                            userPublicKey = aliceHex,
                             itemIndex = 0,
                             eventId = "d8".repeat(32),
                             unsignedEventJson = """{"kind":1,"content":"recovery-test"}""",
@@ -1340,9 +1352,9 @@ class DatabaseStateRollbackJvmTest {
                 assertTrue(recovered.marmotRetainedEpochSecretDao().getMarmotRetainedEpochSecretForChatRoomId(roomId).isEmpty())
                 assertTrue(recovered.marmotPublishObligationDao().getAll().isEmpty())
 
-                val frostSession = assertNotNull(recovered.frostSigningSessionDao().getSessionById(sessionId))
+                val frostSession = assertNotNull(recovered.frostSigningSessionDao().getSessionById(sessionId, aliceHex))
                 assertEquals(FrostSigningStage.FAILED, frostSession.stage)
-                assertEquals("", recovered.frostSigningSessionDao().getItems(sessionId).single().nonceRandom)
+                assertEquals("", recovered.frostSigningSessionDao().getItems(sessionId, aliceHex).single().nonceRandom)
 
                 val confed = assertNotNull(recovered.confederationCeremonyDao().getCeremony("confed-recovery"))
                 assertNull(confed.dealerSeeds)
@@ -1453,6 +1465,7 @@ class DatabaseStateRollbackJvmTest {
                     listOf(
                         FrostSigningItem(
                             sessionId = sessionId,
+                            userPublicKey = user,
                             itemIndex = 0,
                             eventId = "e8".repeat(32),
                             unsignedEventJson = """{"kind":1,"content":"scrub-test"}""",
@@ -1462,7 +1475,7 @@ class DatabaseStateRollbackJvmTest {
                     ),
                 )
                 anchorId = assertNotNull(db.secretCipherHolder.currentAnchorIdForTest())
-                rawLiveNonceCiphertext = db.rawFrostSigningSessionDao().getItems(sessionId).single().nonceRandom
+                rawLiveNonceCiphertext = db.rawFrostSigningSessionDao().getItems(sessionId, user).single().nonceRandom
                 assertTrue(DatabaseSecretCipher.isEncryptedText(rawLiveNonceCiphertext))
             } finally {
                 db.close()
@@ -1483,8 +1496,8 @@ class DatabaseStateRollbackJvmTest {
                     db.useWriterConnection { tx ->
                         tx.immediateTransaction {
                             db.withMonotonicStateAdvance {
-                                val s = assertNotNull(db.frostSigningSessionDao().getSessionById(sessionId))
-                                val items = db.frostSigningSessionDao().getItems(sessionId)
+                                val s = assertNotNull(db.frostSigningSessionDao().getSessionById(sessionId, user))
+                                val items = db.frostSigningSessionDao().getItems(sessionId, user)
                                 db.frostSigningSessionDao().upsertSessionAndItems(
                                     s.copy(stage = FrostSigningStage.FAILED, failureReason = "interrupted"),
                                     items.map { it.copy(nonceRandom = "") },
@@ -1516,7 +1529,7 @@ class DatabaseStateRollbackJvmTest {
             openPersistent(appDir).let { blocked ->
                 try {
                     assertFailsWith<DatabaseSecretKeyException> {
-                        blocked.frostSigningSessionDao().getSessionById(sessionId)
+                        blocked.frostSigningSessionDao().getSessionById(sessionId, user)
                     }
                 } finally {
                     blocked.close()
@@ -1536,7 +1549,7 @@ class DatabaseStateRollbackJvmTest {
         //    pre-wipe ciphertext from all aux.db* files on disk, and retires epoch 1 to steady 2!
         openPersistent(appDir).let { recovered ->
             try {
-                assertEquals("", recovered.frostSigningSessionDao().getItems(sessionId).single().nonceRandom)
+                assertEquals("", recovered.frostSigningSessionDao().getItems(sessionId, user).single().nonceRandom)
                 assertEquals(2L, recovered.secretCipherHolder.currentCommittedStateEpoch())
                 assertEquals(
                     PlatformStateEpochSnapshot(committedEpoch = 2L, pendingEpoch = null),

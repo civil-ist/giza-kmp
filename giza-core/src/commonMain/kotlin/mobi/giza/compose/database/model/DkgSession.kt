@@ -4,7 +4,6 @@ import androidx.room3.ColumnInfo
 import androidx.room3.Entity
 import androidx.room3.ForeignKey
 import androidx.room3.Index
-import androidx.room3.PrimaryKey
 import mobi.giza.compose.database.model.traits.LocalStoreEntity
 import mobi.giza.compose.database.model.traits.TimestampedEntity
 import mobi.giza.compose.database.model.types.DkgApprovalStep
@@ -33,6 +32,11 @@ import kotlin.time.Instant
  * assumption `MlsGroupState` already relies on.
  */
 @Entity(
+    // One row per profile taking part (docs/two-profiles-in-one-group.md, D3). The id is
+    // minted by the coordinator and carried on the wire, so it is the same string for every
+    // participant, and two profiles on one phone are two participants: keyed by the id alone,
+    // the second found the first one's row and ran behind its secrets.
+    primaryKeys = ["id", "userPublicKey"],
     foreignKeys = [
         ForeignKey(
             entity = ChatRoom::class,
@@ -46,8 +50,7 @@ import kotlin.time.Instant
     ],
 )
 data class DkgSession(
-    /** Minted by the coordinator, carried on every message as `dkg_session`. */
-    @PrimaryKey
+    /** Minted by the coordinator, carried on every message as `dkg_session`: the ceremony, not the row. */
     val id: String,
 
     val chatRoomId: String,
@@ -55,7 +58,10 @@ data class DkgSession(
     /** The member running the ritual — by construction, the room's creator. */
     val coordinatorPublicKey: HexKey,
 
-    /** Whose device this row belongs to, for multi-account support. */
+    /**
+     * Whose profile this row is, and the other half of the key. It says whose secrets the row
+     * holds, so a read by [id] alone is a read of somebody else's: every query names it.
+     */
     val userPublicKey: HexKey,
 
     /** The `t` of t-of-n, taken from the quorum chosen when the group was made. */

@@ -95,7 +95,7 @@ object GroupEcdhManager {
 
     suspend fun contextFor(database: GizaDatabase, room: LocalChatRoom, userPublicKey: HexKey, nostrPrivateKey: ByteArray): RoomContext? {
         val roomId = room.chatRoom.id
-        val key = FrostSigningManager.completedKey(database, roomId) ?: return null
+        val key = FrostSigningManager.completedKey(database, roomId, userPublicKey) ?: return null
         val thresholdPublicKey = key.thresholdPublicKey ?: return null
         val shares = ShareGenerations.active(database, key)
         val secretShare = shares.secretShare ?: return null

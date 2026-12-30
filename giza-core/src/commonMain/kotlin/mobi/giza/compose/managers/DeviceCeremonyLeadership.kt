@@ -1599,14 +1599,15 @@ object DeviceCeremonyLeadership {
     internal suspend fun isTerminalCeremonySession(
         database: GizaDatabase,
         sessionId: HexKey,
+        userPublicKey: HexKey,
     ): Boolean? {
-        database.dkgSessionDao().getSessionById(sessionId)?.let { row ->
+        database.dkgSessionDao().getSessionById(sessionId, userPublicKey)?.let { row ->
             return row.stage == DkgRitualStage.COMPLETE || row.stage == DkgRitualStage.FAILED
         }
-        database.shareRefreshDao().getSessionById(sessionId)?.let { row ->
+        database.shareRefreshDao().getSessionById(sessionId, userPublicKey)?.let { row ->
             return row.stage == ShareRefreshStage.COMPLETE || row.stage == ShareRefreshStage.FAILED
         }
-        database.shareRepairDao().getSessionById(sessionId)?.let { row ->
+        database.shareRepairDao().getSessionById(sessionId, userPublicKey)?.let { row ->
             return row.stage == ShareRepairStage.COMPLETE || row.stage == ShareRepairStage.FAILED
         }
         return null
@@ -2357,7 +2358,7 @@ object DeviceCeremonyLeadership {
             val localHeldGen = heldGenerations[id]
             if (localHeldGen != null && siblingGen <= localHeldGen) continue
             val localSession = completedById[id]
-                ?: database.dkgSessionDao().getSessionById(id)
+                ?: database.dkgSessionDao().getSessionById(id, normalizedUser)
                     ?.takeIf { it.stage == DkgRitualStage.COMPLETE && it.userPublicKey.equals(normalizedUser, ignoreCase = true) }
             val holdsAtGen = localSession != null && ShareGenerations.at(database, localSession, siblingGen)?.secretShare != null
             if (holdsAtGen) continue
@@ -2465,7 +2466,7 @@ object DeviceCeremonyLeadership {
     ): Boolean {
         if (key.recoveryData == null) return false
         if (targetGeneration == 0) return true
-        val byGen = database.keyShareDao().getGenerations(key.id).associateBy { it.generation }
+        val byGen = database.keyShareDao().getGenerations(key.id, key.userPublicKey).associateBy { it.generation }
         for (gen in 1..targetGeneration) {
             if (byGen[gen]?.recoveryData == null) return false
         }
@@ -2510,7 +2511,7 @@ object DeviceCeremonyLeadership {
         if (recovered.publicKey() != expectedPublicShare) return false
 
         val persisted = database.withWriteTransaction {
-            val freshKey = database.dkgSessionDao().getSessionById(key.id)
+            val freshKey = database.dkgSessionDao().getSessionById(key.id, key.userPublicKey)
                 ?: return@withWriteTransaction false
             if (freshKey.stage != DkgRitualStage.COMPLETE) return@withWriteTransaction false
             val freshActive = ShareGenerations.active(database, freshKey)
@@ -2526,7 +2527,7 @@ object DeviceCeremonyLeadership {
             if (freshActive.generation == 0) {
                 database.dkgSessionDao().upsert(freshKey.copy(secretShare = recovered.value.toHex(), updatedAt = now))
             } else {
-                val freshRow = database.keyShareDao().getGeneration(freshKey.id, freshActive.generation)
+                val freshRow = database.keyShareDao().getGeneration(freshKey.id, freshKey.userPublicKey, freshActive.generation)
                     ?: return@withWriteTransaction false
                 database.keyShareDao().upsert(freshRow.copy(secretShare = recovered.value.toHex(), updatedAt = now))
             }

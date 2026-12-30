@@ -35,6 +35,7 @@ class MarmotDeliveryTest {
         marmotInnerEventId = "c".repeat(64),
         chatRoomId = "room",
         content = "the vote is at six",
+        createdAt = kotlin.time.Clock.System.now(),
     )
 
     @Test

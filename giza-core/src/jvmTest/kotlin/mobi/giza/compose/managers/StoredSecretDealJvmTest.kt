@@ -43,7 +43,7 @@ class StoredSecretDealJvmTest {
         StoredSecretManager.deal(by.db, by.room, by.publicKey, by.privateKey, StoredSecretType.NSEC, label, nsec)
 
     private suspend fun shareOf(device: StoredSecretNetwork.Device, secretId: String): PrivateKey? =
-        device.db.dkgSessionDao().getSessionById(secretId)?.secretShare?.let { PrivateKey(ByteVector32(it)) }
+        device.db.dkgSessionDao().getSessionById(secretId, device.publicKey)?.secretShare?.let { PrivateKey(ByteVector32(it)) }
 
     @Test
     fun `an nsec dealt to the holders is checked and kept by each, and signs as its npub`() = runBlocking<Unit> {
@@ -59,22 +59,22 @@ class StoredSecretDealJvmTest {
             assertEquals(StoredSecretState.AWAITING_RECORD, secret.state, "device ${device.index}: every holder acknowledged")
             assertEquals(npub, secret.npub)
             assertEquals("Treasury", secret.label)
-            val key = assertNotNull(device.db.dkgSessionDao().getSessionById(dealt.id))
+            val key = assertNotNull(device.db.dkgSessionDao().getSessionById(dealt.id, device.publicKey))
             assertEquals(KeyOrigin.DEALT, key.origin)
             assertTrue(device.db.storedSecretDao().getHolders(dealt.id).all { it.ackedAt != null })
         }
 
         // A member who is not a holder sees that something was stored, and nothing of it.
         assertNull(dave.secret(dealt.id))
-        assertNull(dave.db.dkgSessionDao().getSessionById(dealt.id))
+        assertNull(dave.db.dkgSessionDao().getSessionById(dealt.id, dave.publicKey))
         val line = dave.db.chatMessageDao().countLines(network.roomId, ChatMessage.TYPE_STORED_SECRET_DEALT, alice.publicKey, "stored a secret with the group's admins.")
         assertEquals(1, line)
 
         // The three shares are of the nsec: any two sign as its npub.
-        val table = alice.db.dkgSessionDao().getSessionById(dealt.id)!!.publicShareList()!!
+        val table = alice.db.dkgSessionDao().getSessionById(dealt.id, alice.publicKey)!!.publicShareList()!!
         val ids = network.idOf
         val shares = (0 until 3).map { id -> shareOf(all[ids.indexOf(id)], dealt.id)!! }
-        val material = KeyMaterial(table.let { alice.db.dkgSessionDao().getSessionById(dealt.id)!!.thresholdPublicKey!! }.let {
+        val material = KeyMaterial(table.let { alice.db.dkgSessionDao().getSessionById(dealt.id, alice.publicKey)!!.thresholdPublicKey!! }.let {
             fr.acinq.bitcoin.PublicKey(fr.acinq.bitcoin.ByteVector(it.hexToBytes()))
         }, shares, table, 2)
         assertTrue(material.isValid())
@@ -127,7 +127,7 @@ class StoredSecretDealJvmTest {
             val secret = assertNotNull(device.secret(dealt.id), "device ${device.index}")
             assertEquals(StoredSecretState.FAILED, secret.state, "device ${device.index}")
             assertEquals("The share sent to this device didn't match", secret.failureReason)
-            assertNull(device.db.dkgSessionDao().getSessionById(dealt.id)?.secretShare, "device ${device.index} wiped its share")
+            assertNull(device.db.dkgSessionDao().getSessionById(dealt.id, device.publicKey)?.secretShare, "device ${device.index} wiped its share")
         }
     }
 

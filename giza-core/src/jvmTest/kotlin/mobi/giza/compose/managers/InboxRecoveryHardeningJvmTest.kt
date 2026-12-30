@@ -82,12 +82,12 @@ class InboxRecoveryHardeningJvmTest {
         listOf("alice", "bob", "carol").map { harness.device(it) }
 
     private suspend fun singleSession(device: GroupInboxHarness.Device): FrostSigningSession =
-        device.db.frostSigningSessionDao().getSessionsForChatRoom(harness.roomId).single()
+        device.db.frostSigningSessionDao().getSessionsForChatRoom(harness.roomId, device.publicKey).single()
 
     private suspend fun announceFirstKey(alice: GroupInboxHarness.Device, bob: GroupInboxHarness.Device) {
         InboxKeyRitualManager.propose(alice.db, alice.room(), alice.publicKey, alice.secret)
         harness.pump()
-        FrostSigningManager.approve(bob.db, bob.room(), singleSession(alice).id)
+        FrostSigningManager.approve(bob.db, bob.room(), singleSession(alice).id, bob.publicKey)
         harness.pump()
         assertEquals(FrostSigningStage.COMPLETE, singleSession(alice).stage)
         assertEquals(InboxKeyState.ANNOUNCED, alice.keys().single().state)
@@ -133,14 +133,14 @@ class InboxRecoveryHardeningJvmTest {
                 alice.publicKey,
                 events = listOf(InboxAnnouncement.relaysTemplate(listOf(newRelay), previous.createdAt.epochSeconds + 1)),
             )
-            val unsigned = alice.db.frostSigningSessionDao().getItems(update.id).single()
+            val unsigned = alice.db.frostSigningSessionDao().getItems(update.id, alice.publicKey).single()
             assertEquals(InboxAnnouncement.RELAYS_KIND, Event.fromJson(unsigned.unsignedEventJson).kind)
 
             harness.pump()
-            FrostSigningManager.approve(bob.db, bob.room(), update.id)
+            FrostSigningManager.approve(bob.db, bob.room(), update.id, bob.publicKey)
             harness.pump()
 
-            assertEquals(FrostSigningStage.COMPLETE, alice.db.frostSigningSessionDao().getSessionById(update.id)?.stage)
+            assertEquals(FrostSigningStage.COMPLETE, alice.db.frostSigningSessionDao().getSessionById(update.id, alice.publicKey)?.stage)
             val emitted = withTimeout(5_000) {
                 latest.filterNotNull().first { route -> newRelay.url in route.relays.map { it.url } }
             }
@@ -166,7 +166,7 @@ class InboxRecoveryHardeningJvmTest {
             val completedLines = alice.lines(setOf(ChatMessage.TYPE_INBOX_KEY_COMPLETE))
             assertEquals(1, completedLines.size)
             assertEquals(ceremony.id, completedLines.single().dkgSessionId)
-            assertTrue(alice.db.frostSigningSessionDao().getSessionsForChatRoom(harness.roomId).isEmpty())
+            assertTrue(alice.db.frostSigningSessionDao().getSessionsForChatRoom(harness.roomId, alice.publicKey).isEmpty())
         } finally {
             InboxKeyRitualManager.afterCompletionForTest = null
             harness.carried = originalCarried
@@ -182,11 +182,11 @@ class InboxRecoveryHardeningJvmTest {
         val announcement = singleSession(alice)
         assertEquals(
             listOf(InboxAnnouncement.KEY_KIND, InboxAnnouncement.RELAYS_KIND),
-            alice.db.frostSigningSessionDao().getItems(announcement.id).map {
+            alice.db.frostSigningSessionDao().getItems(announcement.id, alice.publicKey).map {
                 Event.fromJson(it.unsignedEventJson).kind
             },
         )
-        FrostSigningManager.approve(bob.db, bob.room(), announcement.id)
+        FrostSigningManager.approve(bob.db, bob.room(), announcement.id, bob.publicKey)
         harness.pump()
         InboxFollowThrough.resumeCompleted(alice.db, alice.publicKey)
 
@@ -208,8 +208,8 @@ class InboxRecoveryHardeningJvmTest {
         assertNotNull(originalKey.recoveryData)
         assertNotNull(originalCeremony.round1Random)
         assertNotNull(originalCeremony.round2AuxRandom)
-        assertTrue(alice.db.inboxKeyDao().getMessages(ceremony.id).any { it.kind == InboxKeyRitualEvents.ROUND_1 })
-        assertTrue(alice.db.inboxKeyDao().getMessages(ceremony.id).any { it.kind == InboxKeyRitualEvents.ROUND_2 })
+        assertTrue(alice.db.inboxKeyDao().getMessages(ceremony.id, alice.publicKey).any { it.kind == InboxKeyRitualEvents.ROUND_1 })
+        assertTrue(alice.db.inboxKeyDao().getMessages(ceremony.id, alice.publicKey).any { it.kind == InboxKeyRitualEvents.ROUND_2 })
         val replay = alice.db.marmotInnerEventDao()
             .getByChatRoomAndKinds(harness.roomId, InboxKeyRitualEvents.ALL.toList())
         assertTrue(replay.isNotEmpty())
@@ -240,7 +240,7 @@ class InboxRecoveryHardeningJvmTest {
 
         GroupInboxManager.forgetIfNotAdmin(alice.db, harness.roomId, alice.publicKey, stillAdmin = false)
         assertEquals(1, alice.lines(setOf(ChatMessage.TYPE_INBOX_FORGOTTEN)).size)
-        assertTrue(alice.db.inboxKeyDao().getMessages(ceremony.id).isEmpty())
+        assertTrue(alice.db.inboxKeyDao().getMessages(ceremony.id, alice.publicKey).isEmpty())
         assertTrue(
             alice.db.marmotInnerEventDao()
                 .getByChatRoomAndKinds(harness.roomId, InboxKeyRitualEvents.ALL.toList()).isEmpty()
@@ -264,7 +264,7 @@ class InboxRecoveryHardeningJvmTest {
         assertNull(afterReplay.secretKey)
         assertNull(afterReplay.recoveryData)
         assertEquals(InboxKeyState.WIPED, afterReplay.state)
-        assertTrue(alice.db.inboxKeyDao().getMessages(ceremony.id).isEmpty())
+        assertTrue(alice.db.inboxKeyDao().getMessages(ceremony.id, alice.publicKey).isEmpty())
         assertTrue(
             alice.db.marmotInnerEventDao()
                 .getByChatRoomAndKinds(harness.roomId, InboxKeyRitualEvents.ALL.toList()).isEmpty()
@@ -297,7 +297,7 @@ class InboxRecoveryHardeningJvmTest {
         assertNull(wiped.round2AuxRandom)
         assertTrue(alice.keys().isEmpty())
         assertEquals(1, alice.lines(setOf(ChatMessage.TYPE_INBOX_FORGOTTEN)).size)
-        assertTrue(alice.db.inboxKeyDao().getMessages(ceremony.id).isEmpty())
+        assertTrue(alice.db.inboxKeyDao().getMessages(ceremony.id, alice.publicKey).isEmpty())
         assertTrue(
             alice.db.marmotInnerEventDao()
                 .getByChatRoomAndKinds(harness.roomId, InboxKeyRitualEvents.ALL.toList()).isEmpty()
@@ -342,7 +342,7 @@ class InboxRecoveryHardeningJvmTest {
 
         assertTrue(alice.keys().isEmpty())
         assertEquals(InboxKeyCeremonyStage.FAILED, alice.ceremony(proposed.id)?.stage)
-        assertTrue(alice.db.inboxKeyDao().getMessages(proposed.id).isEmpty())
+        assertTrue(alice.db.inboxKeyDao().getMessages(proposed.id, alice.publicKey).isEmpty())
     }
 
     @Test
@@ -378,7 +378,7 @@ class InboxRecoveryHardeningJvmTest {
                 .getByChatRoomAndKinds(harness.roomId, InboxKeyRitualEvents.ALL.toList())
                 .none { it.publicKey == alice.publicKey }
         )
-        assertTrue(alice.db.inboxKeyDao().getMessages(proposed.id).isEmpty())
+        assertTrue(alice.db.inboxKeyDao().getMessages(proposed.id, alice.publicKey).isEmpty())
         val wiped = assertNotNull(alice.ceremony(proposed.id))
         assertEquals(InboxKeyCeremonyStage.FAILED, wiped.stage)
         assertNull(wiped.round1Random)
@@ -403,7 +403,7 @@ class InboxRecoveryHardeningJvmTest {
         }
         val ceremony = assertNotNull(alice.ceremony(proposed.id))
         assertEquals(InboxKeyCeremonyStage.COMPLETE, ceremony.stage)
-        assertTrue(alice.db.frostSigningSessionDao().getSessionsForChatRoom(harness.roomId).isEmpty())
+        assertTrue(alice.db.frostSigningSessionDao().getSessionsForChatRoom(harness.roomId, alice.publicKey).isEmpty())
 
         val entered = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
@@ -415,15 +415,15 @@ class InboxRecoveryHardeningJvmTest {
         withTimeout(5_000) { entered.await() }
         val second = async { InboxFollowThrough.onKeyMade(alice.db, alice.room(), ceremony) }
         yield()
-        assertTrue(alice.db.frostSigningSessionDao().getSessionsForChatRoom(harness.roomId).isEmpty())
+        assertTrue(alice.db.frostSigningSessionDao().getSessionsForChatRoom(harness.roomId, alice.publicKey).isEmpty())
         release.complete(Unit)
         first.join()
         second.join()
         InboxFollowThrough.beforeAnnouncementProposalForTest = null
 
-        assertEquals(1, alice.db.frostSigningSessionDao().getSessionsForChatRoom(harness.roomId).size)
+        assertEquals(1, alice.db.frostSigningSessionDao().getSessionsForChatRoom(harness.roomId, alice.publicKey).size)
         InboxFollowThrough.resumeCompleted(alice.db, alice.publicKey)
-        assertEquals(1, alice.db.frostSigningSessionDao().getSessionsForChatRoom(harness.roomId).size)
+        assertEquals(1, alice.db.frostSigningSessionDao().getSessionsForChatRoom(harness.roomId, alice.publicKey).size)
     }
 
     @Test
@@ -492,7 +492,7 @@ class InboxRecoveryHardeningJvmTest {
         harness.pump()
         val sourceCeremony = assertNotNull(alice.ceremony(proposed.id))
         val sourceKey = alice.keys().single()
-        val sourceMessages = alice.db.inboxKeyDao().getMessages(proposed.id)
+        val sourceMessages = alice.db.inboxKeyDao().getMessages(proposed.id, alice.publicKey)
         val sourceReplay = alice.db.marmotInnerEventDao()
             .getByChatRoomAndKinds(harness.roomId, InboxKeyRitualEvents.ALL.toList())
         val directory = Files.createTempDirectory("inbox-recovery-scrub").toFile()
@@ -507,7 +507,7 @@ class InboxRecoveryHardeningJvmTest {
             fileDb.inboxKeyDao().upsertKey(sourceKey)
             sourceReplay.forEach { fileDb.marmotInnerEventDao().upsert(it) }
 
-            val storedMessages = fileDb.inboxKeyDao().getMessages(proposed.id)
+            val storedMessages = fileDb.inboxKeyDao().getMessages(proposed.id, alice.publicKey)
             val hostRows = storedMessages.filter { it.kind == InboxKeyRitualEvents.HOST_KEY }.sortedBy { it.payload.lowercase() }
             val hostPublicKeys = hostRows.map { PublicKey(ByteVector(it.payload.hexToByteArray())) }
             val round1 = hostRows.map { host ->
@@ -526,7 +526,7 @@ class InboxRecoveryHardeningJvmTest {
             assertEquals(storedKey.secretKey, recovered.secretShare?.value?.toByteArray()?.toHexKey())
 
             val rawKey = assertNotNull(fileDb.rawInboxKeyDao().getKey(harness.roomId, alice.publicKey, sourceKey.generation))
-            val rawCeremony = assertNotNull(fileDb.rawInboxKeyDao().getCeremony(proposed.id))
+            val rawCeremony = assertNotNull(fileDb.rawInboxKeyDao().getCeremony(proposed.id, alice.publicKey))
             val canaries = (
                 listOfNotNull(rawKey.secretKey, rawKey.recoveryData, rawCeremony.round1Random, rawCeremony.round2AuxRandom) +
                     storedMessages.filter { it.kind == InboxKeyRitualEvents.ROUND_1 || it.kind == InboxKeyRitualEvents.ROUND_2 }.map { it.payload }
@@ -542,12 +542,12 @@ class InboxRecoveryHardeningJvmTest {
             val wiped = assertNotNull(fileDb.inboxKeyDao().getKey(harness.roomId, alice.publicKey, sourceKey.generation))
             assertNull(wiped.secretKey)
             assertNull(wiped.recoveryData)
-            assertTrue(fileDb.inboxKeyDao().getMessages(proposed.id).isEmpty())
+            assertTrue(fileDb.inboxKeyDao().getMessages(proposed.id, alice.publicKey).isEmpty())
             assertTrue(
                 fileDb.marmotInnerEventDao()
                     .getByChatRoomAndKinds(harness.roomId, InboxKeyRitualEvents.ALL.toList()).isEmpty()
             )
-            val remainingMessages = fileDb.inboxKeyDao().getMessages(proposed.id)
+            val remainingMessages = fileDb.inboxKeyDao().getMessages(proposed.id, alice.publicKey)
             val remainingRound2 = hostRows.mapNotNull { host ->
                 remainingMessages.singleOrNull { it.senderPublicKey == host.senderPublicKey && it.kind == InboxKeyRitualEvents.ROUND_2 }
                     ?.let { ByteVector64(it.payload) }
@@ -662,9 +662,9 @@ class InboxRecoveryHardeningJvmTest {
         val conversation = alice.db.groupInboxDao().getMessages(harness.roomId).single().conversationId
         val reply = InboxReplies.propose(alice.db, alice.room(), alice.publicKey, conversation, "Recovered reply")
         harness.pump()
-        FrostSigningManager.approve(bob.db, bob.room(), reply.id)
+        FrostSigningManager.approve(bob.db, bob.room(), reply.id, bob.publicKey)
         harness.pump()
-        assertEquals(FrostSigningStage.COMPLETE, alice.db.frostSigningSessionDao().getSessionById(reply.id)?.stage)
+        assertEquals(FrostSigningStage.COMPLETE, alice.db.frostSigningSessionDao().getSessionById(reply.id, alice.publicKey)?.stage)
 
         val dao = alice.db.groupInboxDao()
         val before = dao.getPublicationsFor(reply.id).sortedBy { it.eventId }
@@ -702,26 +702,26 @@ class InboxRecoveryHardeningJvmTest {
             content = template.content,
             autoApproveCoordinator = false,
         )
-        assertNull(assertNotNull(alice.db.frostSigningSessionDao().getSessionById(session.id)).signApprovedAt)
+        assertNull(assertNotNull(alice.db.frostSigningSessionDao().getSessionById(session.id, alice.publicKey)).signApprovedAt)
 
         // Deliver PROPOSAL so Bob and Carol approve while admin policy is available, then make Alice's verdict Pending
         // by clearing admin policy before pumping Bob and Carol's commitments & partials to Alice.
         harness.pump(alice, bob, carol)
-        FrostSigningManager.approve(bob.db, bob.room(), session.id)
-        FrostSigningManager.approve(carol.db, carol.room(), session.id)
+        FrostSigningManager.approve(bob.db, bob.room(), session.id, bob.publicKey)
+        FrostSigningManager.approve(carol.db, carol.room(), session.id, carol.publicKey)
 
         RoomAdmins.override = { null }
         harness.pump(alice, bob, carol)
 
-        val finished = assertNotNull(alice.db.frostSigningSessionDao().getSessionById(session.id))
+        val finished = assertNotNull(alice.db.frostSigningSessionDao().getSessionById(session.id, alice.publicKey))
         assertEquals(FrostSigningStage.COMPLETE, finished.stage)
         assertNull(finished.signApprovedAt)
         assertTrue(
-            alice.db.frostSigningSessionDao().getMessagesByKind(session.id, FrostSigningEvents.NONCE)
+            alice.db.frostSigningSessionDao().getMessagesByKind(session.id, alice.publicKey, FrostSigningEvents.NONCE)
                 .none { it.signerPublicKey == alice.publicKey },
         )
         assertTrue(
-            alice.db.frostSigningSessionDao().getMessagesByKind(session.id, FrostSigningEvents.PARTIAL_SIGNATURE)
+            alice.db.frostSigningSessionDao().getMessagesByKind(session.id, alice.publicKey, FrostSigningEvents.PARTIAL_SIGNATURE)
                 .none { it.signerPublicKey == alice.publicKey },
         )
         assertEquals(key, alice.keys().single().publicKey)
@@ -738,9 +738,9 @@ class InboxRecoveryHardeningJvmTest {
         DisappearingSettingsStore(alice.db).saveOverride(harness.roomId, DisappearingMessages.HOUR)
         val reply = InboxReplies.propose(alice.db, alice.room(), alice.publicKey, conversation, "Self-destructing reply")
         harness.pump()
-        FrostSigningManager.approve(bob.db, bob.room(), reply.id)
+        FrostSigningManager.approve(bob.db, bob.room(), reply.id, bob.publicKey)
         harness.pump()
-        assertEquals(FrostSigningStage.COMPLETE, alice.db.frostSigningSessionDao().getSessionById(reply.id)?.stage)
+        assertEquals(FrostSigningStage.COMPLETE, alice.db.frostSigningSessionDao().getSessionById(reply.id, alice.publicKey)?.stage)
 
         val dao = alice.db.groupInboxDao()
         assertTrue(dao.getPublicationsFor(reply.id).isNotEmpty())
@@ -756,8 +756,8 @@ class InboxRecoveryHardeningJvmTest {
             assertTrue(dao.getMessages(harness.roomId).none { it.signingSessionId == reply.id })
 
             FrostSigningManager.resumeCompleted(alice.db, alice.publicKey)
-            FrostSigningManager.resumeAnswered(alice.db, alice.room())
-            assertFalse(InboxReplies.sendAgain(alice.db, reply.id))
+            FrostSigningManager.resumeAnswered(alice.db, alice.room(), alice.publicKey)
+            assertFalse(InboxReplies.sendAgain(alice.db, reply.id, alice.publicKey))
 
             assertTrue(dao.getPublicationsFor(reply.id).isEmpty())
             assertTrue(dao.getMessages(harness.roomId).none { it.signingSessionId == reply.id })
@@ -778,9 +778,9 @@ class InboxRecoveryHardeningJvmTest {
         val conversation = alice.db.groupInboxDao().getMessages(harness.roomId).single().conversationId
         val reply = InboxReplies.propose(alice.db, alice.room(), alice.publicKey, conversation, "Ack")
         harness.pump()
-        FrostSigningManager.approve(bob.db, bob.room(), reply.id)
+        FrostSigningManager.approve(bob.db, bob.room(), reply.id, bob.publicKey)
         harness.pump()
-        assertEquals(FrostSigningStage.COMPLETE, alice.db.frostSigningSessionDao().getSessionById(reply.id)?.stage)
+        assertEquals(FrostSigningStage.COMPLETE, alice.db.frostSigningSessionDao().getSessionById(reply.id, alice.publicKey)?.stage)
 
         val beforeUpdatedAt = alice.db.groupSignedEventDao().getByKind(InboxAnnouncement.KEY_KIND).associate { it.id to it.updatedAt }
         assertTrue(beforeUpdatedAt.isNotEmpty())

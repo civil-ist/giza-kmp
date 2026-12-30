@@ -121,8 +121,8 @@ abstract class ConfederationDao {
     @Query("SELECT * FROM ConfederationEvent WHERE kind = ${ConfederationKinds.CHANGE} ORDER BY eventCreatedAt DESC, id DESC")
     abstract suspend fun getChanges(): List<ConfederationEvent>
 
-    @Query("SELECT * FROM ConfederationSigning WHERE sessionId = :sessionId")
-    abstract suspend fun getSigning(sessionId: String): ConfederationSigning?
+    @Query("SELECT * FROM ConfederationSigning WHERE sessionId = :sessionId AND userPublicKey = :userPublicKey")
+    abstract suspend fun getSigning(sessionId: String, userPublicKey: HexKey): ConfederationSigning?
 
     @Upsert
     abstract suspend fun upsertSigning(signing: ConfederationSigning)

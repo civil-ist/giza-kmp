@@ -45,7 +45,7 @@ object InboxFollowThrough {
             .filter { it.state == InboxKeyState.HELD || it.state == InboxKeyState.ANNOUNCED }
             .forEach { key ->
                 runCatching {
-                    val ceremony = database.inboxKeyDao().getCeremony(key.ceremonyId)
+                    val ceremony = database.inboxKeyDao().getCeremony(key.ceremonyId, key.userPublicKey)
                         ?.takeIf { it.stage == mobi.giza.compose.database.model.InboxKeyCeremonyStage.COMPLETE } ?: return@runCatching
                     val room = database.chatRoomDao().findChatRoomById(key.chatRoomId) ?: return@runCatching
                     if (ceremony.isCoordinator()) {
@@ -54,7 +54,7 @@ object InboxFollowThrough {
                         FrostSigningManager.resumeInboxAnnouncements(database, room, userPublicKey)
                     }
                     if (key.state == InboxKeyState.HELD) {
-                        FrostSigningManager.resumeAnswered(database, room)
+                        FrostSigningManager.resumeAnswered(database, room, userPublicKey)
                     }
                     GroupInboxManager.reopen(database, key.chatRoomId, userPublicKey)
                 }.onFailure {
@@ -73,9 +73,9 @@ object InboxFollowThrough {
         announcementLock(ceremony.chatRoomId, key.publicKey).withLock {
             val currentKey = database.inboxKeyDao().getKey(ceremony.chatRoomId, ceremony.userPublicKey, ceremony.generation)
                 ?.takeIf { it.secretKey != null && it.state != InboxKeyState.WIPED } ?: return@withLock
-            val existing = announcementSession(database, localChatRoom, currentKey.publicKey)
+            val existing = announcementSession(database, localChatRoom, ceremony.userPublicKey, currentKey.publicKey)
             if (existing != null) {
-                val items = database.frostSigningSessionDao().getItems(existing.id)
+                val items = database.frostSigningSessionDao().getItems(existing.id, existing.userPublicKey)
                 val signed = if (existing.stage == FrostSigningStage.COMPLETE) signedEvents(items) else null
                 if (signed != null) {
                     database.groupSignedEventDao().recordAll(
@@ -88,7 +88,7 @@ object InboxFollowThrough {
                     InboxAnnouncements.onSigned(database, existing, signed)
                 } else {
                     FrostSigningManager.resumeInboxAnnouncements(database, localChatRoom, ceremony.userPublicKey)
-                    FrostSigningManager.resumeAnswered(database, localChatRoom)
+                    FrostSigningManager.resumeAnswered(database, localChatRoom, ceremony.userPublicKey)
                 }
                 return@withLock
             }
@@ -124,9 +124,10 @@ object InboxFollowThrough {
     private suspend fun announcementSession(
         database: GizaDatabase,
         room: LocalChatRoom,
+        userPublicKey: HexKey,
         inboxKey: HexKey,
-    ): FrostSigningSession? = database.frostSigningSessionDao().getSessionsForChatRoom(room.chatRoom.id).firstOrNull { session ->
-        database.frostSigningSessionDao().getItems(session.id).any { item ->
+    ): FrostSigningSession? = database.frostSigningSessionDao().getSessionsForChatRoom(room.chatRoom.id, userPublicKey).firstOrNull { session ->
+        database.frostSigningSessionDao().getItems(session.id, session.userPublicKey).any { item ->
             Event.fromJsonOrNull(item.unsignedEventJson)?.let {
                 it.kind == InboxAnnouncement.KEY_KIND && InboxAnnouncement.groupKeyOf(it) == inboxKey
             } == true

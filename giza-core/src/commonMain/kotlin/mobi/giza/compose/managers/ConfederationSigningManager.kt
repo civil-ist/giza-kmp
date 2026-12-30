@@ -34,6 +34,7 @@ import androidx.room3.useWriterConnection
 import androidx.room3.withWriteTransaction
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import mobi.giza.compose.nostr.MessageTime
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.model.ChatMessage
 import mobi.giza.compose.database.model.Confederation
@@ -493,7 +494,7 @@ object ConfederationSigningManager {
         )
         database.withWriteTransaction {
             database.confederationCeremonyDao().upsertAttempt(attempt)
-            announce(database, attempt, ChatMessage.TYPE_CONFEDERATION_SIGNING_PROPOSED, endorsedLine(database, event, carried))
+            announce(database, attempt, ChatMessage.TYPE_CONFEDERATION_SIGNING_PROPOSED, endorsedLine(database, event, carried), clock())
             queue(database, attempt, proposal)
             database.confederationCeremonyDao().insertHeard(
                 ConfederationSigningHeard(
@@ -806,7 +807,10 @@ object ConfederationSigningManager {
         // Nobody is asked: each seat's group has already said, by its voucher or by not giving one
         // (docs/confederation-profile.md, D5; docs/confederation-proposals.md).
         val vouchers = vouchersFor(database, held, change, now)
-        announce(database, attempt, ChatMessage.TYPE_CONFEDERATION_SIGNING_PROPOSED, endorsedLine(database, event, vouchers))
+        announce(
+            database, attempt, ChatMessage.TYPE_CONFEDERATION_SIGNING_PROPOSED, endorsedLine(database, event, vouchers),
+            MessageTime.claimed(innerEvent.createdAt, clock()),
+        )
         publishAvailabilityByGroup(database, sender, attempt, held, vouchers.map { it.pubKey }.toSet())
         replayStoredMessages(database, held, attempt)
         settleCrossing(database, sender, held, attempt, event.id)
@@ -869,7 +873,10 @@ object ConfederationSigningManager {
             }
             ConfederationSigningEvents.FAILURE -> {
                 if (groups.isEmpty()) return true
-                fail(database, attempt, "Ended by ${ConfederationManager.nameOf(database, sender)}: ${innerEvent.content}")
+                fail(
+                    database, attempt, "Ended by ${ConfederationManager.nameOf(database, sender)}: ${innerEvent.content}",
+                    MessageTime.claimed(innerEvent.createdAt, clock()),
+                )
                 return false
             }
         }
@@ -1153,6 +1160,7 @@ object ConfederationSigningManager {
                         else -> ChatMessage.TYPE_GROUP_POST_SIGNED
                     },
                     "The confederation signed ${describe(signed)}",
+                    clock(),
                 )
                 // The charter is the confederation's public statement: filed as Part A's events are, and
                 // owed to relays by the device that proposed it (D9), where the member groups' devices hear it.
@@ -1390,7 +1398,7 @@ object ConfederationSigningManager {
         signers.keys.filter { it.startsWith("${current.userPublicKey}/${current.confederationId}/${current.id}/") }.forEach { signers.remove(it)?.abort() }
         update(database, current, at) { it.copy(stage = ConfederationSigningStage.FAILED, failureReason = reason) }
         logger.w("Signing attempt ${attempt.id} failed: $reason")
-        announce(database, current, ChatMessage.TYPE_CONFEDERATION_SIGNING_FAILED, "The confederation did not sign: $reason")
+        announce(database, current, ChatMessage.TYPE_CONFEDERATION_SIGNING_FAILED, "The confederation did not sign: $reason", at)
     }
 
     private fun describe(event: Event): String = when (event.kind) {
@@ -1405,7 +1413,15 @@ object ConfederationSigningManager {
      * holds, written by this device for itself and sent nowhere (docs/confederation-room-removal.md,
      * D9): where a role holder looks, now that the confederation has no room.
      */
-    private suspend fun announce(database: GizaDatabase, attempt: ConfederationSigningAttempt, type: String, content: String) {
+    private suspend fun announce(
+        database: GizaDatabase,
+        attempt: ConfederationSigningAttempt,
+        type: String,
+        content: String,
+        // The proposal's time for a proposal heard from another seat; this device's clock for
+        // what it did or concluded (docs/message-timestamps.md, Phase 2).
+        at: Instant,
+    ) {
         val held = held(database, attempt.confederationId) ?: return
         roomsFor(database, held, attempt.userPublicKey).forEach { room ->
             database.chatMessageDao().upsert(
@@ -1421,6 +1437,7 @@ object ConfederationSigningManager {
                     chatRoomId = room.chatRoom.id,
                     content = content,
                     messageType = type,
+                    createdAt = at,
                 )
             )
         }

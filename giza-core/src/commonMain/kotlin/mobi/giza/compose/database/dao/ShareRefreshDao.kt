@@ -18,15 +18,15 @@ import mobi.giza.compose.database.model.ShareRefreshSession
 /** Share refreshes (docs/frost-share-refresh.md, Phase 7). Read through `ShareRefreshManager`. */
 @Dao
 abstract class ShareRefreshDao {
-    @Query("SELECT * FROM ShareRefreshSession WHERE id = :id")
-    abstract suspend fun getSessionById(id: String): ShareRefreshSession?
+    @Query("SELECT * FROM ShareRefreshSession WHERE id = :id AND userPublicKey = :userPublicKey")
+    abstract suspend fun getSessionById(id: String, userPublicKey: HexKey): ShareRefreshSession?
 
-    @Query("SELECT * FROM ShareRefreshSession WHERE id = :id")
-    abstract fun observeSessionById(id: String): Flow<ShareRefreshSession?>
+    @Query("SELECT * FROM ShareRefreshSession WHERE id = :id AND userPublicKey = :userPublicKey")
+    abstract fun observeSessionById(id: String, userPublicKey: HexKey): Flow<ShareRefreshSession?>
 
     /** The refreshes of one key, newest first. */
-    @Query("SELECT * FROM ShareRefreshSession WHERE dkgSessionId = :dkgSessionId ORDER BY createdAt DESC")
-    abstract suspend fun getSessionsForKey(dkgSessionId: String): List<ShareRefreshSession>
+    @Query("SELECT * FROM ShareRefreshSession WHERE dkgSessionId = :dkgSessionId AND userPublicKey = :userPublicKey ORDER BY createdAt DESC")
+    abstract suspend fun getSessionsForKey(dkgSessionId: String, userPublicKey: HexKey): List<ShareRefreshSession>
 
     /**
      * Every refresh [userPublicKey] is in that has not finished, oldest first:
@@ -35,12 +35,12 @@ abstract class ShareRefreshDao {
     @Query("SELECT * FROM ShareRefreshSession WHERE userPublicKey = :userPublicKey AND stage NOT IN ('COMPLETE', 'FAILED') ORDER BY createdAt ASC")
     abstract suspend fun getRunningSessionsFor(userPublicKey: HexKey): List<ShareRefreshSession>
 
-    /** How many refreshes are running on this device: what an admin change waits on. */
-    @Query("SELECT COUNT(*) FROM ShareRefreshSession WHERE stage NOT IN ('COMPLETE', 'FAILED')")
-    abstract fun observeRunningCount(): Flow<Int>
+    /** How many of [userPublicKey]'s refreshes are running: what its admin changes wait on. */
+    @Query("SELECT COUNT(*) FROM ShareRefreshSession WHERE userPublicKey = :userPublicKey AND stage NOT IN ('COMPLETE', 'FAILED')")
+    abstract fun observeRunningCount(userPublicKey: HexKey): Flow<Int>
 
-    @Query("SELECT * FROM ShareRefreshSession WHERE chatRoomId = :chatRoomId ORDER BY createdAt DESC")
-    abstract fun observeSessionsForRoom(chatRoomId: String): Flow<List<ShareRefreshSession>>
+    @Query("SELECT * FROM ShareRefreshSession WHERE chatRoomId = :chatRoomId AND userPublicKey = :userPublicKey ORDER BY createdAt DESC")
+    abstract fun observeSessionsForRoom(chatRoomId: String, userPublicKey: HexKey): Flow<List<ShareRefreshSession>>
 
     @Upsert
     abstract suspend fun upsert(session: ShareRefreshSession)
@@ -48,21 +48,21 @@ abstract class ShareRefreshDao {
     @Upsert
     abstract suspend fun upsert(message: ShareRefreshMessage)
 
-    @Query("SELECT * FROM ShareRefreshMessage WHERE sessionId = :sessionId")
-    abstract suspend fun getMessagesForSession(sessionId: String): List<ShareRefreshMessage>
+    @Query("SELECT * FROM ShareRefreshMessage WHERE sessionId = :sessionId AND userPublicKey = :userPublicKey")
+    abstract suspend fun getMessagesForSession(sessionId: String, userPublicKey: HexKey): List<ShareRefreshMessage>
 
-    @Query("SELECT * FROM ShareRefreshMessage WHERE sessionId = :sessionId AND kind = :kind")
-    abstract suspend fun getMessagesByKind(sessionId: String, kind: Kind): List<ShareRefreshMessage>
+    @Query("SELECT * FROM ShareRefreshMessage WHERE sessionId = :sessionId AND userPublicKey = :userPublicKey AND kind = :kind")
+    abstract suspend fun getMessagesByKind(sessionId: String, userPublicKey: HexKey, kind: Kind): List<ShareRefreshMessage>
 
-    @Query("SELECT * FROM ShareRefreshMessage WHERE sessionId = :sessionId AND kind = :kind AND participantPublicKey = :participantPublicKey")
-    abstract suspend fun getMessage(sessionId: String, kind: Kind, participantPublicKey: HexKey): ShareRefreshMessage?
+    @Query("SELECT * FROM ShareRefreshMessage WHERE sessionId = :sessionId AND userPublicKey = :userPublicKey AND kind = :kind AND participantPublicKey = :participantPublicKey")
+    abstract suspend fun getMessage(sessionId: String, userPublicKey: HexKey, kind: Kind, participantPublicKey: HexKey): ShareRefreshMessage?
 
     /** Never replaces: the first confirmation from a generation is the only one. */
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     protected abstract suspend fun insertConfirmation(confirmation: ShareRefreshConfirmation)
 
-    @Query("SELECT * FROM ShareRefreshConfirmation WHERE dkgSessionId = :dkgSessionId AND baseGeneration = :baseGeneration")
-    abstract suspend fun getConfirmation(dkgSessionId: String, baseGeneration: Int): ShareRefreshConfirmation?
+    @Query("SELECT * FROM ShareRefreshConfirmation WHERE dkgSessionId = :dkgSessionId AND userPublicKey = :userPublicKey AND baseGeneration = :baseGeneration")
+    abstract suspend fun getConfirmation(dkgSessionId: String, userPublicKey: HexKey, baseGeneration: Int): ShareRefreshConfirmation?
 
     @Upsert
     protected abstract suspend fun upsertGeneration(generation: KeyShareGeneration)
@@ -86,7 +86,7 @@ abstract class ShareRefreshDao {
         members: List<KeyShareMember>,
     ): String {
         insertConfirmation(confirmation)
-        val holder = getConfirmation(confirmation.dkgSessionId, confirmation.baseGeneration)?.refreshSessionId
+        val holder = getConfirmation(confirmation.dkgSessionId, confirmation.userPublicKey, confirmation.baseGeneration)?.refreshSessionId
         if (holder != confirmation.refreshSessionId) return holder.orEmpty()
         upsertGeneration(generation)
         upsertMembers(members)

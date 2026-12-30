@@ -110,7 +110,7 @@ class ProtocolRetentionJvmTest {
         db.dkgSessionDao().upsert(dkg(room, DkgRitualStage.COMPLETE))
         assertEquals(1, DisappearingMessageSweeper.sweep(db, ProtocolRetention).payloads)
         assertNull(db.giftWrapPayloadDao().getById(round.id))
-        assertEquals(DkgRitualStage.COMPLETE, assertNotNull(db.dkgSessionDao().getSessionById(dkgId)).stage, "the ceremony's result went with its rounds")
+        assertEquals(DkgRitualStage.COMPLETE, assertNotNull(db.dkgSessionDao().getSessionById(dkgId, user)).stage, "the ceremony's result went with its rounds")
     }
 
     @Test

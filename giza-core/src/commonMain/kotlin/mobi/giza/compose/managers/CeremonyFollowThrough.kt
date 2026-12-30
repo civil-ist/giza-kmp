@@ -168,7 +168,7 @@ object CeremonyFollowThrough {
         session: DkgSession,
         keyPair: KeyPair,
     ): Step = mutex.withLock {
-        val current = database.dkgSessionDao().getSessionById(session.id) ?: return@withLock Step.NothingToDo
+        val current = database.dkgSessionDao().getSessionById(session.id, session.userPublicKey) ?: return@withLock Step.NothingToDo
         if (!current.isCoordinator()) return@withLock Step.NothingToDo
         if (!DeviceCeremonyLeadership.resolveForDkg(database, current.userPublicKey, current.id).isLeader) {
             return@withLock Step.NothingToDo
@@ -200,7 +200,7 @@ object CeremonyFollowThrough {
 
         // 1. A subgroup's parent certifies the room the key derives.
         if (parent != null && !isCertified(database, roomId, parent)) {
-            val asked = latestSessionCarrying(database, parent, SubgroupBirthCertificateEvent.KIND) {
+            val asked = latestSessionCarrying(database, parent, current.userPublicKey, SubgroupBirthCertificateEvent.KIND) {
                 SubgroupBirthCertificateEvent.parseThresholdPublicKey(it.tags)
                     .equals(thresholdPublicKey, ignoreCase = true)
             }
@@ -231,7 +231,7 @@ object CeremonyFollowThrough {
 
         // 2. The group signs what the room will sign with.
         if (!isKeyStateSigned(database, roomId)) {
-            val asked = latestSessionCarrying(database, current.chatRoomId, GroupKeyStateEvent.KIND) {
+            val asked = latestSessionCarrying(database, current.chatRoomId, current.userPublicKey, GroupKeyStateEvent.KIND) {
                 GroupKeyStateEvent.parseDkgSessionId(it.tags) == current.id
             }
 
@@ -302,13 +302,14 @@ object CeremonyFollowThrough {
     private suspend fun latestSessionCarrying(
         database: GizaDatabase,
         chatRoomId: String,
+        userPublicKey: HexKey,
         kind: Kind,
         about: (Event) -> Boolean,
     ): FrostSigningSession? = database.frostSigningSessionDao()
-        .getSessionsForChatRoom(chatRoomId)
+        .getSessionsForChatRoom(chatRoomId, userPublicKey)
         .sortedByDescending { it.createdAt }
         .firstOrNull { session ->
-            database.frostSigningSessionDao().getItems(session.id).any { item ->
+            database.frostSigningSessionDao().getItems(session.id, session.userPublicKey).any { item ->
                 Event.fromJsonOrNull(item.unsignedEventJson)?.let { it.kind == kind && about(it) } == true
             }
         }

@@ -138,6 +138,7 @@ class ChatReplyFlowJvmTest {
                 marmotInnerEventId = origInnerId,
                 chatRoomId = roomId,
                 content = "Original idea",
+                createdAt = kotlin.time.Clock.System.now(),
             )
         )
         val original = db.chatMessageDao().getChatMessagesByChatRoomId(roomId).single()
@@ -201,6 +202,7 @@ class ChatReplyFlowJvmTest {
                 marmotInnerEventId = null,
                 chatRoomId = roomId,
                 content = "DM from Bob",
+                createdAt = kotlin.time.Clock.System.now(),
             )
         )
 
@@ -237,6 +239,7 @@ class ChatReplyFlowJvmTest {
                 marmotInnerEventId = origId,
                 chatRoomId = room.chatRoom.id,
                 content = "Target",
+                createdAt = kotlin.time.Clock.System.now(),
             ),
             profile = null,
         )
@@ -250,6 +253,7 @@ class ChatReplyFlowJvmTest {
             chatRoomId = room.chatRoom.id,
             replyToEventId = origId,
             content = "Reply",
+            createdAt = kotlin.time.Clock.System.now(),
         )
         val vm = ChatMessageListViewModel(
             initialChatMessageListUIState = ChatMessageListUIState.Loaded(listOf(original)),

@@ -123,6 +123,7 @@ class ChatReactionManagerJvmTest {
                 marmotInnerEventId = innerId,
                 chatRoomId = roomId,
                 content = content,
+                createdAt = kotlin.time.Clock.System.now(),
             )
         )
         return db.chatMessageDao().getChatMessagesByChatRoomId(roomId).single {

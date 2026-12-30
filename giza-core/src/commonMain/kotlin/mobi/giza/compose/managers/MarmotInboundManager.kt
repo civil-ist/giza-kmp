@@ -28,6 +28,8 @@ import com.vitorpamplona.quartz.nip17Dm.settings.DmRelayListEvent
 import com.vitorpamplona.quartz.nip59Giftwrap.wraps.GiftWrapEvent
 import com.vitorpamplona.quartz.nip65RelayList.AdvertisedRelayListEvent
 import kotlin.time.Clock
+import kotlin.time.Instant
+import mobi.giza.compose.nostr.MessageTime
 import mobi.giza.compose.database.GENESIS_AT
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.model.ChatMessage
@@ -142,8 +144,12 @@ object MarmotInboundManager {
         priorIncarnations: Map<HexKey, String>? = null,
         commitMembershipDelta: Set<HexKey> = emptySet(),
         accountInternalDeviceChange: Boolean = false,
+        // The commit's own time, which its captions are dated by; null for a change this device
+        // made or one with no commit behind it, dated now (docs/message-timestamps.md, F3).
+        commitCreatedAt: Instant?,
     ) {
         logger.d("processGroupMembershipChanges")
+        val captionAt = commitCreatedAt?.let { MessageTime.claimed(it) } ?: Clock.System.now()
         beforeMembershipChangesForTest?.invoke(localChatRoom.chatRoom.id)
 
         val commitedGroupMembers = Participant.fromMlsGroup(
@@ -312,7 +318,7 @@ object MarmotInboundManager {
 
         if (announceAdditions) {
             newParticipants.forEach { participant ->
-                announceLine(database, localChatRoom, ChatMessage.TYPE_MEMBER_ADDED,
+                announceLine(database, localChatRoom, captionAt, ChatMessage.TYPE_MEMBER_ADDED,
                     "${memberName(database, participant.participantPublicKey)} joined the group")
             }
         }
@@ -321,7 +327,7 @@ object MarmotInboundManager {
             // A disband removes everyone; one line for it below, not one per member.
             .takeUnless { disbanded }
             ?.forEach { participant ->
-                announceLine(database, localChatRoom, ChatMessage.TYPE_MEMBER_LEFT,
+                announceLine(database, localChatRoom, captionAt, ChatMessage.TYPE_MEMBER_LEFT,
                     "${memberName(database, participant.participantPublicKey)} left the group")
             }
 
@@ -333,20 +339,20 @@ object MarmotInboundManager {
             val adminPublicKeys = mlsGroup.currentAdminIdentities()
             val members = committedGroupMembersPublicKeys.toSet()
             (priorAdmins - adminPublicKeys).filter { it in members }.sorted().forEach { demoted ->
-                announceLine(database, localChatRoom, ChatMessage.TYPE_ADMIN_REMOVED,
+                announceLine(database, localChatRoom, captionAt, ChatMessage.TYPE_ADMIN_REMOVED,
                     if (demoted == userPublicKey) "You are no longer an admin"
                     else "${memberName(database, demoted)} is no longer an admin")
             }
             (adminPublicKeys - priorAdmins).filter { it in members }.sorted().forEach { promoted ->
-                announceLine(database, localChatRoom, ChatMessage.TYPE_ADMIN_ADDED,
+                announceLine(database, localChatRoom, captionAt, ChatMessage.TYPE_ADMIN_ADDED,
                     if (promoted == userPublicKey) "You are now an admin"
                     else "${memberName(database, promoted)} is now an admin")
             }
         }
 
         when {
-            disbanded -> announceLine(database, localChatRoom, ChatMessage.TYPE_GROUP_DISBANDED, "The group was disbanded")
-            removedUs -> announceLine(database, localChatRoom, ChatMessage.TYPE_MEMBER_LEFT, "You were removed from the group")
+            disbanded -> announceLine(database, localChatRoom, captionAt, ChatMessage.TYPE_GROUP_DISBANDED, "The group was disbanded")
+            removedUs -> announceLine(database, localChatRoom, captionAt, ChatMessage.TYPE_MEMBER_LEFT, "You were removed from the group")
         }
         if ((disbanded || removedUs) && localChatRoom.chatRoom.leftGroupAt == null) {
             database.chatRoomDao().upsert(localChatRoom.chatRoom.copy(leftGroupAt = Clock.System.now()))
@@ -374,6 +380,7 @@ object MarmotInboundManager {
     private suspend fun announceLine(
         database: GizaDatabase,
         localChatRoom: LocalChatRoom,
+        at: Instant,
         messageType: String,
         content: String,
     ) {
@@ -387,6 +394,7 @@ object MarmotInboundManager {
                 giftWrapPayloadId = null,
                 marmotGroupEventId = null,
                 marmotInnerEventId = null,
+                createdAt = at,
             )
         )
     }

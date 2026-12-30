@@ -116,6 +116,7 @@ class FrostSigningSessionDaoJvmTest {
         aggregatedNonce: String? = null,
     ) = FrostSigningItem(
         sessionId = sessionId,
+        userPublicKey = user,
         itemIndex = itemIndex,
         unsignedEventJson = """{"index":$itemIndex}""",
         eventId = "f$itemIndex".repeat(32),
@@ -133,6 +134,7 @@ class FrostSigningSessionDaoJvmTest {
     ) = db.frostSigningSessionDao().upsert(
         FrostSignerMessage(
             sessionId = sessionId,
+            userPublicKey = user,
             signerPublicKey = signer,
             kind = kind,
             payload = payload,
@@ -145,10 +147,10 @@ class FrostSigningSessionDaoJvmTest {
         seedRooms()
         session("s1", stage = FrostSigningStage.COLLECTING_PARTIAL_SIGNATURES)
 
-        val found = assertNotNull(db.frostSigningSessionDao().getSessionById("s1"))
+        val found = assertNotNull(db.frostSigningSessionDao().getSessionById("s1", user))
 
         assertEquals(FrostSigningStage.COLLECTING_PARTIAL_SIGNATURES, found.stage)
-        assertNull(db.frostSigningSessionDao().getSessionById("nope"))
+        assertNull(db.frostSigningSessionDao().getSessionById("nope", user))
     }
 
     /**
@@ -164,9 +166,9 @@ class FrostSigningSessionDaoJvmTest {
 
         assertEquals(
             listOf("third", "second", "first"),
-            db.frostSigningSessionDao().getSessionsForChatRoom(roomOne).map { it.id },
+            db.frostSigningSessionDao().getSessionsForChatRoom(roomOne, user).map { it.id },
         )
-        assertEquals("third", db.frostSigningSessionDao().getLatestSessionForChatRoom(roomOne)?.id)
+        assertEquals("third", db.frostSigningSessionDao().getLatestSessionForChatRoom(roomOne, user)?.id)
     }
 
     /**
@@ -180,7 +182,7 @@ class FrostSigningSessionDaoJvmTest {
         session("first", createdAt = Instant.fromEpochSeconds(1_000), events = 3)
         session("second", createdAt = Instant.fromEpochSeconds(2_000), events = 1)
 
-        val proposals = db.frostSigningSessionDao().observeSessionsForChatRoom(roomOne).first()
+        val proposals = db.frostSigningSessionDao().observeSessionsForChatRoom(roomOne, user).first()
 
         assertEquals(listOf("second", "first"), proposals.map { it.session.id })
 
@@ -205,9 +207,9 @@ class FrostSigningSessionDaoJvmTest {
         session("mine", chatRoomId = roomOne)
         session("theirs", chatRoomId = roomTwo, createdAt = Instant.fromEpochSeconds(9_000))
 
-        assertEquals(listOf("mine"), db.frostSigningSessionDao().getSessionsForChatRoom(roomOne).map { it.id })
-        assertEquals("mine", db.frostSigningSessionDao().getLatestSessionForChatRoom(roomOne)?.id)
-        assertEquals(emptyList(), db.frostSigningSessionDao().getSessionsForChatRoom("33".repeat(32)))
+        assertEquals(listOf("mine"), db.frostSigningSessionDao().getSessionsForChatRoom(roomOne, user).map { it.id })
+        assertEquals("mine", db.frostSigningSessionDao().getLatestSessionForChatRoom(roomOne, user)?.id)
+        assertEquals(emptyList(), db.frostSigningSessionDao().getSessionsForChatRoom("33".repeat(32), user))
     }
 
     /**
@@ -223,10 +225,10 @@ class FrostSigningSessionDaoJvmTest {
 
         message("s1", alice, payload = "bb".repeat(32))
 
-        assertEquals(1, db.frostSigningSessionDao().countMessagesByKind("s1", nonceKind))
+        assertEquals(1, db.frostSigningSessionDao().countMessagesByKind("s1", user, nonceKind))
         assertEquals(
             "bb".repeat(32),
-            db.frostSigningSessionDao().getMessage("s1", nonceKind, alice)?.payload,
+            db.frostSigningSessionDao().getMessage("s1", user, nonceKind, alice)?.payload,
         )
     }
 
@@ -241,11 +243,11 @@ class FrostSigningSessionDaoJvmTest {
         message("s1", alice, kind = nonceKind, payload = "aa".repeat(32))
         message("s1", alice, kind = partialSignatureKind, payload = "cc".repeat(32))
 
-        assertEquals(1, db.frostSigningSessionDao().countMessagesByKind("s1", nonceKind))
-        assertEquals(1, db.frostSigningSessionDao().countMessagesByKind("s1", partialSignatureKind))
+        assertEquals(1, db.frostSigningSessionDao().countMessagesByKind("s1", user, nonceKind))
+        assertEquals(1, db.frostSigningSessionDao().countMessagesByKind("s1", user, partialSignatureKind))
         assertEquals(
             "aa".repeat(32),
-            db.frostSigningSessionDao().getMessage("s1", nonceKind, alice)?.payload,
+            db.frostSigningSessionDao().getMessage("s1", user, nonceKind, alice)?.payload,
             "the partial signature overwrote the nonce",
         )
     }
@@ -259,10 +261,10 @@ class FrostSigningSessionDaoJvmTest {
         message("s1", bob, kind = nonceKind)
         message("s2", alice, kind = nonceKind)
 
-        assertEquals(2, db.frostSigningSessionDao().countMessagesByKind("s1", nonceKind))
-        assertEquals(1, db.frostSigningSessionDao().countMessagesByKind("s2", nonceKind))
-        assertEquals(0, db.frostSigningSessionDao().countMessagesByKind("s1", partialSignatureKind))
-        assertNull(db.frostSigningSessionDao().getMessage("s1", nonceKind, user))
+        assertEquals(2, db.frostSigningSessionDao().countMessagesByKind("s1", user, nonceKind))
+        assertEquals(1, db.frostSigningSessionDao().countMessagesByKind("s2", user, nonceKind))
+        assertEquals(0, db.frostSigningSessionDao().countMessagesByKind("s1", user, partialSignatureKind))
+        assertNull(db.frostSigningSessionDao().getMessage("s1", user, nonceKind, user))
     }
 
     /**
@@ -280,7 +282,7 @@ class FrostSigningSessionDaoJvmTest {
         message("s1", byKey[1], createdAt = Instant.fromEpochSeconds(1_000))
         message("s1", byKey[0], createdAt = Instant.fromEpochSeconds(2_000))
 
-        val found = db.frostSigningSessionDao().getMessagesByKind("s1", nonceKind).map { it.signerPublicKey }
+        val found = db.frostSigningSessionDao().getMessagesByKind("s1", user, nonceKind).map { it.signerPublicKey }
 
         assertEquals(listOf(byKey[1], byKey[0]), found, "FROST returns a round in arrival order")
     }
@@ -291,10 +293,10 @@ class FrostSigningSessionDaoJvmTest {
         seedRooms()
         session("s1", stage = FrostSigningStage.COMPLETE, signature = "ab".repeat(32))
 
-        val found = assertNotNull(db.frostSigningSessionDao().getSessionById("s1"))
+        val found = assertNotNull(db.frostSigningSessionDao().getSessionById("s1", user))
 
         assertEquals(FrostSigningStage.COMPLETE, found.stage)
-        assertEquals("ab".repeat(32), db.frostSigningSessionDao().getItems("s1").single().signature)
+        assertEquals("ab".repeat(32), db.frostSigningSessionDao().getItems("s1", user).single().signature)
     }
 
     /**
@@ -315,10 +317,10 @@ class FrostSigningSessionDaoJvmTest {
             listOf(item("s1", itemIndex = 3), item("s1", itemIndex = 1), item("s1", itemIndex = 2))
         )
 
-        val items = db.frostSigningSessionDao().getItems("s1")
+        val items = db.frostSigningSessionDao().getItems("s1", user)
 
         assertEquals(listOf(0, 1, 2, 3), items.map { it.itemIndex })
-        assertEquals(4, db.frostSigningSessionDao().countItems("s1"))
+        assertEquals(4, db.frostSigningSessionDao().countItems("s1", user))
     }
 
     /**
@@ -334,7 +336,7 @@ class FrostSigningSessionDaoJvmTest {
 
         db.frostSigningSessionDao().upsert(item("s1", signature = "cd".repeat(32)))
 
-        val items = db.frostSigningSessionDao().getItems("s1")
+        val items = db.frostSigningSessionDao().getItems("s1", user)
 
         assertEquals(1, items.size)
         assertEquals("cd".repeat(32), items.single().signature)
@@ -346,14 +348,14 @@ class FrostSigningSessionDaoJvmTest {
         seedRooms()
         session("s1", events = 3)
 
-        assertEquals(3, db.frostSigningSessionDao().countItems("s1"))
-        assertEquals(0, db.frostSigningSessionDao().countSignedItems("s1"))
+        assertEquals(3, db.frostSigningSessionDao().countItems("s1", user))
+        assertEquals(0, db.frostSigningSessionDao().countSignedItems("s1", user))
 
         db.frostSigningSessionDao().upsertItems(
             listOf(item("s1", 0, signature = "ab".repeat(32)), item("s1", 1, signature = "cd".repeat(32)))
         )
 
-        assertEquals(2, db.frostSigningSessionDao().countSignedItems("s1"))
+        assertEquals(2, db.frostSigningSessionDao().countSignedItems("s1", user))
     }
 
     /** Items belong to their session and go with it, like the signer messages do. */
@@ -365,8 +367,8 @@ class FrostSigningSessionDaoJvmTest {
 
         db.chatRoomDao().delete(assertNotNull(db.chatRoomDao().findChatRoomById(roomOne)).chatRoom)
 
-        assertEquals(emptyList(), db.frostSigningSessionDao().getItems("s1"))
-        assertEquals(2, db.frostSigningSessionDao().getItems("s2").size)
+        assertEquals(emptyList(), db.frostSigningSessionDao().getItems("s1", user))
+        assertEquals(2, db.frostSigningSessionDao().getItems("s2", user).size)
     }
 
     /** The single-item read the manager uses to pick one event out of a batch. */
@@ -375,8 +377,8 @@ class FrostSigningSessionDaoJvmTest {
         seedRooms()
         session("s1", events = 3)
 
-        assertEquals("f2".repeat(32), db.frostSigningSessionDao().getItem("s1", 2)?.eventId)
-        assertNull(db.frostSigningSessionDao().getItem("s1", 3))
+        assertEquals("f2".repeat(32), db.frostSigningSessionDao().getItem("s1", user, 2)?.eventId)
+        assertNull(db.frostSigningSessionDao().getItem("s1", user, 3))
     }
 
     // --- the progress tallies -----------------------------------------------------
@@ -404,6 +406,7 @@ class FrostSigningSessionDaoJvmTest {
             db.dkgSessionDao().upsert(
                 DkgParticipantMessage(
                     sessionId = id,
+                    userPublicKey = user,
                     participantPublicKey = holder,
                     kind = hostKeyKind,
                     payload = "cc".repeat(32),
@@ -415,6 +418,7 @@ class FrostSigningSessionDaoJvmTest {
     private suspend fun tallies(chatRoomId: String = roomOne) =
         db.frostSigningSessionDao().observeSignerTalliesForChatRoom(
             chatRoomId = chatRoomId,
+            userPublicKey = user,
             kinds = listOf(nonceKind, partialSignatureKind),
             hostKeyKind = hostKeyKind,
         ).first()

@@ -122,7 +122,7 @@ class DatabaseGroupInboxRepository(
 
     /** The admins a running ceremony has not heard a host key from: who to knock on the door of. */
     private suspend fun waitingOn(ceremony: InboxKeyCeremony): List<String> {
-        val heard = database.inboxKeyDao().getMessages(ceremony.id)
+        val heard = database.inboxKeyDao().getMessages(ceremony.id, ceremony.userPublicKey)
             .filter { it.kind == InboxKeyRitualEvents.HOST_KEY }.map { it.senderPublicKey }.toSet()
         val silent = ceremony.participants().filter { it !in heard }
         val names = namesOf(silent)
@@ -145,7 +145,7 @@ class DatabaseGroupInboxRepository(
         InboxKeyRitualManager.propose(database, localChatRoom, localChatRoom.chatRoom.userPublicKey, secret())
 
     override suspend fun abandon(localChatRoom: LocalChatRoom, ceremonyId: String): Boolean =
-        InboxKeyRitualManager.abandon(database, localChatRoom, ceremonyId)
+        InboxKeyRitualManager.abandon(database, localChatRoom, ceremonyId, localChatRoom.chatRoom.userPublicKey)
 
     override suspend fun proposeReply(localChatRoom: LocalChatRoom, conversationId: String, text: String): String =
         InboxReplies.propose(database, localChatRoom, localChatRoom.chatRoom.userPublicKey, conversationId, text).id
@@ -159,5 +159,6 @@ class DatabaseGroupInboxRepository(
             .filter { session -> database.groupInboxDao().getPublicationsFor(session).any { it.publishedAt == null } }
             .toSet()
 
-    override suspend fun sendAgain(sessionId: String): Boolean = InboxReplies.sendAgain(database, sessionId)
+    override suspend fun sendAgain(sessionId: String): Boolean =
+        InboxReplies.sendAgain(database, sessionId, activeIdentity.value?.nostrPublicKey ?: return false)
 }
