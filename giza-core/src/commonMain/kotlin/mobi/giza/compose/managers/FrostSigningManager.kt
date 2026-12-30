@@ -785,6 +785,16 @@ object FrostSigningManager {
         nostrPrivateKey: ByteArray?,
         onRecorded: (FrostSigningSession) -> Unit,
     ): FrostSigningSession? {
+        // Before anything reads it, a session this device already holds included: a re-proposal is
+        // decoded to be compared, and how much this device holds and hashes is the thing bounded.
+        val arrivingBytes = ChronicleEvent.escapedByteSize(innerEvent.content)
+        if (arrivingBytes > MAX_ARRIVING_PROPOSAL_BYTES) {
+            logger.w(
+                "Signing proposal $sessionId carries $arrivingBytes bytes, " +
+                    "more than the $MAX_ARRIVING_PROPOSAL_BYTES this device will take; dropping"
+            )
+            return null
+        }
         database.frostSigningSessionDao().getSessionById(sessionId)?.let { existing ->
             if (existing.chatRoomId != localChatRoom.chatRoom.id) {
                 logger.w("Signing proposal $sessionId arrived in room ${localChatRoom.chatRoom.id} but belongs to room ${existing.chatRoomId}; dropping")
@@ -835,16 +845,6 @@ object FrostSigningManager {
         }
 
         val generation = FrostSigningEvents.parseGeneration(innerEvent.tags)
-
-        // Before it is parsed: how much this device holds and hashes is the thing bounded.
-        val arrivingBytes = ChronicleEvent.escapedByteSize(innerEvent.content)
-        if (arrivingBytes > MAX_ARRIVING_PROPOSAL_BYTES) {
-            logger.w(
-                "Signing proposal $sessionId carries $arrivingBytes bytes, " +
-                    "more than the $MAX_ARRIVING_PROPOSAL_BYTES this device will take; dropping"
-            )
-            return null
-        }
 
         val proposed = FrostSigningEvents.decodeProposal(innerEvent.content)
         if (proposed == null) {
