@@ -5,6 +5,7 @@ import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import kotlin.time.Instant
 import mobi.giza.compose.database.model.ChatAttachment
+import mobi.giza.compose.nostr.media.voice.VoiceNoteMeta
 
 /**
  * The attachments an arriving message carries, as rows to fetch. docs/p2p-media-webtorrent.md, Phase 6.
@@ -25,8 +26,8 @@ object AttachmentRecords {
         messageExpiresAt: Instant? = null,
     ): List<ChatAttachment> =
         tags.filter { it.isNotEmpty() && it[0] == "imeta" }
-            .mapNotNull { EncryptedMediaV2.parseImetaTagOrNull(it) }
-            .mapIndexed { position, reference ->
+            .mapNotNull { tag -> EncryptedMediaV2.parseImetaTagOrNull(tag)?.let { it to VoiceNoteMeta.fromImeta(tag) } }
+            .mapIndexed { position, (reference, voice) ->
                 ChatAttachment(
                     messageEventId = messageEventId,
                     position = position,
@@ -45,6 +46,8 @@ object AttachmentRecords {
                     blossomUrl = reference.locators.firstOrNull { it.kind == MediaLocators.BLOSSOM_V1 }?.value?.let(::fetchableUrlOrNull),
                     sentAt = sentAt,
                     messageExpiresAt = messageExpiresAt,
+                    durationSeconds = voice?.durationSeconds,
+                    waveform = voice?.waveform?.joinToString(" "),
                 )
             }
 
@@ -72,6 +75,7 @@ object AttachmentRecords {
             ?: tag("i")?.lowercase()?.takeIf { it.length == Torrents.INFO_HASH_LENGTH * 2 }
         val blossomUrl = content.takeIf { it.startsWith("https://") }?.let(::fetchableUrlOrNull)
         if (infoHash == null && blossomUrl == null) return null
+        val voice = VoiceNoteMeta.fromFileMessageTags(tags)
 
         return ChatAttachment(
             messageEventId = messageEventId,
@@ -90,6 +94,8 @@ object AttachmentRecords {
             blossomUrl = blossomUrl,
             sentAt = sentAt,
             messageExpiresAt = messageExpiresAt,
+            durationSeconds = voice?.durationSeconds,
+            waveform = voice?.waveform?.joinToString(" "),
         )
     }
 

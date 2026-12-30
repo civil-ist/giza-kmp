@@ -94,6 +94,15 @@ data class ChatAttachment(
      * file, its torrent and any Blossom copy this device put there all go (D9).
      */
     val messageExpiresAt: Instant? = null,
+    /**
+     * A voice message's length in whole seconds, as its `duration` field said, after the bounds a
+     * receiver checks. Null for any other file. docs/voice-messages.md, D2 and D8.
+     */
+    val durationSeconds: Int? = null,
+    /** A voice message's `waveform` field, space-separated values from 0 to 100; null as [durationSeconds]. */
+    val waveform: String? = null,
+    /** When this device first played it; never sent. docs/voice-messages.md, D6. */
+    val playedAt: Instant? = null,
 ) {
     enum class Scheme {
         /** A Marmot room: encrypted-media-v2, keyed by the message's epoch. */
@@ -123,3 +132,10 @@ data class ChatAttachment(
     override fun toString(): String =
         "ChatAttachment(message=${messageEventId.take(8)}…, position=$position, state=$state, own=$isOwn)"
 }
+
+/** The voice message this attachment is, when its message said so. docs/voice-messages.md, D2. */
+val ChatAttachment.voiceNote: mobi.giza.compose.nostr.media.voice.VoiceNoteMeta?
+    get() = mobi.giza.compose.nostr.media.voice.VoiceNoteMeta.parse(durationSeconds?.toString(), waveform)
+
+/** Whether a player can play it: any file whose media type is audio. */
+val ChatAttachment.isAudio: Boolean get() = mediaType.startsWith("audio/")

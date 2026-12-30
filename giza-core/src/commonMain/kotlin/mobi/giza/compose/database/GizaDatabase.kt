@@ -483,7 +483,7 @@ internal class LinkPreviewDispatchRegistry {
         UnsignedNostrEvent::class,
         Zap::class
     ],
-    version = 75,
+    version = 76,
     autoMigrations = [
         // v2 only adds the DkgSession/DkgParticipantMessage tables, so Room can
         // generate the migration itself — nothing existing changes shape.
@@ -876,6 +876,9 @@ internal class LinkPreviewDispatchRegistry {
         // v75 adds the indexes the chat list, a transcript and ingestion read through
         // (docs/android-performance.md, Phase 1.2). Indexes only: no table changes shape.
         AutoMigration(from = 74, to = 75),
+        // v76 adds a voice message's duration and waveform, and when this device played it, to
+        // `ChatAttachment`: three nullable columns (docs/voice-messages.md, D8).
+        AutoMigration(from = 75, to = 76),
     ]
 )
 @OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)

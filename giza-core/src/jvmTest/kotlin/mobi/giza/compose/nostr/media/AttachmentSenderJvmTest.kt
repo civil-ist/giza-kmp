@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.runBlocking
 import mobi.giza.compose.database.dao.ChatAttachmentDao
 import mobi.giza.compose.database.model.ChatAttachment
+import mobi.giza.compose.database.model.voiceNote
 import mobi.giza.compose.database.model.ChatRoom
 import mobi.giza.compose.database.model.Participant
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
@@ -176,6 +177,44 @@ class AttachmentSenderJvmTest {
         val received = assertNotNull(AttachmentRecords.fromFileMessage("f".repeat(64), "c".repeat(64), queued.text, queued.tags, sentAt))
         assertEquals(hints.dim, received.dim)
         assertEquals(hints.thumbhash, received.thumbhash)
+    }
+
+    private val voice = mobi.giza.compose.nostr.media.voice.VoiceNoteMeta(12, List(64) { (it * 3) % 101 })
+    private val recording = OutgoingFile(ByteArray(3_000) { (it % 251).toByte() }, "voice-message.ogg", "audio/ogg", voice)
+
+    @Test
+    fun `a voice message goes with its duration and waveform - in the imeta tag and on the row`() = runBlocking {
+        // docs/voice-messages.md, D2.
+        val attachments = Attachments(); val chat = Chat(attachments)
+        sender(Seeder(), chat).send(
+            room(), recording, "", mediaSecret, policy(MediaLocators.WEBTORRENT_V1, MediaLocators.BLOSSOM_V1), messageExpiresAt = null,
+        )
+
+        val tag = chat.queued.single().tags.single()
+        val reference = EncryptedMediaV2.parseImetaTag(tag)
+        assertEquals("audio/ogg", reference.mediaType)
+        assertEquals(voice, mobi.giza.compose.nostr.media.voice.VoiceNoteMeta.fromImeta(tag))
+        val row = attachments.rows.single()
+        assertEquals(12, row.durationSeconds)
+        assertEquals(voice.waveform.joinToString(" "), row.waveform)
+        assertEquals(sentAt, row.playedAt, "the sender heard it as they recorded it")
+
+        val received = AttachmentRecords.fromGroupMessage("f".repeat(64), "c".repeat(64), arrayOf(tag), epoch = 3, sentAt = sentAt).single()
+        assertEquals(voice, received.voiceNote)
+        assertNull(received.playedAt)
+    }
+
+    @Test
+    fun `a voice message in a NIP-17 room goes with duration and waveform tags the receiver reads`() = runBlocking {
+        val attachments = Attachments(); val chat = Chat(attachments)
+        sender(Seeder(), chat).send(room(), recording, "", null, null, null)
+
+        val queued = chat.queued.single()
+        assertEquals(15, queued.kind)
+        assertEquals("12", queued.tags.single { it[0] == "duration" }[1])
+        val received = assertNotNull(AttachmentRecords.fromFileMessage("f".repeat(64), "c".repeat(64), queued.text, queued.tags, sentAt))
+        assertEquals("audio/ogg", received.mediaType)
+        assertEquals(voice, received.voiceNote)
     }
 
     @Test

@@ -148,7 +148,9 @@ class AttachmentRekeyer(
             undo(listOf(made))
             error("${attachment.filename} has nowhere to go under the new epoch")
         }
-        tags[index] = encrypted.imetaTag(MediaLocators.forSending(torrent.infoHash.takeIf { plan.torrent }, uploaded?.url), attachment.dim, attachment.thumbhash)
+        // A voice message keeps its duration and waveform: read off the tag it replaces.
+        val voice = mobi.giza.compose.nostr.media.voice.VoiceNoteMeta.fromImeta(tags[index])
+        tags[index] = encrypted.imetaTag(MediaLocators.forSending(torrent.infoHash.takeIf { plan.torrent }, uploaded?.url), attachment.dim, attachment.thumbhash, voice)
         return made
     }
 
