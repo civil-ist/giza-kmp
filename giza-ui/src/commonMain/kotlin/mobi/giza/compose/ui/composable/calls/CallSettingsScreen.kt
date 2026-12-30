@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -16,6 +17,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
@@ -43,6 +45,8 @@ import mobi.giza.compose.database.model.CallPreferences
 import mobi.giza.compose.resources.Res
 import mobi.giza.compose.resources.call_settings
 import mobi.giza.compose.resources.call_settings_could_not_save
+import mobi.giza.compose.resources.call_settings_group_ring
+import mobi.giza.compose.resources.call_settings_group_ring_supporting
 import mobi.giza.compose.resources.call_settings_problem_credentials
 import mobi.giza.compose.resources.call_settings_problem_stun
 import mobi.giza.compose.resources.call_settings_problem_turn
@@ -133,6 +137,19 @@ fun CallSettingsScreen(
                                 selected = state.preferences.whoCanCall == CallPreferences.WHO_NOBODY,
                             ) { save { store.setWhoCanCall(activeUserPublicKey, CallPreferences.WHO_NOBODY) } }
                         }
+                        // A group call rings, or is shown quietly (docs/p2p-group-calls.md, G6).
+                        val ringsAtAll = state.preferences.whoCanCall != CallPreferences.WHO_NOBODY
+                        ListItem(
+                            modifier = Modifier.toggleable(
+                                value = state.preferences.ringForGroupCalls,
+                                enabled = ringsAtAll,
+                                role = Role.Switch,
+                                onValueChange = { ring -> save { store.setRingForGroupCalls(activeUserPublicKey, ring) } },
+                            ),
+                            headlineContent = { Text(stringResource(Res.string.call_settings_group_ring)) },
+                            supportingContent = { Text(stringResource(Res.string.call_settings_group_ring_supporting)) },
+                            trailingContent = { Switch(checked = state.preferences.ringForGroupCalls, onCheckedChange = null, enabled = ringsAtAll) },
+                        )
                         ServerFields(state.preferences) { stun, turn, username, password, onProblem ->
                             save {
                                 val problem = store.setServers(activeUserPublicKey, stun, turn, username, password)

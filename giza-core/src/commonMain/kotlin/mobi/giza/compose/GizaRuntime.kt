@@ -456,6 +456,9 @@ class GizaRuntime(
                 auxDatabaseManager.auxDatabase.chatMessageDao()
                     .hasAnyOfType(mobi.giza.compose.database.model.ChatMessage.TYPE_VOICE_CALL)
             },
+            // Everyone in a group call sees the address, once per identity (docs/p2p-group-calls.md, G9).
+            groupNoticeSeen = { me -> callSettings.get(me).groupNoticeSeen },
+            markGroupNoticeSeen = { me -> callSettings.setGroupNoticeSeen(me) },
         )
     }
 
@@ -476,6 +479,19 @@ class GizaRuntime(
      */
     suspend fun callTitle(call: mobi.giza.compose.calls.CallState.Active): mobi.giza.compose.calls.CallTitle =
         mobi.giza.compose.calls.CallTitles.of(call, roomTitle = ::roomTitle, nameOf = ::callerName)
+
+    /**
+     * Who of [roomId] may be rung into its group call, with their names: its members but the
+     * active identity (docs/p2p-group-calls.md, G1, inviting).
+     */
+    suspend fun callInvitees(roomId: String): List<Pair<String, String>> {
+        val room = auxDatabaseManager.auxDatabase.chatRoomDao().findChatRoomById(roomId) ?: return emptyList()
+        val members = mobi.giza.compose.calls.CallTargets.membersOf(room) ?: return emptyList()
+        return room.accountParticipants
+            .map { it.participant.participantPublicKey.lowercase() to it }
+            .filter { (key, _) -> key in members }
+            .map { (key, participant) -> key to (participant.profile?.humanReadableNameOrPubkey() ?: key.take(8)) }
+    }
 
     /** A conversation's name as the chat list draws it, or null for one with none. */
     suspend fun roomTitle(roomId: String): String? =

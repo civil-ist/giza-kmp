@@ -51,6 +51,12 @@ interface Calls {
 
     /** Whether this device has a call in its history: the network-address notice comes before the first (D4). */
     suspend fun hasCalledBefore(): Boolean
+
+    /** Whether the person was told everyone in a group call sees their address (docs/p2p-group-calls.md, G9). */
+    suspend fun hasSeenGroupNotice(): Boolean
+
+    /** Records that they were. */
+    suspend fun seeGroupNotice()
 }
 
 /**
@@ -74,6 +80,8 @@ class CallRuntime(
     private val iceServers: suspend (me: HexKey) -> List<IceServer> = { IceServer.DEFAULT_STUN },
     private val onFinished: suspend (me: HexKey, record: CallRecord) -> Unit = { _, _ -> },
     private val history: suspend () -> Boolean = { false },
+    private val groupNoticeSeen: suspend (me: HexKey) -> Boolean = { false },
+    private val markGroupNoticeSeen: suspend (me: HexKey) -> Unit = {},
     private val now: () -> Long = { Clock.System.now().epochSeconds },
     private val membership: Flow<MembershipChange> = MembershipFence.shared.changes,
 ) : Calls {
@@ -93,6 +101,9 @@ class CallRuntime(
 
     @kotlin.concurrent.Volatile
     private var manager: CallManager? = null
+
+    @kotlin.concurrent.Volatile
+    private var running: HexKey? = null
 
     /** Runs for as long as the process does, following [activeIdentity]. */
     suspend fun run(activeIdentity: StateFlow<Identity?>) {
@@ -135,6 +146,7 @@ class CallRuntime(
         )
         try {
             manager = started
+            running = me
             _available.value = true
             coroutineScope {
                 launch { CallSignalInbox.forwardTo(receiver) }
@@ -157,6 +169,7 @@ class CallRuntime(
         } finally {
             withContext(NonCancellable) {
                 manager = null
+                running = null
                 _available.value = false
                 runCatching { started.hangup() }
                 _state.value = CallState.Idle
@@ -199,4 +212,10 @@ class CallRuntime(
     }
 
     override suspend fun hasCalledBefore(): Boolean = history()
+
+    override suspend fun hasSeenGroupNotice(): Boolean = running?.let { groupNoticeSeen(it) } ?: false
+
+    override suspend fun seeGroupNotice() {
+        running?.let { markGroupNoticeSeen(it) }
+    }
 }
