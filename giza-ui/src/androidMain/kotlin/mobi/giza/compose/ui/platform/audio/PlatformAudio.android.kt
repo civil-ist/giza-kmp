@@ -1,6 +1,15 @@
 package mobi.giza.compose.ui.platform.audio
 
 import android.annotation.SuppressLint
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioRecord
@@ -17,11 +26,21 @@ import mobi.giza.compose.media.audio.OpusCodecs
  */
 actual val platformAudio: PlatformAudio? = AndroidAudio
 
+@Composable
+actual fun rememberPlatformAudio(): PlatformAudio? {
+    val context = LocalContext.current.applicationContext
+    if (AndroidAudio.context == null) AndroidAudio.context = context
+    return AndroidAudio
+}
+
 private object AndroidAudio : PlatformAudio {
     override val codecs: OpusCodecs = ConcentusCodecs
 
+    /** The application's, for the audio focus and the headphones' broadcast; null until a screen hands it over. */
+    @Volatile var context: Context? = null
+
     @SuppressLint("MissingPermission") // Opened only after rememberMicrophonePermission grants it.
-    override fun openCapture(): AudioCapture? {
+    override fun openCapture(onInterrupted: () -> Unit): AudioCapture? {
         for (rate in intArrayOf(48_000, 16_000)) {
             val minimum = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
             if (minimum <= 0) continue
@@ -32,12 +51,15 @@ private object AndroidAudio : PlatformAudio {
                 record.release()
                 continue
             }
-            return AndroidCapture(record, rate)
+            // Music pauses while a voice message is recorded; a call taking the audio stops it (D4).
+            val focus = context?.let { AudioFocus(it, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE, onInterrupted) }
+            focus?.request()
+            return AndroidCapture(record, rate, focus)
         }
         return null
     }
 
-    override fun openSink(): PcmSink? = runCatching {
+    override fun openSink(onInterrupted: () -> Unit): PcmSink? = runCatching {
         val rate = 48_000
         val minimum = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
         val track = AudioTrack.Builder()
@@ -58,11 +80,13 @@ private object AndroidAudio : PlatformAudio {
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
         track.play()
-        AndroidSink(track, rate)
+        val focus = context?.let { AudioFocus(it, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT, onInterrupted) }
+        focus?.request()
+        AndroidSink(track, rate, focus, context?.let { BecomingNoisy(it, onInterrupted) })
     }.onFailure { Logger.withTag("PlatformAudio").w("No audio output: ${it.message}") }.getOrNull()
 }
 
-private class AndroidCapture(private val record: AudioRecord, override val sampleRate: Int) : AudioCapture {
+private class AndroidCapture(private val record: AudioRecord, override val sampleRate: Int, private val focus: AudioFocus?) : AudioCapture {
     @Volatile private var running = false
     private var thread: Thread? = null
     private val effects = listOfNotNull(
@@ -94,10 +118,16 @@ private class AndroidCapture(private val record: AudioRecord, override val sampl
         stop()
         effects.forEach { runCatching { it.release() } }
         record.release()
+        focus?.abandon()
     }
 }
 
-private class AndroidSink(private val track: AudioTrack, override val sampleRate: Int) : PcmSink {
+private class AndroidSink(
+    private val track: AudioTrack,
+    override val sampleRate: Int,
+    private val focus: AudioFocus?,
+    private val noisy: BecomingNoisy?,
+) : PcmSink {
     override fun write(pcm: ShortArray, count: Int) {
         var at = 0
         while (at < count) {
@@ -117,5 +147,57 @@ private class AndroidSink(private val track: AudioTrack, override val sampleRate
         runCatching { track.pause() }
         runCatching { track.flush() }
         track.release()
+        focus?.abandon()
+        noisy?.close()
+    }
+}
+
+/** Speech's audio focus: [onLost] when another app or a call takes it, or asks us to duck. */
+private class AudioFocus(context: Context, gain: Int, private val onLost: () -> Unit) {
+    private val manager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private val request = AudioFocusRequest.Builder(gain)
+        .setAudioAttributes(
+            AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build(),
+        )
+        // Speech under someone else's sound is not heard; pause rather than duck.
+        .setWillPauseWhenDucked(true)
+        .setOnAudioFocusChangeListener { change ->
+            if (change == AudioManager.AUDIOFOCUS_LOSS ||
+                change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT ||
+                change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK
+            ) {
+                onLost()
+            }
+        }
+        .build()
+
+    fun request() {
+        runCatching { manager.requestAudioFocus(request) }
+    }
+
+    fun abandon() {
+        runCatching { manager.abandonAudioFocusRequest(request) }
+    }
+}
+
+/** The headphones came out: pause, so a voice message does not carry on out loud (D6). */
+private class BecomingNoisy(private val context: Context, onNoisy: () -> Unit) {
+    private val receiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) onNoisy()
+        }
+    }
+
+    init {
+        runCatching {
+            ContextCompat.registerReceiver(context, receiver, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY), ContextCompat.RECEIVER_NOT_EXPORTED)
+        }
+    }
+
+    fun close() {
+        runCatching { context.unregisterReceiver(receiver) }
     }
 }

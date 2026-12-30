@@ -92,7 +92,11 @@ data class LocalChatRoom(
      */
     fun lastChatMessagePreviewText(): String? = lastChatMessagePreviewText(emptyMap())
 
-    fun lastChatMessagePreviewText(extraProfiles: Map<HexKey, Profile>): String? {
+    fun lastChatMessagePreviewText(
+        extraProfiles: Map<HexKey, Profile>,
+        /** The catalogue's "Voice message", which a line that is one reads as, with its length. */
+        voiceMessageWord: String = "Voice message",
+    ): String? {
         val lastChatMessage = lastChatMessage ?: return null
 
         if (lastChatMessage.messageType in ChatMessage.DKG_TYPES ||
@@ -145,13 +149,18 @@ data class LocalChatRoom(
             !it.participant.participantPublicKey.equals(chatRoom.userPublicKey, ignoreCase = true)
         } > 1
 
-        val preview = mobi.giza.compose.nostr.ChatMentions.replaceMentionsPlainText(
-            text = mobi.giza.compose.nostr.LinkPreviews.chatListText(
-                lastChatMessage.content,
-                lastChatMessage.linkPreviewTitle,
-            ),
-            resolveName = { pubkey -> nameFor(pubkey, extraProfiles) },
-        )
+        val voiceSeconds = lastChatMessage.voiceDurationSeconds
+        val preview = if (voiceSeconds != null && lastChatMessage.content.isBlank()) {
+            voiceMessageWord + " · " + mobi.giza.compose.nostr.media.voice.VoiceNoteMeta.clock(voiceSeconds)
+        } else {
+            mobi.giza.compose.nostr.ChatMentions.replaceMentionsPlainText(
+                text = mobi.giza.compose.nostr.LinkPreviews.chatListText(
+                    lastChatMessage.content,
+                    lastChatMessage.linkPreviewTitle,
+                ),
+                resolveName = { pubkey -> nameFor(pubkey, extraProfiles) },
+            )
+        }
 
         return when {
             // Every note is the user's own, so "You:" would only be noise.

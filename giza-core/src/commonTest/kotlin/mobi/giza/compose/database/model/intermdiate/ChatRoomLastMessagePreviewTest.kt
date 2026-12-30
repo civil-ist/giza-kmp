@@ -74,6 +74,16 @@ class ChatRoomLastMessagePreviewTest {
         createdAt = Instant.fromEpochSeconds(1_000),
     )
 
+    /** docs/voice-messages.md, Phase 6: a voice message has no words, so its line says what it is. */
+    @Test
+    fun `a voice message reads as one with its length`() {
+        val voice = message(content = "").copy(voiceDurationSeconds = 72)
+        assertEquals("Voice message · 1:12", room(listOf(alice), voice).lastChatMessagePreviewText())
+        assertEquals("Alice: Nota de voz · 1:12", room(listOf(alice, bob), voice).lastChatMessagePreviewText(emptyMap(), voiceMessageWord = "Nota de voz"))
+        // A caption is still the words.
+        assertEquals("hello", room(listOf(alice), message(content = "hello").copy(voiceDurationSeconds = 3)).lastChatMessagePreviewText())
+    }
+
     @Test
     fun `a room with nothing said in it has no preview`() {
         assertNull(room(listOf(alice), lastChatMessage = null).lastChatMessagePreviewText())

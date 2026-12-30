@@ -122,8 +122,8 @@ class VoiceAudioJvmTest {
 
     private class FakeAudio(val sink: CollectingSink) : PlatformAudio {
         override val codecs: OpusCodecs = ConcentusCodecs
-        override fun openCapture(): AudioCapture? = null
-        override fun openSink(): PcmSink = sink
+        override fun openCapture(onInterrupted: () -> Unit): AudioCapture? = null
+        override fun openSink(onInterrupted: () -> Unit): PcmSink = sink
     }
 
     @Test

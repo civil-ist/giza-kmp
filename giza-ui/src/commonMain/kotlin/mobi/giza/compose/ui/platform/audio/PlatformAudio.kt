@@ -32,12 +32,26 @@ interface PcmSink : AutoCloseable {
 interface PlatformAudio {
     val codecs: OpusCodecs
 
-    /** A microphone, once the permission is granted; null when none can be opened. */
-    fun openCapture(): AudioCapture?
+    /**
+     * A microphone, once the permission is granted; null when none can be opened. [onInterrupted]
+     * is called when something else takes the microphone or the audio, a phone call say (D4).
+     */
+    fun openCapture(onInterrupted: () -> Unit = {}): AudioCapture?
 
-    /** The speaker or headphones at 48 kHz; null when no output can be opened. */
-    fun openSink(): PcmSink?
+    /**
+     * The speaker or headphones at 48 kHz; null when no output can be opened. [onInterrupted] is
+     * called when playback should pause: the audio focus went elsewhere, or the headphones came
+     * out (D6).
+     */
+    fun openSink(onInterrupted: () -> Unit = {}): PcmSink?
 }
 
 /** This platform's audio for voice messages, or null where it cannot record or play them. */
 expect val platformAudio: PlatformAudio?
+
+/**
+ * [platformAudio], from a composition: on Android this hands it the application's context, which
+ * the audio focus and the headphones' broadcast need.
+ */
+@androidx.compose.runtime.Composable
+expect fun rememberPlatformAudio(): PlatformAudio?

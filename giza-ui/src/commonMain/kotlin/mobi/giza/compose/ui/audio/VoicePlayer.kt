@@ -150,7 +150,8 @@ class VoicePlayer(
     }
 
     private fun startLoop(key: String, opened: OpusPcmSource) {
-        val output = sink ?: audio.openSink()?.also { sink = it } ?: throw IllegalStateException("no audio output")
+        // Paused, not stopped, when the focus goes elsewhere or the headphones come out (D6).
+        val output = sink ?: audio.openSink(onInterrupted = { pause() })?.also { sink = it } ?: throw IllegalStateException("no audio output")
         _state.update { it.copy(playing = true, failed = false) }
         loop = scope.launch(io) {
             var stretch: TimeStretch? = null

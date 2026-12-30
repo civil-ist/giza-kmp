@@ -31,7 +31,8 @@ private const val CHAT_ROOM_WITH_LAST_MESSAGE_TAIL =
         "lastMessage.messageType AS lastMessage_messageType, " +
         "lastMessage.directMessageRecipientPublicKey AS lastMessage_directMessageRecipientPublicKey, " +
         "lastMessage.createdAt AS lastMessage_createdAt, " +
-        "lastPreview.title AS lastMessage_linkPreviewTitle " +
+        "lastPreview.title AS lastMessage_linkPreviewTitle, " +
+        "lastVoice.durationSeconds AS lastMessage_voiceDurationSeconds " +
         "FROM ChatRoom " +
         "LEFT JOIN ChatMessage AS lastMessage ON lastMessage.id = COALESCE((" +
         "SELECT id FROM ChatMessage " +
@@ -46,7 +47,12 @@ private const val CHAT_ROOM_WITH_LAST_MESSAGE_TAIL =
         // The last line's link preview, for a line that is nothing but its link
         // (docs/link-previews.md, Phase 6). Keyed by the rumor, as the preview is.
         "LEFT JOIN ChatLinkPreview AS lastPreview " +
-        "ON lastPreview.id = COALESCE(lastMessage.marmotInnerEventId, lastMessage.giftWrapPayloadId) "
+        "ON lastPreview.id = COALESCE(lastMessage.marmotInnerEventId, lastMessage.giftWrapPayloadId) " +
+        // The last line's voice message, for a line that is nothing but one (docs/voice-messages.md,
+        // Phase 6). Keyed by the rumor, as the attachment is; its first file is the recording.
+        "LEFT JOIN ChatAttachment AS lastVoice " +
+        "ON lastVoice.messageEventId = LOWER(COALESCE(lastMessage.marmotInnerEventId, lastMessage.giftWrapPayloadId)) " +
+        "AND lastVoice.position = 0 "
 
 private const val CHAT_ROOM_WITH_LAST_MESSAGE = "SELECT ChatRoom.*, " + CHAT_ROOM_WITH_LAST_MESSAGE_TAIL
 

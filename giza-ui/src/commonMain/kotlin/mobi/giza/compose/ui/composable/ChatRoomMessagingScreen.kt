@@ -156,6 +156,7 @@ import kotlinx.coroutines.delay
 import mobi.giza.compose.ui.theme.spacing
 import mobi.giza.compose.ui.composable.widgets.Decorative
 import mobi.giza.compose.resources.Res
+import mobi.giza.compose.resources.voice_message_preview
 import org.jetbrains.compose.resources.stringResource
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material3.AlertDialog
@@ -170,7 +171,7 @@ import mobi.giza.compose.nostr.media.MediaLifetimes
 import mobi.giza.compose.nostr.media.OutgoingFile
 import mobi.giza.compose.ui.platform.rememberLocalNetworkPermission
 import mobi.giza.compose.ui.platform.rememberMicrophonePermission
-import mobi.giza.compose.ui.platform.audio.platformAudio
+import mobi.giza.compose.ui.platform.audio.rememberPlatformAudio
 import mobi.giza.compose.ui.audio.VoiceRecorder
 import mobi.giza.compose.ui.audio.VoicePlayback
 import mobi.giza.compose.ui.composable.widgets.chat.VoiceMiniPlayer
@@ -887,10 +888,15 @@ internal fun ChatMessageComposer(
         if (directMessageRecipient == null && replyingToMessage != null) {
             val replyAuthor = replyingToMessage.profile?.humanReadableNameOrPubkey()
                 ?: viewModel.nameFor(replyingToMessage.chatMessage.senderPublicKey)
-            val replySnippet = ChatReplies.formatQuotePreview(
-                content = replyingToMessage.chatMessage.content,
-                resolveName = viewModel::nameFor,
-            )
+            val replyVoice = replyingToMessage.takeIf { it.chatMessage.content.isBlank() }?.let(viewModel::voiceNoteOf)
+            val replySnippet = if (replyVoice != null) {
+                stringResource(Res.string.voice_message_preview, mobi.giza.compose.nostr.media.voice.VoiceNoteMeta.clock(replyVoice.durationSeconds))
+            } else {
+                ChatReplies.formatQuotePreview(
+                    content = replyingToMessage.chatMessage.content,
+                    resolveName = viewModel::nameFor,
+                )
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1201,7 +1207,7 @@ internal fun ChatMessageComposer(
             var composerWidth by remember { mutableStateOf(0) }
             val voice: VoiceComposer? = if (viewModel.canSendFiles) {
                 rememberVoiceComposer(
-                    audio = platformAudio,
+                    audio = rememberPlatformAudio(),
                     send = { recorded, done ->
                         if (!localNetworkPermission.granted) localNetworkPermission.request()
                         viewModel.sendVoice(recorded, threadRootEventId, done)

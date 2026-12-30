@@ -66,7 +66,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import mobi.giza.compose.GizaRuntime
+import mobi.giza.compose.calls.CallState
 import mobi.giza.compose.media.audio.RecordedVoice
+import mobi.giza.compose.resources.cannot_record_during_call
 import mobi.giza.compose.resources.Res
 import mobi.giza.compose.resources.before_you_send_a_voice_message
 import mobi.giza.compose.resources.cancel
@@ -119,9 +122,12 @@ internal class VoiceComposer(
     private val isBusy: () -> Boolean,
     private val onProblem: (Problem) -> Unit,
     private val onFeedback: (Effect) -> Unit,
+    /** Whether a call is going on, during which nothing is recorded (D4). */
+    private val inCall: () -> Boolean = { false },
 ) {
     sealed interface Problem {
         data object NoMicrophone : Problem
+        data object InCall : Problem
         data object NotRecorded : Problem
         class NotSent(val reason: String) : Problem
     }
@@ -150,6 +156,10 @@ internal class VoiceComposer(
         when (transition.effect) {
             Effect.None -> Unit
             Effect.Start -> {
+                if (inCall()) {
+                    onProblem(Problem.InCall)
+                    return
+                }
                 val started = VoiceRecordingSession(audio)
                 if (!started.start()) {
                     onProblem(Problem.NoMicrophone)
@@ -162,7 +172,7 @@ internal class VoiceComposer(
                     started.progress.collect { now ->
                         progress = now
                         // The cap, or a failed encoder: stop where it is (D4).
-                        if (now.full || now.failed) dispatch(Event.Interrupted)
+                        if (now.full || now.failed || now.interrupted) dispatch(Event.Interrupted)
                     }
                 }
             }
@@ -296,6 +306,7 @@ internal fun rememberVoiceComposer(
     val currentSend by rememberUpdatedState(send)
     val currentBusy by rememberUpdatedState(isBusy)
     val currentNotify by rememberUpdatedState(notify)
+    val calls = remember { GizaRuntime.current()?.calls }
     val voice = remember(audio) {
         VoiceComposer(
             audio = audio,
@@ -307,12 +318,14 @@ internal fun rememberVoiceComposer(
                     currentNotify(
                         when (problem) {
                             VoiceComposer.Problem.NoMicrophone -> getString(Res.string.no_microphone)
+                            VoiceComposer.Problem.InCall -> getString(Res.string.cannot_record_during_call)
                             VoiceComposer.Problem.NotRecorded -> getString(Res.string.voice_message_could_not_be_recorded)
                             is VoiceComposer.Problem.NotSent -> getString(Res.string.could_not_send_voice_message, problem.reason)
                         },
                     )
                 }
             },
+            inCall = { calls?.state?.value is CallState.Active },
             onFeedback = { effect ->
                 when (effect) {
                     Effect.Start, Effect.StopAndSend, Effect.SendDraft -> haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -320,6 +333,15 @@ internal fun rememberVoiceComposer(
                 }
             },
         )
+    }
+    // A call stops a recording where it is, and pauses whatever was playing (D4, D6).
+    LaunchedEffect(calls, voice) {
+        calls?.state?.collect { state ->
+            if (state is CallState.Active) {
+                voice.dispatch(Event.Interrupted)
+                VoicePlayback.player?.pause()
+            }
+        }
     }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, voice) {

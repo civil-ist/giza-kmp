@@ -98,6 +98,10 @@ class ChatMessageListViewModel(
     fun attachmentsOf(message: LocalChatMessage): List<mobi.giza.compose.database.model.ChatAttachment> =
         ChatReactions.targetEventIdFor(message.chatMessage)?.let { attachmentsByEventId[it.lowercase()] }.orEmpty()
 
+    /** [message]'s voice message, when it is one, for a quote of it to name (docs/voice-messages.md, Phase 6). */
+    fun voiceNoteOf(message: LocalChatMessage): mobi.giza.compose.nostr.media.voice.VoiceNoteMeta? =
+        attachmentsOf(message).firstNotNullOfOrNull { it.voiceNote }
+
     /** Whether [message] is files with no words of its own, which have nothing to show but the files. */
     fun isFileMessageWithoutCaption(message: LocalChatMessage): Boolean =
         message.chatMessage.content.isBlank() && attachmentsOf(message).isNotEmpty()

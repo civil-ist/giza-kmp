@@ -10,12 +10,15 @@ import mobi.giza.compose.media.audio.OpusCodecs
 /** The desktop records and plays through Java Sound, with Concentus for Opus (docs/voice-messages.md, D3). */
 actual val platformAudio: PlatformAudio? = DesktopAudio
 
+@androidx.compose.runtime.Composable
+actual fun rememberPlatformAudio(): PlatformAudio? = platformAudio
+
 private object DesktopAudio : PlatformAudio {
     override val codecs: OpusCodecs = ConcentusCodecs
 
     private fun format(rate: Int) = AudioFormat(rate.toFloat(), 16, 1, true, false)
 
-    override fun openCapture(): AudioCapture? {
+    override fun openCapture(onInterrupted: () -> Unit): AudioCapture? {
         for (rate in intArrayOf(48_000, 16_000)) {
             val line = runCatching {
                 AudioSystem.getTargetDataLine(format(rate)).apply { open(format(rate), rate / 5 * 2) }
@@ -26,7 +29,7 @@ private object DesktopAudio : PlatformAudio {
         return null
     }
 
-    override fun openSink(): PcmSink? = runCatching {
+    override fun openSink(onInterrupted: () -> Unit): PcmSink? = runCatching {
         val rate = 48_000
         val line = AudioSystem.getSourceDataLine(format(rate)).apply {
             open(format(rate), rate / 10 * 2)

@@ -1723,6 +1723,7 @@
     <string name="keep">Keep</string>
     <string name="microphone_not_allowed">%1$s needs the microphone to record a voice message. You can allow it in your device's settings.</string>
     <string name="no_microphone">No microphone could be opened</string>
+    <string name="cannot_record_during_call">A voice message can't be recorded during a call</string>
     <string name="could_not_send_voice_message">Couldn't send the voice message: %1$s</string>
     <string name="voice_message_could_not_be_recorded">The voice message could not be recorded</string>
     <string name="before_you_send_a_voice_message">Before you send a voice message</string>

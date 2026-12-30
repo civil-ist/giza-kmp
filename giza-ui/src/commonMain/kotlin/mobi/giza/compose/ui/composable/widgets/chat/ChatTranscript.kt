@@ -167,6 +167,7 @@ import kotlin.time.Clock
 import kotlin.time.Instant
 import kotlinx.coroutines.delay
 import mobi.giza.compose.resources.Res
+import mobi.giza.compose.resources.voice_message_preview
 import mobi.giza.compose.resources.agent_notice_hide_earlier_updates
 import mobi.giza.compose.resources.agent_notice_n_earlier_updates
 import mobi.giza.compose.resources.agent_notice_one_earlier_update
@@ -1120,7 +1121,10 @@ fun ChatTranscript(
                                                             quoted.profile?.humanReadableNameOrPubkey()
                                                                 ?: viewModel.nameFor(quoted.chatMessage.senderPublicKey)
                                                         }
-                                                        val quoteSnippet = if (quotedMessage != null) {
+                                                        val quotedVoice = quotedMessage?.takeIf { it.chatMessage.content.isBlank() }?.let(viewModel::voiceNoteOf)
+                                                        val quoteSnippet = if (quotedVoice != null) {
+                                                            stringResource(Res.string.voice_message_preview, mobi.giza.compose.nostr.media.voice.VoiceNoteMeta.clock(quotedVoice.durationSeconds))
+                                                        } else if (quotedMessage != null) {
                                                             ChatReplies.formatQuotePreview(
                                                                 content = quotedMessage.chatMessage.content,
                                                                 resolveName = viewModel::nameFor,

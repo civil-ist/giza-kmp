@@ -22,6 +22,8 @@ class VoiceRecordingSession(private val audio: PlatformAudio) {
         val full: Boolean = false,
         /** The encoder failed; what was recorded is lost. */
         val failed: Boolean = false,
+        /** Something else took the microphone or the audio, a call say: stop where it is (D4). */
+        val interrupted: Boolean = false,
     )
 
     private val _progress = MutableStateFlow(Progress())
@@ -33,7 +35,7 @@ class VoiceRecordingSession(private val audio: PlatformAudio) {
     /** Opens the microphone and starts. False when no microphone could be opened. */
     fun start(): Boolean {
         check(capture == null) { "already recording" }
-        val opened = audio.openCapture() ?: return false
+        val opened = audio.openCapture(onInterrupted = { _progress.value = _progress.value.copy(interrupted = true) }) ?: return false
         val started = runCatching { VoiceRecording(audio.codecs.encoder(opened.sampleRate)) }.getOrElse {
             opened.close()
             return false
@@ -44,7 +46,7 @@ class VoiceRecordingSession(private val audio: PlatformAudio) {
         opened.start { pcm, count ->
             try {
                 started.write(pcm, count)
-                _progress.value = Progress(started.elapsedMillis, started.level, started.isFull)
+                _progress.value = _progress.value.copy(elapsedMillis = started.elapsedMillis, level = started.level, full = started.isFull)
             } catch (e: Throwable) {
                 Logger.withTag("VoiceRecording").w("Encoding failed: ${e.message}")
                 _progress.value = _progress.value.copy(failed = true)

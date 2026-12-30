@@ -63,6 +63,9 @@ data class VoiceNoteMeta(val durationSeconds: Int, val waveform: List<Int>) {
         const val MEDIA_TYPE = "audio/ogg"
         const val FILENAME = "voice-message.ogg"
 
+        /** [seconds] as `m:ss`, the way a clock reads it in every language the app has. */
+        fun clock(seconds: Int): String = (seconds / 60).toString() + ":" + (seconds % 60).toString().padStart(2, '0')
+
         /** A recording [durationMillis] long, with its [waveform], as the sender describes it. */
         fun of(durationMillis: Long, waveform: List<Int>): VoiceNoteMeta =
             VoiceNoteMeta(max(1L, (durationMillis + 999) / 1000).toInt().coerceAtMost(MAX_DURATION_SECONDS), waveform)

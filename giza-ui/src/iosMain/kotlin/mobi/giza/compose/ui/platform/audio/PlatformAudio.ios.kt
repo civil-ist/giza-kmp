@@ -6,3 +6,6 @@ package mobi.giza.compose.ui.platform.audio
  * messages; one that arrives shows as a file that can be saved.
  */
 actual val platformAudio: PlatformAudio? = null
+
+@androidx.compose.runtime.Composable
+actual fun rememberPlatformAudio(): PlatformAudio? = null

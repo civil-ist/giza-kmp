@@ -28,6 +28,7 @@ import mobi.giza.compose.resources.notification_new_message
 import mobi.giza.compose.resources.notification_note_to_self
 import mobi.giza.compose.resources.notification_someone
 import mobi.giza.compose.resources.notification_you
+import mobi.giza.compose.resources.voice_message_preview
 import org.jetbrains.compose.resources.getString
 
 /**
@@ -38,11 +39,13 @@ object ComposePresentationServices : PresentationServices {
 
     override suspend fun notificationStrings(): NotificationStrings {
         val more = getString(Res.string.notification_more)
+        val voice = getString(Res.string.voice_message_preview)
         return NotificationStrings(
             newMessage = getString(Res.string.notification_new_message),
             noteToSelf = getString(Res.string.notification_note_to_self),
             unknownSender = getString(Res.string.notification_someone),
             moreMessages = { count -> more.replace("%1\$d", count.toString()) },
+            voiceMessage = { duration -> voice.replace("%1\$s", duration) },
         )
     }
 

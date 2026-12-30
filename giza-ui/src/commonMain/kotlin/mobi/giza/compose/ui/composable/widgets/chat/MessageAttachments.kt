@@ -65,6 +65,7 @@ import mobi.giza.compose.ui.composable.widgets.Decorative
 import mobi.giza.compose.database.model.isAudio
 import mobi.giza.compose.database.model.voiceNote
 import mobi.giza.compose.ui.audio.VoicePlayback
+import mobi.giza.compose.ui.platform.audio.rememberPlatformAudio
 import mobi.giza.compose.ui.composable.widgets.rememberNotifier
 import mobi.giza.compose.ui.theme.spacing
 import org.jetbrains.compose.resources.stringResource
@@ -147,6 +148,7 @@ private fun AttachmentItem(
 ) {
     // Audio plays in place where the platform can play it (docs/voice-messages.md, D6); a file that
     // did not check out, or one this build will never fetch, is shown as any file is.
+    rememberPlatformAudio()
     val player = VoicePlayback.player
     val playable = player != null && attachment.isAudio && attachment.state != ChatAttachment.State.FAILED &&
         (transfersRun || attachment.state == ChatAttachment.State.AVAILABLE)
