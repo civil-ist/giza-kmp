@@ -25,6 +25,9 @@ object MeshGattProfile {
      */
     const val MAX_QUEUED_FRAMES: Int = 128
 
+    /** How long a dial may take from connecting to subscribing before it is closed as failed. */
+    const val DIAL_SETUP_MS: Long = 15_000
+
     /** How long before scanning or advertising is tried again after the platform refused to start it. */
     const val RETRY_START_MS: Long = 30_000
 }
