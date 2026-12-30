@@ -349,6 +349,7 @@ class DeviceCeremonyLeadershipJvmTest {
             db.dkgSessionDao().upsert(
                 DkgParticipantMessage(
                     sessionId = group.ceremonyId,
+                    userPublicKey = publicKey,
                     participantPublicKey = member,
                     kind = DkgRitualEvents.HOST_KEY,
                     payload = group.hostKeys[i],
@@ -481,7 +482,7 @@ class DeviceCeremonyLeadershipJvmTest {
             approved = false
             for (node in signers) {
                 val signingDao = node.db.frostSigningSessionDao()
-                signingDao.getSessionsForChatRoom(roomId)
+                signingDao.getSessionsForChatRoom(roomId, node.publicKey)
                     .filter {
                         it.signApprovedAt == null &&
                             it.signDeclinedAt == null &&
@@ -489,10 +490,10 @@ class DeviceCeremonyLeadershipJvmTest {
                             it.stage != FrostSigningStage.FAILED
                     }
                     .forEach { session ->
-                        val items = signingDao.getItems(session.id)
+                        val items = signingDao.getItems(session.id, session.userPublicKey)
                         val isKeyState = items.singleOrNull()?.let { Event.fromJsonOrNull(it.unsignedEventJson)?.kind } == GroupKeyStateEvent.KIND
                         if (isKeyState) {
-                            FrostSigningManager.approve(node.db, node.room, session.id)
+                            FrostSigningManager.approve(node.db, node.room, session.id, node.publicKey)
                             approved = true
                         }
                     }
@@ -540,14 +541,14 @@ class DeviceCeremonyLeadershipJvmTest {
             threshold = 2,
         )
         pumpDkgNip17(dkgNodes, dkgRoomId)
-        assertEquals(DkgApprovalStep.HOST_KEY, ChillDkgRitualManager.pendingApproval(bobDb, bobDb.dkgSessionDao().getSessionById(dkgSession.id)!!))
-        assertEquals(DkgApprovalStep.HOST_KEY, ChillDkgRitualManager.pendingApproval(carolDb, carolDb.dkgSessionDao().getSessionById(dkgSession.id)!!))
-        ChillDkgRitualManager.approve(bobDb, bobDkgRoom, dkgSession.id, DkgApprovalStep.HOST_KEY, bob.privKey!!)
-        ChillDkgRitualManager.approve(carolDb, carolDkgRoom, dkgSession.id, DkgApprovalStep.HOST_KEY, carol.privKey!!)
+        assertEquals(DkgApprovalStep.HOST_KEY, ChillDkgRitualManager.pendingApproval(bobDb, bobDb.dkgSessionDao().getSessionById(dkgSession.id, bob.pubKey.toHexKey())!!))
+        assertEquals(DkgApprovalStep.HOST_KEY, ChillDkgRitualManager.pendingApproval(carolDb, carolDb.dkgSessionDao().getSessionById(dkgSession.id, carol.pubKey.toHexKey())!!))
+        ChillDkgRitualManager.approve(bobDb, bobDkgRoom, dkgSession.id, bob.pubKey.toHexKey(), DkgApprovalStep.HOST_KEY, bob.privKey!!)
+        ChillDkgRitualManager.approve(carolDb, carolDkgRoom, dkgSession.id, carol.pubKey.toHexKey(), DkgApprovalStep.HOST_KEY, carol.privKey!!)
         pumpDkgNip17(dkgNodes, dkgRoomId)
 
         dkgNodes.forEach { node ->
-            val stored = assertNotNull(node.db.dkgSessionDao().getSessionById(dkgSession.id))
+            val stored = assertNotNull(node.db.dkgSessionDao().getSessionById(dkgSession.id, node.publicKey))
             assertEquals(DkgRitualStage.COMPLETE, stored.stage, "DKG did not complete on ${node.name}")
             assertNotNull(stored.secretShare)
         }
@@ -568,19 +569,19 @@ class DeviceCeremonyLeadershipJvmTest {
             localChatRoom = aliceRefreshRoom,
             userPublicKey = aliceUnpaired.owner,
             nostrPrivateKey = alice.privKey!!,
-            key = aliceUnpaired.db.dkgSessionDao().getSessionById(group.ceremonyId)!!,
+            key = aliceUnpaired.db.dkgSessionDao().getSessionById(group.ceremonyId, aliceUnpaired.owner)!!,
             withheld = mapOf(carolId to ShareStanding.STALE),
         )
         pumpMarmotCeremonies(refreshNodes, group.roomId)
-        ShareRefreshManager.approve(bobDb, bobRefreshRoom, refresh.id, bob.privKey!!)
+        ShareRefreshManager.approve(bobDb, bobRefreshRoom, refresh.id, bob.pubKey.toHexKey(), bob.privKey!!)
         pumpMarmotCeremonies(refreshNodes, group.roomId)
 
         refreshNodes.forEach { node ->
-            assertEquals(ShareRefreshStage.COMPLETE, node.db.shareRefreshDao().getSessionById(refresh.id)?.stage)
-            val active = ShareGenerations.active(node.db, node.db.dkgSessionDao().getSessionById(group.ceremonyId)!!)
+            assertEquals(ShareRefreshStage.COMPLETE, node.db.shareRefreshDao().getSessionById(refresh.id, node.publicKey)?.stage)
+            val active = ShareGenerations.active(node.db, node.db.dkgSessionDao().getSessionById(group.ceremonyId, node.publicKey)!!)
             assertEquals(1, active.generation)
         }
-        assertNotNull(aliceUnpaired.db.shareRefreshDao().getConfirmation(group.ceremonyId, 0))
+        assertNotNull(aliceUnpaired.db.shareRefreshDao().getConfirmation(group.ceremonyId, aliceUnpaired.owner, 0))
 
         // 1c. ShareRepair (Carol requests repair, Alice & Bob help)
         val repair = ShareRepairManager.requestRepair(
@@ -588,19 +589,19 @@ class DeviceCeremonyLeadershipJvmTest {
             localChatRoom = carolRefreshRoom,
             userPublicKey = carol.pubKey.toHexKey(),
             nostrPrivateKey = carol.privKey!!,
-            key = carolDb.dkgSessionDao().getSessionById(group.ceremonyId)!!,
+            key = carolDb.dkgSessionDao().getSessionById(group.ceremonyId, carol.pubKey.toHexKey())!!,
         )
         pumpMarmotCeremonies(refreshNodes, group.roomId)
-        assertTrue(ShareRepairManager.isAwaitingApproval(aliceUnpaired.db, aliceUnpaired.db.shareRepairDao().getSessionById(repair.id)!!))
-        assertTrue(ShareRepairManager.isAwaitingApproval(bobDb, bobDb.shareRepairDao().getSessionById(repair.id)!!))
-        ShareRepairManager.approve(aliceUnpaired.db, aliceRefreshRoom, repair.id, alice.privKey!!)
-        ShareRepairManager.approve(bobDb, bobRefreshRoom, repair.id, bob.privKey!!)
+        assertTrue(ShareRepairManager.isAwaitingApproval(aliceUnpaired.db, aliceUnpaired.db.shareRepairDao().getSessionById(repair.id, aliceUnpaired.owner)!!))
+        assertTrue(ShareRepairManager.isAwaitingApproval(bobDb, bobDb.shareRepairDao().getSessionById(repair.id, bob.pubKey.toHexKey())!!))
+        ShareRepairManager.approve(aliceUnpaired.db, aliceRefreshRoom, repair.id, aliceUnpaired.owner, alice.privKey!!)
+        ShareRepairManager.approve(bobDb, bobRefreshRoom, repair.id, bob.pubKey.toHexKey(), bob.privKey!!)
         pumpMarmotCeremonies(refreshNodes, group.roomId)
 
         refreshNodes.forEach { node ->
-            assertEquals(ShareRepairStage.COMPLETE, node.db.shareRepairDao().getSessionById(repair.id)?.stage)
+            assertEquals(ShareRepairStage.COMPLETE, node.db.shareRepairDao().getSessionById(repair.id, node.publicKey)?.stage)
         }
-        val carolRepaired = ShareGenerations.active(carolDb, carolDb.dkgSessionDao().getSessionById(group.ceremonyId)!!)
+        val carolRepaired = ShareGenerations.active(carolDb, carolDb.dkgSessionDao().getSessionById(group.ceremonyId, carol.pubKey.toHexKey())!!)
         assertNotNull(carolRepaired.secretShare)
     }
 
@@ -662,8 +663,8 @@ class DeviceCeremonyLeadershipJvmTest {
         pumpDkgNip17(nodes, roomId)
 
         // Leader sees pending approval; passive sibling sees NO pending approval and refuses approve/abandon
-        val leaderSession = assertNotNull(leader.db.dkgSessionDao().getSessionById(session.id))
-        val passiveSession = assertNotNull(passive.db.dkgSessionDao().getSessionById(session.id))
+        val leaderSession = assertNotNull(leader.db.dkgSessionDao().getSessionById(session.id, leader.owner))
+        val passiveSession = assertNotNull(passive.db.dkgSessionDao().getSessionById(session.id, passive.owner))
         assertEquals(DkgApprovalStep.HOST_KEY, ChillDkgRitualManager.pendingApproval(leader.db, leaderSession))
         assertNull(ChillDkgRitualManager.pendingApproval(passive.db, passiveSession))
 
@@ -676,27 +677,27 @@ class DeviceCeremonyLeadershipJvmTest {
         assertEquals(leader.label, repoLeadership.leaderLabel)
 
         // Attempting approve, resumeRunning, or abandon on passive emits ZERO wire events
-        ChillDkgRitualManager.approve(passive.db, passiveRoom, session.id, DkgApprovalStep.HOST_KEY, passive.hostKeySeed)
+        ChillDkgRitualManager.approve(passive.db, passiveRoom, session.id, passive.owner, DkgApprovalStep.HOST_KEY, passive.hostKeySeed)
         ChillDkgRitualManager.resumeRunning(passive.db, passive.owner, passive.hostKeySeed)
-        assertFalse(ChillDkgRitualManager.abandon(passive.db, passiveRoom, session.id))
+        assertFalse(ChillDkgRitualManager.abandon(passive.db, passiveRoom, session.id, passive.owner))
         val passiveSentBefore = passive.db.giftWrapPayloadDao()
             .getByChatRoomAndKinds(roomId, DkgRitualEvents.ALL.toList())
             .filter { it.publicKey.equals(passive.owner, ignoreCase = true) }
         assertTrue(passiveSentBefore.isEmpty(), "Passive device must emit zero DKG payloads before leader approves")
 
         // Leader approves -> ceremony completes cleanly with Bob, while passive observes every message without colliding
-        ChillDkgRitualManager.approve(leader.db, leaderRoom, session.id, DkgApprovalStep.HOST_KEY, leader.hostKeySeed)
+        ChillDkgRitualManager.approve(leader.db, leaderRoom, session.id, leader.owner, DkgApprovalStep.HOST_KEY, leader.hostKeySeed)
         pumpDkgNip17(nodes, roomId)
 
-        val leaderFinal = assertNotNull(leader.db.dkgSessionDao().getSessionById(session.id))
-        val bobFinal = assertNotNull(bobDb.dkgSessionDao().getSessionById(session.id))
+        val leaderFinal = assertNotNull(leader.db.dkgSessionDao().getSessionById(session.id, leader.owner))
+        val bobFinal = assertNotNull(bobDb.dkgSessionDao().getSessionById(session.id, bob.pubKey.toHexKey()))
         assertEquals(DkgRitualStage.COMPLETE, leaderFinal.stage)
         assertEquals(DkgRitualStage.COMPLETE, bobFinal.stage)
         assertEquals(leaderFinal.thresholdPublicKey, bobFinal.thresholdPublicKey)
         assertNotNull(leaderFinal.secretShare)
 
         // Passive sibling cryptographically verified the certificate and completed DkgSession with public shares only
-        val passiveFinal = assertNotNull(passive.db.dkgSessionDao().getSessionById(session.id))
+        val passiveFinal = assertNotNull(passive.db.dkgSessionDao().getSessionById(session.id, passive.owner))
         assertEquals(DkgRitualStage.COMPLETE, passiveFinal.stage, "Passive sibling must complete DkgSession on verified certificate")
         assertEquals(leaderFinal.thresholdPublicKey, passiveFinal.thresholdPublicKey)
         assertEquals(leaderFinal.publicShares, passiveFinal.publicShares)
@@ -704,8 +705,8 @@ class DeviceCeremonyLeadershipJvmTest {
         assertNull(passiveFinal.secretShare, "Passive sibling must NOT hold a secret share")
 
         // Passive sibling recorded leader's HOST_KEY (even with different hostKeySeed!) and emitted ZERO wire events
-        val passiveHostKeys = passive.db.dkgSessionDao().getMessagesByKind(session.id, DkgRitualEvents.HOST_KEY)
-        val passiveRound1 = passive.db.dkgSessionDao().getMessagesByKind(session.id, DkgRitualEvents.ROUND_1)
+        val passiveHostKeys = passive.db.dkgSessionDao().getMessagesByKind(session.id, passive.owner, DkgRitualEvents.HOST_KEY)
+        val passiveRound1 = passive.db.dkgSessionDao().getMessagesByKind(session.id, passive.owner, DkgRitualEvents.ROUND_1)
         assertTrue(
             passiveHostKeys.any { it.participantPublicKey == leader.owner },
             "Passive sibling should record leader's HOST_KEY even when hostKeySeeds differ",
@@ -768,18 +769,18 @@ class DeviceCeremonyLeadershipJvmTest {
             WireNode("bob", bobDb, bobGovRoom, bob.pubKey.toHexKey(), bob.privKey!!),
         )
         pumpMarmotCeremonies(refreshNodes, governedRoomId)
-        assertNotNull(ShareRefreshManager.pendingApproval(leader.db, leader.db.shareRefreshDao().getSessionById(bobRefresh.id)!!))
-        assertNull(ShareRefreshManager.pendingApproval(passive.db, passive.db.shareRefreshDao().getSessionById(bobRefresh.id)!!))
-        ShareRefreshManager.approve(leader.db, leaderGovRoom, bobRefresh.id, leader.hostKeySeed)
+        assertNotNull(ShareRefreshManager.pendingApproval(leader.db, leader.db.shareRefreshDao().getSessionById(bobRefresh.id, leader.owner)!!))
+        assertNull(ShareRefreshManager.pendingApproval(passive.db, passive.db.shareRefreshDao().getSessionById(bobRefresh.id, passive.owner)!!))
+        ShareRefreshManager.approve(leader.db, leaderGovRoom, bobRefresh.id, leader.owner, leader.hostKeySeed)
         pumpMarmotCeremonies(refreshNodes, governedRoomId)
 
-        assertEquals(ShareRefreshStage.COMPLETE, leader.db.shareRefreshDao().getSessionById(bobRefresh.id)?.stage)
-        assertEquals(ShareRefreshStage.COMPLETE, passive.db.shareRefreshDao().getSessionById(bobRefresh.id)?.stage)
-        val passiveGen1 = ShareGenerations.active(passive.db, passive.db.dkgSessionDao().getSessionById(session.id)!!)
+        assertEquals(ShareRefreshStage.COMPLETE, leader.db.shareRefreshDao().getSessionById(bobRefresh.id, leader.owner)?.stage)
+        assertEquals(ShareRefreshStage.COMPLETE, passive.db.shareRefreshDao().getSessionById(bobRefresh.id, passive.owner)?.stage)
+        val passiveGen1 = ShareGenerations.active(passive.db, passive.db.dkgSessionDao().getSessionById(session.id, passive.owner)!!)
         assertEquals(1, passiveGen1.generation)
         assertNull(passiveGen1.secretShare)
         assertEquals(
-            ShareGenerations.active(leader.db, leader.db.dkgSessionDao().getSessionById(session.id)!!).publicShares,
+            ShareGenerations.active(leader.db, leader.db.dkgSessionDao().getSessionById(session.id, leader.owner)!!).publicShares,
             passiveGen1.publicShares,
         )
     }
@@ -821,11 +822,11 @@ class DeviceCeremonyLeadershipJvmTest {
             localChatRoom = devARoom,
             userPublicKey = devA.owner,
             nostrPrivateKey = devA.hostKeySeed,
-            key = devA.db.dkgSessionDao().getSessionById(group.ceremonyId)!!,
+            key = devA.db.dkgSessionDao().getSessionById(group.ceremonyId, devA.owner)!!,
             withheld = mapOf(carolId to ShareStanding.STALE),
         )
         pumpMarmotCeremonies(nodes, group.roomId)
-        ShareRefreshManager.approve(bobDb, bobRoom, refresh.id, bob.privKey!!)
+        ShareRefreshManager.approve(bobDb, bobRoom, refresh.id, bob.pubKey.toHexKey(), bob.privKey!!)
         pumpMarmotCeremonies(nodes, group.roomId)
         signOpenKeyStates(nodes, group.roomId, signers = nodes.filter { it.name != "devB" })
 
@@ -840,31 +841,31 @@ class DeviceCeremonyLeadershipJvmTest {
             localChatRoom = carolRoom,
             userPublicKey = carol.pubKey.toHexKey(),
             nostrPrivateKey = carol.privKey!!,
-            key = carolDb.dkgSessionDao().getSessionById(group.ceremonyId)!!,
+            key = carolDb.dkgSessionDao().getSessionById(group.ceremonyId, carol.pubKey.toHexKey())!!,
         )
         pumpMarmotCeremonies(nodes, group.roomId)
 
-        val devASession = assertNotNull(devA.db.shareRepairDao().getSessionById(repair.id))
-        val devBSession = assertNotNull(devB.db.shareRepairDao().getSessionById(repair.id))
+        val devASession = assertNotNull(devA.db.shareRepairDao().getSessionById(repair.id, devA.owner))
+        val devBSession = assertNotNull(devB.db.shareRepairDao().getSessionById(repair.id, devB.owner))
         assertTrue(ShareRepairManager.isAwaitingApproval(devA.db, devASession))
         assertFalse(ShareRepairManager.isAwaitingApproval(devB.db, devBSession))
 
         // Calling approve on passive devB must be a silent no-op and emit zero wire events
-        ShareRepairManager.approve(devB.db, devBRoom, repair.id, devB.hostKeySeed)
+        ShareRepairManager.approve(devB.db, devBRoom, repair.id, devB.owner, devB.hostKeySeed)
         val devBRepairEventsBefore = devB.db.marmotInnerEventDao()
             .getByChatRoomAndKinds(group.roomId, listOf(ShareRepairEvents.SHARE, ShareRepairEvents.SIGMA))
             .filter { it.publicKey == devB.owner }
         assertTrue(devBRepairEventsBefore.isEmpty())
 
         // Leader devA and Bob approve -> Carol repairs cleanly; devB passively observes DONE -> COMPLETE
-        ShareRepairManager.approve(devA.db, devARoom, repair.id, devA.hostKeySeed)
-        ShareRepairManager.approve(bobDb, bobRoom, repair.id, bob.privKey!!)
+        ShareRepairManager.approve(devA.db, devARoom, repair.id, devA.owner, devA.hostKeySeed)
+        ShareRepairManager.approve(bobDb, bobRoom, repair.id, bob.pubKey.toHexKey(), bob.privKey!!)
         pumpMarmotCeremonies(nodes, group.roomId)
 
-        assertEquals(ShareRepairStage.COMPLETE, devA.db.shareRepairDao().getSessionById(repair.id)?.stage)
-        assertEquals(ShareRepairStage.COMPLETE, devB.db.shareRepairDao().getSessionById(repair.id)?.stage)
-        assertEquals(ShareRepairStage.COMPLETE, carolDb.shareRepairDao().getSessionById(repair.id)?.stage)
-        assertNotNull(ShareGenerations.active(carolDb, carolDb.dkgSessionDao().getSessionById(group.ceremonyId)!!).secretShare)
+        assertEquals(ShareRepairStage.COMPLETE, devA.db.shareRepairDao().getSessionById(repair.id, devA.owner)?.stage)
+        assertEquals(ShareRepairStage.COMPLETE, devB.db.shareRepairDao().getSessionById(repair.id, devB.owner)?.stage)
+        assertEquals(ShareRepairStage.COMPLETE, carolDb.shareRepairDao().getSessionById(repair.id, carol.pubKey.toHexKey())?.stage)
+        assertNotNull(ShareGenerations.active(carolDb, carolDb.dkgSessionDao().getSessionById(group.ceremonyId, carol.pubKey.toHexKey())!!).secretShare)
 
         // Verify devB emitted ZERO SHARE/SIGMA/DONE events of its own
         val devASentIds = devA.db.marmotInnerEventDao()
@@ -884,20 +885,20 @@ class DeviceCeremonyLeadershipJvmTest {
             localChatRoom = bobRoom,
             userPublicKey = bob.pubKey.toHexKey(),
             nostrPrivateKey = bob.privKey!!,
-            key = bobDb.dkgSessionDao().getSessionById(group.ceremonyId)!!,
+            key = bobDb.dkgSessionDao().getSessionById(group.ceremonyId, bob.pubKey.toHexKey())!!,
             withheld = mapOf(aliceId to ShareStanding.STALE),
         )
         pumpMarmotCeremonies(nodes, group.roomId)
-        ShareRefreshManager.approve(carolDb, carolRoom, refreshWithoutAlice.id, carol.privKey!!)
+        ShareRefreshManager.approve(carolDb, carolRoom, refreshWithoutAlice.id, carol.pubKey.toHexKey(), carol.privKey!!)
         pumpMarmotCeremonies(nodes, group.roomId)
 
-        assertEquals(2, ShareGenerations.active(devA.db, devA.db.dkgSessionDao().getSessionById(group.ceremonyId)!!).generation)
-        assertEquals(2, ShareGenerations.active(devB.db, devB.db.dkgSessionDao().getSessionById(group.ceremonyId)!!).generation)
+        assertEquals(2, ShareGenerations.active(devA.db, devA.db.dkgSessionDao().getSessionById(group.ceremonyId, devA.owner)!!).generation)
+        assertEquals(2, ShareGenerations.active(devB.db, devB.db.dkgSessionDao().getSessionById(group.ceremonyId, devB.owner)!!).generation)
 
         // SHARE_REPAIR_TARGET elects strictly from the MLS Device Roster (zero async-holdings split-brain):
         // lower-slot active devB leads the repair target request, and higher-slot devA is Passive!
-        assertTrue(DeviceCeremonyLeadership.resolveForShareRepairTarget(devB.db, devB.owner, devB.db.dkgSessionDao().getSessionById(group.ceremonyId)!!).isLeader)
-        assertFalse(DeviceCeremonyLeadership.resolveForShareRepairTarget(devA.db, devA.owner, devA.db.dkgSessionDao().getSessionById(group.ceremonyId)!!).isLeader)
+        assertTrue(DeviceCeremonyLeadership.resolveForShareRepairTarget(devB.db, devB.owner, devB.db.dkgSessionDao().getSessionById(group.ceremonyId, devB.owner)!!).isLeader)
+        assertFalse(DeviceCeremonyLeadership.resolveForShareRepairTarget(devA.db, devA.owner, devA.db.dkgSessionDao().getSessionById(group.ceremonyId, devA.owner)!!).isLeader)
 
         // Passive devA refuses requestRepair
         assertFailsWith<IllegalStateException> {
@@ -906,7 +907,7 @@ class DeviceCeremonyLeadershipJvmTest {
                 localChatRoom = devARoom,
                 userPublicKey = devA.owner,
                 nostrPrivateKey = devA.hostKeySeed,
-                key = devA.db.dkgSessionDao().getSessionById(group.ceremonyId)!!,
+                key = devA.db.dkgSessionDao().getSessionById(group.ceremonyId, devA.owner)!!,
             )
         }
 
@@ -916,17 +917,17 @@ class DeviceCeremonyLeadershipJvmTest {
             localChatRoom = devBRoom,
             userPublicKey = devB.owner,
             nostrPrivateKey = devB.hostKeySeed,
-            key = devB.db.dkgSessionDao().getSessionById(group.ceremonyId)!!,
+            key = devB.db.dkgSessionDao().getSessionById(group.ceremonyId, devB.owner)!!,
         )
         pumpMarmotCeremonies(nodes, group.roomId)
-        ShareRepairManager.approve(bobDb, bobRoom, aliceRepair.id, bob.privKey!!)
-        ShareRepairManager.approve(carolDb, carolRoom, aliceRepair.id, carol.privKey!!)
+        ShareRepairManager.approve(bobDb, bobRoom, aliceRepair.id, bob.pubKey.toHexKey(), bob.privKey!!)
+        ShareRepairManager.approve(carolDb, carolRoom, aliceRepair.id, carol.pubKey.toHexKey(), carol.privKey!!)
         pumpMarmotCeremonies(nodes, group.roomId)
 
-        assertEquals(ShareRepairStage.COMPLETE, devA.db.shareRepairDao().getSessionById(aliceRepair.id)?.stage)
-        assertEquals(ShareRepairStage.COMPLETE, devB.db.shareRepairDao().getSessionById(aliceRepair.id)?.stage)
-        assertNotNull(ShareGenerations.active(devB.db, devB.db.dkgSessionDao().getSessionById(group.ceremonyId)!!).secretShare)
-        assertNull(ShareGenerations.active(devA.db, devA.db.dkgSessionDao().getSessionById(group.ceremonyId)!!).secretShare)
+        assertEquals(ShareRepairStage.COMPLETE, devA.db.shareRepairDao().getSessionById(aliceRepair.id, devA.owner)?.stage)
+        assertEquals(ShareRepairStage.COMPLETE, devB.db.shareRepairDao().getSessionById(aliceRepair.id, devB.owner)?.stage)
+        assertNotNull(ShareGenerations.active(devB.db, devB.db.dkgSessionDao().getSessionById(group.ceremonyId, devB.owner)!!).secretShare)
+        assertNull(ShareGenerations.active(devA.db, devA.db.dkgSessionDao().getSessionById(group.ceremonyId, devA.owner)!!).secretShare)
     }
 
     // ---- 3. Existing share-holding device wins leadership for ShareRefresh over smaller-slot new device ---------
@@ -960,8 +961,8 @@ class DeviceCeremonyLeadershipJvmTest {
         smallerSlotNewDevice.router.syncCeremonyLeadership()
         pumpDeviceGroup(existingHolder, smallerSlotNewDevice)
 
-        val holderKey = existingHolder.db.dkgSessionDao().getSessionById(group.ceremonyId)!!
-        val newDevKey = smallerSlotNewDevice.db.dkgSessionDao().getSessionById(group.ceremonyId)!!
+        val holderKey = existingHolder.db.dkgSessionDao().getSessionById(group.ceremonyId, existingHolder.owner)!!
+        val newDevKey = smallerSlotNewDevice.db.dkgSessionDao().getSessionById(group.ceremonyId, smallerSlotNewDevice.owner)!!
 
         // Both devices agree via replicated Device Group custody that existingHolder leads over smaller-slot new device!
         val holderDecision = assertIs<CeremonyLeadership.Leader>(
@@ -1013,42 +1014,42 @@ class DeviceCeremonyLeadershipJvmTest {
             localChatRoom = bobRoom,
             userPublicKey = bob.pubKey.toHexKey(),
             nostrPrivateKey = bob.privKey!!,
-            key = bobDb.dkgSessionDao().getSessionById(group.ceremonyId)!!,
+            key = bobDb.dkgSessionDao().getSessionById(group.ceremonyId, bob.pubKey.toHexKey())!!,
         )
         pumpMarmotCeremonies(nodes, group.roomId)
 
         // Existing holder gets approval prompt; smaller-slot passive sibling gets NONE and cannot approve/abandon
-        assertNotNull(ShareRefreshManager.pendingApproval(existingHolder.db, existingHolder.db.shareRefreshDao().getSessionById(refresh.id)!!))
-        assertNull(ShareRefreshManager.pendingApproval(smallerSlotNewDevice.db, smallerSlotNewDevice.db.shareRefreshDao().getSessionById(refresh.id)!!))
-        assertFalse(ShareRefreshManager.progress(smallerSlotNewDevice.db, smallerSlotNewDevice.db.shareRefreshDao().getSessionById(refresh.id)!!)!!.canAbandon)
+        assertNotNull(ShareRefreshManager.pendingApproval(existingHolder.db, existingHolder.db.shareRefreshDao().getSessionById(refresh.id, existingHolder.owner)!!))
+        assertNull(ShareRefreshManager.pendingApproval(smallerSlotNewDevice.db, smallerSlotNewDevice.db.shareRefreshDao().getSessionById(refresh.id, smallerSlotNewDevice.owner)!!))
+        assertFalse(ShareRefreshManager.progress(smallerSlotNewDevice.db, smallerSlotNewDevice.db.shareRefreshDao().getSessionById(refresh.id, smallerSlotNewDevice.owner)!!)!!.canAbandon)
 
-        ShareRefreshManager.approve(smallerSlotNewDevice.db, newDevRoom, refresh.id, smallerSlotNewDevice.hostKeySeed)
-        ShareRefreshManager.abandon(smallerSlotNewDevice.db, newDevRoom, refresh.id)
-        assertNull(smallerSlotNewDevice.db.shareRefreshDao().getConfirmation(group.ceremonyId, 0))
+        ShareRefreshManager.approve(smallerSlotNewDevice.db, newDevRoom, refresh.id, smallerSlotNewDevice.owner, smallerSlotNewDevice.hostKeySeed)
+        ShareRefreshManager.abandon(smallerSlotNewDevice.db, newDevRoom, refresh.id, smallerSlotNewDevice.owner)
+        assertNull(smallerSlotNewDevice.db.shareRefreshDao().getConfirmation(group.ceremonyId, smallerSlotNewDevice.owner, 0))
         val passiveSentBefore = smallerSlotNewDevice.db.marmotInnerEventDao()
             .getByChatRoomAndKinds(group.roomId, ShareRefreshEvents.ALL.toList())
             .filter { it.publicKey == smallerSlotNewDevice.owner }
         assertTrue(passiveSentBefore.isEmpty(), "Passive smaller-slot device must emit zero refresh messages")
 
         // Existing holder and Carol approve -> refresh completes to generation 1!
-        ShareRefreshManager.approve(existingHolder.db, holderRoom, refresh.id, existingHolder.hostKeySeed)
-        ShareRefreshManager.approve(carolDb, carolRoom, refresh.id, carol.privKey!!)
+        ShareRefreshManager.approve(existingHolder.db, holderRoom, refresh.id, existingHolder.owner, existingHolder.hostKeySeed)
+        ShareRefreshManager.approve(carolDb, carolRoom, refresh.id, carol.pubKey.toHexKey(), carol.privKey!!)
         pumpMarmotCeremonies(nodes, group.roomId)
 
-        assertEquals(ShareRefreshStage.COMPLETE, existingHolder.db.shareRefreshDao().getSessionById(refresh.id)?.stage)
-        assertEquals(ShareRefreshStage.COMPLETE, smallerSlotNewDevice.db.shareRefreshDao().getSessionById(refresh.id)?.stage)
-        assertEquals(ShareRefreshStage.COMPLETE, bobDb.shareRefreshDao().getSessionById(refresh.id)?.stage)
-        assertEquals(ShareRefreshStage.COMPLETE, carolDb.shareRefreshDao().getSessionById(refresh.id)?.stage)
+        assertEquals(ShareRefreshStage.COMPLETE, existingHolder.db.shareRefreshDao().getSessionById(refresh.id, existingHolder.owner)?.stage)
+        assertEquals(ShareRefreshStage.COMPLETE, smallerSlotNewDevice.db.shareRefreshDao().getSessionById(refresh.id, smallerSlotNewDevice.owner)?.stage)
+        assertEquals(ShareRefreshStage.COMPLETE, bobDb.shareRefreshDao().getSessionById(refresh.id, bob.pubKey.toHexKey())?.stage)
+        assertEquals(ShareRefreshStage.COMPLETE, carolDb.shareRefreshDao().getSessionById(refresh.id, carol.pubKey.toHexKey())?.stage)
 
         // Existing holder claimed ShareRefreshConfirmation and holds gen 1 secret share
-        assertEquals(refresh.id, existingHolder.db.shareRefreshDao().getConfirmation(group.ceremonyId, 0)?.refreshSessionId)
-        val holderGen1 = ShareGenerations.active(existingHolder.db, existingHolder.db.dkgSessionDao().getSessionById(group.ceremonyId)!!)
+        assertEquals(refresh.id, existingHolder.db.shareRefreshDao().getConfirmation(group.ceremonyId, existingHolder.owner, 0)?.refreshSessionId)
+        val holderGen1 = ShareGenerations.active(existingHolder.db, existingHolder.db.dkgSessionDao().getSessionById(group.ceremonyId, existingHolder.owner)!!)
         assertEquals(1, holderGen1.generation)
         assertNotNull(holderGen1.secretShare)
 
         // Passive sibling did NOT claim ShareRefreshConfirmation, holds NO gen 1 secret share, and observed gen 1 public table
-        assertNull(smallerSlotNewDevice.db.shareRefreshDao().getConfirmation(group.ceremonyId, 0))
-        val passiveGen1 = ShareGenerations.active(smallerSlotNewDevice.db, smallerSlotNewDevice.db.dkgSessionDao().getSessionById(group.ceremonyId)!!)
+        assertNull(smallerSlotNewDevice.db.shareRefreshDao().getConfirmation(group.ceremonyId, smallerSlotNewDevice.owner, 0))
+        val passiveGen1 = ShareGenerations.active(smallerSlotNewDevice.db, smallerSlotNewDevice.db.dkgSessionDao().getSessionById(group.ceremonyId, smallerSlotNewDevice.owner)!!)
         assertEquals(1, passiveGen1.generation)
         assertNull(passiveGen1.secretShare)
         assertEquals(holderGen1.publicShares, passiveGen1.publicShares)
@@ -1241,26 +1242,26 @@ class DeviceCeremonyLeadershipJvmTest {
             localChatRoom = bobRoom,
             userPublicKey = bob.pubKey.toHexKey(),
             nostrPrivateKey = bob.privKey!!,
-            key = bobDb.dkgSessionDao().getSessionById(group.ceremonyId)!!,
+            key = bobDb.dkgSessionDao().getSessionById(group.ceremonyId, bob.pubKey.toHexKey())!!,
         )
         pumpMarmotCeremonies(activeNodes, group.roomId)
-        ShareRefreshManager.approve(devA.db, devARoom, r1.id, devA.hostKeySeed)
-        ShareRefreshManager.approve(carolDb, carolRoom, r1.id, carol.privKey!!)
+        ShareRefreshManager.approve(devA.db, devARoom, r1.id, devA.owner, devA.hostKeySeed)
+        ShareRefreshManager.approve(carolDb, carolRoom, r1.id, carol.pubKey.toHexKey(), carol.privKey!!)
         pumpMarmotCeremonies(activeNodes, group.roomId)
-        assertEquals(1, ShareGenerations.active(devA.db, devA.db.dkgSessionDao().getSessionById(group.ceremonyId)!!).generation)
+        assertEquals(1, ShareGenerations.active(devA.db, devA.db.dkgSessionDao().getSessionById(group.ceremonyId, devA.owner)!!).generation)
 
         val r2 = ShareRefreshManager.proposeRefresh(
             database = bobDb,
             localChatRoom = bobRoom,
             userPublicKey = bob.pubKey.toHexKey(),
             nostrPrivateKey = bob.privKey!!,
-            key = bobDb.dkgSessionDao().getSessionById(group.ceremonyId)!!,
+            key = bobDb.dkgSessionDao().getSessionById(group.ceremonyId, bob.pubKey.toHexKey())!!,
         )
         pumpMarmotCeremonies(activeNodes, group.roomId)
-        ShareRefreshManager.approve(devA.db, devARoom, r2.id, devA.hostKeySeed)
-        ShareRefreshManager.approve(carolDb, carolRoom, r2.id, carol.privKey!!)
+        ShareRefreshManager.approve(devA.db, devARoom, r2.id, devA.owner, devA.hostKeySeed)
+        ShareRefreshManager.approve(carolDb, carolRoom, r2.id, carol.pubKey.toHexKey(), carol.privKey!!)
         pumpMarmotCeremonies(activeNodes, group.roomId)
-        assertEquals(2, ShareGenerations.active(devA.db, devA.db.dkgSessionDao().getSessionById(group.ceremonyId)!!).generation)
+        assertEquals(2, ShareGenerations.active(devA.db, devA.db.dkgSessionDao().getSessionById(group.ceremonyId, devA.owner)!!).generation)
 
         // Deliver refresh 2's messages (gen 1 -> 2) to passive devB FIRST while devB is still at gen 0!
         val allRefreshEvents = bobDb.marmotInnerEventDao()
@@ -1274,7 +1275,7 @@ class DeviceCeremonyLeadershipJvmTest {
             ShareRefreshManager.processRefreshPayload(devB.db, devBRoom, ev, devB.owner, devB.hostKeySeed)
         }
         // r2 must NOT be wedged as FAILED on passive devB!
-        assertNull(devB.db.shareRefreshDao().getSessionById(r2.id))
+        assertNull(devB.db.shareRefreshDao().getSessionById(r2.id, devB.owner))
 
         // Now deliver refresh 1 (gen 0 -> 1) to passive devB -> r1 completes AND automatically replays deferred r2 -> gen 2!
         for (stored in r1Events.sortedWith(compareBy({ it.createdAt }, { it.kind }))) {
@@ -1283,13 +1284,13 @@ class DeviceCeremonyLeadershipJvmTest {
             ShareRefreshManager.processRefreshPayload(devB.db, devBRoom, ev, devB.owner, devB.hostKeySeed)
         }
 
-        assertEquals(ShareRefreshStage.COMPLETE, devB.db.shareRefreshDao().getSessionById(r1.id)?.stage)
-        assertEquals(ShareRefreshStage.COMPLETE, devB.db.shareRefreshDao().getSessionById(r2.id)?.stage)
-        val devBGen2 = ShareGenerations.active(devB.db, devB.db.dkgSessionDao().getSessionById(group.ceremonyId)!!)
+        assertEquals(ShareRefreshStage.COMPLETE, devB.db.shareRefreshDao().getSessionById(r1.id, devB.owner)?.stage)
+        assertEquals(ShareRefreshStage.COMPLETE, devB.db.shareRefreshDao().getSessionById(r2.id, devB.owner)?.stage)
+        val devBGen2 = ShareGenerations.active(devB.db, devB.db.dkgSessionDao().getSessionById(group.ceremonyId, devB.owner)!!)
         assertEquals(2, devBGen2.generation)
         assertNull(devBGen2.secretShare)
         assertEquals(
-            ShareGenerations.active(devA.db, devA.db.dkgSessionDao().getSessionById(group.ceremonyId)!!).publicShares,
+            ShareGenerations.active(devA.db, devA.db.dkgSessionDao().getSessionById(group.ceremonyId, devA.owner)!!).publicShares,
             devBGen2.publicShares,
         )
     }
@@ -1440,8 +1441,8 @@ class DeviceCeremonyLeadershipJvmTest {
 
         assertTrue(higher.router.syncCeremonyLeadership(flushOutbox = false))
 
-        val lowerKey1 = lower.db.dkgSessionDao().getSessionById(group1.ceremonyId)!!
-        val higherKey1 = higher.db.dkgSessionDao().getSessionById(group1.ceremonyId)!!
+        val lowerKey1 = lower.db.dkgSessionDao().getSessionById(group1.ceremonyId, lower.owner)!!
+        val higherKey1 = higher.db.dkgSessionDao().getSessionById(group1.ceremonyId, higher.owner)!!
         val onLowerBefore = DeviceCeremonyLeadership.resolveForShareRefresh(lower.db, lower.owner, lowerKey1)
         val onHigherBefore = assertIs<CeremonyLeadership.Passive>(
             DeviceCeremonyLeadership.resolveForShareRefresh(higher.db, higher.owner, higherKey1),
@@ -1468,8 +1469,8 @@ class DeviceCeremonyLeadershipJvmTest {
         seedGovernedKeyRoom(higher.db, group2, 0, holdsSecretShare = true)
         assertTrue(higher.router.syncCeremonyLeadership(flushOutbox = false))
 
-        val lowerKey2 = lower.db.dkgSessionDao().getSessionById(group2.ceremonyId)!!
-        val higherKey2 = higher.db.dkgSessionDao().getSessionById(group2.ceremonyId)!!
+        val lowerKey2 = lower.db.dkgSessionDao().getSessionById(group2.ceremonyId, lower.owner)!!
+        val higherKey2 = higher.db.dkgSessionDao().getSessionById(group2.ceremonyId, higher.owner)!!
         // ZERO split-brain on SHARE_REFRESH or SHARE_REPAIR_TARGET post-coverage!
         assertTrue(DeviceCeremonyLeadership.resolveForShareRefresh(lower.db, lower.owner, lowerKey2).isLeader)
         val higherK2Refresh = assertIs<CeremonyLeadership.Passive>(
@@ -1491,8 +1492,8 @@ class DeviceCeremonyLeadershipJvmTest {
         seedGovernedKeyRoom(smallNonHolder.db, group3, 0, holdsSecretShare = false)
         seedGovernedKeyRoom(largeHolder.db, group3, 0, holdsSecretShare = true)
 
-        val smallKey3 = smallNonHolder.db.dkgSessionDao().getSessionById(group3.ceremonyId)!!
-        val largeKey3 = largeHolder.db.dkgSessionDao().getSessionById(group3.ceremonyId)!!
+        val smallKey3 = smallNonHolder.db.dkgSessionDao().getSessionById(group3.ceremonyId, smallNonHolder.owner)!!
+        val largeKey3 = largeHolder.db.dkgSessionDao().getSessionById(group3.ceremonyId, largeHolder.owner)!!
         val smallBefore = assertIs<CeremonyLeadership.Passive>(
             DeviceCeremonyLeadership.resolveForShareRefresh(smallNonHolder.db, smallNonHolder.owner, smallKey3),
         )
@@ -1555,23 +1556,23 @@ class DeviceCeremonyLeadershipJvmTest {
             localChatRoom = gen1Room,
             userPublicKey = gen1Holder.owner,
             nostrPrivateKey = gen1Holder.hostKeySeed,
-            key = gen1Holder.db.dkgSessionDao().getSessionById(group.ceremonyId)!!,
+            key = gen1Holder.db.dkgSessionDao().getSessionById(group.ceremonyId, gen1Holder.owner)!!,
         )
         pumpMarmotCeremonies(nodes, group.roomId)
-        ShareRefreshManager.approve(bobDb, bobRoom, r1.id, bob.privKey!!)
-        ShareRefreshManager.approve(carolDb, carolRoom, r1.id, carol.privKey!!)
+        ShareRefreshManager.approve(bobDb, bobRoom, r1.id, bob.pubKey.toHexKey(), bob.privKey!!)
+        ShareRefreshManager.approve(carolDb, carolRoom, r1.id, carol.pubKey.toHexKey(), carol.privKey!!)
         pumpMarmotCeremonies(nodes, group.roomId)
 
         // Re-inject unwiped gen-0 secretShare on gen0Only (simulating before GroupKeyState wipe completes
         // or a pre-upgrade device) so getKeyHoldingSessions() returns this key on gen0Only while active
         // gen 1 has secretShare = null!
-        val gen0Session = assertNotNull(gen0Only.db.dkgSessionDao().getSessionById(group.ceremonyId))
+        val gen0Session = assertNotNull(gen0Only.db.dkgSessionDao().getSessionById(group.ceremonyId, gen0Only.owner))
         gen0Only.db.dkgSessionDao().upsert(
             gen0Session.copy(secretShare = group.keyMaterial.secretShares[group.idOf[0]].value.toHex()),
         )
-        assertNotNull(gen0Only.db.dkgSessionDao().getSessionById(group.ceremonyId)?.secretShare)
-        assertNull(ShareGenerations.active(gen0Only.db, gen0Only.db.dkgSessionDao().getSessionById(group.ceremonyId)!!).secretShare)
-        assertNotNull(ShareGenerations.active(gen1Holder.db, gen1Holder.db.dkgSessionDao().getSessionById(group.ceremonyId)!!).secretShare)
+        assertNotNull(gen0Only.db.dkgSessionDao().getSessionById(group.ceremonyId, gen0Only.owner)?.secretShare)
+        assertNull(ShareGenerations.active(gen0Only.db, gen0Only.db.dkgSessionDao().getSessionById(group.ceremonyId, gen0Only.owner)!!).secretShare)
+        assertNotNull(ShareGenerations.active(gen1Holder.db, gen1Holder.db.dkgSessionDao().getSessionById(group.ceremonyId, gen1Holder.owner)!!).secretShare)
 
         // Clear anchor so lowest-slot tie-breaking would favor gen0Only if generation filtering were broken!
         gen1Holder.router.setCeremonyAnchorSlot(null)
@@ -1584,7 +1585,7 @@ class DeviceCeremonyLeadershipJvmTest {
             DeviceCeremonyLeadership.resolveForShareRefresh(
                 gen1Holder.db,
                 gen1Holder.owner,
-                gen1Holder.db.dkgSessionDao().getSessionById(group.ceremonyId)!!,
+                gen1Holder.db.dkgSessionDao().getSessionById(group.ceremonyId, gen1Holder.owner)!!,
                 baseGeneration = 1,
             ),
         )
@@ -1593,7 +1594,7 @@ class DeviceCeremonyLeadershipJvmTest {
             DeviceCeremonyLeadership.resolveForShareRefresh(
                 gen0Only.db,
                 gen0Only.owner,
-                gen0Only.db.dkgSessionDao().getSessionById(group.ceremonyId)!!,
+                gen0Only.db.dkgSessionDao().getSessionById(group.ceremonyId, gen0Only.owner)!!,
                 baseGeneration = 1,
             ),
         )
@@ -1713,11 +1714,11 @@ class DeviceCeremonyLeadershipJvmTest {
             WireNode("bob", bobDb, bobDkgRoom, bob.pubKey.toHexKey(), bob.privKey!!),
         )
         pumpDkgNip17(activeDkgNodes, dkgRoomId)
-        ChillDkgRitualManager.approve(leader.db, leaderDkgRoom, dkgSession.id, DkgApprovalStep.HOST_KEY, leader.hostKeySeed)
+        ChillDkgRitualManager.approve(leader.db, leaderDkgRoom, dkgSession.id, leader.owner, DkgApprovalStep.HOST_KEY, leader.hostKeySeed)
         pumpDkgNip17(activeDkgNodes, dkgRoomId)
 
-        val leaderFinal = assertNotNull(leader.db.dkgSessionDao().getSessionById(dkgSession.id))
-        val bobFinal = assertNotNull(bobDb.dkgSessionDao().getSessionById(dkgSession.id))
+        val leaderFinal = assertNotNull(leader.db.dkgSessionDao().getSessionById(dkgSession.id, leader.owner))
+        val bobFinal = assertNotNull(bobDb.dkgSessionDao().getSessionById(dkgSession.id, bob.pubKey.toHexKey()))
         assertEquals(DkgRitualStage.COMPLETE, leaderFinal.stage)
 
         // Create the SEPARATE derived governed room on all 3 DBs
@@ -1745,9 +1746,9 @@ class DeviceCeremonyLeadershipJvmTest {
             WireNode("bob", bobDb, bobGovRoom, bob.pubKey.toHexKey(), bob.privKey!!),
         )
         pumpMarmotCeremonies(activeRefreshNodes, derivedRoomId)
-        ShareRefreshManager.approve(leader.db, leaderGovRoom, refresh.id, leader.hostKeySeed)
+        ShareRefreshManager.approve(leader.db, leaderGovRoom, refresh.id, leader.owner, leader.hostKeySeed)
         pumpMarmotCeremonies(activeRefreshNodes, derivedRoomId)
-        assertEquals(ShareRefreshStage.COMPLETE, leader.db.shareRefreshDao().getSessionById(refresh.id)?.stage)
+        assertEquals(ShareRefreshStage.COMPLETE, leader.db.shareRefreshDao().getSessionById(refresh.id, leader.owner)?.stage)
 
         // Deliver ALL derived-room ShareRefresh events to passive BEFORE passive receives the DKG CERTIFICATE!
         val refreshEvents = bobDb.marmotInnerEventDao()
@@ -1758,7 +1759,7 @@ class DeviceCeremonyLeadershipJvmTest {
             val ev = Event(stored.id, stored.publicKey, stored.createdAt.epochSeconds, stored.kind, stored.tags, stored.content, "")
             ShareRefreshManager.processRefreshPayload(passive.db, passiveGovRoom, ev, passive.owner, passive.hostKeySeed)
         }
-        assertNull(passive.db.shareRefreshDao().getSessionById(refresh.id))
+        assertNull(passive.db.shareRefreshDao().getSessionById(refresh.id, passive.owner))
 
         // Now deliver DKG messages in the CEREMONY room (dkgRoomId != derivedRoomId) to passive ->
         // passive completes DKG AND automatically replays the derived-room ShareRefresh WITHOUT redelivery!
@@ -1769,25 +1770,25 @@ class DeviceCeremonyLeadershipJvmTest {
             val ev = Event(p.id, p.publicKey, p.createdAt.epochSeconds, p.kind, p.tags, p.content, "")
             ChillDkgRitualManager.processRitualPayload(passive.db, passiveDkgRoom, ev, passive.owner, passive.hostKeySeed)
         }
-        assertEquals(DkgRitualStage.COMPLETE, passive.db.dkgSessionDao().getSessionById(dkgSession.id)?.stage)
-        assertEquals(ShareRefreshStage.COMPLETE, passive.db.shareRefreshDao().getSessionById(refresh.id)?.stage)
-        assertEquals(1, ShareGenerations.active(passive.db, passive.db.dkgSessionDao().getSessionById(dkgSession.id)!!).generation)
+        assertEquals(DkgRitualStage.COMPLETE, passive.db.dkgSessionDao().getSessionById(dkgSession.id, passive.owner)?.stage)
+        assertEquals(ShareRefreshStage.COMPLETE, passive.db.shareRefreshDao().getSessionById(refresh.id, passive.owner)?.stage)
+        assertEquals(1, ShareGenerations.active(passive.db, passive.db.dkgSessionDao().getSessionById(dkgSession.id, passive.owner)!!).generation)
 
         // Restart-safety: simulate a second refresh (1 -> 2) stored in marmotInnerEventDao while passive
         // crashed before replay; calling ShareRefreshManager.resumeRunning replays and completes it!
         val r2 = ShareRefreshManager.proposeRefresh(bobDb, bobGovRoom, bob.pubKey.toHexKey(), bob.privKey!!, bobFinal)
         pumpMarmotCeremonies(activeRefreshNodes, derivedRoomId)
-        ShareRefreshManager.approve(leader.db, leaderGovRoom, r2.id, leader.hostKeySeed)
+        ShareRefreshManager.approve(leader.db, leaderGovRoom, r2.id, leader.owner, leader.hostKeySeed)
         pumpMarmotCeremonies(activeRefreshNodes, derivedRoomId)
         val r2Events = bobDb.marmotInnerEventDao()
             .getByChatRoomAndKinds(derivedRoomId, ShareRefreshEvents.ALL.toList())
             .filter { ShareRefreshEvents.parseSessionId(it.tags) == r2.id }
         r2Events.forEach { passive.db.marmotInnerEventDao().upsert(it.copy(chatRoomId = derivedRoomId)) }
-        assertNull(passive.db.shareRefreshDao().getSessionById(r2.id))
+        assertNull(passive.db.shareRefreshDao().getSessionById(r2.id, passive.owner))
 
         ShareRefreshManager.resumeRunning(passive.db, passive.owner, passive.hostKeySeed)
-        assertEquals(ShareRefreshStage.COMPLETE, passive.db.shareRefreshDao().getSessionById(r2.id)?.stage)
-        assertEquals(2, ShareGenerations.active(passive.db, passive.db.dkgSessionDao().getSessionById(dkgSession.id)!!).generation)
+        assertEquals(ShareRefreshStage.COMPLETE, passive.db.shareRefreshDao().getSessionById(r2.id, passive.owner)?.stage)
+        assertEquals(2, ShareGenerations.active(passive.db, passive.db.dkgSessionDao().getSessionById(dkgSession.id, passive.owner)!!).generation)
     }
 
     @Test
@@ -1812,7 +1813,7 @@ class DeviceCeremonyLeadershipJvmTest {
         sibling.router.syncCeremonyLeadership()
         pumpDeviceGroup(leader, sibling)
 
-        val refresh = ShareRefreshManager.proposeRefresh(bobDb, bobRoom, bob.pubKey.toHexKey(), bob.privKey!!, bobDb.dkgSessionDao().getSessionById(group.ceremonyId)!!)
+        val refresh = ShareRefreshManager.proposeRefresh(bobDb, bobRoom, bob.pubKey.toHexKey(), bob.privKey!!, bobDb.dkgSessionDao().getSessionById(group.ceremonyId, bob.pubKey.toHexKey())!!)
         val nodes = listOf(
             WireNode("leader", leader.db, leaderRoom, leader.owner, leader.hostKeySeed),
             WireNode("sibling", sibling.db, siblingRoom, sibling.owner, sibling.hostKeySeed),
@@ -1820,8 +1821,8 @@ class DeviceCeremonyLeadershipJvmTest {
             WireNode("carol", carolDb, carolRoom, carol.pubKey.toHexKey(), carol.privKey!!),
         )
         pumpMarmotCeremonies(nodes, group.roomId)
-        ShareRefreshManager.approve(leader.db, leaderRoom, refresh.id, leader.hostKeySeed)
-        ShareRefreshManager.approve(carolDb, carolRoom, refresh.id, carol.privKey!!)
+        ShareRefreshManager.approve(leader.db, leaderRoom, refresh.id, leader.owner, leader.hostKeySeed)
+        ShareRefreshManager.approve(carolDb, carolRoom, refresh.id, carol.pubKey.toHexKey(), carol.privKey!!)
 
         // Deliver ROUND_1 and COORDINATOR_ROUND_1 ONLY (hold CERTIFICATE back!) so leader stores PENDING secretShare
         fun pumpExceptCertificate() = runBlocking {
@@ -1846,7 +1847,7 @@ class DeviceCeremonyLeadershipJvmTest {
             }
         }
         pumpExceptCertificate()
-        val pendingRow = assertNotNull(leader.db.keyShareDao().getGeneration(group.ceremonyId, 1))
+        val pendingRow = assertNotNull(leader.db.keyShareDao().getGeneration(group.ceremonyId, leader.owner, 1))
         assertEquals(ShareGenerationState.PENDING, pendingRow.state)
         val pendingSecret = assertNotNull(pendingRow.secretShare)
 
@@ -1858,14 +1859,14 @@ class DeviceCeremonyLeadershipJvmTest {
             DeviceCeremonyLeadership.resolveForShareRefresh(
                 leader.db,
                 leader.owner,
-                leader.db.dkgSessionDao().getSessionById(group.ceremonyId)!!,
+                leader.db.dkgSessionDao().getSessionById(group.ceremonyId, leader.owner)!!,
                 baseGeneration = 0,
             ).isLeader,
         )
 
         // Now deliver CERTIFICATE -> leader activates gen 1 and MUST preserve its confirmed PENDING secretShare!
         pumpMarmotCeremonies(nodes, group.roomId)
-        val activated = assertNotNull(leader.db.keyShareDao().getGeneration(group.ceremonyId, 1))
+        val activated = assertNotNull(leader.db.keyShareDao().getGeneration(group.ceremonyId, leader.owner, 1))
         assertEquals(ShareGenerationState.ACTIVE, activated.state)
         assertEquals(pendingSecret, activated.secretShare, "Leadership shift must never erase an already-confirmed PENDING secret share")
     }
@@ -1908,14 +1909,14 @@ class DeviceCeremonyLeadershipJvmTest {
         )
         val dkgSession = ChillDkgRitualManager.proposeRitual(bobDb2, bobRoom2, bob.pubKey.toHexKey(), bob.privKey!!, threshold = 2)
         pumpDkgNip17(dkgNodes, dkgRoomId)
-        ChillDkgRitualManager.approve(custodian.db, custodianRoom, dkgSession.id, DkgApprovalStep.HOST_KEY, custodian.hostKeySeed)
+        ChillDkgRitualManager.approve(custodian.db, custodianRoom, dkgSession.id, custodian.owner, DkgApprovalStep.HOST_KEY, custodian.hostKeySeed)
         pumpDkgNip17(dkgNodes, dkgRoomId)
         custodian.router.syncCeremonyLeadership()
         survivor.router.syncCeremonyLeadership()
         pumpDeviceGroup(custodian, survivor)
 
         // Create the governed room backed by the completed 2-of-2 key so DatabaseChatRepository.sharesSummary works.
-        val survivorKeyBefore = assertNotNull(survivor.db.dkgSessionDao().getSessionById(dkgSession.id))
+        val survivorKeyBefore = assertNotNull(survivor.db.dkgSessionDao().getSessionById(dkgSession.id, survivor.owner))
         assertEquals(DkgRitualStage.COMPLETE, survivorKeyBefore.stage)
         assertNull(survivorKeyBefore.secretShare)
         val govRoomId2 = SharedKeyDerivation.marmotGroupId(assertNotNull(survivorKeyBefore.thresholdPublicKey))
@@ -1951,8 +1952,8 @@ class DeviceCeremonyLeadershipJvmTest {
 
         // Production entry point: askToBeRepaired recovers the 2-of-2 share locally via recoverShareForCustodyTakeover!
         assertNull(survivorRepo.askToBeRepaired(survivorGovRoom))
-        val recovered = assertNotNull(survivor.db.dkgSessionDao().getSessionById(dkgSession.id)?.secretShare)
-        assertEquals(custodian.db.dkgSessionDao().getSessionById(dkgSession.id)?.secretShare, recovered)
+        val recovered = assertNotNull(survivor.db.dkgSessionDao().getSessionById(dkgSession.id, survivor.owner)?.secretShare)
+        assertEquals(custodian.db.dkgSessionDao().getSessionById(dkgSession.id, custodian.owner)?.secretShare, recovered)
         val summaryAfterTakeover = assertNotNull(survivorRepo.sharesSummary(survivorGovRoom))
         assertFalse(summaryAfterTakeover.canAskToBeRepaired)
         assertEquals(SharesSummary.Rotation.Available, summaryAfterTakeover.rotation)
@@ -1996,19 +1997,19 @@ class DeviceCeremonyLeadershipJvmTest {
 
         // Production entry point: askToBeRepaired falls back from local takeover to ShareRepairManager.requestRepair!
         assertNull(tabletRepo.askToBeRepaired(tabletRoom))
-        val liveRepair = assertNotNull(tablet.db.shareRepairDao().getSessionsForKey(group3.ceremonyId).firstOrNull())
+        val liveRepair = assertNotNull(tablet.db.shareRepairDao().getSessionsForKey(group3.ceremonyId, tablet.owner).firstOrNull())
         val repairNodes = listOf(
             WireNode("tablet", tablet.db, tabletRoom, tablet.owner, tabletHostSeed),
             WireNode("bob", bobDb3, bobRoom3, bob.pubKey.toHexKey(), bob.privKey!!),
             WireNode("carol", carolDb3, carolRoom3, carol.pubKey.toHexKey(), carol.privKey!!),
         )
         pumpMarmotCeremonies(repairNodes, group3.roomId)
-        ShareRepairManager.approve(bobDb3, bobRoom3, liveRepair.id, bob.privKey!!)
-        ShareRepairManager.approve(carolDb3, carolRoom3, liveRepair.id, carol.privKey!!)
+        ShareRepairManager.approve(bobDb3, bobRoom3, liveRepair.id, bob.pubKey.toHexKey(), bob.privKey!!)
+        ShareRepairManager.approve(carolDb3, carolRoom3, liveRepair.id, carol.pubKey.toHexKey(), carol.privKey!!)
         pumpMarmotCeremonies(repairNodes, group3.roomId)
 
-        assertEquals(ShareRepairStage.COMPLETE, tablet.db.shareRepairDao().getSessionById(liveRepair.id)?.stage)
-        val repairedShare = assertNotNull(ShareGenerations.active(tablet.db, tablet.db.dkgSessionDao().getSessionById(group3.ceremonyId)!!).secretShare)
+        assertEquals(ShareRepairStage.COMPLETE, tablet.db.shareRepairDao().getSessionById(liveRepair.id, tablet.owner)?.stage)
+        val repairedShare = assertNotNull(ShareGenerations.active(tablet.db, tablet.db.dkgSessionDao().getSessionById(group3.ceremonyId, tablet.owner)!!).secretShare)
         assertEquals(group3.keyMaterial.publicShares[group3.idOf[0]], repairedShare.publicKey())
     }
 
@@ -2105,8 +2106,8 @@ class DeviceCeremonyLeadershipJvmTest {
             DeviceCeremonyLeadership.resolveForDkg(passive.db, passive.owner, "f".repeat(64)).isLeader,
             "New unpinned DKG sessions must honor the updated anchor",
         )
-        assertNull(ChillDkgRitualManager.pendingApproval(passive.db, passive.db.dkgSessionDao().getSessionById(dkgSession.id)!!))
-        ChillDkgRitualManager.approve(passive.db, passiveRoom, dkgSession.id, DkgApprovalStep.HOST_KEY, passive.hostKeySeed)
+        assertNull(ChillDkgRitualManager.pendingApproval(passive.db, passive.db.dkgSessionDao().getSessionById(dkgSession.id, passive.owner)!!))
+        ChillDkgRitualManager.approve(passive.db, passiveRoom, dkgSession.id, passive.owner, DkgApprovalStep.HOST_KEY, passive.hostKeySeed)
         assertTrue(
             passive.db.giftWrapPayloadDao()
                 .getByChatRoomAndKinds(roomId, DkgRitualEvents.ALL.toList())
@@ -2116,7 +2117,7 @@ class DeviceCeremonyLeadershipJvmTest {
         )
 
         // Leader approves and drives HOST_KEY + ROUND_1; deliver up to COORDINATOR_ROUND_1 ONLY (hold CERTIFICATE back).
-        ChillDkgRitualManager.approve(leader.db, leaderRoom, dkgSession.id, DkgApprovalStep.HOST_KEY, leader.hostKeySeed)
+        ChillDkgRitualManager.approve(leader.db, leaderRoom, dkgSession.id, leader.owner, DkgApprovalStep.HOST_KEY, leader.hostKeySeed)
         fun pumpExceptCertificate() = runBlocking {
             var moved = true
             while (moved) {
@@ -2139,9 +2140,9 @@ class DeviceCeremonyLeadershipJvmTest {
             }
         }
         pumpExceptCertificate()
-        val passiveMid = assertNotNull(passive.db.dkgSessionDao().getSessionById(dkgSession.id))
+        val passiveMid = assertNotNull(passive.db.dkgSessionDao().getSessionById(dkgSession.id, passive.owner))
         assertNull(passiveMid.hostKeyApprovedAt)
-        assertNotNull(passive.db.dkgSessionDao().getMessage(dkgSession.id, DkgRitualEvents.ROUND_1, alice.pubKey.toHexKey()))
+        assertNotNull(passive.db.dkgSessionDao().getMessage(dkgSession.id, passive.owner, DkgRitualEvents.ROUND_1, alice.pubKey.toHexKey()))
 
         // Now demote `leader` mid-ceremony after ROUND_2 via corrupt leadership blob (`ROSTER_UNAVAILABLE`) AND
         // verify `isOwnInFlightContribution` still lets `leader` finish `participantFinalize` with its real `secretShare`!
@@ -2157,7 +2158,7 @@ class DeviceCeremonyLeadershipJvmTest {
         val activeNodes = listOf(nodes[0], nodes[2])
         ChillDkgRitualManager.resumeRunning(leader.db, leader.owner, leader.hostKeySeed)
         pumpDkgNip17(activeNodes, roomId)
-        val leaderDone = assertNotNull(leader.db.dkgSessionDao().getSessionById(dkgSession.id))
+        val leaderDone = assertNotNull(leader.db.dkgSessionDao().getSessionById(dkgSession.id, leader.owner))
         assertEquals(DkgRitualStage.COMPLETE, leaderDone.stage)
         assertNotNull(leaderDone.secretShare, "Demoted contributing device must persist its real FROST secret share")
 
@@ -2168,14 +2169,14 @@ class DeviceCeremonyLeadershipJvmTest {
                 .getByChatRoomAndKinds(roomId, listOf(DkgRitualEvents.CERTIFICATE))
                 .firstOrNull(),
         )
-        val passiveBeforeResume = assertNotNull(passive.db.dkgSessionDao().getSessionById(dkgSession.id))
+        val passiveBeforeResume = assertNotNull(passive.db.dkgSessionDao().getSessionById(dkgSession.id, passive.owner))
         passive.db.dkgSessionDao().upsert(passiveBeforeResume.copy(certificate = certPayload.content))
-        assertNull(passive.db.dkgSessionDao().getSessionById(dkgSession.id)?.hostKeyApprovedAt)
-        assertTrue(passive.db.dkgSessionDao().getSessionById(dkgSession.id)?.stage != DkgRitualStage.COMPLETE)
+        assertNull(passive.db.dkgSessionDao().getSessionById(dkgSession.id, passive.owner)?.hostKeyApprovedAt)
+        assertTrue(passive.db.dkgSessionDao().getSessionById(dkgSession.id, passive.owner)?.stage != DkgRitualStage.COMPLETE)
 
         val resumed = ChillDkgRitualManager.resumeRunning(passive.db, passive.owner, passive.hostKeySeed)
         assertTrue(resumed >= 1)
-        val passiveDone = assertNotNull(passive.db.dkgSessionDao().getSessionById(dkgSession.id))
+        val passiveDone = assertNotNull(passive.db.dkgSessionDao().getSessionById(dkgSession.id, passive.owner))
         assertEquals(DkgRitualStage.COMPLETE, passiveDone.stage)
         assertEquals(leaderDone.thresholdPublicKey, passiveDone.thresholdPublicKey)
         assertNull(passiveDone.secretShare)
@@ -2200,16 +2201,16 @@ class DeviceCeremonyLeadershipJvmTest {
         smallNonHolder.router.syncCeremonyLeadership()
         pumpDeviceGroup(smallNonHolder, largeHolder)
 
-        val largeKey = largeHolder.db.dkgSessionDao().getSessionById(group.ceremonyId)!!
+        val largeKey = largeHolder.db.dkgSessionDao().getSessionById(group.ceremonyId, largeHolder.owner)!!
         assertTrue(DeviceCeremonyLeadership.resolveForShareRefresh(largeHolder.db, largeHolder.owner, largeKey).isLeader)
 
         // Now smallNonHolder acquires the gen-0 share out-of-band (e.g. backup restore / repair / test)
         // AND even runs local syncCeremonyLeadership(flushOutbox = false) BEFORE pumpDeviceGroup delivers retraction!
-        val smallRow = smallNonHolder.db.dkgSessionDao().getSessionById(group.ceremonyId)!!
+        val smallRow = smallNonHolder.db.dkgSessionDao().getSessionById(group.ceremonyId, smallNonHolder.owner)!!
         smallNonHolder.db.dkgSessionDao().upsert(
             smallRow.copy(secretShare = group.keyMaterial.secretShares[group.idOf[0]].value.toHex()),
         )
-        val smallKeyAcquired = smallNonHolder.db.dkgSessionDao().getSessionById(group.ceremonyId)!!
+        val smallKeyAcquired = smallNonHolder.db.dkgSessionDao().getSessionById(group.ceremonyId, smallNonHolder.owner)!!
 
         // BEFORE local sync and AFTER local sync (before pumpDeviceGroup): ONLY largeHolder leads — ZERO split-brain!
         val smallBeforeSync = assertIs<CeremonyLeadership.Passive>(
@@ -2352,13 +2353,13 @@ class DeviceCeremonyLeadershipJvmTest {
 
         // Scenario A (pr-gpt Round-6 P1-1): BOTH yielded siblings acquire K1 out-of-band BEFORE cross-delivery!
         val shareHex1 = k1.keyMaterial.secretShares[k1.idOf[0]].value.toHex()
-        small.db.dkgSessionDao().upsert(small.db.dkgSessionDao().getSessionById(k1.ceremonyId)!!.copy(secretShare = shareHex1))
-        large.db.dkgSessionDao().upsert(large.db.dkgSessionDao().getSessionById(k1.ceremonyId)!!.copy(secretShare = shareHex1))
+        small.db.dkgSessionDao().upsert(small.db.dkgSessionDao().getSessionById(k1.ceremonyId, small.owner)!!.copy(secretShare = shareHex1))
+        large.db.dkgSessionDao().upsert(large.db.dkgSessionDao().getSessionById(k1.ceremonyId, large.owner)!!.copy(secretShare = shareHex1))
         small.router.syncCeremonyLeadership(flushOutbox = false)
         large.router.syncCeremonyLeadership(flushOutbox = false)
 
-        val smallK1 = small.db.dkgSessionDao().getSessionById(k1.ceremonyId)!!
-        val largeK1 = large.db.dkgSessionDao().getSessionById(k1.ceremonyId)!!
+        val smallK1 = small.db.dkgSessionDao().getSessionById(k1.ceremonyId, small.owner)!!
+        val largeK1 = large.db.dkgSessionDao().getSessionById(k1.ceremonyId, large.owner)!!
         val smallBeforeK1 = DeviceCeremonyLeadership.resolveForShareRefresh(small.db, small.owner, smallK1)
         val largeBeforeK1 = DeviceCeremonyLeadership.resolveForShareRefresh(large.db, large.owner, largeK1)
         assertFalse(smallBeforeK1.isLeader, "yielded sibling must not lead before causal ack")
@@ -2382,12 +2383,12 @@ class DeviceCeremonyLeadershipJvmTest {
         // is delivered ONE-WAY to large (with NO ack returning to small, or if small goes offline),
         // large (rank 1) NEVER steps down — ZERO zero-leader window, ZERO split-brain!
         val shareHex2 = k2.keyMaterial.secretShares[k2.idOf[0]].value.toHex()
-        large.db.dkgSessionDao().upsert(large.db.dkgSessionDao().getSessionById(k2.ceremonyId)!!.copy(secretShare = shareHex2))
+        large.db.dkgSessionDao().upsert(large.db.dkgSessionDao().getSessionById(k2.ceremonyId, large.owner)!!.copy(secretShare = shareHex2))
         large.router.syncCeremonyLeadership()
         pumpDeviceGroup(small, large)
 
-        val largeK2 = large.db.dkgSessionDao().getSessionById(k2.ceremonyId)!!
-        val smallK2 = small.db.dkgSessionDao().getSessionById(k2.ceremonyId)!!
+        val largeK2 = large.db.dkgSessionDao().getSessionById(k2.ceremonyId, large.owner)!!
+        val smallK2 = small.db.dkgSessionDao().getSessionById(k2.ceremonyId, small.owner)!!
         assertEquals(1, large.stores.loadCeremonyLeadership().selfYieldRank(k2.ceremonyId, 0))
         assertEquals(2, small.stores.loadCeremonyLeadership().selfYieldRank(k2.ceremonyId, 0))
         assertEquals(
@@ -2409,7 +2410,7 @@ class DeviceCeremonyLeadershipJvmTest {
         val smallAckCursor = small.acked.size
         small.db.dkgSessionDao().upsert(smallK2.copy(secretShare = shareHex2))
         assertTrue(small.router.syncCeremonyLeadership())
-        val smallK2Acquired = small.db.dkgSessionDao().getSessionById(k2.ceremonyId)!!
+        val smallK2Acquired = small.db.dkgSessionDao().getSessionById(k2.ceremonyId, small.owner)!!
         val oneWayEvents = small.acked.drop(smallAckCursor).filterIsInstance<GroupEvent>()
         assertTrue(oneWayEvents.isNotEmpty())
         oneWayEvents.forEach { ev -> large.router.onGroupEvent(ev) }
@@ -2528,6 +2529,7 @@ class DeviceCeremonyLeadershipJvmTest {
             database = firstLeader.db,
             localChatRoom = leaderRoom,
             sessionId = bobProposed.id,
+            userPublicKey = firstLeader.owner,
             step = DkgApprovalStep.HOST_KEY,
             nostrPrivateKey = firstLeader.hostKeySeed,
         )
@@ -2535,6 +2537,7 @@ class DeviceCeremonyLeadershipJvmTest {
             database = latePromoted.db,
             localChatRoom = lateRoom,
             sessionId = bobProposed.id,
+            userPublicKey = latePromoted.owner,
             step = DkgApprovalStep.HOST_KEY,
             nostrPrivateKey = latePromoted.hostKeySeed,
         )
@@ -2651,12 +2654,12 @@ class DeviceCeremonyLeadershipJvmTest {
             "surviving roster leader must be authorized to abandon an orphaned ceremony after pinned leader unlink",
         )
         assertTrue(
-            ChillDkgRitualManager.abandon(latePromoted.db, lateRoom, bobProposed.id),
+            ChillDkgRitualManager.abandon(latePromoted.db, lateRoom, bobProposed.id, latePromoted.owner),
             "abandon must mark orphaned session FAILED and broadcast FAILURE",
         )
         assertEquals(
             DkgRitualStage.FAILED,
-            latePromoted.db.dkgSessionDao().getSessionById(bobProposed.id)?.stage,
+            latePromoted.db.dkgSessionDao().getSessionById(bobProposed.id, latePromoted.owner)?.stage,
         )
         // Room is immediately unblocked for a fresh DKG ceremony proposed by surviving leader latePromoted!
         val replacement = ChillDkgRitualManager.proposeRitual(
@@ -2786,7 +2789,7 @@ class DeviceCeremonyLeadershipJvmTest {
                 subject = "Fail-Closed Pin Group",
             )
         }
-        val persistedSession = leader.db.dkgSessionDao().getOwnSessionsForChatRoom(roomId).single()
+        val persistedSession = leader.db.dkgSessionDao().getOwnSessionsForChatRoom(roomId, leader.owner).single()
         assertNull(leader.stores.loadCeremonyLeadership().pinnedDkgLeaderBySession[persistedSession.id])
         assertEquals(
             0,
@@ -3036,7 +3039,7 @@ class DeviceCeremonyLeadershipJvmTest {
 
         // Mark firstLiveId terminal (FAILED) on dev1 and deliver another remote custody payload carrying remotePin513:
         // now ONLY the confirmed terminal pin is evicted and remotePin513 is merged!
-        val firstRow = assertNotNull(dev1.db.dkgSessionDao().getSessionById(firstLiveId))
+        val firstRow = assertNotNull(dev1.db.dkgSessionDao().getSessionById(firstLiveId, dev1.owner))
         dev1.db.dkgSessionDao().upsert(firstRow.copy(stage = DkgRitualStage.FAILED))
         val remotePin514 = "c".repeat(64)
         assertTrue(dev2.stores.pinDkgSessionLeader(remotePin514, PinnedDkgLeader(dev2.slot(), 0L)))
@@ -3087,7 +3090,7 @@ class DeviceCeremonyLeadershipJvmTest {
         )
 
         // Leader proposes ShareRefresh (both leader and passive are unyielded rank-0 holders).
-        val leaderKey = assertNotNull(leader.db.dkgSessionDao().getSessionById(group.ceremonyId))
+        val leaderKey = assertNotNull(leader.db.dkgSessionDao().getSessionById(group.ceremonyId, leader.owner))
         val refresh = ShareRefreshManager.proposeRefresh(
             database = leader.db,
             localChatRoom = leaderRoom,
@@ -3143,7 +3146,7 @@ class DeviceCeremonyLeadershipJvmTest {
         assertEquals(leader.slot(), pinnedRepairUnderInactive.leaderSlot)
 
         // While leader is still in the roster, passive cannot abandon the pinned ShareRefresh.
-        val passiveKey = assertNotNull(passive.db.dkgSessionDao().getSessionById(group.ceremonyId))
+        val passiveKey = assertNotNull(passive.db.dkgSessionDao().getSessionById(group.ceremonyId, passive.owner))
         assertFalse(
             DeviceCeremonyLeadership.canAbandonShareRefresh(
                 database = passive.db,
@@ -3153,8 +3156,8 @@ class DeviceCeremonyLeadershipJvmTest {
                 refreshSessionId = refresh.id,
             ),
         )
-        ShareRefreshManager.abandon(passive.db, passiveRoom, refresh.id)
-        assertTrue(passive.db.shareRefreshDao().getSessionById(refresh.id)?.stage != ShareRefreshStage.FAILED)
+        ShareRefreshManager.abandon(passive.db, passiveRoom, refresh.id, passive.owner)
+        assertTrue(passive.db.shareRefreshDao().getSessionById(refresh.id, passive.owner)?.stage != ShareRefreshStage.FAILED)
 
         // Remove/unlink leader from passive's Device Roster mid-refresh:
         // 1) Passive STILL refuses to emit conflicting ROUND_1/ROUND_2 (pin preserved across removal),
@@ -3179,8 +3182,8 @@ class DeviceCeremonyLeadershipJvmTest {
                 refreshSessionId = refresh.id,
             ),
         )
-        ShareRefreshManager.abandon(passive.db, passiveRoom, refresh.id)
-        assertEquals(ShareRefreshStage.FAILED, passive.db.shareRefreshDao().getSessionById(refresh.id)?.stage)
+        ShareRefreshManager.abandon(passive.db, passiveRoom, refresh.id, passive.owner)
+        assertEquals(ShareRefreshStage.FAILED, passive.db.shareRefreshDao().getSessionById(refresh.id, passive.owner)?.stage)
     }
 
     @Test
@@ -3251,11 +3254,12 @@ class DeviceCeremonyLeadershipJvmTest {
         val group = RefreshGroup(listOf(alice, bob, carol), t = 2)
         val leaderRoom = seedGovernedKeyRoom(leader.db, group, 0, holdsSecretShare = false)
         // Seed generation 1 where Alice is STALE so requestRepairLocked reaches the pin check cleanly.
-        val key = assertNotNull(leader.db.dkgSessionDao().getSessionById(group.ceremonyId))
+        val key = assertNotNull(leader.db.dkgSessionDao().getSessionById(group.ceremonyId, leader.owner))
         val gen0Shares = ShareGenerations.active(leader.db, key)
         leader.db.keyShareDao().upsert(
             KeyShareGeneration(
                 dkgSessionId = key.id,
+                userPublicKey = key.userPublicKey,
                 generation = 1,
                 secretShare = null,
                 publicShares = gen0Shares.publicShares!!.joinToString(",") { it.value.toHex() },
@@ -3266,6 +3270,7 @@ class DeviceCeremonyLeadershipJvmTest {
             gen0Shares.roster.map { entry ->
                 KeyShareMember(
                     dkgSessionId = key.id,
+                    userPublicKey = key.userPublicKey,
                     generation = 1,
                     participantId = entry.participantId,
                     memberPublicKey = entry.memberPublicKey,
@@ -3291,7 +3296,7 @@ class DeviceCeremonyLeadershipJvmTest {
                 sessionId = unpinnedId,
             )
         }
-        assertNull(leader.db.shareRepairDao().getSessionById(unpinnedId))
+        assertNull(leader.db.shareRepairDao().getSessionById(unpinnedId, leader.owner))
 
         // Pre-pinning via keyId overload (as PromotionManager.takeHandover does) authorizes requestRepairLocked.
         val pinnedId = "dd02".padEnd(64, '0')
@@ -3332,7 +3337,7 @@ class DeviceCeremonyLeadershipJvmTest {
 
         val group = RefreshGroup(listOf(alice, bob, carol), t = 2)
         val room = seedGovernedKeyRoom(leader.db, group, 0, holdsSecretShare = true)
-        val completedKey = assertNotNull(leader.db.dkgSessionDao().getSessionById(group.ceremonyId))
+        val completedKey = assertNotNull(leader.db.dkgSessionDao().getSessionById(group.ceremonyId, leader.owner))
 
         // Create one running DKG, one running ShareRefresh, and one running ShareRepair on leader.
         val runningDkgId = "ee01".padEnd(64, '0')
@@ -3376,10 +3381,10 @@ class DeviceCeremonyLeadershipJvmTest {
 
         // Unlink scrub on leader MUST atomically fail all 3 in-flight sessions while preserving completedKey!
         leader.stores.clearWorkAndHistory()
-        assertEquals(DkgRitualStage.COMPLETE, leader.db.dkgSessionDao().getSessionById(completedKey.id)?.stage)
-        assertEquals(DkgRitualStage.FAILED, leader.db.dkgSessionDao().getSessionById(runningDkgId)?.stage)
-        assertEquals(ShareRefreshStage.FAILED, leader.db.shareRefreshDao().getSessionById(runningRefresh.id)?.stage)
-        assertEquals(ShareRepairStage.FAILED, leader.db.shareRepairDao().getSessionById(runningRepairId)?.stage)
+        assertEquals(DkgRitualStage.COMPLETE, leader.db.dkgSessionDao().getSessionById(completedKey.id, leader.owner)?.stage)
+        assertEquals(DkgRitualStage.FAILED, leader.db.dkgSessionDao().getSessionById(runningDkgId, leader.owner)?.stage)
+        assertEquals(ShareRefreshStage.FAILED, leader.db.shareRefreshDao().getSessionById(runningRefresh.id, leader.owner)?.stage)
+        assertEquals(ShareRepairStage.FAILED, leader.db.shareRepairDao().getSessionById(runningRepairId, leader.owner)?.stage)
         assertEquals(0, ShareRefreshManager.resumeRunning(leader.db, leader.owner, leader.hostKeySeed))
     }
 
@@ -3463,11 +3468,12 @@ class DeviceCeremonyLeadershipJvmTest {
         val targetLeaderRoom = seedGovernedKeyRoom(leader.db, targetGroup, 0, holdsSecretShare = false)
         val targetPassiveRoom = seedGovernedKeyRoom(passive.db, targetGroup, 0, holdsSecretShare = false)
         for (db in listOf(leader.db, passive.db)) {
-            val k = assertNotNull(db.dkgSessionDao().getSessionById(targetGroup.ceremonyId))
+            val k = assertNotNull(db.dkgSessionDao().getSessionById(targetGroup.ceremonyId, db.dkgSessionDao().getOwnersOf(targetGroup.ceremonyId).single()))
             val gen0 = ShareGenerations.active(db, k)
             db.keyShareDao().upsert(
                 KeyShareGeneration(
                     dkgSessionId = k.id,
+                    userPublicKey = k.userPublicKey,
                     generation = 1,
                     secretShare = null,
                     publicShares = gen0.publicShares!!.joinToString(",") { it.value.toHex() },
@@ -3478,6 +3484,7 @@ class DeviceCeremonyLeadershipJvmTest {
                 gen0.roster.map { entry ->
                     KeyShareMember(
                         dkgSessionId = k.id,
+                        userPublicKey = k.userPublicKey,
                         generation = 1,
                         participantId = entry.participantId,
                         memberPublicKey = entry.memberPublicKey,
@@ -3491,7 +3498,7 @@ class DeviceCeremonyLeadershipJvmTest {
                 },
             )
         }
-        val targetKeyLeader = assertNotNull(leader.db.dkgSessionDao().getSessionById(targetGroup.ceremonyId))
+        val targetKeyLeader = assertNotNull(leader.db.dkgSessionDao().getSessionById(targetGroup.ceremonyId, leader.owner))
         val targetRepair = ShareRepairManager.requestRepair(
             database = leader.db,
             localChatRoom = targetLeaderRoom,
@@ -3507,16 +3514,17 @@ class DeviceCeremonyLeadershipJvmTest {
             ),
             targetGroup.roomId,
         )
-        val targetKeyPassive = assertNotNull(passive.db.dkgSessionDao().getSessionById(targetGroup.ceremonyId))
-        val passiveTargetRow = assertNotNull(passive.db.shareRepairDao().getSessionById(targetRepair.id))
+        val targetKeyPassive = assertNotNull(passive.db.dkgSessionDao().getSessionById(targetGroup.ceremonyId, passive.owner))
+        val passiveTargetRow = assertNotNull(passive.db.shareRepairDao().getSessionById(targetRepair.id, passive.owner))
 
         // 2. Helper-side orphan recovery: seed generation 1 with Bob STALE, Bob requests repair with Alice's leader as helper, replicate pin to passive.
         for ((db, holdsShare) in listOf(leader.db to true, passive.db to true, bobDb to false)) {
-            val k = assertNotNull(db.dkgSessionDao().getSessionById(group.ceremonyId))
+            val k = assertNotNull(db.dkgSessionDao().getSessionById(group.ceremonyId, db.dkgSessionDao().getOwnersOf(group.ceremonyId).single()))
             val gen0 = ShareGenerations.active(db, k)
             db.keyShareDao().upsert(
                 KeyShareGeneration(
                     dkgSessionId = k.id,
+                    userPublicKey = k.userPublicKey,
                     generation = 1,
                     secretShare = if (holdsShare) gen0.secretShare?.value?.toHex() else null,
                     publicShares = gen0.publicShares!!.joinToString(",") { it.value.toHex() },
@@ -3527,6 +3535,7 @@ class DeviceCeremonyLeadershipJvmTest {
                 gen0.roster.map { entry ->
                     KeyShareMember(
                         dkgSessionId = k.id,
+                        userPublicKey = k.userPublicKey,
                         generation = 1,
                         participantId = entry.participantId,
                         memberPublicKey = entry.memberPublicKey,
@@ -3546,7 +3555,7 @@ class DeviceCeremonyLeadershipJvmTest {
             localChatRoom = bobRoom,
             userPublicKey = bob.pubKey.toHexKey(),
             nostrPrivateKey = bob.privKey!!,
-            key = assertNotNull(bobDb.dkgSessionDao().getSessionById(group.ceremonyId)),
+            key = assertNotNull(bobDb.dkgSessionDao().getSessionById(group.ceremonyId, bob.pubKey.toHexKey())),
         )
         pumpMarmotCeremonies(
             listOf(
@@ -3557,14 +3566,14 @@ class DeviceCeremonyLeadershipJvmTest {
             group.roomId,
         )
         pumpDeviceGroup(leader, passive)
-        val helperKeyPassive = assertNotNull(passive.db.dkgSessionDao().getSessionById(group.ceremonyId))
-        val passiveHelperRow = assertNotNull(passive.db.shareRepairDao().getSessionById(helperRepair.id))
+        val helperKeyPassive = assertNotNull(passive.db.dkgSessionDao().getSessionById(group.ceremonyId, passive.owner))
+        val passiveHelperRow = assertNotNull(passive.db.shareRepairDao().getSessionById(helperRepair.id, passive.owner))
 
         // While leader is still in the roster, passive CANNOT abandon either orphaned session!
         assertFalse(DeviceCeremonyLeadership.canAbandonShareRepair(passive.db, passive.owner, targetKeyPassive, passiveTargetRow))
         assertFalse(DeviceCeremonyLeadership.canAbandonShareRepair(passive.db, passive.owner, helperKeyPassive, passiveHelperRow))
-        assertFalse(ShareRepairManager.abandon(passive.db, targetRepair.id))
-        assertFalse(ShareRepairManager.abandon(passive.db, helperRepair.id))
+        assertFalse(ShareRepairManager.abandon(passive.db, targetRepair.id, passive.owner))
+        assertFalse(ShareRepairManager.abandon(passive.db, helperRepair.id, passive.owner))
 
         // Remove/unlink leader from passive's roster: passive can now abandon BOTH orphaned target & helper sessions!
         assertTrue(passive.router.removeDevice(leader.slot()))
@@ -3574,10 +3583,10 @@ class DeviceCeremonyLeadershipJvmTest {
         assertTrue(DeviceCeremonyLeadership.canAbandonShareRepair(passive.db, passive.owner, targetKeyPassive, passiveTargetRow))
         assertTrue(DeviceCeremonyLeadership.canAbandonShareRepair(passive.db, passive.owner, helperKeyPassive, passiveHelperRow))
 
-        assertTrue(ShareRepairManager.abandon(passive.db, targetRepair.id))
-        assertTrue(ShareRepairManager.abandon(passive.db, helperRepair.id))
-        assertEquals(ShareRepairStage.FAILED, passive.db.shareRepairDao().getSessionById(targetRepair.id)?.stage)
-        assertEquals(ShareRepairStage.FAILED, passive.db.shareRepairDao().getSessionById(helperRepair.id)?.stage)
+        assertTrue(ShareRepairManager.abandon(passive.db, targetRepair.id, passive.owner))
+        assertTrue(ShareRepairManager.abandon(passive.db, helperRepair.id, passive.owner))
+        assertEquals(ShareRepairStage.FAILED, passive.db.shareRepairDao().getSessionById(targetRepair.id, passive.owner)?.stage)
+        assertEquals(ShareRepairStage.FAILED, passive.db.shareRepairDao().getSessionById(helperRepair.id, passive.owner)?.stage)
     }
 
     @Test
@@ -3687,11 +3696,12 @@ class DeviceCeremonyLeadershipJvmTest {
 
         // Seed generation 1 where Bob is STALE and Alice (both devices) + Carol are LIVE holders.
         for ((db, holdsShare) in listOf(leader.db to true, passive.db to true, bobDb to false, carolDb to true)) {
-            val k = assertNotNull(db.dkgSessionDao().getSessionById(group.ceremonyId))
+            val k = assertNotNull(db.dkgSessionDao().getSessionById(group.ceremonyId, db.dkgSessionDao().getOwnersOf(group.ceremonyId).single()))
             val gen0 = ShareGenerations.active(db, k)
             db.keyShareDao().upsert(
                 KeyShareGeneration(
                     dkgSessionId = k.id,
+                    userPublicKey = k.userPublicKey,
                     generation = 1,
                     secretShare = if (holdsShare) gen0.secretShare?.value?.toHex() else null,
                     publicShares = gen0.publicShares!!.joinToString(",") { it.value.toHex() },
@@ -3702,6 +3712,7 @@ class DeviceCeremonyLeadershipJvmTest {
                 gen0.roster.map { entry ->
                     KeyShareMember(
                         dkgSessionId = k.id,
+                        userPublicKey = k.userPublicKey,
                         generation = 1,
                         participantId = entry.participantId,
                         memberPublicKey = entry.memberPublicKey,
@@ -3723,7 +3734,7 @@ class DeviceCeremonyLeadershipJvmTest {
             localChatRoom = bobRoom,
             userPublicKey = bob.pubKey.toHexKey(),
             nostrPrivateKey = bob.privKey!!,
-            key = assertNotNull(bobDb.dkgSessionDao().getSessionById(group.ceremonyId)),
+            key = assertNotNull(bobDb.dkgSessionDao().getSessionById(group.ceremonyId, bob.pubKey.toHexKey())),
         )
         val nodesA = listOf(
             WireNode("leader", leader.db, leaderRoom, leader.owner, leader.hostKeySeed),
@@ -3735,7 +3746,7 @@ class DeviceCeremonyLeadershipJvmTest {
         pumpDeviceGroup(leader, passive)
 
         // Before unlink: passive is NOT awaiting approval; leader IS.
-        val passiveRowBefore = assertNotNull(passive.db.shareRepairDao().getSessionById(repairA.id))
+        val passiveRowBefore = assertNotNull(passive.db.shareRepairDao().getSessionById(repairA.id, passive.owner))
         assertFalse(ShareRepairManager.isAwaitingApproval(passive.db, passiveRowBefore))
 
         // Unlink leader before it contributed any SHARE/SIGMA:
@@ -3743,8 +3754,8 @@ class DeviceCeremonyLeadershipJvmTest {
         assertTrue(passive.router.removeDevice(leader.slot()))
         pumpDeviceGroup(passive, leader)
         assertTrue(ShareRepairManager.isAwaitingApproval(passive.db, passiveRowBefore))
-        ShareRepairManager.approve(passive.db, passiveRoom, repairA.id, passive.hostKeySeed)
-        ShareRepairManager.approve(carolDb, carolRoom, repairA.id, carol.privKey!!)
+        ShareRepairManager.approve(passive.db, passiveRoom, repairA.id, passive.owner, passive.hostKeySeed)
+        ShareRepairManager.approve(carolDb, carolRoom, repairA.id, carol.pubKey.toHexKey(), carol.privKey!!)
         pumpMarmotCeremonies(
             listOf(
                 WireNode("passive", passive.db, passiveRoom, passive.owner, passive.hostKeySeed),
@@ -3757,7 +3768,7 @@ class DeviceCeremonyLeadershipJvmTest {
             PinnedDkgLeader(passive.slot(), 0L),
             passive.stores.loadCeremonyLeadership().pinnedDkgLeaderBySession[repairA.id],
         )
-        assertEquals(ShareRepairStage.COMPLETE, bobDb.shareRepairDao().getSessionById(repairA.id)?.stage)
+        assertEquals(ShareRepairStage.COMPLETE, bobDb.shareRepairDao().getSessionById(repairA.id, bob.pubKey.toHexKey())?.stage)
 
         // Part B: If the unlinked helper ALREADY emitted a partial SHARE in the room log,
         // passive MUST NOT offer takeover approval and replayPending auto-abandons the wedged helper row to FAILED!
@@ -3805,7 +3816,7 @@ class DeviceCeremonyLeadershipJvmTest {
                 chatRoomId = passiveRoom.chatRoom.id,
             ),
         )
-        val partialRow = assertNotNull(passive.db.shareRepairDao().getSessionById(partialRepairId))
+        val partialRow = assertNotNull(passive.db.shareRepairDao().getSessionById(partialRepairId, passive.owner))
         assertFalse(
             ShareRepairManager.isAwaitingApproval(passive.db, partialRow),
             "partially contributed orphaned helper session must not offer takeover approval",
@@ -3813,7 +3824,7 @@ class DeviceCeremonyLeadershipJvmTest {
         ShareRepairManager.replayPending(passive.db, passive.owner, passive.hostKeySeed)
         assertEquals(
             ShareRepairStage.FAILED,
-            passive.db.shareRepairDao().getSessionById(partialRepairId)?.stage,
+            passive.db.shareRepairDao().getSessionById(partialRepairId, passive.owner)?.stage,
             "replayPending must auto-abandon a partially contributed orphaned helper session",
         )
     }
@@ -3870,11 +3881,12 @@ class DeviceCeremonyLeadershipJvmTest {
             bobPassive.db to false,
         )
         for ((db, holdsShare) in dbsWithHolding) {
-            val k = assertNotNull(db.dkgSessionDao().getSessionById(group.ceremonyId))
+            val k = assertNotNull(db.dkgSessionDao().getSessionById(group.ceremonyId, db.dkgSessionDao().getOwnersOf(group.ceremonyId).single()))
             val gen0 = ShareGenerations.active(db, k)
             db.keyShareDao().upsert(
                 KeyShareGeneration(
                     dkgSessionId = k.id,
+                    userPublicKey = k.userPublicKey,
                     generation = 1,
                     secretShare = if (holdsShare) gen0.secretShare?.value?.toHex() else null,
                     publicShares = gen0.publicShares!!.joinToString(",") { it.value.toHex() },
@@ -3885,6 +3897,7 @@ class DeviceCeremonyLeadershipJvmTest {
                 gen0.roster.map { entry ->
                     KeyShareMember(
                         dkgSessionId = k.id,
+                        userPublicKey = k.userPublicKey,
                         generation = 1,
                         participantId = entry.participantId,
                         memberPublicKey = entry.memberPublicKey,
@@ -3918,7 +3931,7 @@ class DeviceCeremonyLeadershipJvmTest {
 
         // 1. Target leader starts repair session1 via production DatabaseChatRepository.askToBeRepaired.
         assertNull(bobLeaderRepo.askToBeRepaired(bobLeaderRoom))
-        val session1 = bobLeader.db.shareRepairDao().getSessionsForKey(group.ceremonyId).single()
+        val session1 = bobLeader.db.shareRepairDao().getSessionsForKey(group.ceremonyId, bobLeader.owner).single()
         assertEquals(ShareRepairStage.COLLECTING, session1.stage)
 
         val allNodes = listOf(
@@ -3934,17 +3947,17 @@ class DeviceCeremonyLeadershipJvmTest {
         pumpDeviceGroup(bobLeader, bobPassive)
 
         // 2. aliceLeader (id=1) approves BEFORE dave (id=0): emits SHARE to carol (id=2), cannot emit SIGMA yet!
-        ShareRepairManager.approve(aliceLeader.db, aliceLeaderRoom, session1.id, aliceLeader.hostKeySeed)
+        ShareRepairManager.approve(aliceLeader.db, aliceLeaderRoom, session1.id, aliceLeader.owner, aliceLeader.hostKeySeed)
         pumpMarmotCeremonies(allNodes, group.roomId)
         pumpDeviceGroup(aliceLeader, aliceSurvivor)
         assertEquals(
             1,
-            aliceLeader.db.shareRepairDao().getMessagesByKind(session1.id, ShareRepairEvents.SHARE).size,
+            aliceLeader.db.shareRepairDao().getMessagesByKind(session1.id, aliceLeader.owner, ShareRepairEvents.SHARE).size,
             "middle helper must have emitted SHARE to higher-id helper carol",
         )
         assertEquals(
             0,
-            aliceLeader.db.shareRepairDao().getMessagesByKind(session1.id, ShareRepairEvents.SIGMA).size,
+            aliceLeader.db.shareRepairDao().getMessagesByKind(session1.id, aliceLeader.owner, ShareRepairEvents.SIGMA).size,
             "middle helper must not have emitted SIGMA before receiving lower-id helper dave's SHARE",
         )
 
@@ -3954,7 +3967,7 @@ class DeviceCeremonyLeadershipJvmTest {
         pumpDeviceGroup(aliceSurvivor, aliceLeader)
         val survivorOutboxBefore = aliceSurvivor.db.marmotInnerEventDao().getByChatRoomAndKinds(group.roomId, ShareRepairEvents.ALL.toList()).size
         ShareRepairManager.replayPending(aliceSurvivor.db, aliceSurvivor.owner, aliceSurvivor.hostKeySeed)
-        assertEquals(ShareRepairStage.FAILED, aliceSurvivor.db.shareRepairDao().getSessionById(session1.id)?.stage)
+        assertEquals(ShareRepairStage.FAILED, aliceSurvivor.db.shareRepairDao().getSessionById(session1.id, aliceSurvivor.owner)?.stage)
         assertEquals(
             survivorOutboxBefore,
             aliceSurvivor.db.marmotInnerEventDao().getByChatRoomAndKinds(group.roomId, ShareRepairEvents.ALL.toList()).size,
@@ -3962,8 +3975,8 @@ class DeviceCeremonyLeadershipJvmTest {
         )
 
         // Even after dave and carol approve session1, bobLeader stays wedged in COLLECTING (missing alice's SIGMA).
-        ShareRepairManager.approve(daveDb, daveRoom, session1.id, dave.privKey!!)
-        ShareRepairManager.approve(carolDb, carolRoom, session1.id, carol.privKey!!)
+        ShareRepairManager.approve(daveDb, daveRoom, session1.id, dave.pubKey.toHexKey(), dave.privKey!!)
+        ShareRepairManager.approve(carolDb, carolRoom, session1.id, carol.pubKey.toHexKey(), carol.privKey!!)
         val survivingNodes = listOf(
             WireNode("dave", daveDb, daveRoom, dave.pubKey.toHexKey(), dave.privKey!!),
             WireNode("aliceSurvivor", aliceSurvivor.db, aliceSurvivorRoom, aliceSurvivor.owner, aliceSurvivor.hostKeySeed),
@@ -3972,7 +3985,7 @@ class DeviceCeremonyLeadershipJvmTest {
             WireNode("bobPassive", bobPassive.db, bobPassiveRoom, bobPassive.owner, bobPassive.hostKeySeed),
         )
         pumpMarmotCeremonies(survivingNodes, group.roomId)
-        assertEquals(ShareRepairStage.COLLECTING, bobLeader.db.shareRepairDao().getSessionById(session1.id)?.stage)
+        assertEquals(ShareRepairStage.COLLECTING, bobLeader.db.shareRepairDao().getSessionById(session1.id, bobLeader.owner)?.stage)
 
         // 4. Passive sibling of target STILL cannot retry or abandon while bobLeader is eligible!
         val passiveSummary = assertNotNull(bobPassiveRepo.sharesSummary(bobPassiveRoom))
@@ -3981,7 +3994,7 @@ class DeviceCeremonyLeadershipJvmTest {
         val passiveEventsBefore = bobPassive.db.marmotInnerEventDao().getByChatRoomAndKinds(group.roomId, ShareRepairEvents.ALL.toList()).size
         val passiveError = bobPassiveRepo.askToBeRepaired(bobPassiveRoom)
         assertNotNull(passiveError, "passive sibling must be refused by askToBeRepaired")
-        assertEquals(ShareRepairStage.COLLECTING, bobPassive.db.shareRepairDao().getSessionById(session1.id)?.stage)
+        assertEquals(ShareRepairStage.COLLECTING, bobPassive.db.shareRepairDao().getSessionById(session1.id, bobPassive.owner)?.stage)
         assertEquals(
             passiveEventsBefore,
             bobPassive.db.marmotInnerEventDao().getByChatRoomAndKinds(group.roomId, ShareRepairEvents.ALL.toList()).size,
@@ -3996,28 +4009,28 @@ class DeviceCeremonyLeadershipJvmTest {
         assertNull(bobLeaderRepo.askToBeRepaired(bobLeaderRoom))
         assertEquals(
             ShareRepairStage.FAILED,
-            bobLeader.db.shareRepairDao().getSessionById(session1.id)?.stage,
+            bobLeader.db.shareRepairDao().getSessionById(session1.id, bobLeader.owner)?.stage,
             "askToBeRepaired must abandon the target leader's stalled session before starting a retry",
         )
-        val session2 = bobLeader.db.shareRepairDao().getSessionsForKey(group.ceremonyId)
+        val session2 = bobLeader.db.shareRepairDao().getSessionsForKey(group.ceremonyId, bobLeader.owner)
             .single { it.id != session1.id }
         assertEquals(ShareRepairStage.COLLECTING, session2.stage)
 
         // 6. Surviving helpers (dave, aliceSurvivor, carol) receive session2, approve, and complete the repair!
         pumpMarmotCeremonies(survivingNodes, group.roomId)
-        val survivorSession2 = assertNotNull(aliceSurvivor.db.shareRepairDao().getSessionById(session2.id))
+        val survivorSession2 = assertNotNull(aliceSurvivor.db.shareRepairDao().getSessionById(session2.id, aliceSurvivor.owner))
         assertTrue(
             ShareRepairManager.isAwaitingApproval(aliceSurvivor.db, survivorSession2),
             "surviving helper must be able to approve the fresh retry session",
         )
-        ShareRepairManager.approve(daveDb, daveRoom, session2.id, dave.privKey!!)
-        ShareRepairManager.approve(aliceSurvivor.db, aliceSurvivorRoom, session2.id, aliceSurvivor.hostKeySeed)
-        ShareRepairManager.approve(carolDb, carolRoom, session2.id, carol.privKey!!)
+        ShareRepairManager.approve(daveDb, daveRoom, session2.id, dave.pubKey.toHexKey(), dave.privKey!!)
+        ShareRepairManager.approve(aliceSurvivor.db, aliceSurvivorRoom, session2.id, aliceSurvivor.owner, aliceSurvivor.hostKeySeed)
+        ShareRepairManager.approve(carolDb, carolRoom, session2.id, carol.pubKey.toHexKey(), carol.privKey!!)
         pumpMarmotCeremonies(survivingNodes, group.roomId)
 
-        assertEquals(ShareRepairStage.COMPLETE, bobLeader.db.shareRepairDao().getSessionById(session2.id)?.stage)
+        assertEquals(ShareRepairStage.COMPLETE, bobLeader.db.shareRepairDao().getSessionById(session2.id, bobLeader.owner)?.stage)
         assertNotNull(
-            bobLeader.db.keyShareDao().getGeneration(group.ceremonyId, 1)?.secretShare,
+            bobLeader.db.keyShareDao().getGeneration(group.ceremonyId, bobLeader.owner, 1)?.secretShare,
             "target leader must hold the repaired generation-1 secret share",
         )
         assertFalse(
@@ -4025,8 +4038,8 @@ class DeviceCeremonyLeadershipJvmTest {
             "canAskToBeRepaired must clear once the target share is LIVE and held",
         )
         // Verified DONE(session2) also cleanly retires superseded session1 on peers and passive target sibling.
-        assertEquals(ShareRepairStage.FAILED, daveDb.shareRepairDao().getSessionById(session1.id)?.stage)
-        assertEquals(ShareRepairStage.FAILED, carolDb.shareRepairDao().getSessionById(session1.id)?.stage)
-        assertEquals(ShareRepairStage.FAILED, bobPassive.db.shareRepairDao().getSessionById(session1.id)?.stage)
+        assertEquals(ShareRepairStage.FAILED, daveDb.shareRepairDao().getSessionById(session1.id, dave.pubKey.toHexKey())?.stage)
+        assertEquals(ShareRepairStage.FAILED, carolDb.shareRepairDao().getSessionById(session1.id, carol.pubKey.toHexKey())?.stage)
+        assertEquals(ShareRepairStage.FAILED, bobPassive.db.shareRepairDao().getSessionById(session1.id, bobPassive.owner)?.stage)
     }
 }

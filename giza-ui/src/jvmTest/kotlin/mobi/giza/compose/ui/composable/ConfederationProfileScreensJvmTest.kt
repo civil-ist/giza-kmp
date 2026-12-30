@@ -282,7 +282,7 @@ class ConfederationProfileScreensJvmTest {
         val tags = ConfederationCharterEvent.assembleTags("Atlas", listOf(agora, polis), 2) + personTag
         val id = EventHasher.hashId(atlas, now, ConfederationKinds.CHARTER, tags, content)
         val event = Event(id, atlas, now, ConfederationKinds.CHARTER, tags, content, "")
-        val item = FrostSigningItem(sessionId, 0, event.toJson(), id, "c".repeat(64))
+        val item = FrostSigningItem(sessionId, user, 0, event.toJson(), id, "c".repeat(64))
         val session = FrostSigningSession(
             id = sessionId,
             chatRoomId = agora,
@@ -328,7 +328,7 @@ class ConfederationProfileScreensJvmTest {
         val id = EventHasher.hashId(atlas, now, Nip34RepositoryState.KIND_REPO_STATE, tags, "")
         val event = Event(id, atlas, now, Nip34RepositoryState.KIND_REPO_STATE, tags, "", "")
         val preview = Nip34RepositoryState.buildPreview(event, previousState = null, repoAnnouncement = null)!!
-        val item = FrostSigningItem(sessionId, 0, event.toJson(), id, "d".repeat(64))
+        val item = FrostSigningItem(sessionId, user, 0, event.toJson(), id, "d".repeat(64))
         val session = FrostSigningSession(
             id = sessionId,
             chatRoomId = agora,
@@ -480,7 +480,7 @@ class ConfederationProfileScreensJvmTest {
         event: Event,
         preview: Nip34RepositoryState.Nip34SigningPreview,
     ): FrostSigningUIState.Loaded {
-        val item = FrostSigningItem(sessionId, 0, event.toJson(), event.id, "d".repeat(64))
+        val item = FrostSigningItem(sessionId, user, 0, event.toJson(), event.id, "d".repeat(64))
         val session = FrostSigningSession(
             id = sessionId,
             chatRoomId = agora,

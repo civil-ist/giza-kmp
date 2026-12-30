@@ -340,10 +340,10 @@ class AdminChangesJvmTest {
     @Test
     fun `a keyed room's floor comes from its own ceremony, a convenient room's is one`() = runBlocking {
         val keyed = GroupFixtures.signingRoom(db, GroupFixtures.keyMaterial("f1001" + "0".repeat(57) + "f6"), members = listOf("a1".repeat(32), "b2".repeat(32)))
-        assertEquals(2, AdminGovernance.adminFloor(db, keyed.chatRoom.id, keyed.chatRoom.toMlsGroup()!!))
+        assertEquals(2, AdminGovernance.adminFloor(db, keyed.chatRoom.id, keyed.chatRoom.toMlsGroup()!!, GroupFixtures.owner))
 
         convenientRoomWithMember()
-        assertEquals(1, AdminGovernance.adminFloor(db, roomId, appGroup()))
+        assertEquals(1, AdminGovernance.adminFloor(db, roomId, appGroup(), user))
     }
 
     @Test
@@ -358,7 +358,7 @@ class AdminChangesJvmTest {
             )
         )
         val keyedRoom = db.chatRoomDao().findChatRoomById(keyedRoomId)!!
-        assertEquals(3, AdminGovernance.adminFloor(db, keyedRoomId, keyedRoom.chatRoom.toMlsGroup()!!))
+        assertEquals(3, AdminGovernance.adminFloor(db, keyedRoomId, keyedRoom.chatRoom.toMlsGroup()!!, user))
     }
 
     @Test

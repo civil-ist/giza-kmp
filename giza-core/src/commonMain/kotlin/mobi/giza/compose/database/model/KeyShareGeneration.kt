@@ -33,22 +33,25 @@ import mobi.giza.compose.database.model.types.ShareGenerationState
  * state. `ShareGenerations` reads both through one door.
  */
 @Entity(
-    primaryKeys = ["dkgSessionId", "generation"],
+    primaryKeys = ["dkgSessionId", "userPublicKey", "generation"],
     foreignKeys = [
         ForeignKey(
             entity = DkgSession::class,
-            parentColumns = ["id"],
-            childColumns = ["dkgSessionId"],
+            parentColumns = ["id", "userPublicKey"],
+            childColumns = ["dkgSessionId", "userPublicKey"],
             onDelete = ForeignKey.CASCADE,
         )
     ],
     indices = [
-        Index("dkgSessionId"),
+        Index("dkgSessionId", "userPublicKey"),
     ],
 )
 data class KeyShareGeneration(
     /** The ceremony that made the key. Its id is the `frost_key` every signing session names. */
     val dkgSessionId: String,
+
+    /** Whose share it is: the [DkgSession] row of that profile (docs/two-profiles-in-one-group.md, D3). */
+    val userPublicKey: HexKey,
 
     /** 1 or more. 0 is the ceremony's, and has no row. */
     val generation: Int,

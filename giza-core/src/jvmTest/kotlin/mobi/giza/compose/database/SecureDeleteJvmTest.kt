@@ -106,8 +106,8 @@ class SecureDeleteJvmTest {
     private suspend fun storeThenDelete(db: GizaDatabase, deleteRow: Boolean = false): String {
         seed(db)
         db.dkgSessionDao().upsert(session(secretShare = share))
-        assertEquals(share, db.dkgSessionDao().getSessionById("ceremony")?.secretShare)
-        val storedCiphertext = requireNotNull(db.rawDkgSessionDao().getSessionById("ceremony")?.secretShare)
+        assertEquals(share, db.dkgSessionDao().getSessionById("ceremony", user)?.secretShare)
+        val storedCiphertext = requireNotNull(db.rawDkgSessionDao().getSessionById("ceremony", user)?.secretShare)
         assertFalse(share in bytesOnDisk(), "plaintext share must never be written to disk")
         if (deleteRow) {
             db.useWriterConnection { transactor ->

@@ -255,7 +255,7 @@ class RobustRoomKeyCeremonyTest {
         assertNotEquals(first.id, second.id)
         assertEquals(
             setOf(first.id, second.id),
-            db.dkgSessionDao().getRunningOwnSessionsFor(room.chatRoom.id).map { it.id }.toSet(),
+            db.dkgSessionDao().getRunningOwnSessionsFor(room.chatRoom.id, user).map { it.id }.toSet(),
         )
     }
 
@@ -311,7 +311,7 @@ class RobustRoomKeyCeremonyTest {
             started.single { it.dkgSessionId == agora.id }.content.startsWith("started a key ceremony for Agora."),
         )
 
-        ChillDkgRitualManager.abandon(db, room, agora.id)
+        ChillDkgRitualManager.abandon(db, room, agora.id, user)
         val abandoned = chatMessages(room).single { it.messageType == ChatMessage.TYPE_DKG_FAILED }
         assertTrue(abandoned.content.startsWith("abandoned the key ceremony for Agora."), abandoned.content)
     }
@@ -472,7 +472,7 @@ class RobustRoomKeyCeremonyTest {
 
         // What the screen asks when somebody arrives from the transcript, with
         // nothing but the room.
-        val found = db.dkgSessionDao().observeLatestSessionForChatRoom(room.chatRoom.id).first()
+        val found = db.dkgSessionDao().observeLatestSessionForChatRoom(room.chatRoom.id, user).first()
 
         assertEquals(session.id, found?.id, "a member arriving by room has to find the ceremony")
         assertEquals(
@@ -497,11 +497,11 @@ class RobustRoomKeyCeremonyTest {
 
         assertEquals(
             own.id,
-            db.dkgSessionDao().getLatestSessionFor(room.chatRoom.id, null)?.id,
+            db.dkgSessionDao().getLatestSessionFor(room.chatRoom.id, null, user)?.id,
         )
         assertEquals(
             subgroup.id,
-            db.dkgSessionDao().getLatestSessionFor(room.chatRoom.id, parent)?.id,
+            db.dkgSessionDao().getLatestSessionFor(room.chatRoom.id, parent, user)?.id,
         )
 
         // And asking again for the same purpose hands back what is already
@@ -556,7 +556,7 @@ class RobustRoomKeyCeremonyTest {
         lines.filter { it.dkgSessionId == subgroup.id }.forEach {
             assertEquals(
                 subgroup.id,
-                db.dkgSessionDao().observeSessionById(it.dkgSessionId!!).first()?.id,
+                db.dkgSessionDao().observeSessionById(it.dkgSessionId!!, user).first()?.id,
                 "tapping a subgroup line reaches the subgroup's ceremony",
             )
         }
@@ -592,8 +592,8 @@ class RobustRoomKeyCeremonyTest {
         // ceremony is being shown.
         assertEquals(
             2,
-            db.dkgSessionDao().getByParentChatRoomId("ab".repeat(32)).size +
-                (if (db.dkgSessionDao().getLatestSessionFor(room.chatRoom.id, null) != null) 1 else 0),
+            db.dkgSessionDao().getByParentChatRoomId("ab".repeat(32), user).size +
+                (if (db.dkgSessionDao().getLatestSessionFor(room.chatRoom.id, null, user) != null) 1 else 0),
             "a room can hold more than one ceremony, so nothing may ask it for one",
         )
     }

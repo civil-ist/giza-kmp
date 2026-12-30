@@ -131,10 +131,10 @@ class GroupsInOneRoomJvmTest {
             val db = network.coordinator.db
 
             val ekklesia = completed(network, subject = null)
-            assertEquals(ekklesia.id, FrostSigningManager.completedKey(db, network.roomId)?.id, "one key is the answer")
+            assertEquals(ekklesia.id, FrostSigningManager.completedKey(db, network.roomId, network.coordinator.publicKey)?.id, "one key is the answer")
 
             completed(network, subject = "Agora", threshold = 3)
-            assertNull(FrostSigningManager.completedKey(db, network.roomId), "two keys are not one")
+            assertNull(FrostSigningManager.completedKey(db, network.roomId, network.coordinator.publicKey), "two keys are not one")
         }
     }
 }

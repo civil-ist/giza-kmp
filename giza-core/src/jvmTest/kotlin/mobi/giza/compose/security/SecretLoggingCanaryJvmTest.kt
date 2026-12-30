@@ -217,6 +217,7 @@ class SecretLoggingCanaryJvmTest {
         )
         val frostItem = FrostSigningItem(
             sessionId = "2".repeat(64),
+            userPublicKey = "b".repeat(64),
             itemIndex = 0,
             unsignedEventJson = "{\"content\":\"$msgCanary\"}",
             eventId = "3".repeat(64),

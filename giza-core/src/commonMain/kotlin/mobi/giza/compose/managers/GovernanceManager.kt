@@ -175,7 +175,7 @@ object GovernanceManager {
             }
             // Admin changes and rotations take turns, and a change that owes a rotation
             // has to owe one the group can run. docs/admin-change-rotation.md, Phase 3.
-            AdminGovernance.sharesRefusal(database, localChatRoom, prepared.change, live.currentAdminIdentitiesSet())
+            AdminGovernance.sharesRefusal(database, localChatRoom, prepared.change, live.currentAdminIdentitiesSet(), userPublicKey)
                 ?.let { throw IllegalStateException(it) }
         }
 
@@ -193,7 +193,7 @@ object GovernanceManager {
             userPublicKey = userPublicKey,
             events = listOf(statement) + alsoSign,
         )
-        val statementId = database.frostSigningSessionDao().getItems(session.id)
+        val statementId = database.frostSigningSessionDao().getItems(session.id, session.userPublicKey)
             .first { Event.fromJsonOrNull(it.unsignedEventJson)?.kind == GovernanceStatementEvent.KIND }
             .eventId
         record(database, localChatRoom, userPublicKey, prepared, statementId, session.id, peerKeyPackageEventId, thenRotateWithout, promotionOfferId)
@@ -331,7 +331,7 @@ object GovernanceManager {
                         proposal = proposal,
                         signed = signed,
                         onCommitConfirmed = {
-                            FrostSigningManager.broadcastCompletedSignatureIfMissing(
+                            FrostSigningManager.broadcastCompletedSignaturesIfMissing(
                                 database = database,
                                 sessionId = proposal.frostSigningSessionId,
                             )

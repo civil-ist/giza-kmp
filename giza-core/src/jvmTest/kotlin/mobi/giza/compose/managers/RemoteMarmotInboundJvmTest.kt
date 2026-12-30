@@ -344,7 +344,7 @@ class RemoteMarmotInboundJvmTest {
 
         val expectedHostPubKey = ChillDkgRitualManager.deriveHostPublicKey(hostSeed).value.toHex()
         val wrongPersonalHostPubKey = ChillDkgRitualManager.deriveHostPublicKey(user.privKey!!).value.toHex()
-        val session = assertNotNull(db.dkgSessionDao().getSessionById(sessionId))
+        val session = assertNotNull(db.dkgSessionDao().getSessionById(sessionId, userHex))
         assertEquals(
             expectedHostPubKey,
             session.hostPublicKey,
@@ -366,6 +366,7 @@ class RemoteMarmotInboundJvmTest {
         db.dkgSessionDao().upsert(
             DkgParticipantMessage(
                 sessionId = sessionId,
+                userPublicKey = userHex,
                 participantPublicKey = amethyst.hex,
                 kind = DkgRitualEvents.HOST_KEY,
                 payload = peerHostPubKey,
@@ -373,7 +374,7 @@ class RemoteMarmotInboundJvmTest {
         )
         val resumed = localRepository.resumeRunningCeremonies(user)
         assertEquals(1, resumed)
-        val round1Messages = db.dkgSessionDao().getMessagesByKind(sessionId, DkgRitualEvents.ROUND_1)
+        val round1Messages = db.dkgSessionDao().getMessagesByKind(sessionId, userHex, DkgRitualEvents.ROUND_1)
         assertTrue(
             round1Messages.any { it.participantPublicKey == userHex },
             "resumeRunningCeremonies must advance ChillDKG round 1 using the preserved hostKeySeed",

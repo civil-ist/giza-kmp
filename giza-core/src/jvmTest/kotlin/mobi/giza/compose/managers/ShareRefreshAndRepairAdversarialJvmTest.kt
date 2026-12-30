@@ -98,8 +98,8 @@ class ShareRefreshAndRepairAdversarialJvmTest {
         val privateKey: ByteArray = keyPair.privKey!!
         val received = mutableSetOf<String>()
 
-        suspend fun key(): DkgSession = db.dkgSessionDao().getSessionById(ceremonyId)!!
-        suspend fun refresh(id: String) = db.shareRefreshDao().getSessionById(id)
+        suspend fun key(): DkgSession = db.dkgSessionDao().getSessionById(ceremonyId, publicKey)!!
+        suspend fun refresh(id: String) = db.shareRefreshDao().getSessionById(id, publicKey)
         suspend fun active() = ShareGenerations.active(db, key())
     }
 
@@ -150,6 +150,7 @@ class ShareRefreshAndRepairAdversarialJvmTest {
             db.dkgSessionDao().upsert(
                 DkgParticipantMessage(
                     sessionId = ceremonyId,
+                    userPublicKey = publicKey,
                     participantPublicKey = member,
                     kind = DkgRitualEvents.HOST_KEY,
                     payload = group.hostKeys[i],
@@ -225,7 +226,7 @@ class ShareRefreshAndRepairAdversarialJvmTest {
             for (device in between) {
                 val session = device.refresh(refreshId) ?: continue
                 if (ShareRefreshManager.pendingApproval(device.db, session) != null) {
-                    ShareRefreshManager.approve(device.db, device.room, refreshId, device.privateKey)
+                    ShareRefreshManager.approve(device.db, device.room, refreshId, device.publicKey, device.privateKey)
                     asked = true
                 }
             }
@@ -241,10 +242,10 @@ class ShareRefreshAndRepairAdversarialJvmTest {
         while (asked) {
             asked = false
             for (device in between) {
-                device.db.shareRepairDao().getSessionsForKey(ceremonyId)
+                device.db.shareRepairDao().getSessionsForKey(ceremonyId, device.publicKey)
                     .filter { ShareRepairManager.isAwaitingApproval(device.db, it) }
                     .forEach {
-                        ShareRepairManager.approve(device.db, device.room, it.id, device.privateKey)
+                        ShareRepairManager.approve(device.db, device.room, it.id, device.publicKey, device.privateKey)
                         asked = true
                     }
             }
@@ -260,13 +261,13 @@ class ShareRefreshAndRepairAdversarialJvmTest {
         while (asked) {
             asked = false
             for (device in between) {
-                device.db.frostSigningSessionDao().getSessionsForChatRoom(device.group.roomId)
+                device.db.frostSigningSessionDao().getSessionsForChatRoom(device.group.roomId, device.publicKey)
                     .filter {
                         it.signApprovedAt == null && it.signDeclinedAt == null &&
                             it.stage != FrostSigningStage.COMPLETE && it.stage != FrostSigningStage.FAILED
                     }
                     .forEach {
-                        FrostSigningManager.approve(device.db, device.room, it.id)
+                        FrostSigningManager.approve(device.db, device.room, it.id, device.publicKey)
                         asked = true
                     }
             }
@@ -348,7 +349,7 @@ class ShareRefreshAndRepairAdversarialJvmTest {
         publicKey = from.publicKey,
         kind = PromotionEvents.HANDOVER,
         tags = PromotionEvents.handoverTags(from.group.roomId, to),
-        content = assertNotNull(PromotionManager.handoverContent(from.db, from.group.roomId)),
+        content = assertNotNull(PromotionManager.handoverContent(from.db, from.group.roomId, from.publicKey)),
         chatRoomId = from.group.roomId,
     )
 
@@ -419,7 +420,7 @@ class ShareRefreshAndRepairAdversarialJvmTest {
         assertEquals(ShareRefreshStage.FAILED, refused.stage)
         assertTrue(refused.failureReason!!.contains("refreshes generation 0"), refused.failureReason)
         assertEquals(1, target.active().generation)
-        assertEquals(listOf(1), target.db.keyShareDao().getGenerations(ceremonyId).map { it.generation })
+        assertEquals(listOf(1), target.db.keyShareDao().getGenerations(ceremonyId, target.publicKey).map { it.generation })
         assertTrue(outbox(target).none {
             ShareRefreshEvents.parseSessionId(it.tags) == staleId && it.kind == ShareRefreshEvents.ROUND_1
         })
@@ -450,15 +451,15 @@ class ShareRefreshAndRepairAdversarialJvmTest {
         pump(all, hold = holdOld)
         approveRefreshes(all, refresh.id, hold = holdOld)
 
-        assertEquals(FrostSigningStage.FAILED, alice.db.frostSigningSessionDao().getSessionById(old.id)?.stage)
+        assertEquals(FrostSigningStage.FAILED, alice.db.frostSigningSessionDao().getSessionById(old.id, alice.publicKey)?.stage)
         deliver(oldProposal, bob)
-        val declined = assertNotNull(bob.db.frostSigningSessionDao().getSessionById(old.id))
+        val declined = assertNotNull(bob.db.frostSigningSessionDao().getSessionById(old.id, bob.publicKey))
         assertEquals(0, declined.generation)
         assertNotNull(declined.signDeclinedAt)
         assertEquals(FrostSigningManager.GENERATION_REFUSAL, outbox(bob).single {
             it.kind == FrostSigningEvents.DECLINE && FrostSigningEvents.parseSessionId(it.tags) == old.id
         }.content)
-        assertNull(bob.db.frostSigningSessionDao().getItems(old.id).single().signature)
+        assertNull(bob.db.frostSigningSessionDao().getItems(old.id, bob.publicKey).single().signature)
 
         FrostSigningManager.processSigningPayload(bob.db, bob.room, oldProposal.toEvent(), bob.publicKey)
         assertEquals(1, outbox(bob).count {
@@ -493,7 +494,7 @@ class ShareRefreshAndRepairAdversarialJvmTest {
         val retiredGeneration = assertNotNull(ShareGenerations.at(dave.db, dave.key(), 0))
         assertNull(retiredGeneration.secretShare)
         assertTrue(!ShareGenerations.canSign(dave.db, dave.key()))
-        assertNull(FrostSigningManager.completedKey(dave.db, group.roomId))
+        assertNull(FrostSigningManager.completedKey(dave.db, group.roomId, dave.publicKey))
         assertFailsWith<IllegalStateException> { propose(dave) }
 
         RoomAdmins.override = null
@@ -516,8 +517,8 @@ class ShareRefreshAndRepairAdversarialJvmTest {
         }
 
         assertEquals(ShareRefreshStage.COLLECTING_ROUND_1, bob.refresh(second.id)?.stage)
-        assertNull(bob.db.shareRefreshDao().getMessage(second.id, ShareRefreshEvents.ROUND_1, dave.publicKey))
-        assertNull(bob.db.shareRefreshDao().getMessage(second.id, ShareRefreshEvents.ROUND_2, dave.publicKey))
+        assertNull(bob.db.shareRefreshDao().getMessage(second.id, bob.publicKey, ShareRefreshEvents.ROUND_1, dave.publicKey))
+        assertNull(bob.db.shareRefreshDao().getMessage(second.id, bob.publicKey, ShareRefreshEvents.ROUND_2, dave.publicKey))
         assertEquals(1, bob.active().generation)
     }
 
@@ -532,14 +533,14 @@ class ShareRefreshAndRepairAdversarialJvmTest {
         ShareRefreshManager.proposeWithout(alice.db, alice.room, alice.publicKey, alice.privateKey, dave.publicKey)
         pump(all)
 
-        val session = assertNotNull(bob.refresh(bob.db.shareRefreshDao().getSessionsForKey(ceremonyId).single().id))
+        val session = assertNotNull(bob.refresh(bob.db.shareRefreshDao().getSessionsForKey(ceremonyId, bob.publicKey).single().id))
         assertEquals(ShareRefreshApprovalStep.DEAL, ShareRefreshManager.pendingApproval(bob.db, session))
         assertTrue(outbox(bob).isEmpty())
         assertEquals(1, ShareRefreshManager.resumeRunning(bob.db, bob.publicKey, bob.privateKey))
         assertEquals(ShareRefreshApprovalStep.DEAL, ShareRefreshManager.pendingApproval(bob.db, bob.refresh(session.id)!!))
         assertTrue(outbox(bob).isEmpty())
         assertEquals(0, bob.active().generation)
-        assertNull(bob.db.keyShareDao().getGeneration(ceremonyId, 1))
+        assertNull(bob.db.keyShareDao().getGeneration(ceremonyId, bob.publicKey, 1))
     }
 
     @Test
@@ -554,17 +555,17 @@ class ShareRefreshAndRepairAdversarialJvmTest {
         }
         assertEquals(RotationHold.AdminChangeInFlight(statement.id), ShareRefreshManager.rotationHold(alice.db, alice.room, alice.key()))
         assertFailsWith<IllegalStateException> { propose(alice) }
-        assertNull(AdminGovernance.adminChangeHold(alice.db, alice.room))
+        assertNull(AdminGovernance.adminChangeHold(alice.db, alice.room, alice.publicKey))
         alice.db.frostSigningSessionDao().upsert(
-            alice.db.frostSigningSessionDao().getSessionById(statement.id)!!.copy(stage = FrostSigningStage.FAILED),
+            alice.db.frostSigningSessionDao().getSessionById(statement.id, alice.publicKey)!!.copy(stage = FrostSigningStage.FAILED),
         )
 
         val first = propose(alice)
         pump(all, hold = holdStatement)
-        assertEquals(RotationHold.Running(first.id), AdminGovernance.adminChangeHold(bob.db, bob.room))
+        assertEquals(RotationHold.Running(first.id), AdminGovernance.adminChangeHold(bob.db, bob.room, bob.publicKey))
         assertNotNull(bob.refresh(first.id))
         assertEquals(first.id, propose(bob).id)
-        assertEquals(1, bob.db.shareRefreshDao().getSessionsForKey(ceremonyId).size)
+        assertEquals(1, bob.db.shareRefreshDao().getSessionsForKey(ceremonyId, bob.publicKey).size)
         approveRefreshes(all, first.id, hold = { holdStatement(it) || signingHeldOpen(it) })
 
         val awaiting = ShareRefreshManager.rotationHold(bob.db, bob.room, bob.key())
@@ -612,9 +613,9 @@ class ShareRefreshAndRepairAdversarialJvmTest {
             content = "repaired member signs",
         )
         pump(all)
-        FrostSigningManager.approve(carol.db, carol.room, signing.id)
+        FrostSigningManager.approve(carol.db, carol.room, signing.id, carol.publicKey)
         pump(all)
-        val completed = alice.db.frostSigningSessionDao().getSessionById(signing.id)
+        val completed = alice.db.frostSigningSessionDao().getSessionById(signing.id, alice.publicKey)
         assertEquals(FrostSigningStage.COMPLETE, completed?.stage)
         assertTrue(completed!!.signerIdList()!!.contains(carolId))
     }
@@ -630,7 +631,7 @@ class ShareRefreshAndRepairAdversarialJvmTest {
             val all = devicesFor(group)
             val refresh = propose(all[0])
             pump(all)
-            all.forEach { ShareRefreshManager.approve(it.db, it.room, refresh.id, it.privateKey) }
+            all.forEach { ShareRefreshManager.approve(it.db, it.room, refresh.id, it.publicKey, it.privateKey) }
             // Tamper a single dealer's ROUND_1: corrupting two dealers' last ciphertext byte with
             // 00<->01 cancels out in coordinator_step1's scalar sum with probability 2/65536.
             pump(all, tamper = {
@@ -644,7 +645,7 @@ class ShareRefreshAndRepairAdversarialJvmTest {
             all.forEach { device ->
                 assertEquals(ShareRefreshStage.FAILED, device.refresh(refresh.id)?.stage, "device ${device.index}")
                 assertEquals(0, device.active().generation, "device ${device.index}")
-                val pending = device.db.keyShareDao().getGeneration(ceremonyId, 1)
+                val pending = device.db.keyShareDao().getGeneration(ceremonyId, device.publicKey, 1)
                 assertTrue(pending == null || pending.state == ShareGenerationState.PENDING, "device ${device.index}")
             }
         }
@@ -659,7 +660,7 @@ class ShareRefreshAndRepairAdversarialJvmTest {
         val carol = all[2]
         val refresh = propose(alice)
         pump(all)
-        all.forEach { ShareRefreshManager.approve(it.db, it.room, refresh.id, it.privateKey) }
+        all.forEach { ShareRefreshManager.approve(it.db, it.room, refresh.id, it.publicKey, it.privateKey) }
         pump(all, hold = { it.kind == ShareRefreshEvents.ROUND_1 && it.publicKey == carol.publicKey })
         assertNull(alice.refresh(refresh.id)?.coordinatorRound1)
 
@@ -676,7 +677,7 @@ class ShareRefreshAndRepairAdversarialJvmTest {
         all.forEach { device ->
             assertEquals(ShareRefreshStage.FAILED, device.refresh(refresh.id)?.stage, "device ${device.index}")
             assertEquals(0, device.active().generation, "device ${device.index}")
-            val pending = device.db.keyShareDao().getGeneration(ceremonyId, 1)
+            val pending = device.db.keyShareDao().getGeneration(ceremonyId, device.publicKey, 1)
             assertTrue(pending == null || pending.state == ShareGenerationState.PENDING, "device ${device.index}")
         }
     }
@@ -697,7 +698,7 @@ class ShareRefreshAndRepairAdversarialJvmTest {
             assertEquals(ShareRefreshStage.COLLECTING_ROUND_1, device.refresh(refresh.id)?.stage)
             assertNull(device.refresh(refresh.id)?.coordinatorRound1)
             assertEquals(0, device.active().generation)
-            assertNull(device.db.keyShareDao().getGeneration(ceremonyId, 1))
+            assertNull(device.db.keyShareDao().getGeneration(ceremonyId, device.publicKey, 1))
         }
         assertEquals(1, outbox(coordinator).count { it.kind == ShareRefreshEvents.ROUND_1 })
         assertTrue(all.drop(1).all { outbox(it).isEmpty() })
@@ -714,7 +715,7 @@ class ShareRefreshAndRepairAdversarialJvmTest {
         all.forEach { ShareRefreshManager.resumeRunning(it.db, it.publicKey, it.privateKey) }
         assertEquals(awaitingApproval, all.map { wire(it) })
 
-        all.forEach { ShareRefreshManager.approve(it.db, it.room, refresh.id, it.privateKey) }
+        all.forEach { ShareRefreshManager.approve(it.db, it.room, refresh.id, it.publicKey, it.privateKey) }
         pump(all, hold = { it.kind == ShareRefreshEvents.COORDINATOR_ROUND_1 })
         val beforeSumReplay = all.map { wire(it) }
         repeat(2) { all.forEach { ShareRefreshManager.resumeRunning(it.db, it.publicKey, it.privateKey) } }
@@ -722,19 +723,19 @@ class ShareRefreshAndRepairAdversarialJvmTest {
 
         pump(all, hold = { it.kind == ShareRefreshEvents.ROUND_2 })
         val pendingShares = all.map { device ->
-            assertNotNull(device.db.keyShareDao().getGeneration(ceremonyId, 1)?.secretShare, "device ${device.index}")
+            assertNotNull(device.db.keyShareDao().getGeneration(ceremonyId, device.publicKey, 1)?.secretShare, "device ${device.index}")
         }
         val beforePendingReplay = all.map { wire(it) }
         repeat(2) { all.forEach { ShareRefreshManager.resumeRunning(it.db, it.publicKey, it.privateKey) } }
         assertEquals(beforePendingReplay, all.map { wire(it) })
-        assertEquals(pendingShares, all.map { it.db.keyShareDao().getGeneration(ceremonyId, 1)?.secretShare })
+        assertEquals(pendingShares, all.map { it.db.keyShareDao().getGeneration(ceremonyId, it.publicKey, 1)?.secretShare })
 
         pump(all)
         all.forEach { device ->
             assertEquals(ShareRefreshStage.COMPLETE, device.refresh(refresh.id)?.stage, "device ${device.index}")
             assertEquals(1, device.active().generation, "device ${device.index}")
-            assertEquals(listOf(1), device.db.keyShareDao().getGenerations(ceremonyId).map { it.generation })
-            assertEquals(refresh.id, device.db.shareRefreshDao().getConfirmation(ceremonyId, 0)?.refreshSessionId)
+            assertEquals(listOf(1), device.db.keyShareDao().getGenerations(ceremonyId, device.publicKey).map { it.generation })
+            assertEquals(refresh.id, device.db.shareRefreshDao().getConfirmation(ceremonyId, device.publicKey, 0)?.refreshSessionId)
             assertEquals(1, outbox(device).count { it.kind == ShareRefreshEvents.ROUND_1 })
             assertEquals(1, outbox(device).count { it.kind == ShareRefreshEvents.ROUND_2 })
         }
@@ -770,7 +771,7 @@ class ShareRefreshAndRepairAdversarialJvmTest {
             alice.privateKey,
         )
 
-        assertNull(alice.db.shareRepairDao().getSessionById(repair.id))
+        assertNull(alice.db.shareRepairDao().getSessionById(repair.id, alice.publicKey))
         assertEquals(group.roomId, repair.chatRoomId)
     }
 
@@ -790,7 +791,7 @@ class ShareRefreshAndRepairAdversarialJvmTest {
         }
         originals.forEach { device ->
             val session = assertNotNull(
-                device.db.shareRepairDao().getSessionsForKey(ceremonyId).singleOrNull { it.targetId == newId },
+                device.db.shareRepairDao().getSessionsForKey(ceremonyId, device.publicKey).singleOrNull { it.targetId == newId },
             )
             assertEquals(newId, session.nParticipants)
             assertNull(session.helpApprovedAt)
@@ -839,7 +840,7 @@ class ShareRefreshAndRepairAdversarialJvmTest {
             helper.privateKey,
         )
 
-        assertNull(helper.db.shareRepairDao().getSessionById(forged.id))
+        assertNull(helper.db.shareRepairDao().getSessionById(forged.id, helper.publicKey))
         assertEquals(before, wire(helper))
     }
 
@@ -864,7 +865,7 @@ class ShareRefreshAndRepairAdversarialJvmTest {
         val helper = all.first { it.publicKey == ShareRepairEvents.value(share.tags, ShareRepairEvents.TO_TAG) }
         assertEquals(
             ShareRepairStage.COLLECTING,
-            helper.db.shareRepairDao().getSessionById(repair.id)?.stage,
+            helper.db.shareRepairDao().getSessionById(repair.id, helper.publicKey)?.stage,
         )
         val wrongChatRoom = ChatRoom(
             id = "f".repeat(64),
@@ -875,9 +876,9 @@ class ShareRefreshAndRepairAdversarialJvmTest {
         )
         helper.db.chatRoomDao().upsert(wrongChatRoom)
         val wrongRoom = LocalChatRoom(chatRoom = wrongChatRoom)
-        val beforeSession = helper.db.shareRepairDao().getSessionById(repair.id)
+        val beforeSession = helper.db.shareRepairDao().getSessionById(repair.id, helper.publicKey)
         val beforeMessages = ShareRepairEvents.ALL.flatMap { kind ->
-            helper.db.shareRepairDao().getMessagesByKind(repair.id, kind)
+            helper.db.shareRepairDao().getMessagesByKind(repair.id, helper.publicKey, kind)
         }.sortedWith(compareBy({ it.senderPublicKey }, { it.kind }, { it.recipientPublicKey }))
         val beforeRoster = helper.active().roster
         val beforePublicShares = helper.active().publicShares
@@ -906,9 +907,9 @@ class ShareRefreshAndRepairAdversarialJvmTest {
             }
         }
 
-        assertEquals(beforeSession, helper.db.shareRepairDao().getSessionById(repair.id))
+        assertEquals(beforeSession, helper.db.shareRepairDao().getSessionById(repair.id, helper.publicKey))
         val afterMessages = ShareRepairEvents.ALL.flatMap { kind ->
-            helper.db.shareRepairDao().getMessagesByKind(repair.id, kind)
+            helper.db.shareRepairDao().getMessagesByKind(repair.id, helper.publicKey, kind)
         }.sortedWith(compareBy({ it.senderPublicKey }, { it.kind }, { it.recipientPublicKey }))
         assertEquals(beforeMessages, afterMessages)
         assertEquals(beforeRoster, helper.active().roster)
@@ -949,7 +950,7 @@ class ShareRefreshAndRepairAdversarialJvmTest {
             helper.privateKey,
         )
 
-        assertNull(helper.db.shareRepairDao().getSessionById(repair.id))
+        assertNull(helper.db.shareRepairDao().getSessionById(repair.id, helper.publicKey))
         assertTrue(outbox(helper).none { ShareRepairEvents.parseSessionId(it.tags) == repair.id })
     }
 
@@ -985,7 +986,7 @@ class ShareRefreshAndRepairAdversarialJvmTest {
         }
         originals.forEach { device ->
             val session = assertNotNull(
-                device.db.shareRepairDao().getSessionsForKey(ceremonyId).singleOrNull { it.targetId == secondId },
+                device.db.shareRepairDao().getSessionsForKey(ceremonyId, device.publicKey).singleOrNull { it.targetId == secondId },
             )
             assertEquals(secondId, session.nParticipants)
             assertNull(session.helpApprovedAt)
@@ -1007,7 +1008,7 @@ class ShareRefreshAndRepairAdversarialJvmTest {
         pump(all)
 
         val helper = all[0]
-        val helperSessionBefore = assertNotNull(helper.db.shareRepairDao().getSessionById(repair.id))
+        val helperSessionBefore = assertNotNull(helper.db.shareRepairDao().getSessionById(repair.id, helper.publicKey))
         assertEquals(ShareRepairStage.COLLECTING, helperSessionBefore.stage)
         val request = outbox(target).single { it.kind == ShareRepairEvents.REQUEST }
 
@@ -1033,11 +1034,11 @@ class ShareRefreshAndRepairAdversarialJvmTest {
                 .getByChatRoomAndKinds(wrongChatRoom.id, ShareRepairEvents.ALL.toList())
                 .none { it.publicKey == helper.publicKey },
         )
-        assertEquals(helperSessionBefore, helper.db.shareRepairDao().getSessionById(repair.id))
+        assertEquals(helperSessionBefore, helper.db.shareRepairDao().getSessionById(repair.id, helper.publicKey))
 
         approveRepairs(all)
         all.forEach { device ->
-            assertEquals(ShareRepairStage.COMPLETE, device.db.shareRepairDao().getSessionById(repair.id)?.stage)
+            assertEquals(ShareRepairStage.COMPLETE, device.db.shareRepairDao().getSessionById(repair.id, device.publicKey)?.stage)
         }
         assertNotNull(target.active().secretShare)
     }
@@ -1071,7 +1072,7 @@ class ShareRefreshAndRepairAdversarialJvmTest {
         all.forEach { device ->
             assertEquals(
                 ShareRepairStage.COLLECTING,
-                device.db.shareRepairDao().getSessionById(repair.id)?.stage,
+                device.db.shareRepairDao().getSessionById(repair.id, device.publicKey)?.stage,
                 "device ${device.index}",
             )
         }
@@ -1091,7 +1092,7 @@ class ShareRefreshAndRepairAdversarialJvmTest {
 
         approveRepairs(all)
         all.forEach { device ->
-            assertEquals(ShareRepairStage.COMPLETE, device.db.shareRepairDao().getSessionById(repair.id)?.stage)
+            assertEquals(ShareRepairStage.COMPLETE, device.db.shareRepairDao().getSessionById(repair.id, device.publicKey)?.stage)
         }
         assertNotNull(target.active().secretShare)
     }
@@ -1125,7 +1126,7 @@ class ShareRefreshAndRepairAdversarialJvmTest {
         pump(originals + joining)
 
         originals.forEach { device ->
-            assertTrue(device.db.shareRepairDao().getSessionsForKey(ceremonyId).none { it.targetId == newId })
+            assertTrue(device.db.shareRepairDao().getSessionsForKey(ceremonyId, device.publicKey).none { it.targetId == newId })
             assertTrue(outbox(device).none { it.kind in setOf(ShareRepairEvents.SHARE, ShareRepairEvents.SIGMA) })
         }
         assertNull(joining.active().secretShare)
@@ -1156,16 +1157,16 @@ class ShareRefreshAndRepairAdversarialJvmTest {
         )
         // Helpers accept REQUEST (and helper 0 emits SHARE), but hold SHARE & SIGMA before helper 1 receives SHARE.
         pump(originals + joining, hold = { it.kind == ShareRepairEvents.SHARE || it.kind == ShareRepairEvents.SIGMA })
-        val repairSession = assertNotNull(joining.db.shareRepairDao().getSessionsForKey(ceremonyId).singleOrNull { it.targetId == newId })
+        val repairSession = assertNotNull(joining.db.shareRepairDao().getSessionsForKey(ceremonyId, joining.publicKey).singleOrNull { it.targetId == newId })
         val helper1 = originals.first { group.idOf[it.index] == 1 }
-        assertEquals(ShareRepairStage.COLLECTING, helper1.db.shareRepairDao().getSessionById(repairSession.id)?.stage)
+        assertEquals(ShareRepairStage.COLLECTING, helper1.db.shareRepairDao().getSessionById(repairSession.id, helper1.publicKey)?.stage)
         assertTrue(outbox(helper1).none { it.kind == ShareRepairEvents.SIGMA })
 
         // Demote target before helper 1 receives SHARE and computes SIGMA.
         RoomAdmins.override = { RoomAdmins(group.members.toSet(), true) }
         pump(originals)
 
-        assertEquals(ShareRepairStage.FAILED, helper1.db.shareRepairDao().getSessionById(repairSession.id)?.stage)
+        assertEquals(ShareRepairStage.FAILED, helper1.db.shareRepairDao().getSessionById(repairSession.id, helper1.publicKey)?.stage)
         assertTrue(outbox(helper1).none { it.kind == ShareRepairEvents.SIGMA })
         assertTrue(outbox(joining).none { it.kind == ShareRepairEvents.DONE })
         assertNull(joining.active().secretShare)
@@ -1196,14 +1197,14 @@ class ShareRefreshAndRepairAdversarialJvmTest {
         )
         // Helpers finish computing SIGMA while target is still an admin, but hold SIGMA delivery to target.
         pump(originals + joining, hold = { it.kind == ShareRepairEvents.SIGMA })
-        val repairSession = assertNotNull(joining.db.shareRepairDao().getSessionsForKey(ceremonyId).singleOrNull { it.targetId == newId })
+        val repairSession = assertNotNull(joining.db.shareRepairDao().getSessionsForKey(ceremonyId, joining.publicKey).singleOrNull { it.targetId == newId })
         assertEquals(2, originals.sumOf { outbox(it).count { msg -> msg.kind == ShareRepairEvents.SIGMA } })
 
         // Demote target before SIGMAs reach the target device.
         RoomAdmins.override = { RoomAdmins(group.members.toSet(), true) }
         pump(originals + joining)
 
-        assertEquals(ShareRepairStage.FAILED, joining.db.shareRepairDao().getSessionById(repairSession.id)?.stage)
+        assertEquals(ShareRepairStage.FAILED, joining.db.shareRepairDao().getSessionById(repairSession.id, joining.publicKey)?.stage)
         assertNull(joining.active().secretShare)
         assertTrue(outbox(joining).none { it.kind == ShareRepairEvents.DONE })
         originals.forEach { device ->
@@ -1234,7 +1235,7 @@ class ShareRefreshAndRepairAdversarialJvmTest {
             joining.privateKey,
             handoverFrom(originals[0], joining.publicKey),
         )
-        val repairSession = assertNotNull(joining.db.shareRepairDao().getSessionsForKey(ceremonyId).singleOrNull { it.targetId == newId })
+        val repairSession = assertNotNull(joining.db.shareRepairDao().getSessionsForKey(ceremonyId, joining.publicKey).singleOrNull { it.targetId == newId })
         val request = outbox(joining).single { it.kind == ShareRepairEvents.REQUEST }
         val helper0 = originals.first { group.idOf[it.index] == 0 }
 
@@ -1249,7 +1250,7 @@ class ShareRefreshAndRepairAdversarialJvmTest {
         deliver(request, helper0)
 
         assertEquals(1, hookFired)
-        assertEquals(ShareRepairStage.FAILED, helper0.db.shareRepairDao().getSessionById(repairSession.id)?.stage)
+        assertEquals(ShareRepairStage.FAILED, helper0.db.shareRepairDao().getSessionById(repairSession.id, helper0.publicKey)?.stage)
         assertTrue(outbox(helper0).none { it.kind in setOf(ShareRepairEvents.SHARE, ShareRepairEvents.SIGMA) })
         assertNull(joining.active().secretShare)
     }
@@ -1277,7 +1278,7 @@ class ShareRefreshAndRepairAdversarialJvmTest {
             handoverFrom(originals[0], joining.publicKey),
         )
         pump(originals + joining, hold = { it.kind == ShareRepairEvents.SIGMA })
-        val repairSession = assertNotNull(joining.db.shareRepairDao().getSessionsForKey(ceremonyId).singleOrNull { it.targetId == newId })
+        val repairSession = assertNotNull(joining.db.shareRepairDao().getSessionsForKey(ceremonyId, joining.publicKey).singleOrNull { it.targetId == newId })
         assertEquals(2, originals.sumOf { outbox(it).count { msg -> msg.kind == ShareRepairEvents.SIGMA } })
 
         var hookFired = 0
@@ -1291,7 +1292,7 @@ class ShareRefreshAndRepairAdversarialJvmTest {
         pump(originals + joining)
 
         assertEquals(1, hookFired)
-        assertEquals(ShareRepairStage.FAILED, joining.db.shareRepairDao().getSessionById(repairSession.id)?.stage)
+        assertEquals(ShareRepairStage.FAILED, joining.db.shareRepairDao().getSessionById(repairSession.id, joining.publicKey)?.stage)
         assertNull(joining.active().secretShare)
         assertTrue(outbox(joining).none { it.kind == ShareRepairEvents.DONE })
         assertEquals(ShareStanding.STALE, joining.active().roster.single { it.participantId == newId }.standing)
@@ -1322,7 +1323,7 @@ class ShareRefreshAndRepairAdversarialJvmTest {
             )
             // Helpers accept REQUEST and helper 0 emits SHARE while helper 1 has not received SHARE yet.
             pump(originals + joining, hold = { it.kind == ShareRepairEvents.SHARE || it.kind == ShareRepairEvents.SIGMA })
-            val repairSession = assertNotNull(joining.db.shareRepairDao().getSessionsForKey(ceremonyId).singleOrNull { it.targetId == newId })
+            val repairSession = assertNotNull(joining.db.shareRepairDao().getSessionsForKey(ceremonyId, joining.publicKey).singleOrNull { it.targetId == newId })
             val helper0 = originals.first { group.idOf[it.index] == 0 }
             val helper1 = originals.first { group.idOf[it.index] == 1 }
             val request = outbox(joining).single { it.kind == ShareRepairEvents.REQUEST }
@@ -1354,7 +1355,7 @@ class ShareRefreshAndRepairAdversarialJvmTest {
             }
             replayer.join()
 
-            assertEquals(ShareRepairStage.FAILED, helper1.db.shareRepairDao().getSessionById(repairSession.id)?.stage)
+            assertEquals(ShareRepairStage.FAILED, helper1.db.shareRepairDao().getSessionById(repairSession.id, helper1.publicKey)?.stage)
             assertTrue(outbox(helper1).none { it.kind == ShareRepairEvents.SIGMA })
         }
     }

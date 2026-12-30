@@ -38,7 +38,7 @@ class StoredSecretTodayJvmTest {
         )
         harness.deliver(retagged, harness.members[1])
 
-        assertTrue(harness.db.frostSigningSessionDao().getSessionsForChatRoom(harness.roomId).isEmpty(), "nothing is filed")
+        assertTrue(harness.db.frostSigningSessionDao().getSessionsForChatRoom(harness.roomId, harness.publicKey).isEmpty(), "nothing is filed")
         assertTrue(harness.queued(FrostSigningEvents.DECLINE).isEmpty(), "nothing is said")
     }
 

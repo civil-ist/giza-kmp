@@ -15,13 +15,15 @@ import mobi.giza.compose.database.model.traits.TimestampedEntity
  * where it carries a secret. Keyed so a redelivery replaces rather than adds.
  */
 @Entity(
-    primaryKeys = ["sessionId", "senderPublicKey", "kind", "recipientPublicKey"],
+    primaryKeys = ["sessionId", "userPublicKey", "senderPublicKey", "kind", "recipientPublicKey"],
     foreignKeys = [
-        ForeignKey(entity = ShareRepairSession::class, parentColumns = ["id"], childColumns = ["sessionId"], onDelete = ForeignKey.CASCADE)
+        ForeignKey(entity = ShareRepairSession::class, parentColumns = ["id", "userPublicKey"], childColumns = ["sessionId", "userPublicKey"], onDelete = ForeignKey.CASCADE)
     ],
 )
 data class ShareRepairMessage(
     val sessionId: String,
+    /** Whose view it is in: the [ShareRepairSession] row of the profile that received it. */
+    val userPublicKey: HexKey,
     val senderPublicKey: HexKey,
     val kind: Kind,
     /** Who it is for; empty for a message to everyone. */

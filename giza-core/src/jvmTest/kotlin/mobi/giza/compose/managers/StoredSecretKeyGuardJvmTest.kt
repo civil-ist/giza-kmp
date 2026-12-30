@@ -61,7 +61,7 @@ class StoredSecretKeyGuardJvmTest {
         )
         harness.members.forEachIndexed { i, member ->
             db.dkgSessionDao().upsert(
-                DkgParticipantMessage(sessionId = dealtId, participantPublicKey = member, kind = DkgRitualEvents.HOST_KEY, payload = "2${('a' + i)}".padEnd(66, '0'))
+                DkgParticipantMessage(sessionId = dealtId, userPublicKey = harness.members[0], participantPublicKey = member, kind = DkgRitualEvents.HOST_KEY, payload = "2${('a' + i)}".padEnd(66, '0'))
             )
         }
     }
@@ -74,28 +74,28 @@ class StoredSecretKeyGuardJvmTest {
         val room = harness.roomId
 
         // It is there, by its id.
-        assertEquals(KeyOrigin.DEALT, assertNotNull(dao.getSessionById(dealtId)).origin)
+        assertEquals(KeyOrigin.DEALT, assertNotNull(dao.getSessionById(dealtId, owner)).origin)
 
         val answers: Map<String, List<String>> = mapOf(
-            "getLatestSessionForChatRoom" to listOfNotNull(dao.getLatestSessionForChatRoom(room)?.id),
-            "observeLatestSessionForChatRoom" to listOfNotNull(dao.observeLatestSessionForChatRoom(room).first()?.id),
-            "getOwnSessionsForChatRoom" to dao.getOwnSessionsForChatRoom(room).map { it.id },
-            "observeOwnSessionsForChatRoom" to dao.observeOwnSessionsForChatRoom(room).first().map { it.id },
-            "getRunningOwnSessionsFor" to dao.getRunningOwnSessionsFor(room).map { it.id },
-            "getLatestSessionFor" to listOfNotNull(dao.getLatestSessionFor(room, null)?.id),
-            "observeSessionsForChatRoom" to dao.observeSessionsForChatRoom(room).first().map { it.id },
-            "getKeyHoldingSessions" to dao.getKeyHoldingSessions().map { it.id },
+            "getLatestSessionForChatRoom" to listOfNotNull(dao.getLatestSessionForChatRoom(room, owner)?.id),
+            "observeLatestSessionForChatRoom" to listOfNotNull(dao.observeLatestSessionForChatRoom(room, owner).first()?.id),
+            "getOwnSessionsForChatRoom" to dao.getOwnSessionsForChatRoom(room, owner).map { it.id },
+            "observeOwnSessionsForChatRoom" to dao.observeOwnSessionsForChatRoom(room, owner).first().map { it.id },
+            "getRunningOwnSessionsFor" to dao.getRunningOwnSessionsFor(room, owner).map { it.id },
+            "getLatestSessionFor" to listOfNotNull(dao.getLatestSessionFor(room, null, owner)?.id),
+            "observeSessionsForChatRoom" to dao.observeSessionsForChatRoom(room, owner).first().map { it.id },
+            "getKeyHoldingSessions" to dao.getKeyHoldingSessions(owner).map { it.id },
             "getRunningSessionsFor" to dao.getRunningSessionsFor(owner).map { it.id },
             "observeCompletedSessionsCoordinatedBy" to dao.observeCompletedSessionsCoordinatedBy(owner).first().map { it.id },
             "getLatestSubgroupSessionFor" to listOfNotNull(
-                dao.getLatestSubgroupSessionFor(room, room, DkgSession.formatParticipants(harness.members.toSet())!!)?.id
+                dao.getLatestSubgroupSessionFor(room, room, DkgSession.formatParticipants(harness.members.toSet())!!, owner)?.id
             ),
-            "getByParentChatRoomId" to dao.getByParentChatRoomId(room).map { it.id },
+            "getByParentChatRoomId" to dao.getByParentChatRoomId(room, owner).map { it.id },
         )
         answers.forEach { (lookup, ids) -> assertTrue(dealtId !in ids, "$lookup returned the dealt key: $ids") }
 
         // And the managers' own answers, built on them.
-        assertEquals(harness.ceremonyId, FrostSigningManager.completedKey(db, room)?.id)
-        assertTrue(FrostSigningManager.canSign(db, room))
+        assertEquals(harness.ceremonyId, FrostSigningManager.completedKey(db, room, owner)?.id)
+        assertTrue(FrostSigningManager.canSign(db, room, owner))
     }
 }

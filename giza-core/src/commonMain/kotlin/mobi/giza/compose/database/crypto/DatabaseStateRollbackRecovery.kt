@@ -271,18 +271,19 @@ object DatabaseStateRollbackRecovery {
         var abortedSessions = 0
         var wipedNonces = 0
         connection.prepare(
-            "UPDATE `FrostSigningSession` SET `stage` = ?, `failureReason` = ?, `stateAuthMac` = ? WHERE `id` = ?",
+            "UPDATE `FrostSigningSession` SET `stage` = ?, `failureReason` = ?, `stateAuthMac` = ? WHERE `id` = ? AND `userPublicKey` = ?",
         ).use { updateSessionStmt ->
             connection.prepare(
-                "UPDATE `FrostSigningItem` SET `nonceRandom` = ? WHERE `sessionId` = ? AND `itemIndex` = ?",
+                "UPDATE `FrostSigningItem` SET `nonceRandom` = ? WHERE `sessionId` = ? AND `userPublicKey` = ? AND `itemIndex` = ?",
             ).use { updateItemStmt ->
                 for (s in sessions) {
                     val items = mutableListOf<ItemRow>()
                     connection.prepare(
                         "SELECT `itemIndex`, `eventId`, `unsignedEventJson`, `nonceRandom`, `aggregatedNonce`, `signature` " +
-                            "FROM `FrostSigningItem` WHERE `sessionId` = ? ORDER BY `itemIndex` ASC",
+                            "FROM `FrostSigningItem` WHERE `sessionId` = ? AND `userPublicKey` = ? ORDER BY `itemIndex` ASC",
                     ).use { itemStmt ->
                         itemStmt.bindText(1, s.id)
+                        itemStmt.bindText(2, s.userPublicKey)
                         while (itemStmt.step()) {
                             items += ItemRow(
                                 itemIndex = itemStmt.getLong(0).toInt(),
@@ -316,7 +317,8 @@ object DatabaseStateRollbackRecovery {
                             updateItemStmt.clearBindings()
                             updateItemStmt.bindText(1, wipedEncrypted)
                             updateItemStmt.bindText(2, s.id)
-                            updateItemStmt.bindLong(3, item.itemIndex.toLong())
+                            updateItemStmt.bindText(3, s.userPublicKey)
+                            updateItemStmt.bindLong(4, item.itemIndex.toLong())
                             updateItemStmt.step()
                             wipedNonces++
                             sessionTouched = true
@@ -359,6 +361,7 @@ object DatabaseStateRollbackRecovery {
                     updateSessionStmt.bindText(2, RECOVERY_FAILURE_REASON)
                     updateSessionStmt.bindText(3, mac)
                     updateSessionStmt.bindText(4, s.id)
+                    updateSessionStmt.bindText(5, s.userPublicKey)
                     updateSessionStmt.step()
                 }
             }

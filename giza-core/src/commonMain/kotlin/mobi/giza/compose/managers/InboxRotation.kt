@@ -51,7 +51,7 @@ object InboxRotation {
         database.inboxKeyDao().getHeldKeys(userPublicKey).map { it.chatRoomId }.distinct().forEach { roomId ->
             val room = database.chatRoomDao().findChatRoomById(roomId) ?: return@forEach
             if (!isOwed(database, room, userPublicKey) || !startsIt(database, roomId, userPublicKey)) return@forEach
-            if (database.inboxKeyDao().getRunningCeremoniesIn(roomId).any { it.userPublicKey == userPublicKey }) return@forEach
+            if (database.inboxKeyDao().getRunningCeremoniesIn(roomId, userPublicKey).isNotEmpty()) return@forEach
             if (InboxKeyRitualManager.refusal(database, room, userPublicKey) != null) return@forEach
             try {
                 InboxKeyRitualManager.propose(database, room, userPublicKey, nostrPrivateKey)

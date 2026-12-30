@@ -63,14 +63,14 @@ class InboxAnnouncementJvmTest {
     }
 
     private suspend fun GroupInboxHarness.Device.sessions(): List<FrostSigningSession> =
-        db.frostSigningSessionDao().getSessionsForChatRoom(harness.roomId)
+        db.frostSigningSessionDao().getSessionsForChatRoom(harness.roomId, publicKey)
 
     private suspend fun GroupInboxHarness.Device.events(session: FrostSigningSession): List<Event> =
-        db.frostSigningSessionDao().getItems(session.id).map { Event.fromJson(it.unsignedEventJson) }
+        db.frostSigningSessionDao().getItems(session.id, publicKey).map { Event.fromJson(it.unsignedEventJson) }
 
     private suspend fun GroupInboxHarness.Device.awaiting(session: FrostSigningSession): Boolean {
-        val current = assertNotNull(db.frostSigningSessionDao().getSessionById(session.id))
-        return FrostSigningManager.isAwaitingApproval(current, db.frostSigningSessionDao().getItems(session.id))
+        val current = assertNotNull(db.frostSigningSessionDao().getSessionById(session.id, publicKey))
+        return FrostSigningManager.isAwaitingApproval(current, db.frostSigningSessionDao().getItems(session.id, publicKey))
     }
 
     private suspend fun deliver(row: MarmotInnerEvent, to: GroupInboxHarness.Device) {
@@ -90,7 +90,7 @@ class InboxAnnouncementJvmTest {
         InboxKeyRitualManager.propose(alice.db, alice.room(), alice.publicKey, alice.secret)
         harness.pump()
         val session = alice.sessions().single()
-        FrostSigningManager.approve(bob.db, bob.room(), session.id)
+        FrostSigningManager.approve(bob.db, bob.room(), session.id, bob.publicKey)
         harness.pump()
         return session
     }
@@ -110,11 +110,11 @@ class InboxAnnouncementJvmTest {
         assertEquals("The group's inbox key", ProposedEvent.summarize(bob.events(session)[0]).label)
         assertEquals("Where the group receives private messages", ProposedEvent.summarize(bob.events(session)[1]).label)
 
-        FrostSigningManager.approve(bob.db, bob.room(), session.id)
+        FrostSigningManager.approve(bob.db, bob.room(), session.id, bob.publicKey)
         harness.pump()
 
         listOf(alice, bob).forEach { device ->
-            assertEquals(FrostSigningStage.COMPLETE, device.db.frostSigningSessionDao().getSessionById(session.id)?.stage)
+            assertEquals(FrostSigningStage.COMPLETE, device.db.frostSigningSessionDao().getSessionById(session.id, device.publicKey)?.stage)
             assertEquals(InboxKeyState.ANNOUNCED, device.keys().single().state)
             assertEquals(1, device.lines(setOf(ChatMessage.TYPE_INBOX_ANNOUNCED)).size)
             assertEquals(1, device.lines(setOf(ChatMessage.TYPE_INBOX_RELAYS_ANNOUNCED)).size)
@@ -131,7 +131,7 @@ class InboxAnnouncementJvmTest {
 
         val rotation = bob.sessions().first { s -> bob.events(s).singleOrNull()?.kind == 10044 }
         listOf(alice, bob, carol).forEach { device ->
-            assertEquals(FrostSigningStage.COMPLETE, device.db.frostSigningSessionDao().getSessionById(rotation.id)?.stage, "${device.name} signed it unasked")
+            assertEquals(FrostSigningStage.COMPLETE, device.db.frostSigningSessionDao().getSessionById(rotation.id, device.publicKey)?.stage, "${device.name} signed it unasked")
             val keys = device.keys()
             assertEquals(listOf(1, 0), keys.map { it.generation })
             assertEquals(InboxKeyState.ANNOUNCED, keys[0].state)
@@ -149,16 +149,16 @@ class InboxAnnouncementJvmTest {
         val session = proposeByHand(alice, InboxAnnouncement.keyTemplate("e".repeat(64), now))
         harness.pump(except = setOf(carol))
 
-        val pending = assertNotNull(bob.db.frostSigningSessionDao().getSessionById(session.id))
-        val items = bob.db.frostSigningSessionDao().getItems(session.id)
+        val pending = assertNotNull(bob.db.frostSigningSessionDao().getSessionById(session.id, bob.publicKey))
+        val items = bob.db.frostSigningSessionDao().getItems(session.id, bob.publicKey)
         assertNull(pending.approvalRequestedAt)
         assertFalse(bob.awaiting(session))
         assertFalse(InboxRefusal.vouchesFor(bob.db, bob.room(), pending, items))
 
-        FrostSigningManager.approve(bob.db, bob.room(), session.id)
+        FrostSigningManager.approve(bob.db, bob.room(), session.id, bob.publicKey)
         harness.pump(except = setOf(carol))
 
-        val after = assertNotNull(bob.db.frostSigningSessionDao().getSessionById(session.id))
+        val after = assertNotNull(bob.db.frostSigningSessionDao().getSessionById(session.id, bob.publicKey))
         assertNull(after.signApprovedAt)
         assertNull(after.signDeclinedAt)
         val ownSigningMessages = bob.db.marmotInnerEventDao()
@@ -178,8 +178,8 @@ class InboxAnnouncementJvmTest {
         RoomAdmins.override = { null }
         harness.pump()
 
-        val stored = assertNotNull(bob.db.frostSigningSessionDao().getSessionById(session.id))
-        val items = bob.db.frostSigningSessionDao().getItems(session.id)
+        val stored = assertNotNull(bob.db.frostSigningSessionDao().getSessionById(session.id, bob.publicKey))
+        val items = bob.db.frostSigningSessionDao().getItems(session.id, bob.publicKey)
         assertFalse(InboxRefusal.vouchesFor(bob.db, bob.room(), stored, items))
     }
 
@@ -211,7 +211,7 @@ class InboxAnnouncementJvmTest {
 
         deliver(proposal, bob)
 
-        val pending = assertNotNull(bob.db.frostSigningSessionDao().getSessionById(announcement.id))
+        val pending = assertNotNull(bob.db.frostSigningSessionDao().getSessionById(announcement.id, bob.publicKey))
         assertNull(pending.approvalRequestedAt)
         assertFalse(bob.awaiting(announcement))
         val certificate = alice.db.marmotInnerEventDao()
@@ -220,13 +220,13 @@ class InboxAnnouncementJvmTest {
 
         deliver(certificate, bob)
 
-        val ready = assertNotNull(bob.db.frostSigningSessionDao().getSessionById(announcement.id))
+        val ready = assertNotNull(bob.db.frostSigningSessionDao().getSessionById(announcement.id, bob.publicKey))
         assertNotNull(ready.approvalRequestedAt)
         assertTrue(bob.awaiting(announcement))
-        FrostSigningManager.approve(bob.db, bob.room(), announcement.id)
+        FrostSigningManager.approve(bob.db, bob.room(), announcement.id, bob.publicKey)
         harness.pump()
-        assertEquals(FrostSigningStage.COMPLETE, alice.db.frostSigningSessionDao().getSessionById(announcement.id)?.stage)
-        assertEquals(FrostSigningStage.COMPLETE, bob.db.frostSigningSessionDao().getSessionById(announcement.id)?.stage)
+        assertEquals(FrostSigningStage.COMPLETE, alice.db.frostSigningSessionDao().getSessionById(announcement.id, alice.publicKey)?.stage)
+        assertEquals(FrostSigningStage.COMPLETE, bob.db.frostSigningSessionDao().getSessionById(announcement.id, bob.publicKey)?.stage)
         assertEquals(InboxKeyState.ANNOUNCED, bob.keys().single().state)
         assertEquals(ceremony.id, bob.keys().single().ceremonyId)
     }
@@ -235,7 +235,7 @@ class InboxAnnouncementJvmTest {
         FrostSigningManager.proposeSigningBatch(from.db, from.room(), from.publicKey, events = templates.toList())
 
     private suspend fun declineReason(on: GroupInboxHarness.Device, session: FrostSigningSession): String? {
-        val current = assertNotNull(on.db.frostSigningSessionDao().getSessionById(session.id))
+        val current = assertNotNull(on.db.frostSigningSessionDao().getSessionById(session.id, on.publicKey))
         assertNotNull(current.signDeclinedAt, "${on.name} declined")
         return on.db.marmotInnerEventDao().getByChatRoomAndKinds(harness.roomId, listOf(FrostSigningEvents.DECLINE))
             .firstOrNull { it.publicKey == on.publicKey }?.content
@@ -270,7 +270,7 @@ class InboxAnnouncementJvmTest {
         val session = alice.sessions().single()
         // Carol stops being an admin before Bob decides.
         harness.admins = setOf(alice.publicKey, bob.publicKey)
-        FrostSigningManager.approve(bob.db, bob.room(), session.id)
+        FrostSigningManager.approve(bob.db, bob.room(), session.id, bob.publicKey)
         assertEquals(InboxRefusal.KEY_NOT_ADMINS, declineReason(bob, session))
     }
 
@@ -311,7 +311,7 @@ class InboxAnnouncementJvmTest {
             InboxAnnouncement.relaysTemplate(listOf(NormalizedRelayUrl("wss://current.example")), now),
         )
         harness.pump()
-        val item = bob.db.frostSigningSessionDao().getItems(session.id).single()
+        val item = bob.db.frostSigningSessionDao().getItems(session.id, bob.publicKey).single()
         val future = signedAsGroup(
             InboxAnnouncement.relaysTemplate(listOf(NormalizedRelayUrl("wss://future.example")), now + 3600),
         )
@@ -320,7 +320,7 @@ class InboxAnnouncementJvmTest {
             listOf(item.copy(unsignedEventJson = unsigned.toJson(), eventId = unsigned.id)),
         )
 
-        FrostSigningManager.approve(bob.db, bob.room(), session.id)
+        FrostSigningManager.approve(bob.db, bob.room(), session.id, bob.publicKey)
 
         assertEquals(InboxRefusal.ANNOUNCEMENT_TIME, declineReason(bob, session))
     }
@@ -333,7 +333,7 @@ class InboxAnnouncementJvmTest {
         harness.pump()
         val rotatedKey = alice.keys().first { it.generation == 1 }.publicKey
         val session = proposeByHand(alice, InboxAnnouncement.keyTemplate(rotatedKey, now + 3600))
-        val items = alice.db.frostSigningSessionDao().getItems(session.id)
+        val items = alice.db.frostSigningSessionDao().getItems(session.id, alice.publicKey)
 
         assertFalse(InboxRefusal.vouchesFor(alice.db, alice.room(), session, items))
     }

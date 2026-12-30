@@ -64,7 +64,7 @@ object GroupDmReceiver {
         if (GroupDmRelays.relaysOf(database, chatRoomId) == null) return false
         val admins = RoomAdmins.of(database, chatRoomId)?.admins ?: return false
         if (userPublicKey !in admins) return false
-        val key = FrostSigningManager.completedKey(database, chatRoomId) ?: return false
+        val key = FrostSigningManager.completedKey(database, chatRoomId, userPublicKey) ?: return false
         return ShareGenerations.active(database, key).signerIds.containsKey(userPublicKey)
     }
 
@@ -248,8 +248,8 @@ object GroupDmReceiver {
      * What [ledger] waits on: how many more admins have to answer its open round, and which
      * current admins have not. Read from public rows only, so a screen can show it.
      */
-    suspend fun waitingOn(database: GizaDatabase, roomId: HexKey, ledger: GroupDmWrap): Pair<Int, List<HexKey>> {
-        val key = FrostSigningManager.completedKey(database, roomId) ?: return 0 to emptyList()
+    suspend fun waitingOn(database: GizaDatabase, roomId: HexKey, userPublicKey: HexKey, ledger: GroupDmWrap): Pair<Int, List<HexKey>> {
+        val key = FrostSigningManager.completedKey(database, roomId, userPublicKey) ?: return 0 to emptyList()
         val shares = ShareGenerations.active(database, key)
         val roomAdmins = RoomAdmins.of(database, roomId)?.admins.orEmpty()
         val admins = shares.signerIds.filterKeys { it in roomAdmins }

@@ -163,6 +163,7 @@ class SecurityValidationWave3JvmTest {
             db.dkgSessionDao().upsert(
                 DkgParticipantMessage(
                     sessionId = ceremonyId,
+                    userPublicKey = alice,
                     participantPublicKey = member,
                     kind = DkgRitualEvents.HOST_KEY,
                     payload = hostKeys[i],
@@ -213,12 +214,12 @@ class SecurityValidationWave3JvmTest {
                 content = "Wave 3 H2 residual signing target",
             )
             sessionId = proposed.id
-            val eventId = db.frostSigningSessionDao().getItems(sessionId).single().eventId
-            assertTrue(db.frostSigningSessionDao().getItems(sessionId).single().nonceRandom.isNotEmpty())
+            val eventId = db.frostSigningSessionDao().getItems(sessionId, alice).single().eventId
+            assertTrue(db.frostSigningSessionDao().getItems(sessionId, alice).single().nonceRandom.isNotEmpty())
 
             // Snapshot exact raw encrypted/authenticated pre-signing session + item rows.
-            rawPreSessionSnapshot = assertNotNull(db.rawFrostSigningSessionDao().getSessionById(sessionId))
-            rawPreItemSnapshot = assertNotNull(db.rawFrostSigningSessionDao().getItem(sessionId, 0))
+            rawPreSessionSnapshot = assertNotNull(db.rawFrostSigningSessionDao().getSessionById(sessionId, alice))
+            rawPreItemSnapshot = assertNotNull(db.rawFrostSigningSessionDao().getItem(sessionId, alice, 0))
             assertNotNull(rawPreSessionSnapshot!!.stateAuthMac)
             assertNull(rawPreSessionSnapshot!!.ownPartialSignedAt)
 
@@ -226,6 +227,7 @@ class SecurityValidationWave3JvmTest {
             db.frostSigningSessionDao().upsert(
                 FrostSignerMessage(
                     sessionId = sessionId,
+                    userPublicKey = alice,
                     signerPublicKey = bob,
                     kind = FrostSigningEvents.NONCE,
                     payload = publicNonceOf(bob, eventId, saltDigit = '1'),
@@ -235,20 +237,20 @@ class SecurityValidationWave3JvmTest {
             val epochBeforeFirstPartial = db.secretCipherHolder.currentCommittedStateEpoch()
 
             // 2. Honest device settles SIGNER_SET and emits partial signature #1 via resumeAnswered.
-            FrostSigningManager.resumeAnswered(db, localRoom)
+            FrostSigningManager.resumeAnswered(db, localRoom, alice)
 
             val epochAfterFirstPartial = db.secretCipherHolder.currentCommittedStateEpoch()
             assertTrue(epochAfterFirstPartial > epochBeforeFirstPartial, "Partial signature must advance monotonic epoch")
             val partial1Msg = assertNotNull(
-                db.frostSigningSessionDao().getMessage(sessionId, FrostSigningEvents.PARTIAL_SIGNATURE, alice),
+                db.frostSigningSessionDao().getMessage(sessionId, alice, FrostSigningEvents.PARTIAL_SIGNATURE, alice),
                 "First partial signature must be recorded",
             )
             assertTrue(partial1Msg.payload.isNotBlank())
-            assertEquals("", db.frostSigningSessionDao().getItems(sessionId).single().nonceRandom)
-            assertNotNull(db.frostSigningSessionDao().getSessionById(sessionId)?.ownPartialSignedAt)
+            assertEquals("", db.frostSigningSessionDao().getItems(sessionId, alice).single().nonceRandom)
+            assertNotNull(db.frostSigningSessionDao().getSessionById(sessionId, alice)?.ownPartialSignedAt)
 
-            rawPostSessionSnapshot = assertNotNull(db.rawFrostSigningSessionDao().getSessionById(sessionId))
-            rawPostItemSnapshot = assertNotNull(db.rawFrostSigningSessionDao().getItem(sessionId, 0))
+            rawPostSessionSnapshot = assertNotNull(db.rawFrostSigningSessionDao().getSessionById(sessionId, alice))
+            rawPostItemSnapshot = assertNotNull(db.rawFrostSigningSessionDao().getItem(sessionId, alice, 0))
             val outboundPartialsAfterFirstSign = db.giftWrapPayloadDao().getAllGiftWrapUnsigned()
                 .count { it.kind == FrostSigningEvents.PARTIAL_SIGNATURE }
             assertEquals(1, outboundPartialsAfterFirstSign)
@@ -279,6 +281,7 @@ class SecurityValidationWave3JvmTest {
             db.frostSigningSessionDao().upsert(
                 FrostSignerMessage(
                     sessionId = sessionId,
+                    userPublicKey = alice,
                     signerPublicKey = carol,
                     kind = FrostSigningEvents.NONCE,
                     payload = publicNonceOf(carol, eventId, saltDigit = '9'),
@@ -287,16 +290,16 @@ class SecurityValidationWave3JvmTest {
 
             // (a) Direct DAO reads MUST fail closed with DatabaseStateRollbackException!
             assertFailsWith<DatabaseStateRollbackException> {
-                db.frostSigningSessionDao().getSessionById(sessionId)
+                db.frostSigningSessionDao().getSessionById(sessionId, alice)
             }
             assertFailsWith<DatabaseStateRollbackException> {
-                db.frostSigningSessionDao().getItems(sessionId)
+                db.frostSigningSessionDao().getItems(sessionId, alice)
             }
 
             // (b) Live FrostSigningManager.resumeAnswered MUST NOT sign a second partial signature!
-            FrostSigningManager.resumeAnswered(db, localRoom)
+            FrostSigningManager.resumeAnswered(db, localRoom, alice)
             assertNull(
-                db.frostSigningSessionDao().getMessage(sessionId, FrostSigningEvents.PARTIAL_SIGNATURE, alice),
+                db.frostSigningSessionDao().getMessage(sessionId, alice, FrostSigningEvents.PARTIAL_SIGNATURE, alice),
                 "Replayed pre-signing snapshot must NEVER emit a second PARTIAL_SIGNATURE",
             )
             val outboundPartialsAfterReplayAttempt = db.giftWrapPayloadDao().getAllGiftWrapUnsigned()
@@ -357,7 +360,7 @@ class SecurityValidationWave3JvmTest {
 
         openPersistent(appDir).let { healthyReopen ->
             try {
-                assertEquals("", healthyReopen.frostSigningSessionDao().getItems(sessionId).single().nonceRandom)
+                assertEquals("", healthyReopen.frostSigningSessionDao().getItems(sessionId, alice).single().nonceRandom)
                 healthyReopen.useWriterConnection { tx ->
                     tx.usePrepared("DELETE FROM `FrostSigningSession` WHERE `id` = ?") { stmt ->
                         stmt.bindText(1, sessionId)
@@ -365,10 +368,10 @@ class SecurityValidationWave3JvmTest {
                     }
                 }
                 assertFailsWith<DatabaseStateRollbackException> {
-                    healthyReopen.frostSigningSessionDao().getSessionById(sessionId)
+                    healthyReopen.frostSigningSessionDao().getSessionById(sessionId, alice)
                 }
                 assertFailsWith<DatabaseStateRollbackException> {
-                    healthyReopen.frostSigningSessionDao().getSessionIdsForChatRoom(roomId)
+                    healthyReopen.frostSigningSessionDao().getSessionIdsForChatRoom(roomId, alice)
                 }
             } finally {
                 healthyReopen.close()
@@ -466,6 +469,7 @@ class SecurityValidationWave3JvmTest {
                 listOf(
                     FrostSigningItem(
                         sessionId = "wipe-frost-session",
+                        userPublicKey = alice,
                         itemIndex = 0,
                         unsignedEventJson = """{"content":"wipe"}""",
                         eventId = "ab".repeat(32),
@@ -499,8 +503,8 @@ class SecurityValidationWave3JvmTest {
             assertTrue(postWipeEpoch > preWipeEpoch, "wipeData() must advance monotonic DatabaseStateEpoch")
             assertNull(db.chatRoomDao().findChatRoomById(roomId))
             assertNull(db.chatRoomDao().findChatRoomById(mlsRoutingId))
-            assertNull(db.dkgSessionDao().getSessionById(ceremonyId))
-            assertNull(db.frostSigningSessionDao().getSessionById("wipe-frost-session"))
+            assertNull(db.dkgSessionDao().getSessionById(ceremonyId, alice))
+            assertNull(db.frostSigningSessionDao().getSessionById("wipe-frost-session", alice))
             assertTrue(db.chatMessageDao().getChatMessagesByChatRoomId(roomId).isEmpty())
             assertNull(db.marmotEngine.groupFor(mlsRoutingId), "wipeData() must clear live MarmotEngine/MlsGroupCache state")
         } finally {
@@ -575,6 +579,7 @@ class SecurityValidationWave3JvmTest {
                         items = listOf(
                             FrostSigningItem(
                                 sessionId = sid,
+                                userPublicKey = alice,
                                 itemIndex = 0,
                                 unsignedEventJson = """{"idx":$i}""",
                                 eventId = "f$i".padEnd(64, 'a'),
@@ -597,7 +602,7 @@ class SecurityValidationWave3JvmTest {
                 coroutineScope {
                     val obs1 = launch(Dispatchers.Default) {
                         try {
-                            db.frostSigningSessionDao().observeSessionById(targetSid).collect {
+                            db.frostSigningSessionDao().observeSessionById(targetSid, alice).collect {
                                 obs1Emissions.incrementAndGet()
                                 obs1Ready.complete(Unit)
                                 if (stopObservers.get()) throw CancellationException()
@@ -610,7 +615,7 @@ class SecurityValidationWave3JvmTest {
                     }
                     val obs2 = launch(Dispatchers.Default) {
                         try {
-                            db.frostSigningSessionDao().observeSessionsForChatRoom(roomId).collect { list ->
+                            db.frostSigningSessionDao().observeSessionsForChatRoom(roomId, alice).collect { list ->
                                 assertTrue(list.isNotEmpty())
                                 obs2Emissions.incrementAndGet()
                                 obs2Ready.complete(Unit)
@@ -624,7 +629,7 @@ class SecurityValidationWave3JvmTest {
                     }
                     val obs3 = launch(Dispatchers.Default) {
                         try {
-                            db.frostSigningSessionDao().observeItems(targetSid).collect { items ->
+                            db.frostSigningSessionDao().observeItems(targetSid, alice).collect { items ->
                                 assertEquals(1, items.size)
                                 obs3Emissions.incrementAndGet()
                                 obs3Ready.complete(Unit)
@@ -648,11 +653,11 @@ class SecurityValidationWave3JvmTest {
                         for (round in 1..25) {
                             for (i in 0 until sessionCount) {
                                 val sid = "mvcc-session-$i".padEnd(64, '0')
-                                val cur = assertNotNull(db.frostSigningSessionDao().getSessionById(sid))
+                                val cur = assertNotNull(db.frostSigningSessionDao().getSessionById(sid, alice))
                                 val ts = Instant.fromEpochSeconds(1_700_050_000L + round * 10L + i)
                                 if (round == 12 && i % 2 == 0) {
                                     // Trigger genuine monotonic platform epoch ratchet mid-race!
-                                    val curItem = db.frostSigningSessionDao().getItems(sid).single()
+                                    val curItem = db.frostSigningSessionDao().getItems(sid, alice).single()
                                     db.frostSigningSessionDao().recordOwnPartialAndWipeSessionNonces(
                                         session = cur.copy(
                                             stage = FrostSigningStage.COLLECTING_PARTIAL_SIGNATURES,
@@ -669,6 +674,7 @@ class SecurityValidationWave3JvmTest {
                                         ),
                                         message = FrostSignerMessage(
                                             sessionId = sid,
+                                            userPublicKey = alice,
                                             signerPublicKey = alice,
                                             kind = FrostSigningEvents.PARTIAL_SIGNATURE,
                                             payload = "partial",
@@ -692,14 +698,14 @@ class SecurityValidationWave3JvmTest {
                             var iter = 0
                             while (writerJob.isActive) {
                                 val sid = "mvcc-session-${(readerIdx + iter) % sessionCount}".padEnd(64, '0')
-                                assertNotNull(db.frostSigningSessionDao().getSessionById(sid))
-                                assertEquals(1, db.frostSigningSessionDao().getItems(sid).size)
-                                assertNotNull(db.frostSigningSessionDao().getItem(sid, 0))
-                                assertEquals(sessionCount, db.frostSigningSessionDao().getSessionsForChatRoom(roomId).size)
-                                assertEquals(sessionCount, db.frostSigningSessionDao().getSessionIdsForChatRoom(roomId).size)
-                                assertNotNull(db.frostSigningSessionDao().getLatestSessionForChatRoom(roomId))
+                                assertNotNull(db.frostSigningSessionDao().getSessionById(sid, alice))
+                                assertEquals(1, db.frostSigningSessionDao().getItems(sid, alice).size)
+                                assertNotNull(db.frostSigningSessionDao().getItem(sid, alice, 0))
+                                assertEquals(sessionCount, db.frostSigningSessionDao().getSessionsForChatRoom(roomId, alice).size)
+                                assertEquals(sessionCount, db.frostSigningSessionDao().getSessionIdsForChatRoom(roomId, alice).size)
+                                assertNotNull(db.frostSigningSessionDao().getLatestSessionForChatRoom(roomId, alice))
                                 db.frostSigningSessionDao().getOpenUnansweredSessionsFor(alice)
-                                db.frostSigningSessionDao().getOpenSessionsForKey(ceremonyId)
+                                db.frostSigningSessionDao().getOpenSessionsForKey(ceremonyId, alice)
                                 iter += 1
                             }
                         }
@@ -943,6 +949,7 @@ class SecurityValidationWave3JvmTest {
                         items = listOf(
                             FrostSigningItem(
                                 sessionId = sessionId,
+                                userPublicKey = alice,
                                 itemIndex = 0,
                                 unsignedEventJson = """{"kind":1,"content":"v59"}""",
                                 eventId = "77".repeat(32),
@@ -1016,13 +1023,13 @@ class SecurityValidationWave3JvmTest {
             //    upgrades DatabaseStateEpoch.stateMac to v2, and records stateEpochV2AnchorId!
             openPersistent(appDir).let { upgraded ->
                 try {
-                    val loadedSession = assertNotNull(upgraded.frostSigningSessionDao().getSessionById(sessionId))
-                    val loadedItems = upgraded.frostSigningSessionDao().getItems(sessionId)
+                    val loadedSession = assertNotNull(upgraded.frostSigningSessionDao().getSessionById(sessionId, alice))
+                    val loadedItems = upgraded.frostSigningSessionDao().getItems(sessionId, alice)
                     assertEquals(1, loadedItems.size)
                     assertEquals("59".repeat(32), loadedItems.single().nonceRandom)
                     assertEquals(
                         loadedSession.stateAuthMac,
-                        upgraded.frostSigningSessionLedgerDao().getMac(sessionId),
+                        upgraded.frostSigningSessionLedgerDao().getMac(sessionId, alice),
                         "v59 -> v60 upgrade must populate FrostSigningSessionLedger 1-to-1 from verified sessions",
                     )
                 } finally {
@@ -1042,7 +1049,7 @@ class SecurityValidationWave3JvmTest {
             openPersistent(appDir).let { downgraded ->
                 try {
                     assertFailsWith<DatabaseStateRollbackException> {
-                        downgraded.frostSigningSessionDao().getSessionById(sessionId)
+                        downgraded.frostSigningSessionDao().getSessionById(sessionId, alice)
                     }
                 } finally {
                     downgraded.close()

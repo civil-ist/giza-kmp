@@ -17,11 +17,11 @@ import kotlin.time.Instant
 /** The group inbox's key ceremonies and the keys they leave (docs/group-inbox.md, Phase 3). */
 @Dao
 interface InboxKeyDao {
-    @Query("SELECT * FROM InboxKeyCeremony WHERE id = :id")
-    suspend fun getCeremony(id: String): InboxKeyCeremony?
+    @Query("SELECT * FROM InboxKeyCeremony WHERE id = :id AND userPublicKey = :userPublicKey")
+    suspend fun getCeremony(id: String, userPublicKey: HexKey): InboxKeyCeremony?
 
-    @Query("SELECT * FROM InboxKeyCeremony WHERE id = :id")
-    fun observeCeremony(id: String): Flow<InboxKeyCeremony?>
+    @Query("SELECT * FROM InboxKeyCeremony WHERE id = :id AND userPublicKey = :userPublicKey")
+    fun observeCeremony(id: String, userPublicKey: HexKey): Flow<InboxKeyCeremony?>
 
     @Query("SELECT * FROM InboxKeyCeremony WHERE chatRoomId = :chatRoomId AND userPublicKey = :userPublicKey ORDER BY createdAt DESC LIMIT 1")
     suspend fun getLatestCeremony(chatRoomId: String, userPublicKey: HexKey): InboxKeyCeremony?
@@ -32,8 +32,8 @@ interface InboxKeyDao {
     @Query("SELECT * FROM InboxKeyCeremony WHERE userPublicKey = :userPublicKey AND stage NOT IN ('COMPLETE', 'FAILED')")
     suspend fun getRunningCeremonies(userPublicKey: HexKey): List<InboxKeyCeremony>
 
-    @Query("SELECT * FROM InboxKeyCeremony WHERE chatRoomId = :chatRoomId AND stage NOT IN ('COMPLETE', 'FAILED')")
-    suspend fun getRunningCeremoniesIn(chatRoomId: String): List<InboxKeyCeremony>
+    @Query("SELECT * FROM InboxKeyCeremony WHERE chatRoomId = :chatRoomId AND userPublicKey = :userPublicKey AND stage NOT IN ('COMPLETE', 'FAILED')")
+    suspend fun getRunningCeremoniesIn(chatRoomId: String, userPublicKey: HexKey): List<InboxKeyCeremony>
 
     /** Every finished ceremony in a room as this identity saw it, newest generation first. */
     @Query("SELECT * FROM InboxKeyCeremony WHERE chatRoomId = :chatRoomId AND userPublicKey = :userPublicKey AND stage = 'COMPLETE' ORDER BY generation DESC, createdAt DESC")
@@ -42,14 +42,14 @@ interface InboxKeyDao {
     @Upsert
     suspend fun upsertCeremony(ceremony: InboxKeyCeremony)
 
-    @Query("SELECT * FROM InboxKeyCeremonyMessage WHERE sessionId = :sessionId")
-    suspend fun getMessages(sessionId: String): List<InboxKeyCeremonyMessage>
+    @Query("SELECT * FROM InboxKeyCeremonyMessage WHERE sessionId = :sessionId AND userPublicKey = :userPublicKey")
+    suspend fun getMessages(sessionId: String, userPublicKey: HexKey): List<InboxKeyCeremonyMessage>
 
-    @Query("SELECT * FROM InboxKeyCeremonyMessage WHERE sessionId = :sessionId")
-    fun observeMessages(sessionId: String): Flow<List<InboxKeyCeremonyMessage>>
+    @Query("SELECT * FROM InboxKeyCeremonyMessage WHERE sessionId = :sessionId AND userPublicKey = :userPublicKey")
+    fun observeMessages(sessionId: String, userPublicKey: HexKey): Flow<List<InboxKeyCeremonyMessage>>
 
-    @Query("SELECT * FROM InboxKeyCeremonyMessage WHERE sessionId = :sessionId AND senderPublicKey = :sender AND kind = :kind")
-    suspend fun getMessage(sessionId: String, sender: HexKey, kind: Kind): InboxKeyCeremonyMessage?
+    @Query("SELECT * FROM InboxKeyCeremonyMessage WHERE sessionId = :sessionId AND userPublicKey = :userPublicKey AND senderPublicKey = :sender AND kind = :kind")
+    suspend fun getMessage(sessionId: String, userPublicKey: HexKey, sender: HexKey, kind: Kind): InboxKeyCeremonyMessage?
 
     /** Ignores a second copy: relays redeliver, and the first one a ceremony read is the one it used. */
     @Insert(onConflict = OnConflictStrategy.IGNORE)
@@ -92,7 +92,7 @@ interface InboxKeyDao {
     suspend fun deleteCeremonyReplayCopies(chatRoomId: String, userPublicKey: HexKey)
 
     @Query(
-        "DELETE FROM InboxKeyCeremonyMessage WHERE sessionId IN " +
+        "DELETE FROM InboxKeyCeremonyMessage WHERE userPublicKey = :userPublicKey AND sessionId IN " +
             "(SELECT id FROM InboxKeyCeremony WHERE chatRoomId = :chatRoomId AND userPublicKey = :userPublicKey)"
     )
     suspend fun deleteCeremonyMessages(chatRoomId: String, userPublicKey: HexKey)

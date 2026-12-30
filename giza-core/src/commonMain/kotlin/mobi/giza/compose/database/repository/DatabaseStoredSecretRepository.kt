@@ -44,7 +44,7 @@ class DatabaseStoredSecretRepository(
         val me = activeIdentity.value?.takeIf { it.hostKeySeed != null }?.nostrPublicKey ?: return null
         val room = database.chatRoomDao().findChatRoomById(chatRoomId)?.chatRoom ?: return null
         if (room.mlsGroupState == null) return null
-        val key = FrostSigningManager.completedKey(database, chatRoomId) ?: return null
+        val key = FrostSigningManager.completedKey(database, chatRoomId, me) ?: return null
         if (!ShareGenerations.canSign(database, key)) return null
         val holders = StoredSecretManager.holdersOf(database, key)
         if (holders.none { it.member == me }) return null
