@@ -2,6 +2,7 @@ package mobi.giza.compose.database.model
 
 import androidx.room3.ColumnInfo
 import androidx.room3.Entity
+import androidx.room3.Index
 import androidx.room3.ForeignKey
 import androidx.room3.Ignore
 import androidx.room3.PrimaryKey
@@ -39,6 +40,9 @@ import mobi.giza.compose.nostr.MarmotProfile
             onDelete = ForeignKey.CASCADE,
         ),
     ],
+    // The chat list and the unread counts read rooms by their user (docs/android-performance.md,
+    // Phase 1.2).
+    indices = [Index("userPublicKey"), Index("initialGiftWrapPayloadId")],
 )
 data class ChatRoom(
     /**
