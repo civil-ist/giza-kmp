@@ -132,7 +132,11 @@ class NsecRestoreRoundTripJvmTest {
             userPrefs = dataStoreManager.loadUserPrefsForWallet(stored.id),
             internalPrefs = dataStoreManager.loadInternalPrefsForWallet(stored.id),
         )
-        val activeIdentity = MutableStateFlow<Identity?>(null)
+        // Active before the machine starts watching, as startup leaves it once it has activated the
+        // identity. Set afterwards, the machine could see the empty start first and route to
+        // StartupPhoenix -- which a fixed 2.1 s delay in NavigationViewModel used to hide
+        // (docs/android-performance.md, Phase 1.0).
+        val activeIdentity = MutableStateFlow<Identity?>(identity)
         val device = Device(placeholder(identity.nostrPublicKey))
         val scope = CoroutineScope(Job())
         val navigation = NavigationViewModel(
@@ -143,8 +147,6 @@ class NsecRestoreRoundTripJvmTest {
         )
 
         try {
-            activeIdentity.value = identity
-
             // 4. The machine takes it from the placeholder: fetch, do not create.
             val first = withTimeout(15_000) {
                 navigation.navigationUIState.first { it !is NavigationUIState.Loading }

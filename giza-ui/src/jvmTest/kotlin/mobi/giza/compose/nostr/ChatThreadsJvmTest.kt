@@ -198,6 +198,10 @@ class ChatThreadsJvmTest {
         // Brand-new thread with 0 replies still resolves cleanly.
         vm.openThread(rootId.uppercase())
         assertEquals(rootId, vm.activeThreadRootEventId)
+        // A thread resolves once its own query has answered (docs/android-performance.md, 2.2);
+        // until then it is loading, not empty.
+        assertNull(vm.resolveActiveThread(ChatThreads.partitionTranscript(listOf(root))).takeIf { vm.threadLookup == null })
+        withTimeout(5_000) { while (vm.threadLookup == null) delay(10) }
         val resolvedEmpty = vm.resolveActiveThread(ChatThreads.partitionTranscript(listOf(root)))
         assertEquals(root.chatMessage.id, resolvedEmpty?.root?.chatMessage?.id)
         assertEquals(0, resolvedEmpty?.replyCount)

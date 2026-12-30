@@ -5017,6 +5017,10 @@ public final class mobi/giza/compose/ui/platform/NotificationPermission_androidK
 	public static final fun rememberNotificationPermission (Landroidx/compose/runtime/Composer;I)Lmobi/giza/compose/ui/platform/NotificationPermission;
 }
 
+public final class mobi/giza/compose/ui/platform/ReportDrawn_androidKt {
+	public static final fun ReportDrawnWhen (Lkotlin/jvm/functions/Function0;Landroidx/compose/runtime/Composer;I)V
+}
+
 public final class mobi/giza/compose/ui/theme/Breakpoint : java/lang/Enum {
 	public static final field Compact Lmobi/giza/compose/ui/theme/Breakpoint;
 	public static final field Companion Lmobi/giza/compose/ui/theme/Breakpoint$Companion;
@@ -5672,6 +5676,7 @@ public final class mobi/giza/compose/ui/view/model/ChatMessageListViewModel : an
 	public static final field Companion Lmobi/giza/compose/ui/view/model/ChatMessageListViewModel$Companion;
 	public static final field FILES_ARE_NOT_PRIVATE Ljava/lang/String;
 	public static final field TAG Ljava/lang/String;
+	public static final field TRANSCRIPT_PAGE I
 	public fun <init> (Lmobi/giza/compose/ui/view/state/ChatMessageListUIState;Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lmobi/giza/compose/repository/NostrRepository;Lmobi/giza/compose/repository/ChatRepository;Lmobi/giza/compose/repository/FrostSigningRepository;Lmobi/giza/compose/repository/DkgRepository;Lmobi/giza/compose/nostr/media/AttachmentTransfers;)V
 	public synthetic fun <init> (Lmobi/giza/compose/ui/view/state/ChatMessageListUIState;Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lmobi/giza/compose/repository/NostrRepository;Lmobi/giza/compose/repository/ChatRepository;Lmobi/giza/compose/repository/FrostSigningRepository;Lmobi/giza/compose/repository/DkgRepository;Lmobi/giza/compose/nostr/media/AttachmentTransfers;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun answerLinkPreviewNotice (Z)V
@@ -5707,12 +5712,14 @@ public final class mobi/giza/compose/ui/view/model/ChatMessageListViewModel : an
 	public final fun getOpenMessageActionsFor ()Ljava/lang/Long;
 	public final fun getParticipants ()Ljava/util/List;
 	public final fun getProposalsAwaitingYou ()Ljava/util/List;
+	public final fun getQuotedOutsideWindow ()Ljava/util/Map;
 	public final fun getReactionDetailsTarget ()Lkotlin/Pair;
 	public final fun getReactionsByTargetEventId ()Ljava/util/Map;
 	public final fun getRecentEmojis ()Ljava/util/List;
 	public final fun getReplyingToMessage ()Lmobi/giza/compose/database/model/intermdiate/LocalChatMessage;
 	public final fun getSearchQuery ()Ljava/lang/String;
 	public final fun getThreadLinkPreviewComposer ()Lmobi/giza/compose/ui/view/state/LinkPreviewComposer;
+	public final fun getThreadLookup ()Lmobi/giza/compose/ui/view/model/ChatMessageListViewModel$ThreadLookup;
 	public final fun getTransferProgress ()Ljava/util/Map;
 	public final fun getTransfers ()Lmobi/giza/compose/nostr/media/AttachmentTransfers;
 	public final fun hidesOtherDecisions (Ljava/lang/String;)Z
@@ -5721,6 +5728,8 @@ public final class mobi/giza/compose/ui/view/model/ChatMessageListViewModel : an
 	public final fun isReceiverChatMessageRelayListMissing ()Landroidx/compose/runtime/MutableState;
 	public final fun isSearchOpen ()Z
 	public final fun isSendingFile ()Z
+	public final fun loadOlderMessages ()V
+	public final fun loadWholeTranscript ()V
 	public final fun nameFor (Ljava/lang/String;)Ljava/lang/String;
 	public final fun observeChatRoomFeed ()V
 	public final fun openDeliveryInfo (Ljava/lang/Long;)V
@@ -5818,6 +5827,20 @@ public final class mobi/giza/compose/ui/view/model/ChatMessageListViewModel$Awai
 public final class mobi/giza/compose/ui/view/model/ChatMessageListViewModel$Companion {
 	public final fun factory (Lmobi/giza/compose/ui/view/state/ChatMessageListUIState;Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lmobi/giza/compose/repository/NostrRepository;Lmobi/giza/compose/repository/ChatRepository;Lmobi/giza/compose/repository/FrostSigningRepository;Lmobi/giza/compose/repository/DkgRepository;Lmobi/giza/compose/nostr/media/AttachmentTransfers;)Landroidx/lifecycle/ViewModelProvider$Factory;
 	public static synthetic fun factory$default (Lmobi/giza/compose/ui/view/model/ChatMessageListViewModel$Companion;Lmobi/giza/compose/ui/view/state/ChatMessageListUIState;Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lmobi/giza/compose/repository/NostrRepository;Lmobi/giza/compose/repository/ChatRepository;Lmobi/giza/compose/repository/FrostSigningRepository;Lmobi/giza/compose/repository/DkgRepository;Lmobi/giza/compose/nostr/media/AttachmentTransfers;ILjava/lang/Object;)Landroidx/lifecycle/ViewModelProvider$Factory;
+}
+
+public final class mobi/giza/compose/ui/view/model/ChatMessageListViewModel$ThreadLookup {
+	public static final field $stable I
+	public fun <init> (Ljava/lang/String;Lmobi/giza/compose/nostr/ChatThreads$ThreadData;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Lmobi/giza/compose/nostr/ChatThreads$ThreadData;
+	public final fun copy (Ljava/lang/String;Lmobi/giza/compose/nostr/ChatThreads$ThreadData;)Lmobi/giza/compose/ui/view/model/ChatMessageListViewModel$ThreadLookup;
+	public static synthetic fun copy$default (Lmobi/giza/compose/ui/view/model/ChatMessageListViewModel$ThreadLookup;Ljava/lang/String;Lmobi/giza/compose/nostr/ChatThreads$ThreadData;ILjava/lang/Object;)Lmobi/giza/compose/ui/view/model/ChatMessageListViewModel$ThreadLookup;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getRootId ()Ljava/lang/String;
+	public final fun getThread ()Lmobi/giza/compose/nostr/ChatThreads$ThreadData;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
 }
 
 public final class mobi/giza/compose/ui/view/model/ChatRoomCreationViewModel : androidx/lifecycle/ViewModel {
@@ -7705,12 +7728,28 @@ public final class mobi/giza/compose/ui/view/state/ChatMessageListUIState$Error 
 
 public final class mobi/giza/compose/ui/view/state/ChatMessageListUIState$Loaded : mobi/giza/compose/ui/view/state/ChatMessageListUIState {
 	public static final field $stable I
-	public fun <init> (Ljava/util/List;)V
+	public fun <init> (Ljava/util/List;Lmobi/giza/compose/nostr/ChatThreads$PartitionedTranscript;Ljava/util/Map;Ljava/util/List;Ljava/util/Map;Ljava/util/Set;Ljava/util/Set;Z)V
+	public synthetic fun <init> (Ljava/util/List;Lmobi/giza/compose/nostr/ChatThreads$PartitionedTranscript;Ljava/util/Map;Ljava/util/List;Ljava/util/Map;Ljava/util/Set;Ljava/util/Set;ZILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun component1 ()Ljava/util/List;
-	public final fun copy (Ljava/util/List;)Lmobi/giza/compose/ui/view/state/ChatMessageListUIState$Loaded;
-	public static synthetic fun copy$default (Lmobi/giza/compose/ui/view/state/ChatMessageListUIState$Loaded;Ljava/util/List;ILjava/lang/Object;)Lmobi/giza/compose/ui/view/state/ChatMessageListUIState$Loaded;
+	public final fun component2 ()Lmobi/giza/compose/nostr/ChatThreads$PartitionedTranscript;
+	public final fun component3 ()Ljava/util/Map;
+	public final fun component4 ()Ljava/util/List;
+	public final fun component5 ()Ljava/util/Map;
+	public final fun component6 ()Ljava/util/Set;
+	public final fun component7 ()Ljava/util/Set;
+	public final fun component8 ()Z
+	public final fun copy (Ljava/util/List;Lmobi/giza/compose/nostr/ChatThreads$PartitionedTranscript;Ljava/util/Map;Ljava/util/List;Ljava/util/Map;Ljava/util/Set;Ljava/util/Set;Z)Lmobi/giza/compose/ui/view/state/ChatMessageListUIState$Loaded;
+	public static synthetic fun copy$default (Lmobi/giza/compose/ui/view/state/ChatMessageListUIState$Loaded;Ljava/util/List;Lmobi/giza/compose/nostr/ChatThreads$PartitionedTranscript;Ljava/util/Map;Ljava/util/List;Ljava/util/Map;Ljava/util/Set;Ljava/util/Set;ZILjava/lang/Object;)Lmobi/giza/compose/ui/view/state/ChatMessageListUIState$Loaded;
 	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAnsweredRequests ()Ljava/util/Set;
+	public final fun getApprovalDecisions ()Ljava/util/Map;
+	public final fun getApprovalLines ()Ljava/util/List;
+	public final fun getCanLoadOlder ()Z
 	public final fun getChatMessageList ()Ljava/util/List;
+	public final fun getPartitioned ()Lmobi/giza/compose/nostr/ChatThreads$PartitionedTranscript;
+	public final fun getRoomApprovalLines ()Ljava/util/List;
+	public final fun getSettledRequests ()Ljava/util/Set;
+	public final fun getThreadSummaries ()Ljava/util/Map;
 	public fun hashCode ()I
 	public fun toString ()Ljava/lang/String;
 }

@@ -96,10 +96,19 @@ internal val deferredRemoteDirectMessageMutex = Mutex()
         ),
     ],
     // The chat list reads the newest line of every room the user is in, once per
-    // room, and re-reads all of them each time a message lands anywhere. Without
-    // this that is a scan of every message this device holds, per room, per
-    // arrival -- work that grows with the whole history rather than with the room.
-    indices = [Index("chatRoomId"), Index("expiresAt"), Index("threadRootEventId")],
+    // room, and re-reads all of them each time a message lands anywhere; a transcript
+    // reads a room in the same order. `(chatRoomId, createdAt, id)` answers both from
+    // the index, without sorting the room's history each time, and serves a lookup
+    // by room alone as well (docs/android-performance.md, Phase 1.2). The three event
+    // columns are how ingestion finds a message, and how a cascading delete does.
+    indices = [
+        Index("chatRoomId", "createdAt", "id"),
+        Index("expiresAt"),
+        Index("threadRootEventId"),
+        Index("giftWrapPayloadId"),
+        Index("marmotGroupEventId"),
+        Index("marmotInnerEventId"),
+    ],
 )
 data class ChatMessage(
     @PrimaryKey(autoGenerate = true)

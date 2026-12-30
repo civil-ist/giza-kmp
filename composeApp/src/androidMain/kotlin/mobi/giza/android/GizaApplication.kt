@@ -1,6 +1,9 @@
 package mobi.giza.android
 
 import android.app.Application
+import co.touchlab.kermit.Logger
+import co.touchlab.kermit.Severity
+import kotlinx.coroutines.launch
 import fr.acinq.phoenix.PhoenixGlobal
 import fr.acinq.phoenix.utils.PlatformContext
 import fr.acinq.phoenix.utils.preferences.GlobalPrefs
@@ -27,6 +30,11 @@ class GizaApplication: Application() {
     override fun onCreate() {
         super.onCreate()
 
+        // Outside a debug build, warnings and errors only. Every debug line otherwise builds its
+        // string and goes to logcat on whatever thread wrote it, the main one included
+        // (docs/android-performance.md, Phase 1.1).
+        if (!BuildConfig.DEBUG) Logger.setMinSeverity(Severity.Warn)
+
         // Nobody is looking until an activity says so. A process started for the background sync
         // has no activity at all, and the pass declines to run while the app is "visible".
         AppLifecycle.enteredBackground()
@@ -51,8 +59,10 @@ class GizaApplication: Application() {
         }
 
         // Every launch, so a schedule lost to a cleared app or a reinstall comes back. KEEP leaves
-        // one already there alone. docs/notifications-and-background-sync.md, Phase 10.
-        BackgroundSyncWorker.schedule(this)
+        // one already there alone. docs/notifications-and-background-sync.md, Phase 10. Off the
+        // main thread: the first `WorkManager.getInstance` builds WorkManager and its database,
+        // which is time the first frame waited for (docs/android-performance.md, Phase 4).
+        runtime.ioScope.launch { BackgroundSyncWorker.schedule(this@GizaApplication) }
     }
 
     fun getGlobalPrefs(): GlobalPrefs = AndroidGlobalPrefs.of(this)

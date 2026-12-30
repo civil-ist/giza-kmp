@@ -444,6 +444,10 @@ internal class EncryptedChatRoomDao(
     }
 
     override suspend fun upsert(chatRoom: ChatRoom) {
+        // A chat-list summary row written back would replace the room's MLS state with nothing.
+        require(chatRoom.mlsGroupState != ChatRoom.MLS_STATE_ELIDED) {
+            "A chat-list summary row cannot be saved; read the room by its id and save that"
+        }
         val encoded = if (chatRoom.mlsGroupState != null) {
             RowSecretCodec.encryptChatRoom(holder.ensureReady(database), chatRoom)
         } else {

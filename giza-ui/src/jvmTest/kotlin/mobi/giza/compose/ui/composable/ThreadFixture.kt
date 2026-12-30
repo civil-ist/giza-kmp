@@ -86,8 +86,8 @@ internal object ThreadFixture {
     }).asReversed()
 
     fun chatRepository(filler: Int = 0) = object : ChatRepository by ChatRepository.NO_OP_CHAT_REPOSITORY {
-        override suspend fun observeChatMessageListByChatRoomId(chatRoomId: String): Flow<List<LocalChatMessage>> =
-            flowOf(messages(filler))
+        override suspend fun observeChatMessageListByChatRoomId(chatRoomId: String, limit: Int): Flow<List<LocalChatMessage>> =
+            flowOf(messages(filler).take(limit))
     }
 
     @Composable
