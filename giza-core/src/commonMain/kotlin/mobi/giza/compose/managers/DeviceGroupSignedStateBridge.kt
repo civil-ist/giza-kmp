@@ -780,7 +780,7 @@ internal object DeviceGroupSignedStateBridge {
         val namedRoom = GroupKeyStateEvent.parseChatRoomId(event.tags) ?: return null
         if (!namedRoom.equals(roomId, ignoreCase = true)) return null
         if (!GroupKeyStateEvent.isSignedByRoom(event, roomId)) return null
-        val state = GroupKeyStateManager.stateFrom(roomId, event) ?: return null
+        val state = GroupKeyStateManager.stateFrom(roomId, event)?.keyState ?: return null
         if (!state.chatRoomId.equals(roomId, ignoreCase = true)) return null
         return state
     }

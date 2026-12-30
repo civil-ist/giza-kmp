@@ -61,7 +61,7 @@ private const val CHAT_ROOM_SUMMARY_WITH_LAST_MESSAGE =
     "SELECT ChatRoom.id, ChatRoom.userPublicKey, ChatRoom.subject, ChatRoom.description, " +
         "CASE WHEN ChatRoom.mlsGroupState IS NULL THEN NULL ELSE '" + ChatRoom.MLS_STATE_ELIDED + "' END AS mlsGroupState, " +
         "ChatRoom.initialGiftWrapPayloadId, ChatRoom.leftGroupAt, ChatRoom.joinedGroupAt, " +
-        "ChatRoom.chronicleRequestedAt, ChatRoom.parentChatRoomId, ChatRoom.lastReadMessageId, " +
+        "ChatRoom.chronicleRequestedAt, ChatRoom.lastReadMessageId, " +
         "ChatRoom.notifications, ChatRoom.disappearingMessageSecs, ChatRoom.disappearingNoticeShownAt, " +
         "ChatRoom.blossomServerUrl, ChatRoom.createdAt, ChatRoom.updatedAt, ChatRoom.savedAt, " +
         "ChatRoom.viewedAt, ChatRoom.deletedAt, " +
@@ -134,11 +134,16 @@ interface ChatRoomDao {
      *
      * Soft-deleted rooms are excluded like everywhere else: a room the user has
      * cleared away should not reappear because its parent lists it.
+     *
+     * Read off the verified lineage, `GroupKeyStateParent`, so a room with two
+     * parents is in both lists and a room whose state this device does not hold
+     * is in neither.
      */
     @Transaction
     @Query(
         CHAT_ROOM_WITH_LAST_MESSAGE +
-            "WHERE ChatRoom.parentChatRoomId = :parentChatRoomId AND ChatRoom.deletedAt IS NULL " +
+            "WHERE ChatRoom.id IN (SELECT chatRoomId FROM GroupKeyStateParent " +
+            "WHERE parentChatRoomId = :parentChatRoomId) AND ChatRoom.deletedAt IS NULL " +
             ORDER_BY_LAST_ACTIVITY
     )
     fun observeByParentChatRoomId(parentChatRoomId: String): Flow<List<LocalChatRoom>>

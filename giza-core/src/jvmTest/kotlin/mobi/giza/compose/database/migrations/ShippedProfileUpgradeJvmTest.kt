@@ -80,9 +80,11 @@ class ShippedProfileUpgradeJvmTest {
      * for storing the Marmot rooms already on a device under their bare names
      * (docs/group-name-braces.md, Phase 3), so the upgrade crosses nineteen generated migrations
      * and the file has to come out at the last. 75 adds the read-path indexes
-     * (docs/android-performance.md, Phase 1.2).
+     * (docs/android-performance.md, Phase 1.2), and 76 moves a key state's parent onto
+     * `GroupKeyStateParent` (docs/giza-library.md, 9a). 77 adds the Bluetooth mesh's tables
+     * (docs/bluetooth-mesh.md).
      */
-    private val current = 76 // 76: the Bluetooth mesh's tables (docs/bluetooth-mesh.md)
+    private val current = 77
 
     private val directory: File = Files.createTempDirectory("giza-shipped-profile").toFile()
     private val file: File = File(directory, "aux.db")

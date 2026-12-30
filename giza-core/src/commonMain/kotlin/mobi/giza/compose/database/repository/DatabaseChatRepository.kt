@@ -86,6 +86,7 @@ import mobi.giza.compose.database.model.MarmotRouting
 import mobi.giza.compose.database.model.Participant
 import mobi.giza.compose.database.model.intermdiate.LocalChatMessage
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.database.model.intermdiate.LocalGroupKeyState
 import mobi.giza.compose.database.model.types.MarmotReindexReport
 import mobi.giza.compose.identity.Identity
 import mobi.giza.compose.identity.toKeyPair
@@ -161,14 +162,12 @@ class DatabaseChatRepository(
         ceremony: DkgSession,
         ceremonyRoom: LocalChatRoom,
         keyPair: KeyPair,
-        parentChatRoomId: HexKey?,
     ): MarmotGroupCreation.Outcome = MarmotGroupCreation.createFor(
         database = database,
         chatRepository = this,
         ceremony = ceremony,
         ceremonyRoom = ceremonyRoom,
         keyPair = keyPair,
-        parentChatRoomId = parentChatRoomId,
         signer = activeIdentity.value
             ?.takeIf { it.nostrPublicKey.equals(keyPair.pubKey.toHex(), ignoreCase = true) }
             ?.signer,
@@ -363,8 +362,8 @@ class DatabaseChatRepository(
         userPublicKey = userPublicKey,
     )
 
-    override suspend fun groupKeyState(chatRoomId: String): GroupKeyState? =
-        GroupKeyStateManager.keyStateFor(database, chatRoomId)
+    override suspend fun groupKeyState(chatRoomId: String): LocalGroupKeyState? =
+        database.groupKeyStateDao().getLocalByChatRoomId(chatRoomId)
 
     override suspend fun signedGroupKeyStateEvent(chatRoomId: String): GroupSignedEvent? = try {
         GroupKeyStateManager.signedEventFor(database, chatRoomId)
@@ -432,11 +431,11 @@ class DatabaseChatRepository(
         emptyList()
     }
 
-    override suspend fun parentOf(chatRoomId: String): HexKey? = try {
-        SubgroupManager.parentOf(database, chatRoomId)
+    override suspend fun parentsOf(chatRoomId: String): List<HexKey> = try {
+        SubgroupManager.parentsOf(database, chatRoomId)
     } catch (e: Throwable) {
-        logger.e("Error reading the parent of $chatRoomId", e)
-        null
+        logger.e("Error reading the parents of $chatRoomId", e)
+        emptyList()
     }
 
     override suspend fun groupDmRow(chatRoomId: String, userPublicKey: HexKey): mobi.giza.compose.repository.model.GroupDmRow? {
@@ -2222,7 +2221,7 @@ class DatabaseChatRepository(
     ): SharesSummary.Running? {
         val refresh = refreshes.firstOrNull { it.stage == ShareRefreshStage.COMPLETE && it.baseGeneration + 1 == generation } ?: return null
         val signed = GroupKeyStateManager.signedStateFor(database, localChatRoom.chatRoom.id)
-        if ((signed?.generation ?: 0) >= generation) return null
+        if ((signed?.keyState?.generation ?: 0) >= generation) return null
         val signing = database.frostSigningSessionDao()
         val open = signing.getOpenSessionsForKey(key.id).firstOrNull { session ->
             (session.generation ?: 0) == generation && signing.getItems(session.id).singleOrNull()

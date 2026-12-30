@@ -1244,7 +1244,7 @@ class SiblingRoomMaterializerAndAccountDevicesJvmTest {
             assertEquals(ownerA, untouchedSoftDeletedA.userPublicKey)
             assertEquals(otherDeletedAt, untouchedSoftDeletedA.deletedAt)
 
-            // Same-profile reopen of a soft-deleted room preserves metadata (createdAt, notifications, parentChatRoomId).
+            // Same-profile reopen of a soft-deleted room preserves metadata (createdAt, notifications).
             val softDeletedRoomId = "3".repeat(64)
             val createdB2 = MarmotGroupFactory.create(
                 creator = peer,
@@ -1271,7 +1271,6 @@ class SiblingRoomMaterializerAndAccountDevicesJvmTest {
                     userPublicKey = ownerB,
                     subject = "Old Subject",
                     description = null,
-                    parentChatRoomId = activeRoomId,
                     notifications = ChatRoom.NOTIFICATIONS_MUTED,
                     createdAt = originalCreatedAt,
                     joinedGroupAt = originalCreatedAt,
@@ -1294,7 +1293,6 @@ class SiblingRoomMaterializerAndAccountDevicesJvmTest {
             val reopened = assertNotNull(sharedDb.chatRoomDao().findChatRoomById(softDeletedRoomId))
             assertNull(reopened.chatRoom.deletedAt)
             assertEquals(originalCreatedAt, reopened.chatRoom.createdAt)
-            assertEquals(activeRoomId, reopened.chatRoom.parentChatRoomId)
             assertEquals(ChatRoom.NOTIFICATIONS_MUTED, reopened.chatRoom.notifications)
             assertEquals(reopenJoinAt, reopened.chatRoom.joinedGroupAt)
             assertEquals("Soft Deleted Reopen", reopened.chatRoom.subject)

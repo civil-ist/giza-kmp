@@ -692,7 +692,7 @@ produces a binding from anything but a 30436.
 
 ### Phase 4: carrying events
 
-- **Storage**, schema 75 → 76: `MeshHandoff`, `NostrEventArrival`, and `MeshPreferences` (enabled,
+- **Storage**, schema 76 → 77: `MeshHandoff`, `NostrEventArrival`, and `MeshPreferences` (enabled,
   visibility, gateway), with an AutoMigration.
 - **Outbound.** Plan handoffs in `persistAndBroadcastGiftWrap` and `MarmotDelivery.plan` (D6).
   `MeshDispatcher` sends, retries on relink, records acks and expires rows. The sweeper learns the
@@ -717,9 +717,10 @@ produces a binding from anything but a 30436.
 
 **Built.**
 
-- **Schema 76** (`AutoMigration(75, 76)`, new tables only): `MeshHandoff`, `NostrEventArrival` and
-  `MeshPreferences`, with their DAOs. Built as 75; `giza` took 75 for its indexes meanwhile, so the
-  mesh's two steps were folded into one version 76 before merging, as neither had shipped.
+- **Schema 77** (`AutoMigration(76, 77)`, new tables only): `MeshHandoff`, `NostrEventArrival` and
+  `MeshPreferences`, with their DAOs. Built as 75; `giza` took 75 for its indexes and 76 for subgroup
+  lineage meanwhile, so the mesh's two steps were folded into one version 77 before merging, as
+  neither had shipped.
 - **Outbound.** `MeshHandoffPlanner` decides and both choke points file it in their transaction.
   `persistAndBroadcastGiftWrap` owes the wrap to its recipient, never the self-copy. The Marmot path
   owes the 445 to each recipient, inside the user-message branch, so a commit or protocol round
@@ -852,7 +853,7 @@ D14 and D15. It is two PRs: 8a is the engine and storage, 8b the screens.
   - Pinned by Sonar's `private_message`, `nip17` and compression vectors.
 - **8a, the identity.** The stable mesh identity while D14 is on, the Nearby name, and the nearby
   Nostr key, stored like the mesh keys.
-- **8a, storage**, schema 76: `MeshConversation`, the mesh `ChatRoom` type,
+- **8a, storage**, schema 77: `MeshConversation`, the mesh `ChatRoom` type,
   `ChatMessage.meshMessageId`, `MeshBroadcast` with its 24-hour sweep, the bitchat outbox, and the
   block list.
 - **8a, over the internet.**
@@ -902,7 +903,7 @@ Tests:
 
 **Built: 8a storage and runtime.**
 
-- **Schema 76, kept apart from Giza's rooms.** The same version as Phase 4's tables. It adds `MeshConversation`, keyed by profile and
+- **Schema 77, kept apart from Giza's rooms.** The same version as Phase 4's tables. It adds `MeshConversation`, keyed by profile and
   fingerprint, and `MeshConversationMessage`, which carries bitchat's id as `messageId`. It also
   adds `MeshBroadcast`. This is a deviation from the plan above: there is no `ChatRoom` mesh type
   and no `ChatMessage.meshMessageId`. Giza's rooms and lines are read by some 200 files that
