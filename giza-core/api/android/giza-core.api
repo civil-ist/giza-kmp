@@ -12411,23 +12411,28 @@ public final class mobi/giza/compose/mesh/MeshStatus$Unavailable : mobi/giza/com
 }
 
 public final class mobi/giza/compose/mesh/NearbyPeer {
-	public fun <init> (Ljava/lang/String;Lmobi/giza/compose/mesh/wire/MeshId;Ljava/lang/String;Ljava/lang/String;ZZ)V
+	public fun <init> (Ljava/lang/String;Lmobi/giza/compose/mesh/wire/MeshId;Ljava/lang/String;Ljava/lang/String;ZZLjava/lang/String;Ljava/lang/String;)V
 	public final fun component1 ()Ljava/lang/String;
 	public final fun component2 ()Lmobi/giza/compose/mesh/wire/MeshId;
 	public final fun component3 ()Ljava/lang/String;
 	public final fun component4 ()Ljava/lang/String;
 	public final fun component5 ()Z
 	public final fun component6 ()Z
-	public final fun copy (Ljava/lang/String;Lmobi/giza/compose/mesh/wire/MeshId;Ljava/lang/String;Ljava/lang/String;ZZ)Lmobi/giza/compose/mesh/NearbyPeer;
-	public static synthetic fun copy$default (Lmobi/giza/compose/mesh/NearbyPeer;Ljava/lang/String;Lmobi/giza/compose/mesh/wire/MeshId;Ljava/lang/String;Ljava/lang/String;ZZILjava/lang/Object;)Lmobi/giza/compose/mesh/NearbyPeer;
+	public final fun component7 ()Ljava/lang/String;
+	public final fun component8 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;Lmobi/giza/compose/mesh/wire/MeshId;Ljava/lang/String;Ljava/lang/String;ZZLjava/lang/String;Ljava/lang/String;)Lmobi/giza/compose/mesh/NearbyPeer;
+	public static synthetic fun copy$default (Lmobi/giza/compose/mesh/NearbyPeer;Ljava/lang/String;Lmobi/giza/compose/mesh/wire/MeshId;Ljava/lang/String;Ljava/lang/String;ZZLjava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Lmobi/giza/compose/mesh/NearbyPeer;
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getClaimedNpub ()Ljava/lang/String;
 	public final fun getConnected ()Z
 	public final fun getFingerprint ()Ljava/lang/String;
 	public final fun getGiza ()Z
 	public final fun getNickname ()Ljava/lang/String;
+	public final fun getNoisePublicKey ()Ljava/lang/String;
 	public final fun getPeerId ()Lmobi/giza/compose/mesh/wire/MeshId;
+	public final fun getSigningPublicKey ()Ljava/lang/String;
 	public fun hashCode ()I
+	public final fun keys ()Lmobi/giza/compose/mesh/bitchat/BitchatPeerKeys;
 	public fun toString ()Ljava/lang/String;
 }
 
@@ -12475,6 +12480,10 @@ public final class mobi/giza/compose/mesh/bitchat/BitchatConversations {
 	public final fun markRead (Ljava/lang/String;Ljava/lang/String;JLkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun noteClaim (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun noteFavouriteSent (Ljava/lang/String;Ljava/lang/String;ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun observeBroadcasts (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
+	public final fun observeConversation (Ljava/lang/String;Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
+	public final fun observeConversations (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
+	public final fun observeMessages (Ljava/lang/String;Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public final fun outbox (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun peersWithOutbox (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun queue (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -12597,6 +12606,7 @@ public final class mobi/giza/compose/mesh/bitchat/BitchatPeerKeys {
 
 public final class mobi/giza/compose/mesh/bitchat/BitchatPeerKeys$Companion {
 	public final fun fingerprintOf ([B)Ljava/lang/String;
+	public final fun fromHex (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Lmobi/giza/compose/mesh/bitchat/BitchatPeerKeys;
 	public final fun peerIdOf (Ljava/lang/String;)Lmobi/giza/compose/mesh/wire/MeshId;
 }
 

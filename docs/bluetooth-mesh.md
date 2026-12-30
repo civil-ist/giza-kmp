@@ -946,7 +946,36 @@ Tests:
   the refusals.
 - `MeshIdentityStoreJvmTest` covers the nearby key.
 
-**Still to build in Phase 8: 8b, the screens.**
+**Built: 8b, the screens**, in `ui/composable/nearby/`:
+
+- **The Nearby settings screen** gains a bitchat section: the *Talk with bitchat users nearby*
+  switch, whose note says the nearby identity stops changing each day; the Nearby name, with a
+  24-byte limit; and a way to *Nearby people*.
+- **`NearbyPeopleScreen`** leads to the public room. It lists conversations first, then the
+  people in range who are not bound contacts. A row can show a `0x53` claim (*Says they are
+  npub1…*), that the peer uses the host app, and that they are connected. Opening someone in range
+  makes their conversation.
+- **`BitchatConversationScreen`.** Its header says the transport: *Nearby*, *Over the internet* or
+  *Waiting until you meet again*. It has favourite and block actions; blocking asks first. Each of
+  my lines shows its state, with the Bluetooth mark when it went by the mesh. Notes say what a
+  claim is worth, that they favourited you, and that the person's timer applies to this phone's
+  copies only. Opening it marks theirs read and sends read receipts where a leg is open. With the
+  mesh off, a line still waits in the outbox.
+- **`NearbyRoomScreen`** is labelled public and unencrypted above the posts. Its composer counts
+  down to 99 bytes and is disabled while the setting is off. A sender in range can be blocked from
+  their post.
+- **Routes** `NearbyPeopleRoute`, `BitchatConversationRoute` and `NearbyRoomRoute` are pushed
+  screens, each with a way back.
+- **Each screen has loading, empty, error (with retry) and loaded states.**
+
+The people list is reached from the Nearby settings only; a bitchat conversation is not in the
+chat list beside Giza's rooms, which keeps them visibly apart.
+
+**Still open in Phase 8:**
+
+- **No device run with a stock client yet.** It is needed for the legacy envelope and for long
+  public posts on Android and iOS (check 10).
+- **Media** is listed under *Later*.
 
 ### Phase 9: a nearby contact's internet
 

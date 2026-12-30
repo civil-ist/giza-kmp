@@ -1,6 +1,9 @@
 package mobi.giza.compose.ui.composable.nearby
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -10,6 +13,8 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bluetooth
+import androidx.compose.material.icons.filled.People
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -19,6 +24,7 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
@@ -28,6 +34,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
@@ -44,6 +51,15 @@ import mobi.giza.compose.mesh.MeshStatus
 import mobi.giza.compose.resources.Res
 import mobi.giza.compose.resources.cancel
 import mobi.giza.compose.resources.nearby_battery_note
+import mobi.giza.compose.resources.nearby_bitchat_chat
+import mobi.giza.compose.resources.nearby_bitchat_chat_supporting
+import mobi.giza.compose.resources.nearby_bitchat_section
+import mobi.giza.compose.resources.nearby_name
+import mobi.giza.compose.resources.nearby_name_save
+import mobi.giza.compose.resources.nearby_name_supporting
+import mobi.giza.compose.resources.nearby_name_too_long
+import mobi.giza.compose.resources.nearby_people
+import mobi.giza.compose.resources.nearby_people_supporting
 import mobi.giza.compose.resources.nearby_contacts_in_range
 import mobi.giza.compose.resources.nearby_could_not_save
 import mobi.giza.compose.resources.nearby_enabled
@@ -63,6 +79,7 @@ import mobi.giza.compose.resources.nearby_who_anyone_supporting
 import mobi.giza.compose.resources.nearby_who_contacts
 import mobi.giza.compose.resources.nearby_who_contacts_supporting
 import mobi.giza.compose.resources.travelled_over_bluetooth
+import mobi.giza.compose.ui.composable.widgets.Decorative
 import mobi.giza.compose.ui.composable.widgets.LoadingDataIndicator
 import mobi.giza.compose.ui.composable.widgets.NavigateBackButton
 import mobi.giza.compose.ui.composable.widgets.ScreenStateTransition
@@ -92,6 +109,8 @@ fun NearbySettingsScreen(
     /** True for a profile whose key is behind a remote signer: groupmates only (D4). */
     remoteSigner: Boolean,
     onNavigateBack: () -> Unit,
+    /** Opens the Nearby people list (D14), shown while talking with bitchat users is on. */
+    onOpenPeople: () -> Unit = {},
     persistenceScope: CoroutineScope? = null,
 ) {
     val preferences by remember(activeUserPublicKey) { store.observe(activeUserPublicKey) }.collectAsState(initial = null)
@@ -102,6 +121,7 @@ fun NearbySettingsScreen(
     val notify = rememberNotifier(writeScope)
     val saveFailed = stringResource(Res.string.nearby_could_not_save)
     val permissionDenied = stringResource(Res.string.nearby_permission_denied)
+    val nameTooLong = stringResource(Res.string.nearby_name_too_long, MeshSettingsStore.MAX_NEARBY_NAME_BYTES)
     val permission = rememberBluetoothPermission()
     var confirmAnyone by remember { mutableStateOf(false) }
 
@@ -175,6 +195,30 @@ fun NearbySettingsScreen(
                             supportingContent = { Text(stringResource(Res.string.nearby_gateway_supporting)) },
                             trailingContent = { Switch(checked = prefs.gateway, onCheckedChange = null) },
                         )
+                        SectionTitle(stringResource(Res.string.nearby_bitchat_section))
+                        ListItem(
+                            modifier = Modifier.toggleable(value = prefs.bitchatChat, role = Role.Switch) { on ->
+                                save { store.setBitchatChat(activeUserPublicKey, on) }
+                            },
+                            headlineContent = { Text(stringResource(Res.string.nearby_bitchat_chat)) },
+                            supportingContent = { Text(stringResource(Res.string.nearby_bitchat_chat_supporting)) },
+                            trailingContent = { Switch(checked = prefs.bitchatChat, onCheckedChange = null) },
+                        )
+                        if (prefs.bitchatChat) {
+                            NearbyNameField(prefs.nearbyName) { name ->
+                                if ((name?.trim()?.encodeToByteArray()?.size ?: 0) > MeshSettingsStore.MAX_NEARBY_NAME_BYTES) {
+                                    writeScope.launch { notify(nameTooLong) }
+                                } else {
+                                    save { store.setNearbyName(activeUserPublicKey, name) }
+                                }
+                            }
+                            ListItem(
+                                modifier = Modifier.clickable(onClick = onOpenPeople).minimumInteractiveComponentSize(),
+                                leadingContent = { Icon(Icons.Default.People, contentDescription = Decorative) },
+                                headlineContent = { Text(stringResource(Res.string.nearby_people)) },
+                                supportingContent = { Text(stringResource(Res.string.nearby_people_supporting)) },
+                            )
+                        }
                         if (remoteSigner) Note(stringResource(Res.string.nearby_remote_signer_note))
                         Note(stringResource(Res.string.nearby_battery_note))
                     }
@@ -212,6 +256,29 @@ private fun SectionTitle(text: String) {
             bottom = MaterialTheme.spacing.relatedGap,
         ),
     )
+}
+
+/** The announce nickname while talking with bitchat users is on; blank goes back to the random label. */
+@Composable
+private fun NearbyNameField(saved: String?, onSave: (String?) -> Unit) {
+    var name by remember(saved) { mutableStateOf(saved.orEmpty()) }
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = MaterialTheme.spacing.screenMargin, vertical = MaterialTheme.spacing.relatedGap),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        OutlinedTextField(
+            value = name,
+            onValueChange = { name = it },
+            modifier = Modifier.weight(1f),
+            singleLine = true,
+            label = { Text(stringResource(Res.string.nearby_name)) },
+            supportingText = { Text(stringResource(Res.string.nearby_name_supporting)) },
+            isError = name.trim().encodeToByteArray().size > MeshSettingsStore.MAX_NEARBY_NAME_BYTES,
+        )
+        TextButton(onClick = { onSave(name.ifBlank { null }) }, enabled = name != saved.orEmpty()) {
+            Text(stringResource(Res.string.nearby_name_save))
+        }
+    }
 }
 
 @Composable

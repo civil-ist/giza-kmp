@@ -71,7 +71,12 @@ data class NearbyPeer(
     /** Their announce carried Giza's marker: a Giza user who is not a contact. */
     val giza: Boolean,
     val connected: Boolean,
-)
+    /** Their Noise static key and announce key, hex: what opening a conversation with them needs. */
+    val noisePublicKey: String,
+    val signingPublicKey: String,
+) {
+    fun keys(): BitchatPeerKeys = BitchatPeerKeys.fromHex(noisePublicKey, signingPublicKey, nickname)
+}
 
 /** The relays the nearby key talks through (D14): its NIP-17 inbox and its publishing. */
 interface BitchatRelays {
@@ -315,6 +320,8 @@ class MeshRuntime(
                     NearbyPeer(
                         BitchatPeerKeys.fingerprintOf(p.noisePublicKey), p.peerId, p.nickname, claims[p.peerId], p.giza,
                         connected = engine.hasSession(p.peerId),
+                        noisePublicKey = p.noisePublicKey.toHexKey(),
+                        signingPublicKey = p.signingPublicKey.toHexKey(),
                     )
                 }
                 .sortedBy { it.nickname.lowercase() }

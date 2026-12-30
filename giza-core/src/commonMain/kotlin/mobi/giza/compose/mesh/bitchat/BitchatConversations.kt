@@ -1,7 +1,9 @@
 package mobi.giza.compose.mesh.bitchat
 
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
+import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
 import fr.acinq.bitcoin.Crypto
+import kotlinx.coroutines.flow.Flow
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.model.MeshBroadcast
 import mobi.giza.compose.database.model.MeshConversation
@@ -23,6 +25,9 @@ class BitchatPeerKeys(noisePublicKey: ByteArray, signingPublicKey: ByteArray?, v
 
     companion object {
         fun fingerprintOf(noisePublicKey: ByteArray): String = Crypto.sha256(noisePublicKey).toLowerHex()
+
+        fun fromHex(noisePublicKey: String, signingPublicKey: String?, nickname: String) =
+            BitchatPeerKeys(noisePublicKey.hexToByteArray(), signingPublicKey?.hexToByteArray(), nickname)
 
         /** The peer id a fingerprint stands for: its first eight bytes. */
         fun peerIdOf(fingerprint: String): MeshId? = MeshId.parse(fingerprint.take(MeshId.SIZE * 2))
@@ -54,6 +59,15 @@ class BitchatConversations(
     }
 
     suspend fun conversation(userPublicKey: HexKey, fingerprint: String): MeshConversation? = dao.get(userPublicKey, fingerprint)
+
+    fun observeConversations(userPublicKey: HexKey): Flow<List<MeshConversation>> = dao.observeAll(userPublicKey)
+
+    fun observeConversation(userPublicKey: HexKey, fingerprint: String): Flow<MeshConversation?> = dao.observe(userPublicKey, fingerprint)
+
+    fun observeMessages(userPublicKey: HexKey, fingerprint: String): Flow<List<MeshConversationMessage>> =
+        dao.observeMessages(userPublicKey, fingerprint)
+
+    fun observeBroadcasts(userPublicKey: HexKey): Flow<List<MeshBroadcast>> = dao.observeBroadcasts(userPublicKey)
 
     /** The conversation with [peer], made if this is the first time; its nickname and keys kept fresh. */
     suspend fun ensure(userPublicKey: HexKey, peer: BitchatPeerKeys): MeshConversation {
