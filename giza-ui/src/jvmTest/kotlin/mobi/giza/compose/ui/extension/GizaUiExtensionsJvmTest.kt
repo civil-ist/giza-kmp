@@ -6,9 +6,6 @@ import androidx.compose.material.icons.filled.List
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
@@ -25,6 +22,9 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import androidx.navigation.NavDestination.Companion.hasRoute
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.serialization.Serializable
 import mobi.giza.compose.database.model.NostrEvent
 import mobi.giza.compose.database.model.Profile
@@ -216,20 +216,21 @@ class GizaUiExtensionsJvmTest {
     @Test
     fun `a host profile action shows its supporting text under the label, and none when it has none`() =
         runDesktopComposeUiTest(400, 1400) {
-            var focus by mutableStateOf("Run a marathon")
+            val focus = MutableStateFlow<String?>("Run a marathon")
+            var askedFor: String? = null
             val goals = HostProfileAction(
                 key = "goals",
                 icon = Icons.Default.List,
                 label = { "Goals" },
                 route = { AboutRoute(it) },
-                supportingText = { focus },
+                supportingText = { key -> askedFor = key; focus },
             )
             val blank = HostProfileAction(
                 key = "blank",
                 icon = Icons.Default.List,
                 label = { "Blank" },
                 route = { AboutRoute(it) },
-                supportingText = { " " },
+                supportingText = { flowOf(" ") },
             )
             setContent {
                 GizaTheme {
@@ -255,9 +256,66 @@ class GizaUiExtensionsJvmTest {
             onNodeWithTag("host_profile_action_blank_supporting", useUnmergedTree = true).assertDoesNotExist()
             onNodeWithTag("host_profile_action_assets_supporting", useUnmergedTree = true).assertDoesNotExist()
 
-            // Read in composition: a new focus goal shows without the row being built again.
-            runOnIdle { focus = "Learn to sail" }
+            assertEquals(publicKey, askedFor)
+
+            // Collected: a new focus goal shows without the row being built again.
+            runOnIdle { focus.value = "Learn to sail" }
             onNodeWithText("Learn to sail").assertIsDisplayed()
             onNodeWithText("Run a marathon").assertDoesNotExist()
+        }
+
+    @Test
+    fun `a host's supporting text that throws shows its label alone, and the other rows still work`() =
+        runDesktopComposeUiTest(400, 1400) {
+            var navigated: Any? = null
+            val asked = HostProfileAction(
+                key = "asked",
+                icon = Icons.Default.List,
+                label = { "Asked" },
+                route = { AboutRoute(it) },
+                supportingText = { error("the host's store is closed") },
+            )
+            val running = HostProfileAction(
+                key = "running",
+                icon = Icons.Default.List,
+                label = { "Running" },
+                route = { AboutRoute(it) },
+                supportingText = { flow { emit("Shown first"); error("the host's store failed") } },
+            )
+            val fine = HostProfileAction(
+                key = "fine",
+                icon = Icons.Default.List,
+                label = { "Fine" },
+                route = { AssetsRoute(it) },
+                supportingText = { flowOf("Still here") },
+            )
+            setContent {
+                GizaTheme {
+                    ProvideSnackbarHost {
+                        CompositionLocalProvider(LocalCanSign provides true) {
+                            ActiveProfileScreen(
+                                initialActiveProfileUIState = profileState,
+                                activeUserPublicKey = publicKey,
+                                nostrEventId = profileEventId,
+                                onNavigateBack = {},
+                                onNavigateToRoute = {},
+                                onNavigateToHostRoute = { navigated = it },
+                                nostrRepository = NostrRepository.NO_OP_NOSTR_REPOSITORY,
+                                hostProfileActions = listOf(asked, running, fine),
+                            )
+                        }
+                    }
+                }
+            }
+            onNodeWithText("Asked").assertIsDisplayed()
+            onNodeWithTag("host_profile_action_asked_supporting", useUnmergedTree = true).assertDoesNotExist()
+            onNodeWithText("Running").assertIsDisplayed()
+            onNodeWithTag("host_profile_action_running_supporting", useUnmergedTree = true).assertDoesNotExist()
+            onNodeWithText("Still here").assertIsDisplayed()
+
+            onNodeWithTag("host_profile_action_asked").performClick()
+            assertEquals(AboutRoute(publicKey), navigated)
+            onNodeWithTag("host_profile_action_fine").performClick()
+            assertEquals(AssetsRoute(publicKey), navigated)
         }
 }

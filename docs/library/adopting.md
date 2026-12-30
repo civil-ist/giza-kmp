@@ -126,7 +126,8 @@ GizaApp(navController, runtime, ui = GizaUiExtensions(colorSchemes = CivilistCol
 - **Screens and items:** `GizaUiExtensions.destinations` adds the host's routes to the graph, and
   `topLevelDestinations` adds items after Messages, Search and Profile.
 - **Profile rows:** `GizaUiExtensions.profileActions` adds rows to the active profile screen; a
-  `HostProfileAction`'s `supportingText` is a line under its label, read in composition.
+  `HostProfileAction`'s `supportingText` is a line under its label: a `Flow<String?>` for the signed-in
+  key, collected by the screen. One that throws shows the label alone and is logged.
 - **Reminders:** `GizaExtensions(reminders = HostReminders)` declares daily notifications as a flow of
   `HostReminder`s -- a key (`[A-Za-z0-9._-]`, at most 64), the identity's key as 64 lowercase hex, a
   local time in whole minutes, a title and text from the host's strings, and a route key; anything else

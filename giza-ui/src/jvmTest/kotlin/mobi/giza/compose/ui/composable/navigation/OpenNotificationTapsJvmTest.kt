@@ -13,6 +13,7 @@ import androidx.navigation.toRoute
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.serialization.Serializable
 import mobi.giza.compose.notifications.NotificationTaps
+import mobi.giza.compose.ui.composable.navigation.routes.ChatRoomMessagingRoute
 import mobi.giza.compose.ui.composable.navigation.routes.HomeRoute
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -70,6 +71,7 @@ class OpenNotificationTapsJvmTest {
                 composable<HomeRoute> { Text("home for ${it.toRoute<HomeRoute>().activeUserPublicKey.take(2)}") }
                 composable<PushedRoute> { Text("pushed") }
                 composable<RoutinesRoute> { Text("routines for ${it.toRoute<RoutinesRoute>().activeUserPublicKey.take(2)}") }
+                composable<ChatRoomMessagingRoute> { Text("room ${it.toRoute<ChatRoomMessagingRoute>().chatRoomId}") }
             }
         }
         return { controller }
@@ -176,5 +178,17 @@ class OpenNotificationTapsJvmTest {
         runOnIdle { NotificationTaps.openedHostRoute(owner, "goals/routines") }
         waitForIdle()
         onNodeWithText("routines for aa").assertIsDisplayed()
+    }
+
+    @Test
+    fun `a room's tap opens its room for the signed-in key, over a pushed screen`() = runDesktopComposeUiTest {
+        val controller = graph(HomeRoute(owner))
+        runOnIdle { controller().navigate(PushedRoute(owner)) }
+        runOnIdle { NotificationTaps.opened(owner, "room-1") }
+        waitForIdle()
+        onNodeWithText("room room-1").assertIsDisplayed()
+        assertNull(NotificationTaps.pending.value)
+        runOnIdle { controller().popBackStack() }
+        onNodeWithText("pushed").assertIsDisplayed()
     }
 }

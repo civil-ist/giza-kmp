@@ -4933,14 +4933,14 @@ public final class mobi/giza/compose/ui/extension/GizaUiExtensionsKt {
 
 public final class mobi/giza/compose/ui/extension/HostProfileAction {
 	public static final field $stable I
-	public fun <init> (Ljava/lang/String;Landroidx/compose/ui/graphics/vector/ImageVector;Lkotlin/jvm/functions/Function2;ZLkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function2;)V
-	public synthetic fun <init> (Ljava/lang/String;Landroidx/compose/ui/graphics/vector/ImageVector;Lkotlin/jvm/functions/Function2;ZLkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function2;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (Ljava/lang/String;Landroidx/compose/ui/graphics/vector/ImageVector;Lkotlin/jvm/functions/Function2;ZLkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;)V
+	public synthetic fun <init> (Ljava/lang/String;Landroidx/compose/ui/graphics/vector/ImageVector;Lkotlin/jvm/functions/Function2;ZLkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun getIcon ()Landroidx/compose/ui/graphics/vector/ImageVector;
 	public final fun getKey ()Ljava/lang/String;
 	public final fun getLabel ()Lkotlin/jvm/functions/Function2;
 	public final fun getRequiresSigning ()Z
 	public final fun getRoute ()Lkotlin/jvm/functions/Function1;
-	public final fun getSupportingText ()Lkotlin/jvm/functions/Function2;
+	public final fun getSupportingText ()Lkotlin/jvm/functions/Function1;
 }
 
 public final class mobi/giza/compose/ui/extension/HostQrLogo {

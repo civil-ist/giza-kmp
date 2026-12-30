@@ -1,6 +1,13 @@
 package mobi.giza.compose.ui.extension
 
 import androidx.compose.runtime.Composable
+import co.touchlab.kermit.Logger
+import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import androidx.compose.runtime.ProvidableCompositionLocal
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
@@ -79,11 +86,30 @@ class HostProfileAction(
     /** The route this action opens for the signed-in key. */
     val route: (activeUserPublicKey: String) -> Any,
     /**
-     * A line under [label], such as what the row's screen is about now -- civil.ist's focus goal
-     * under Goals. Read in composition, so it can follow a flow; null or blank shows the label alone.
+     * A line under [label] for the signed-in key, such as what the row's screen is about now --
+     * civil.ist's focus goal under Goals. The screen collects the flow, so the line follows it; null
+     * or blank shows the label alone.
+     *
+     * A flow rather than a composable, because a composable cannot be caught: one that throws, when
+     * asked for or while it runs, is logged and the row shows its label alone, so a host's store
+     * that fails cannot take the profile screen down.
      */
-    val supportingText: @Composable () -> String? = { null },
+    val supportingText: ((activeUserPublicKey: String) -> Flow<String?>)? = null,
 )
+
+/**
+ * [HostProfileAction.supportingText] for [activeUserPublicKey], with any failure of the host's
+ * turned into no line.
+ */
+internal fun HostProfileAction.supportingTextFor(activeUserPublicKey: String): Flow<String?> {
+    val text = supportingText ?: return flowOf(null)
+    return flow { emitAll(text(activeUserPublicKey)) }
+        .catch { failure ->
+            if (failure is CancellationException) throw failure
+            Logger.withTag("HostProfileAction").e(failure) { "The supporting text of \"$key\" failed; showing its label alone" }
+            emit(null)
+        }
+}
 
 /**
  * One of a host's top-level destinations: Curare's lists, Mantra's projects.

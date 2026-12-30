@@ -269,11 +269,13 @@ class HostRemindersJvmTest {
 
     @Test
     fun `a list longer than the platforms hold keeps its first`() = runTest {
-        val many = (1..HostReminders.MAX + 5).map { reminder(key = "r$it") }
+        // Pinned: iOS keeps 64 pending notifications for an app, and the library takes half.
+        assertEquals(32, HostReminders.MAX)
+        val many = (1..37).map { reminder(key = "r$it") }
         val scheduler = Recording()
         val sync = backgroundScope.launch { HostReminderSync(Declared(MutableStateFlow(many)), scheduler).run() }
         runCurrent()
-        assertEquals(many.take(HostReminders.MAX), scheduler.calls.single().second)
+        assertEquals(many.take(32), scheduler.calls.single().second)
         sync.cancel()
     }
 
