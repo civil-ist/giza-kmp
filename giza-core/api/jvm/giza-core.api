@@ -11982,6 +11982,824 @@ public final class mobi/giza/compose/managers/WrittenOnlyRetention : mobi/giza/c
 	public fun isReleased (Lmobi/giza/compose/database/GizaDatabase;Lmobi/giza/compose/database/model/GiftWrapPayload;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 }
 
+public abstract interface class mobi/giza/compose/mesh/carrier/GizaPayload {
+	public static final field Companion Lmobi/giza/compose/mesh/carrier/GizaPayload$Companion;
+	public static final field MAX_EVENT_JSON_BYTES I
+	public fun encode ()[B
+	public fun toPlaintext ()[B
+}
+
+public final class mobi/giza/compose/mesh/carrier/GizaPayload$Binding : mobi/giza/compose/mesh/carrier/GizaPayload {
+	public fun <init> (Ljava/lang/String;)V
+	public fun encode ()[B
+	public final fun getJson ()Ljava/lang/String;
+	public fun toPlaintext ()[B
+}
+
+public final class mobi/giza/compose/mesh/carrier/GizaPayload$CarriedEvent : mobi/giza/compose/mesh/carrier/GizaPayload {
+	public fun <init> (Ljava/lang/String;)V
+	public fun encode ()[B
+	public final fun getJson ()Ljava/lang/String;
+	public fun toPlaintext ()[B
+}
+
+public final class mobi/giza/compose/mesh/carrier/GizaPayload$Companion {
+	public static final field MAX_EVENT_JSON_BYTES I
+	public final fun decode ([B)Lmobi/giza/compose/mesh/carrier/GizaPayload;
+}
+
+public final class mobi/giza/compose/mesh/carrier/GizaPayload$DefaultImpls {
+	public static fun encode (Lmobi/giza/compose/mesh/carrier/GizaPayload;)[B
+	public static fun toPlaintext (Lmobi/giza/compose/mesh/carrier/GizaPayload;)[B
+}
+
+public final class mobi/giza/compose/mesh/carrier/GizaPayload$StoredAck : mobi/giza/compose/mesh/carrier/GizaPayload {
+	public fun <init> ([B)V
+	public fun encode ()[B
+	public final fun getEventId ()[B
+	public fun toPlaintext ()[B
+}
+
+public final class mobi/giza/compose/mesh/carrier/GizaPayload$Tags : mobi/giza/compose/mesh/carrier/GizaPayload {
+	public fun <init> (Ljava/util/List;)V
+	public fun encode ()[B
+	public final fun getTags ()Ljava/util/List;
+	public fun toPlaintext ()[B
+}
+
+public final class mobi/giza/compose/mesh/engine/EngineOutput {
+	public static final field Companion Lmobi/giza/compose/mesh/engine/EngineOutput$Companion;
+	public final fun getCommands ()Ljava/util/List;
+	public final fun getEvents ()Ljava/util/List;
+}
+
+public final class mobi/giza/compose/mesh/engine/EngineOutput$Companion {
+	public final fun getEMPTY ()Lmobi/giza/compose/mesh/engine/EngineOutput;
+}
+
+public final class mobi/giza/compose/mesh/engine/MeshConfig {
+	public fun <init> ()V
+	public fun <init> (IIJJJJJJJJJIILjava/util/List;IIJIILmobi/giza/compose/mesh/wire/PeerCapabilities;)V
+	public synthetic fun <init> (IIJJJJJJJJJIILjava/util/List;IIJIILmobi/giza/compose/mesh/wire/PeerCapabilities;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()I
+	public final fun component10 ()J
+	public final fun component11 ()J
+	public final fun component12 ()I
+	public final fun component13 ()I
+	public final fun component14 ()Ljava/util/List;
+	public final fun component15 ()I
+	public final fun component16 ()I
+	public final fun component17 ()J
+	public final fun component18 ()I
+	public final fun component19 ()I
+	public final fun component2 ()I
+	public final fun component20 ()Lmobi/giza/compose/mesh/wire/PeerCapabilities;
+	public final fun component3 ()J
+	public final fun component4 ()J
+	public final fun component5 ()J
+	public final fun component6 ()J
+	public final fun component7 ()J
+	public final fun component8 ()J
+	public final fun component9 ()J
+	public final fun copy (IIJJJJJJJJJIILjava/util/List;IIJIILmobi/giza/compose/mesh/wire/PeerCapabilities;)Lmobi/giza/compose/mesh/engine/MeshConfig;
+	public static synthetic fun copy$default (Lmobi/giza/compose/mesh/engine/MeshConfig;IIJJJJJJJJJIILjava/util/List;IIJIILmobi/giza/compose/mesh/wire/PeerCapabilities;ILjava/lang/Object;)Lmobi/giza/compose/mesh/engine/MeshConfig;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAnnounceBurstMs ()Ljava/util/List;
+	public final fun getAnnounceTimeoutMs ()J
+	public final fun getCapabilities ()Lmobi/giza/compose/mesh/wire/PeerCapabilities;
+	public final fun getConnectEstablishMs ()J
+	public final fun getDefaultTtl ()I
+	public final fun getFragmentChunkSize ()I
+	public final fun getHandshakeRetryMs ()J
+	public final fun getHeartbeatMs ()J
+	public final fun getIdentityCapacity ()I
+	public final fun getIdentityProtectMs ()J
+	public final fun getLinkStaleMs ()J
+	public final fun getMaxLinks ()I
+	public final fun getMaxPendingPerPeer ()I
+	public final fun getMaxWriteBytes ()I
+	public final fun getPeerStaleMs ()J
+	public final fun getRedialBackoffMs ()J
+	public final fun getRelayBudgetPerSecond ()I
+	public final fun getResumeGapMs ()J
+	public final fun getSeenCapacity ()I
+	public final fun getTickMs ()J
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/mesh/engine/MeshEngine {
+	public fun <init> (Lmobi/giza/compose/mesh/engine/MeshIdentity;Lmobi/giza/compose/mesh/engine/MeshConfig;Lkotlin/jvm/functions/Function0;Lkotlin/random/Random;)V
+	public synthetic fun <init> (Lmobi/giza/compose/mesh/engine/MeshIdentity;Lmobi/giza/compose/mesh/engine/MeshConfig;Lkotlin/jvm/functions/Function0;Lkotlin/random/Random;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun broadcast ([B)Lkotlin/Pair;
+	public final fun broadcastSigned (I[B)Lmobi/giza/compose/mesh/engine/EngineOutput;
+	public final fun getLinkCount ()I
+	public final fun getPeerId ()Lmobi/giza/compose/mesh/wire/MeshId;
+	public final fun hasSession (Lmobi/giza/compose/mesh/wire/MeshId;)Z
+	public final fun onRadioEvent (Lmobi/giza/compose/mesh/engine/RadioEvent;J)Lmobi/giza/compose/mesh/engine/EngineOutput;
+	public final fun onTick (J)Lmobi/giza/compose/mesh/engine/EngineOutput;
+	public final fun openSession (Lmobi/giza/compose/mesh/wire/MeshId;J)Lmobi/giza/compose/mesh/engine/EngineOutput;
+	public final fun peer (Lmobi/giza/compose/mesh/wire/MeshId;)Lmobi/giza/compose/mesh/engine/MeshPeer;
+	public final fun peers ()Ljava/util/List;
+	public final fun sendPrivate (Lmobi/giza/compose/mesh/wire/MeshId;[BJ)Lkotlin/Pair;
+}
+
+public abstract interface class mobi/giza/compose/mesh/engine/MeshEvent {
+}
+
+public final class mobi/giza/compose/mesh/engine/MeshEvent$PeerLost : mobi/giza/compose/mesh/engine/MeshEvent {
+	public fun <init> (Lmobi/giza/compose/mesh/wire/MeshId;)V
+	public final fun component1 ()Lmobi/giza/compose/mesh/wire/MeshId;
+	public final fun copy (Lmobi/giza/compose/mesh/wire/MeshId;)Lmobi/giza/compose/mesh/engine/MeshEvent$PeerLost;
+	public static synthetic fun copy$default (Lmobi/giza/compose/mesh/engine/MeshEvent$PeerLost;Lmobi/giza/compose/mesh/wire/MeshId;ILjava/lang/Object;)Lmobi/giza/compose/mesh/engine/MeshEvent$PeerLost;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getPeerId ()Lmobi/giza/compose/mesh/wire/MeshId;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/mesh/engine/MeshEvent$PeerSeen : mobi/giza/compose/mesh/engine/MeshEvent {
+	public fun <init> (Lmobi/giza/compose/mesh/engine/MeshPeer;Z)V
+	public final fun getPeer ()Lmobi/giza/compose/mesh/engine/MeshPeer;
+	public final fun isNew ()Z
+}
+
+public final class mobi/giza/compose/mesh/engine/MeshEvent$PeerStateProven : mobi/giza/compose/mesh/engine/MeshEvent {
+	public fun <init> (Lmobi/giza/compose/mesh/wire/MeshId;Lmobi/giza/compose/mesh/wire/AuthenticatedPeerState;Z)V
+	public final fun getMatchesAnnounce ()Z
+	public final fun getPeerId ()Lmobi/giza/compose/mesh/wire/MeshId;
+	public final fun getState ()Lmobi/giza/compose/mesh/wire/AuthenticatedPeerState;
+}
+
+public final class mobi/giza/compose/mesh/engine/MeshEvent$PrivatePayload : mobi/giza/compose/mesh/engine/MeshEvent {
+	public fun <init> (Lmobi/giza/compose/mesh/wire/MeshId;I[B)V
+	public final fun getBody ()[B
+	public final fun getPeerId ()Lmobi/giza/compose/mesh/wire/MeshId;
+	public final fun getType ()I
+}
+
+public final class mobi/giza/compose/mesh/engine/MeshEvent$PublicMessage : mobi/giza/compose/mesh/engine/MeshEvent {
+	public fun <init> (Lmobi/giza/compose/mesh/wire/MeshId;Ljava/lang/String;[BJ)V
+	public final fun getNickname ()Ljava/lang/String;
+	public final fun getPayload ()[B
+	public final fun getPeerId ()Lmobi/giza/compose/mesh/wire/MeshId;
+	public final fun getTimestampMs ()J
+}
+
+public final class mobi/giza/compose/mesh/engine/MeshEvent$SessionEstablished : mobi/giza/compose/mesh/engine/MeshEvent {
+	public fun <init> (Lmobi/giza/compose/mesh/wire/MeshId;[B)V
+	public final fun getPeerId ()Lmobi/giza/compose/mesh/wire/MeshId;
+	public final fun getRemoteStatic ()[B
+}
+
+public final class mobi/giza/compose/mesh/engine/MeshEvent$SonarAnnounce : mobi/giza/compose/mesh/engine/MeshEvent {
+	public fun <init> (Lmobi/giza/compose/mesh/wire/MeshId;[B)V
+	public final fun getPayload ()[B
+	public final fun getPeerId ()Lmobi/giza/compose/mesh/wire/MeshId;
+}
+
+public final class mobi/giza/compose/mesh/engine/MeshIdentity {
+	public static final field Companion Lmobi/giza/compose/mesh/engine/MeshIdentity$Companion;
+	public fun <init> (Lmobi/giza/compose/mesh/noise/NoiseKeyPair;Lmobi/giza/compose/mesh/wire/MeshSigningKey;Ljava/lang/String;Z)V
+	public synthetic fun <init> (Lmobi/giza/compose/mesh/noise/NoiseKeyPair;Lmobi/giza/compose/mesh/wire/MeshSigningKey;Ljava/lang/String;ZILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun getGiza ()Z
+	public final fun getNickname ()Ljava/lang/String;
+	public final fun getNoise ()Lmobi/giza/compose/mesh/noise/NoiseKeyPair;
+	public final fun getPeerId ()Lmobi/giza/compose/mesh/wire/MeshId;
+	public final fun getSigning ()Lmobi/giza/compose/mesh/wire/MeshSigningKey;
+}
+
+public final class mobi/giza/compose/mesh/engine/MeshIdentity$Companion {
+	public final fun generate (Ljava/lang/String;Z)Lmobi/giza/compose/mesh/engine/MeshIdentity;
+	public static synthetic fun generate$default (Lmobi/giza/compose/mesh/engine/MeshIdentity$Companion;Ljava/lang/String;ZILjava/lang/Object;)Lmobi/giza/compose/mesh/engine/MeshIdentity;
+}
+
+public final class mobi/giza/compose/mesh/engine/MeshPeer {
+	public final fun getDirect ()Z
+	public final fun getGiza ()Z
+	public final fun getLastSeenMs ()J
+	public final fun getNickname ()Ljava/lang/String;
+	public final fun getNoisePublicKey ()[B
+	public final fun getPeerId ()Lmobi/giza/compose/mesh/wire/MeshId;
+	public final fun getSigningPublicKey ()[B
+}
+
+public abstract interface class mobi/giza/compose/mesh/engine/MeshRadio {
+	public abstract fun execute (Lmobi/giza/compose/mesh/engine/RadioCommand;)V
+	public abstract fun getEvents ()Lkotlinx/coroutines/flow/Flow;
+	public abstract fun start ()V
+	public abstract fun stop ()V
+}
+
+public abstract interface class mobi/giza/compose/mesh/engine/RadioCommand {
+}
+
+public final class mobi/giza/compose/mesh/engine/RadioCommand$Dial : mobi/giza/compose/mesh/engine/RadioCommand {
+	public fun <init> (Ljava/lang/String;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;)Lmobi/giza/compose/mesh/engine/RadioCommand$Dial;
+	public static synthetic fun copy$default (Lmobi/giza/compose/mesh/engine/RadioCommand$Dial;Ljava/lang/String;ILjava/lang/Object;)Lmobi/giza/compose/mesh/engine/RadioCommand$Dial;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getDevice ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/mesh/engine/RadioCommand$Disconnect : mobi/giza/compose/mesh/engine/RadioCommand {
+	public fun <init> (Ljava/lang/String;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;)Lmobi/giza/compose/mesh/engine/RadioCommand$Disconnect;
+	public static synthetic fun copy$default (Lmobi/giza/compose/mesh/engine/RadioCommand$Disconnect;Ljava/lang/String;ILjava/lang/Object;)Lmobi/giza/compose/mesh/engine/RadioCommand$Disconnect;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getLink ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/mesh/engine/RadioCommand$Write : mobi/giza/compose/mesh/engine/RadioCommand {
+	public fun <init> (Ljava/lang/String;[BJ)V
+	public synthetic fun <init> (Ljava/lang/String;[BJILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun getAfterMs ()J
+	public final fun getBytes ()[B
+	public final fun getLink ()Ljava/lang/String;
+}
+
+public abstract interface class mobi/giza/compose/mesh/engine/RadioEvent {
+}
+
+public final class mobi/giza/compose/mesh/engine/RadioEvent$DialFailed : mobi/giza/compose/mesh/engine/RadioEvent {
+	public fun <init> (Ljava/lang/String;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;)Lmobi/giza/compose/mesh/engine/RadioEvent$DialFailed;
+	public static synthetic fun copy$default (Lmobi/giza/compose/mesh/engine/RadioEvent$DialFailed;Ljava/lang/String;ILjava/lang/Object;)Lmobi/giza/compose/mesh/engine/RadioEvent$DialFailed;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getDevice ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/mesh/engine/RadioEvent$Discovered : mobi/giza/compose/mesh/engine/RadioEvent {
+	public fun <init> (Ljava/lang/String;I)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()I
+	public final fun copy (Ljava/lang/String;I)Lmobi/giza/compose/mesh/engine/RadioEvent$Discovered;
+	public static synthetic fun copy$default (Lmobi/giza/compose/mesh/engine/RadioEvent$Discovered;Ljava/lang/String;IILjava/lang/Object;)Lmobi/giza/compose/mesh/engine/RadioEvent$Discovered;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getDevice ()Ljava/lang/String;
+	public final fun getRssi ()I
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/mesh/engine/RadioEvent$LinkDown : mobi/giza/compose/mesh/engine/RadioEvent {
+	public fun <init> (Ljava/lang/String;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;)Lmobi/giza/compose/mesh/engine/RadioEvent$LinkDown;
+	public static synthetic fun copy$default (Lmobi/giza/compose/mesh/engine/RadioEvent$LinkDown;Ljava/lang/String;ILjava/lang/Object;)Lmobi/giza/compose/mesh/engine/RadioEvent$LinkDown;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getLink ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/mesh/engine/RadioEvent$LinkUp : mobi/giza/compose/mesh/engine/RadioEvent {
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;)Lmobi/giza/compose/mesh/engine/RadioEvent$LinkUp;
+	public static synthetic fun copy$default (Lmobi/giza/compose/mesh/engine/RadioEvent$LinkUp;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Lmobi/giza/compose/mesh/engine/RadioEvent$LinkUp;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getDevice ()Ljava/lang/String;
+	public final fun getLink ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/mesh/engine/RadioEvent$Received : mobi/giza/compose/mesh/engine/RadioEvent {
+	public fun <init> (Ljava/lang/String;[B)V
+	public final fun getBytes ()[B
+	public final fun getLink ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/mesh/identity/BoundPeer {
+	public fun <init> (Ljava/lang/String;Lmobi/giza/compose/mesh/wire/MeshId;J)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Lmobi/giza/compose/mesh/wire/MeshId;
+	public final fun component3 ()J
+	public final fun copy (Ljava/lang/String;Lmobi/giza/compose/mesh/wire/MeshId;J)Lmobi/giza/compose/mesh/identity/BoundPeer;
+	public static synthetic fun copy$default (Lmobi/giza/compose/mesh/identity/BoundPeer;Ljava/lang/String;Lmobi/giza/compose/mesh/wire/MeshId;JILjava/lang/Object;)Lmobi/giza/compose/mesh/identity/BoundPeer;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getExpiresAt ()J
+	public final fun getNpub ()Ljava/lang/String;
+	public final fun getPeerId ()Lmobi/giza/compose/mesh/wire/MeshId;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/mesh/identity/ContactCandidate {
+	public fun <init> (Ljava/lang/String;[B)V
+	public final fun getConversationKey ()[B
+	public final fun getPubKey ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/mesh/identity/GroupCandidate {
+	public fun <init> (Ljava/lang/String;Ljava/util/List;Ljava/util/Set;)V
+	public final fun getExporterSecrets ()Ljava/util/List;
+	public final fun getGroupId ()Ljava/lang/String;
+	public final fun getMembers ()Ljava/util/Set;
+}
+
+public final class mobi/giza/compose/mesh/identity/MeshBinding {
+	public static final field INSTANCE Lmobi/giza/compose/mesh/identity/MeshBinding;
+	public static final field KIND I
+	public static final field MAX_CLOCK_SKEW_SECONDS J
+	public static final field MAX_LIFETIME_SECONDS J
+	public static final field NOISE_TAG Ljava/lang/String;
+	public final fun expiresAt (Lcom/vitorpamplona/quartz/nip01Core/core/Event;)Ljava/lang/Long;
+	public final fun sign (Lcom/vitorpamplona/quartz/nip01Core/signers/NostrSigner;[BJJLkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun template ([BJJ)Lcom/vitorpamplona/quartz/nip01Core/signers/EventTemplate;
+	public final fun verify (Lcom/vitorpamplona/quartz/nip01Core/core/Event;[BLjava/util/Set;J)Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/mesh/identity/MeshIdentityStore {
+	public static final field INSTANCE Lmobi/giza/compose/mesh/identity/MeshIdentityStore;
+	public final fun load (Lfr/acinq/phoenix/PhoenixGlobal;)Lmobi/giza/compose/mesh/identity/MeshKeyState;
+	public final fun write (Lfr/acinq/phoenix/PhoenixGlobal;Lmobi/giza/compose/mesh/identity/MeshKeyState;)V
+}
+
+public final class mobi/giza/compose/mesh/identity/MeshKeyRotation {
+	public static final field DAYS_AHEAD I
+	public static final field INSTANCE Lmobi/giza/compose/mesh/identity/MeshKeyRotation;
+	public final fun ahead (Lmobi/giza/compose/mesh/identity/MeshKeyState;J)Lmobi/giza/compose/mesh/identity/MeshKeyState;
+	public final fun current (Lmobi/giza/compose/mesh/identity/MeshKeyState;J)Lkotlin/Pair;
+	public final fun randomNickname ()Ljava/lang/String;
+	public final fun rotateNow (Lmobi/giza/compose/mesh/identity/MeshKeyState;J)Lmobi/giza/compose/mesh/identity/MeshKeyState;
+	public final fun withStable (Lmobi/giza/compose/mesh/identity/MeshKeyState;ZJ)Lmobi/giza/compose/mesh/identity/MeshKeyState;
+}
+
+public final class mobi/giza/compose/mesh/identity/MeshKeyState {
+	public static final field Companion Lmobi/giza/compose/mesh/identity/MeshKeyState$Companion;
+	public fun <init> (ILjava/lang/String;ZLjava/util/List;Ljava/util/Map;)V
+	public synthetic fun <init> (ILjava/lang/String;ZLjava/util/List;Ljava/util/Map;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()I
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Z
+	public final fun component4 ()Ljava/util/List;
+	public final fun component5 ()Ljava/util/Map;
+	public final fun copy (ILjava/lang/String;ZLjava/util/List;Ljava/util/Map;)Lmobi/giza/compose/mesh/identity/MeshKeyState;
+	public static synthetic fun copy$default (Lmobi/giza/compose/mesh/identity/MeshKeyState;ILjava/lang/String;ZLjava/util/List;Ljava/util/Map;ILjava/lang/Object;)Lmobi/giza/compose/mesh/identity/MeshKeyState;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getBindings ()Ljava/util/Map;
+	public final fun getKeys ()Ljava/util/List;
+	public final fun getNickname ()Ljava/lang/String;
+	public final fun getStable ()Z
+	public final fun getVersion ()I
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class mobi/giza/compose/mesh/identity/MeshKeyState$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lmobi/giza/compose/mesh/identity/MeshKeyState$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lmobi/giza/compose/mesh/identity/MeshKeyState;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lmobi/giza/compose/mesh/identity/MeshKeyState;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class mobi/giza/compose/mesh/identity/MeshKeyState$Companion {
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class mobi/giza/compose/mesh/identity/MeshPeerDirectory {
+	public fun <init> ()V
+	public final fun bind (Lmobi/giza/compose/mesh/identity/BoundPeer;)V
+	public final fun clear ()V
+	public final fun expire (J)V
+	public final fun forget (Lmobi/giza/compose/mesh/wire/MeshId;)V
+	public final fun getByNpub ()Lkotlinx/coroutines/flow/StateFlow;
+	public final fun npubOf (Lmobi/giza/compose/mesh/wire/MeshId;J)Ljava/lang/String;
+	public final fun peersOf (Ljava/lang/String;J)Ljava/util/Set;
+}
+
+public final class mobi/giza/compose/mesh/identity/MeshPresence {
+	public fun <init> ([BLmobi/giza/compose/mesh/identity/MeshPeerDirectory;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/random/Random;)V
+	public synthetic fun <init> ([BLmobi/giza/compose/mesh/identity/MeshPeerDirectory;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/random/Random;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun onEvent (Lmobi/giza/compose/mesh/engine/MeshEvent;Lmobi/giza/compose/mesh/engine/MeshEngine;JJ)Ljava/util/List;
+}
+
+public final class mobi/giza/compose/mesh/identity/PresenceMatch {
+	public fun <init> (Ljava/util/Set;Ljava/util/Set;)V
+	public final fun acceptable (Ljava/util/List;)Ljava/util/Set;
+	public final fun component1 ()Ljava/util/Set;
+	public final fun component2 ()Ljava/util/Set;
+	public final fun copy (Ljava/util/Set;Ljava/util/Set;)Lmobi/giza/compose/mesh/identity/PresenceMatch;
+	public static synthetic fun copy$default (Lmobi/giza/compose/mesh/identity/PresenceMatch;Ljava/util/Set;Ljava/util/Set;ILjava/lang/Object;)Lmobi/giza/compose/mesh/identity/PresenceMatch;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getContacts ()Ljava/util/Set;
+	public final fun getGroups ()Ljava/util/Set;
+	public fun hashCode ()I
+	public final fun isEmpty ()Z
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/mesh/identity/PresenceTagger {
+	public fun <init> (Ljava/util/List;Ljava/util/List;)V
+	public final fun match (Ljava/util/List;[BJ)Lmobi/giza/compose/mesh/identity/PresenceMatch;
+	public final fun ours ([BJLkotlin/random/Random;)Ljava/util/List;
+	public static synthetic fun ours$default (Lmobi/giza/compose/mesh/identity/PresenceTagger;[BJLkotlin/random/Random;ILjava/lang/Object;)Ljava/util/List;
+}
+
+public final class mobi/giza/compose/mesh/identity/PresenceTags {
+	public static final field EXPORTER_LABEL Ljava/lang/String;
+	public static final field INSTANCE Lmobi/giza/compose/mesh/identity/PresenceTags;
+	public static final field MAX_TAGS I
+	public static final field TAG_BYTES I
+	public final fun contactTag ([BJ[B)[B
+	public final fun decode ([B)Ljava/util/List;
+	public final fun encode (Ljava/util/List;)[B
+	public final fun groupTag ([BJ[B)[B
+	public final fun padded (Ljava/util/List;Lkotlin/random/Random;)Ljava/util/List;
+	public static synthetic fun padded$default (Lmobi/giza/compose/mesh/identity/PresenceTags;Ljava/util/List;Lkotlin/random/Random;ILjava/lang/Object;)Ljava/util/List;
+	public final fun utcDay (J)J
+}
+
+public final class mobi/giza/compose/mesh/identity/StoredMeshKey {
+	public static final field Companion Lmobi/giza/compose/mesh/identity/StoredMeshKey$Companion;
+	public fun <init> (JLjava/lang/String;Ljava/lang/String;)V
+	public final fun component1 ()J
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Ljava/lang/String;
+	public final fun copy (JLjava/lang/String;Ljava/lang/String;)Lmobi/giza/compose/mesh/identity/StoredMeshKey;
+	public static synthetic fun copy$default (Lmobi/giza/compose/mesh/identity/StoredMeshKey;JLjava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Lmobi/giza/compose/mesh/identity/StoredMeshKey;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getDay ()J
+	public final fun getNoisePrivate ()Ljava/lang/String;
+	public final fun getSigningSeed ()Ljava/lang/String;
+	public fun hashCode ()I
+	public final fun toIdentity (Ljava/lang/String;Z)Lmobi/giza/compose/mesh/engine/MeshIdentity;
+	public static synthetic fun toIdentity$default (Lmobi/giza/compose/mesh/identity/StoredMeshKey;Ljava/lang/String;ZILjava/lang/Object;)Lmobi/giza/compose/mesh/engine/MeshIdentity;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final synthetic class mobi/giza/compose/mesh/identity/StoredMeshKey$$serializer : kotlinx/serialization/internal/GeneratedSerializer {
+	public static final field INSTANCE Lmobi/giza/compose/mesh/identity/StoredMeshKey$$serializer;
+	public final fun childSerializers ()[Lkotlinx/serialization/KSerializer;
+	public synthetic fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Ljava/lang/Object;
+	public final fun deserialize (Lkotlinx/serialization/encoding/Decoder;)Lmobi/giza/compose/mesh/identity/StoredMeshKey;
+	public final fun getDescriptor ()Lkotlinx/serialization/descriptors/SerialDescriptor;
+	public synthetic fun serialize (Lkotlinx/serialization/encoding/Encoder;Ljava/lang/Object;)V
+	public final fun serialize (Lkotlinx/serialization/encoding/Encoder;Lmobi/giza/compose/mesh/identity/StoredMeshKey;)V
+	public fun typeParametersSerializers ()[Lkotlinx/serialization/KSerializer;
+}
+
+public final class mobi/giza/compose/mesh/identity/StoredMeshKey$Companion {
+	public final fun generate (J)Lmobi/giza/compose/mesh/identity/StoredMeshKey;
+	public final fun serializer ()Lkotlinx/serialization/KSerializer;
+}
+
+public final class mobi/giza/compose/mesh/noise/NoiseException : java/lang/Exception {
+	public fun <init> (Ljava/lang/String;)V
+}
+
+public final class mobi/giza/compose/mesh/noise/NoiseHandshake {
+	public static final field Companion Lmobi/giza/compose/mesh/noise/NoiseHandshake$Companion;
+	public static final field PROTOCOL_NAME Ljava/lang/String;
+	public final fun finish ()Lmobi/giza/compose/mesh/noise/NoiseSession;
+	public final fun getHandshakeHash ()[B
+	public final fun getRemoteStatic ()[B
+	public final fun isFinished ()Z
+	public final fun isInitiator ()Z
+	public final fun isMyTurn ()Z
+	public final fun readMessage ([B)[B
+	public final fun writeMessage ([B)[B
+	public static synthetic fun writeMessage$default (Lmobi/giza/compose/mesh/noise/NoiseHandshake;[BILjava/lang/Object;)[B
+}
+
+public final class mobi/giza/compose/mesh/noise/NoiseHandshake$Companion {
+	public final fun initiator (Lmobi/giza/compose/mesh/noise/NoiseKeyPair;[B)Lmobi/giza/compose/mesh/noise/NoiseHandshake;
+	public static synthetic fun initiator$default (Lmobi/giza/compose/mesh/noise/NoiseHandshake$Companion;Lmobi/giza/compose/mesh/noise/NoiseKeyPair;[BILjava/lang/Object;)Lmobi/giza/compose/mesh/noise/NoiseHandshake;
+	public final fun responder (Lmobi/giza/compose/mesh/noise/NoiseKeyPair;[B)Lmobi/giza/compose/mesh/noise/NoiseHandshake;
+	public static synthetic fun responder$default (Lmobi/giza/compose/mesh/noise/NoiseHandshake$Companion;Lmobi/giza/compose/mesh/noise/NoiseKeyPair;[BILjava/lang/Object;)Lmobi/giza/compose/mesh/noise/NoiseHandshake;
+}
+
+public final class mobi/giza/compose/mesh/noise/NoiseKeyPair {
+	public static final field Companion Lmobi/giza/compose/mesh/noise/NoiseKeyPair$Companion;
+	public static final field DH_LEN I
+	public fun <init> ([B[B)V
+	public final fun getPublicKey ()[B
+	public final fun privateKey ()[B
+}
+
+public final class mobi/giza/compose/mesh/noise/NoiseKeyPair$Companion {
+	public final fun fromPrivate ([B)Lmobi/giza/compose/mesh/noise/NoiseKeyPair;
+	public final fun generate ()Lmobi/giza/compose/mesh/noise/NoiseKeyPair;
+}
+
+public final class mobi/giza/compose/mesh/noise/NoiseSession {
+	public static final field Companion Lmobi/giza/compose/mesh/noise/NoiseSession$Companion;
+	public static final field MAX_NONCE J
+	public static final field NONCE_PREFIX_BYTES I
+	public static final field REPLAY_WINDOW_SIZE I
+	public static final field TAG_BYTES I
+	public final fun decrypt ([B)[B
+	public final fun encrypt ([B)[B
+	public final fun getHandshakeHash ()[B
+	public final fun getNeedsRekey ()Z
+	public final fun getRemoteStatic ()[B
+}
+
+public final class mobi/giza/compose/mesh/noise/NoiseSession$Companion {
+}
+
+public final class mobi/giza/compose/mesh/wire/Announce {
+	public static final field Companion Lmobi/giza/compose/mesh/wire/Announce$Companion;
+	public static final field GIZA_MARKER_TLV I
+	public static final field GIZA_MARKER_VERSION I
+	public fun <init> (Ljava/lang/String;[B[BLjava/util/List;Lmobi/giza/compose/mesh/wire/PeerCapabilities;Ljava/lang/String;Ljava/util/List;)V
+	public synthetic fun <init> (Ljava/lang/String;[B[BLjava/util/List;Lmobi/giza/compose/mesh/wire/PeerCapabilities;Ljava/lang/String;Ljava/util/List;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun derivesTo (Lmobi/giza/compose/mesh/wire/MeshId;)Z
+	public final fun encode ()[B
+	public final fun getBridgeGeohash ()Ljava/lang/String;
+	public final fun getCapabilities ()Lmobi/giza/compose/mesh/wire/PeerCapabilities;
+	public final fun getDirectNeighbors ()Ljava/util/List;
+	public final fun getNickname ()Ljava/lang/String;
+	public final fun getNoisePublicKey ()[B
+	public final fun getSigningPublicKey ()[B
+	public final fun getUnknownTlvs ()Ljava/util/List;
+	public final fun isGiza ()Z
+	public final fun withGizaMarker ()Lmobi/giza/compose/mesh/wire/Announce;
+}
+
+public final class mobi/giza/compose/mesh/wire/Announce$Companion {
+	public final fun decode ([B)Lmobi/giza/compose/mesh/wire/Announce;
+}
+
+public final class mobi/giza/compose/mesh/wire/AuthenticatedPeerState {
+	public static final field Companion Lmobi/giza/compose/mesh/wire/AuthenticatedPeerState$Companion;
+	public fun <init> (Lmobi/giza/compose/mesh/wire/PeerCapabilities;[B)V
+	public final fun encode ()[B
+	public final fun getCapabilities ()Lmobi/giza/compose/mesh/wire/PeerCapabilities;
+	public final fun getSigningPublicKey ()[B
+}
+
+public final class mobi/giza/compose/mesh/wire/AuthenticatedPeerState$Companion {
+	public final fun decode ([B)Lmobi/giza/compose/mesh/wire/AuthenticatedPeerState;
+}
+
+public final class mobi/giza/compose/mesh/wire/Fragment {
+	public static final field Companion Lmobi/giza/compose/mesh/wire/Fragment$Companion;
+	public static final field HEADER_SIZE I
+	public static final field MAX_FRAGMENTS I
+	public fun <init> (Lmobi/giza/compose/mesh/wire/MeshId;III[B)V
+	public final fun encodePayload ()[B
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getChunk ()[B
+	public final fun getFragmentId ()Lmobi/giza/compose/mesh/wire/MeshId;
+	public final fun getIndex ()I
+	public final fun getOriginalType ()I
+	public final fun getTotal ()I
+	public fun hashCode ()I
+}
+
+public final class mobi/giza/compose/mesh/wire/Fragment$Companion {
+	public final fun decodePayload ([B)Lmobi/giza/compose/mesh/wire/Fragment;
+	public final fun split ([BLmobi/giza/compose/mesh/wire/MeshId;II)Ljava/util/List;
+}
+
+public final class mobi/giza/compose/mesh/wire/FragmentReassembler {
+	public static final field Companion Lmobi/giza/compose/mesh/wire/FragmentReassembler$Companion;
+	public static final field MAX_STREAMS I
+	public static final field MAX_STREAM_BYTES I
+	public static final field MAX_TOTAL_STREAM_BYTES I
+	public static final field STREAM_EVICT_PROTECT_MS J
+	public static final field STREAM_IDLE_TIMEOUT_MS J
+	public static final field STREAM_MAX_LIFETIME_MS J
+	public fun <init> ()V
+	public final fun add (Lmobi/giza/compose/mesh/wire/MeshId;Lmobi/giza/compose/mesh/wire/Fragment;J)[B
+	public final fun getBufferedBytes ()I
+	public final fun getStreams ()I
+	public final fun sweep (J)V
+}
+
+public final class mobi/giza/compose/mesh/wire/FragmentReassembler$Companion {
+}
+
+public final class mobi/giza/compose/mesh/wire/MeshCompression {
+	public static final field INSTANCE Lmobi/giza/compose/mesh/wire/MeshCompression;
+	public static final field LEVEL I
+	public static final field THRESHOLD_BYTES I
+	public final fun compress ([B)[B
+	public final fun decompress ([BI)[B
+	public final fun shouldCompress ([B)Z
+}
+
+public final class mobi/giza/compose/mesh/wire/MeshId {
+	public static final field Companion Lmobi/giza/compose/mesh/wire/MeshId$Companion;
+	public static final field SIZE I
+	public fun <init> ([B)V
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getHex ()Ljava/lang/String;
+	public fun hashCode ()I
+	public final fun toByteArray ()[B
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/mesh/wire/MeshId$Companion {
+	public final fun fit ([B)Lmobi/giza/compose/mesh/wire/MeshId;
+	public final fun getBROADCAST ()Lmobi/giza/compose/mesh/wire/MeshId;
+	public final fun ofNoiseKey ([B)Lmobi/giza/compose/mesh/wire/MeshId;
+	public final fun parse (Ljava/lang/String;)Lmobi/giza/compose/mesh/wire/MeshId;
+}
+
+public final class mobi/giza/compose/mesh/wire/MeshPacket {
+	public static final field Companion Lmobi/giza/compose/mesh/wire/MeshPacket$Companion;
+	public static final field SIGNATURE_SIZE I
+	public fun <init> (IIIJLmobi/giza/compose/mesh/wire/MeshId;Lmobi/giza/compose/mesh/wire/MeshId;Ljava/util/List;[B[BZLmobi/giza/compose/mesh/wire/WirePayload;)V
+	public synthetic fun <init> (IIIJLmobi/giza/compose/mesh/wire/MeshId;Lmobi/giza/compose/mesh/wire/MeshId;Ljava/util/List;[B[BZLmobi/giza/compose/mesh/wire/WirePayload;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun copy (I[BZLmobi/giza/compose/mesh/wire/MeshId;)Lmobi/giza/compose/mesh/wire/MeshPacket;
+	public static synthetic fun copy$default (Lmobi/giza/compose/mesh/wire/MeshPacket;I[BZLmobi/giza/compose/mesh/wire/MeshId;ILjava/lang/Object;)Lmobi/giza/compose/mesh/wire/MeshPacket;
+	public final fun encode ()[B
+	public final fun encode (Lmobi/giza/compose/mesh/wire/PaddingPolicy;)[B
+	public final fun encodeUnpadded ()[B
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getPayload ()[B
+	public final fun getRecipientId ()Lmobi/giza/compose/mesh/wire/MeshId;
+	public final fun getRoute ()Ljava/util/List;
+	public final fun getSenderId ()Lmobi/giza/compose/mesh/wire/MeshId;
+	public final fun getSignature ()[B
+	public final fun getTimestamp ()J
+	public final fun getTtl ()I
+	public final fun getType ()I
+	public final fun getVersion ()I
+	public final fun getWirePayload ()Lmobi/giza/compose/mesh/wire/WirePayload;
+	public fun hashCode ()I
+	public final fun isRsr ()Z
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/mesh/wire/MeshPacket$Companion {
+	public final fun decode ([B)Lmobi/giza/compose/mesh/wire/MeshPacket;
+	public final fun decodeOrNull ([B)Lmobi/giza/compose/mesh/wire/MeshPacket;
+}
+
+public final class mobi/giza/compose/mesh/wire/MeshPadding {
+	public static final field INSTANCE Lmobi/giza/compose/mesh/wire/MeshPadding;
+	public final fun getBLOCK_SIZES ()[I
+	public final fun optimalBlockSize (I)I
+	public final fun pad ([BI)[B
+	public final fun unpad ([B)[B
+}
+
+public final class mobi/giza/compose/mesh/wire/MeshSigningKey {
+	public static final field Companion Lmobi/giza/compose/mesh/wire/MeshSigningKey$Companion;
+	public final fun getPublicKey ()[B
+	public final fun seed ()[B
+	public final fun sign ([B)[B
+}
+
+public final class mobi/giza/compose/mesh/wire/MeshSigningKey$Companion {
+	public final fun fromSeed ([B)Lmobi/giza/compose/mesh/wire/MeshSigningKey;
+	public final fun generate ()Lmobi/giza/compose/mesh/wire/MeshSigningKey;
+}
+
+public final class mobi/giza/compose/mesh/wire/MeshWireException : java/lang/Exception {
+	public fun <init> (Ljava/lang/String;)V
+}
+
+public final class mobi/giza/compose/mesh/wire/MessageType {
+	public static final field ANNOUNCE I
+	public static final field ANNOUNCE_V2 I
+	public static final field BOARD_POST I
+	public static final field COURIER_ENVELOPE I
+	public static final field FILE_TRANSFER I
+	public static final field FRAGMENT I
+	public static final field GROUP_MESSAGE I
+	public static final field INSTANCE Lmobi/giza/compose/mesh/wire/MessageType;
+	public static final field LEAVE I
+	public static final field MESSAGE I
+	public static final field NOISE_ENCRYPTED I
+	public static final field NOISE_HANDSHAKE I
+	public static final field NOSTR_CARRIER I
+	public static final field PING I
+	public static final field PONG I
+	public static final field PREKEY_BUNDLE I
+	public static final field REQUEST_SYNC I
+	public static final field SONAR_ANNOUNCE I
+	public static final field VOICE_FRAME I
+}
+
+public final class mobi/giza/compose/mesh/wire/NoisePayloadType {
+	public static final field AUTHENTICATED_PEER_STATE I
+	public static final field DELIVERED I
+	public static final field GIZA I
+	public static final field GROUP_INVITE I
+	public static final field GROUP_KEY_UPDATE I
+	public static final field INSTANCE Lmobi/giza/compose/mesh/wire/NoisePayloadType;
+	public static final field PRERELEASE_PRIVATE_FILE I
+	public static final field PRIVATE_FILE I
+	public static final field PRIVATE_MESSAGE I
+	public static final field READ_RECEIPT I
+	public static final field VERIFY_CHALLENGE I
+	public static final field VERIFY_RESPONSE I
+	public static final field VOICE_FRAME I
+	public static final field VOUCH I
+	public final fun frame (I[B)[B
+	public final fun split ([B)Lkotlin/Pair;
+}
+
+public final class mobi/giza/compose/mesh/wire/PacketFlags {
+	public static final field HAS_RECIPIENT I
+	public static final field HAS_ROUTE I
+	public static final field HAS_SIGNATURE I
+	public static final field INSTANCE Lmobi/giza/compose/mesh/wire/PacketFlags;
+	public static final field IS_COMPRESSED I
+	public static final field IS_RSR I
+}
+
+public final class mobi/giza/compose/mesh/wire/PacketSigning {
+	public static final field INSTANCE Lmobi/giza/compose/mesh/wire/PacketSigning;
+	public final fun preimage (Lmobi/giza/compose/mesh/wire/MeshPacket;)[B
+	public final fun sign (Lmobi/giza/compose/mesh/wire/MeshPacket;Lmobi/giza/compose/mesh/wire/MeshSigningKey;)Lmobi/giza/compose/mesh/wire/MeshPacket;
+	public final fun verify (Lmobi/giza/compose/mesh/wire/MeshPacket;[B)Z
+}
+
+public final class mobi/giza/compose/mesh/wire/PaddingPolicy : java/lang/Enum {
+	public static final field ALWAYS Lmobi/giza/compose/mesh/wire/PaddingPolicy;
+	public static final field NEVER Lmobi/giza/compose/mesh/wire/PaddingPolicy;
+	public static final field NOISE_ONLY Lmobi/giza/compose/mesh/wire/PaddingPolicy;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public final fun pads (I)Z
+	public static fun valueOf (Ljava/lang/String;)Lmobi/giza/compose/mesh/wire/PaddingPolicy;
+	public static fun values ()[Lmobi/giza/compose/mesh/wire/PaddingPolicy;
+}
+
+public final class mobi/giza/compose/mesh/wire/PayloadLimits {
+	public static final field INSTANCE Lmobi/giza/compose/mesh/wire/PayloadLimits;
+	public static final field MAX_DEFLATE_RATIO I
+	public static final field MAX_FILE_CONTENT_BYTES I
+	public static final field MAX_FRAMED_FILE_BYTES I
+	public final fun maxPayloadBytes (I)I
+}
+
+public final class mobi/giza/compose/mesh/wire/PeerCapabilities {
+	public static final field Companion Lmobi/giza/compose/mesh/wire/PeerCapabilities$Companion;
+	public fun <init> (J)V
+	public final fun component1 ()J
+	public final fun contains (Lmobi/giza/compose/mesh/wire/PeerCapabilities;)Z
+	public final fun copy (J)Lmobi/giza/compose/mesh/wire/PeerCapabilities;
+	public static synthetic fun copy$default (Lmobi/giza/compose/mesh/wire/PeerCapabilities;JILjava/lang/Object;)Lmobi/giza/compose/mesh/wire/PeerCapabilities;
+	public final fun encoded ()[B
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getRaw ()J
+	public fun hashCode ()I
+	public final fun plus (Lmobi/giza/compose/mesh/wire/PeerCapabilities;)Lmobi/giza/compose/mesh/wire/PeerCapabilities;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/mesh/wire/PeerCapabilities$Companion {
+	public final fun decode ([B)Lmobi/giza/compose/mesh/wire/PeerCapabilities;
+	public final fun getNONE ()Lmobi/giza/compose/mesh/wire/PeerCapabilities;
+	public final fun getPRIVATE_MEDIA ()Lmobi/giza/compose/mesh/wire/PeerCapabilities;
+	public final fun getPRIVATE_MEDIA_RECEIPTS ()Lmobi/giza/compose/mesh/wire/PeerCapabilities;
+	public final fun isCanonical ([B)Z
+}
+
+public final class mobi/giza/compose/mesh/wire/SonarAnnounce {
+	public static final field CALLS I
+	public static final field Companion Lmobi/giza/compose/mesh/wire/SonarAnnounce$Companion;
+	public static final field MARMOT_DM I
+	public static final field PAYMENTS I
+	public static final field VERSION I
+	public fun <init> ([BILjava/lang/String;Ljava/lang/String;I)V
+	public synthetic fun <init> ([BILjava/lang/String;Ljava/lang/String;IILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun encode ()[B
+	public final fun getBip353 ()Ljava/lang/String;
+	public final fun getBolt12Offer ()Ljava/lang/String;
+	public final fun getCapabilities ()I
+	public final fun getNpub ()[B
+	public final fun getVersion ()I
+}
+
+public final class mobi/giza/compose/mesh/wire/SonarAnnounce$Companion {
+	public final fun decode ([B)Lmobi/giza/compose/mesh/wire/SonarAnnounce;
+}
+
+public final class mobi/giza/compose/mesh/wire/UnknownTlv {
+	public fun <init> (I[B)V
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getType ()I
+	public final fun getValue ()[B
+	public fun hashCode ()I
+}
+
+public final class mobi/giza/compose/mesh/wire/WirePayload {
+	public final fun getBytes ()[B
+	public final fun getCompressed ()Z
+}
+
 public final class mobi/giza/compose/network/LinkPreviewFetcher {
 	public static final field CACHE_ENTRIES I
 	public static final field Companion Lmobi/giza/compose/network/LinkPreviewFetcher$Companion;
