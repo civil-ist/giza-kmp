@@ -160,6 +160,7 @@ class ProposalListViewModelJvmTest {
     /** One event of a session's batch, readable so the row can name it. */
     private fun item(sessionId: String, itemIndex: Int) = FrostSigningItem(
         sessionId = sessionId,
+        userPublicKey = bob,
         itemIndex = itemIndex,
         unsignedEventJson = """{"id":"${"e".repeat(64)}","pubkey":"$chatRoomId",""" +
             """"created_at":1700000000,"kind":1,"tags":[],"content":"a chapter","sig":""}""",

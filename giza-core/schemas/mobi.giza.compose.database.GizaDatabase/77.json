@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 77,
-    "identityHash": "6aaf15ee60a8f0b6f26cf7b415fa91db",
+    "identityHash": "2ed6e46c3e08e1f18399a6b539c4ee9b",
     "entities": [
       {
         "tableName": "BroadcastNostrEventReceipt",
@@ -2711,11 +2711,17 @@
       },
       {
         "tableName": "ConfederationSigning",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`sessionId` TEXT NOT NULL, `rumorJson` TEXT, `invitationJson` TEXT, `refusal` TEXT, `createdAt` INTEGER NOT NULL, PRIMARY KEY(`sessionId`), FOREIGN KEY(`sessionId`) REFERENCES `FrostSigningSession`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`sessionId` TEXT NOT NULL, `userPublicKey` TEXT NOT NULL, `rumorJson` TEXT, `invitationJson` TEXT, `refusal` TEXT, `createdAt` INTEGER NOT NULL, PRIMARY KEY(`sessionId`, `userPublicKey`), FOREIGN KEY(`sessionId`, `userPublicKey`) REFERENCES `FrostSigningSession`(`id`, `userPublicKey`) ON UPDATE NO ACTION ON DELETE CASCADE )",
         "fields": [
           {
             "fieldPath": "sessionId",
             "columnName": "sessionId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "userPublicKey",
+            "columnName": "userPublicKey",
             "affinity": "TEXT",
             "notNull": true
           },
@@ -2744,7 +2750,8 @@
         "primaryKey": {
           "autoGenerate": false,
           "columnNames": [
-            "sessionId"
+            "sessionId",
+            "userPublicKey"
           ]
         },
         "foreignKeys": [
@@ -2753,10 +2760,12 @@
             "onDelete": "CASCADE",
             "onUpdate": "NO ACTION",
             "columns": [
-              "sessionId"
+              "sessionId",
+              "userPublicKey"
             ],
             "referencedColumns": [
-              "id"
+              "id",
+              "userPublicKey"
             ]
           }
         ]
@@ -2793,11 +2802,17 @@
       },
       {
         "tableName": "DkgParticipantMessage",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`sessionId` TEXT NOT NULL, `participantPublicKey` TEXT NOT NULL, `kind` INTEGER NOT NULL, `payload` TEXT NOT NULL, `keyPackageEventId` TEXT, `createdAt` INTEGER NOT NULL, PRIMARY KEY(`sessionId`, `participantPublicKey`, `kind`), FOREIGN KEY(`sessionId`) REFERENCES `DkgSession`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`sessionId` TEXT NOT NULL, `userPublicKey` TEXT NOT NULL, `participantPublicKey` TEXT NOT NULL, `kind` INTEGER NOT NULL, `payload` TEXT NOT NULL, `keyPackageEventId` TEXT, `createdAt` INTEGER NOT NULL, PRIMARY KEY(`sessionId`, `userPublicKey`, `participantPublicKey`, `kind`), FOREIGN KEY(`sessionId`, `userPublicKey`) REFERENCES `DkgSession`(`id`, `userPublicKey`) ON UPDATE NO ACTION ON DELETE CASCADE )",
         "fields": [
           {
             "fieldPath": "sessionId",
             "columnName": "sessionId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "userPublicKey",
+            "columnName": "userPublicKey",
             "affinity": "TEXT",
             "notNull": true
           },
@@ -2835,19 +2850,21 @@
           "autoGenerate": false,
           "columnNames": [
             "sessionId",
+            "userPublicKey",
             "participantPublicKey",
             "kind"
           ]
         },
         "indices": [
           {
-            "name": "index_DkgParticipantMessage_sessionId",
+            "name": "index_DkgParticipantMessage_sessionId_userPublicKey",
             "unique": false,
             "columnNames": [
-              "sessionId"
+              "sessionId",
+              "userPublicKey"
             ],
             "orders": [],
-            "createSql": "CREATE INDEX IF NOT EXISTS `index_DkgParticipantMessage_sessionId` ON `${TABLE_NAME}` (`sessionId`)"
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_DkgParticipantMessage_sessionId_userPublicKey` ON `${TABLE_NAME}` (`sessionId`, `userPublicKey`)"
           }
         ],
         "foreignKeys": [
@@ -2856,17 +2873,19 @@
             "onDelete": "CASCADE",
             "onUpdate": "NO ACTION",
             "columns": [
-              "sessionId"
+              "sessionId",
+              "userPublicKey"
             ],
             "referencedColumns": [
-              "id"
+              "id",
+              "userPublicKey"
             ]
           }
         ]
       },
       {
         "tableName": "DkgSession",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `chatRoomId` TEXT NOT NULL, `coordinatorPublicKey` TEXT NOT NULL, `userPublicKey` TEXT NOT NULL, `threshold` INTEGER NOT NULL, `participantCount` INTEGER NOT NULL, `participantPublicKeys` TEXT, `subject` TEXT, `walletPolicy` TEXT, `stage` TEXT NOT NULL, `hostPublicKey` TEXT NOT NULL, `round1Random` TEXT NOT NULL, `round2AuxRandom` TEXT NOT NULL, `coordinatorRound1` TEXT, `certificate` TEXT, `thresholdPublicKey` TEXT, `secretShare` TEXT, `publicShares` TEXT, `recoveryData` TEXT, `failureReason` TEXT, `hostKeyApprovedAt` INTEGER, `round1ApprovedAt` INTEGER, `round2ApprovedAt` INTEGER, `approvalRequestedThrough` TEXT, `parentChatRoomId` TEXT, `origin` TEXT NOT NULL DEFAULT 'CEREMONY', `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, `savedAt` INTEGER NOT NULL, PRIMARY KEY(`id`), FOREIGN KEY(`chatRoomId`) REFERENCES `ChatRoom`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `chatRoomId` TEXT NOT NULL, `coordinatorPublicKey` TEXT NOT NULL, `userPublicKey` TEXT NOT NULL, `threshold` INTEGER NOT NULL, `participantCount` INTEGER NOT NULL, `participantPublicKeys` TEXT, `subject` TEXT, `walletPolicy` TEXT, `stage` TEXT NOT NULL, `hostPublicKey` TEXT NOT NULL, `round1Random` TEXT NOT NULL, `round2AuxRandom` TEXT NOT NULL, `coordinatorRound1` TEXT, `certificate` TEXT, `thresholdPublicKey` TEXT, `secretShare` TEXT, `publicShares` TEXT, `recoveryData` TEXT, `failureReason` TEXT, `hostKeyApprovedAt` INTEGER, `round1ApprovedAt` INTEGER, `round2ApprovedAt` INTEGER, `approvalRequestedThrough` TEXT, `parentChatRoomId` TEXT, `origin` TEXT NOT NULL DEFAULT 'CEREMONY', `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, `savedAt` INTEGER NOT NULL, PRIMARY KEY(`id`, `userPublicKey`), FOREIGN KEY(`chatRoomId`) REFERENCES `ChatRoom`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
         "fields": [
           {
             "fieldPath": "id",
@@ -3032,7 +3051,8 @@
         "primaryKey": {
           "autoGenerate": false,
           "columnNames": [
-            "id"
+            "id",
+            "userPublicKey"
           ]
         },
         "indices": [
@@ -3062,11 +3082,17 @@
       },
       {
         "tableName": "FrostSignerMessage",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`sessionId` TEXT NOT NULL, `signerPublicKey` TEXT NOT NULL, `kind` INTEGER NOT NULL, `payload` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, PRIMARY KEY(`sessionId`, `signerPublicKey`, `kind`), FOREIGN KEY(`sessionId`) REFERENCES `FrostSigningSession`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`sessionId` TEXT NOT NULL, `userPublicKey` TEXT NOT NULL, `signerPublicKey` TEXT NOT NULL, `kind` INTEGER NOT NULL, `payload` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, PRIMARY KEY(`sessionId`, `userPublicKey`, `signerPublicKey`, `kind`), FOREIGN KEY(`sessionId`, `userPublicKey`) REFERENCES `FrostSigningSession`(`id`, `userPublicKey`) ON UPDATE NO ACTION ON DELETE CASCADE )",
         "fields": [
           {
             "fieldPath": "sessionId",
             "columnName": "sessionId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "userPublicKey",
+            "columnName": "userPublicKey",
             "affinity": "TEXT",
             "notNull": true
           },
@@ -3099,19 +3125,21 @@
           "autoGenerate": false,
           "columnNames": [
             "sessionId",
+            "userPublicKey",
             "signerPublicKey",
             "kind"
           ]
         },
         "indices": [
           {
-            "name": "index_FrostSignerMessage_sessionId",
+            "name": "index_FrostSignerMessage_sessionId_userPublicKey",
             "unique": false,
             "columnNames": [
-              "sessionId"
+              "sessionId",
+              "userPublicKey"
             ],
             "orders": [],
-            "createSql": "CREATE INDEX IF NOT EXISTS `index_FrostSignerMessage_sessionId` ON `${TABLE_NAME}` (`sessionId`)"
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_FrostSignerMessage_sessionId_userPublicKey` ON `${TABLE_NAME}` (`sessionId`, `userPublicKey`)"
           }
         ],
         "foreignKeys": [
@@ -3120,21 +3148,29 @@
             "onDelete": "CASCADE",
             "onUpdate": "NO ACTION",
             "columns": [
-              "sessionId"
+              "sessionId",
+              "userPublicKey"
             ],
             "referencedColumns": [
-              "id"
+              "id",
+              "userPublicKey"
             ]
           }
         ]
       },
       {
         "tableName": "FrostSigningItem",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`sessionId` TEXT NOT NULL, `itemIndex` INTEGER NOT NULL, `unsignedEventJson` TEXT NOT NULL, `eventId` TEXT NOT NULL, `nonceRandom` TEXT NOT NULL, `aggregatedNonce` TEXT, `signature` TEXT, PRIMARY KEY(`sessionId`, `itemIndex`), FOREIGN KEY(`sessionId`) REFERENCES `FrostSigningSession`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`sessionId` TEXT NOT NULL, `userPublicKey` TEXT NOT NULL, `itemIndex` INTEGER NOT NULL, `unsignedEventJson` TEXT NOT NULL, `eventId` TEXT NOT NULL, `nonceRandom` TEXT NOT NULL, `aggregatedNonce` TEXT, `signature` TEXT, PRIMARY KEY(`sessionId`, `userPublicKey`, `itemIndex`), FOREIGN KEY(`sessionId`, `userPublicKey`) REFERENCES `FrostSigningSession`(`id`, `userPublicKey`) ON UPDATE NO ACTION ON DELETE CASCADE )",
         "fields": [
           {
             "fieldPath": "sessionId",
             "columnName": "sessionId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "userPublicKey",
+            "columnName": "userPublicKey",
             "affinity": "TEXT",
             "notNull": true
           },
@@ -3177,18 +3213,20 @@
           "autoGenerate": false,
           "columnNames": [
             "sessionId",
+            "userPublicKey",
             "itemIndex"
           ]
         },
         "indices": [
           {
-            "name": "index_FrostSigningItem_sessionId",
+            "name": "index_FrostSigningItem_sessionId_userPublicKey",
             "unique": false,
             "columnNames": [
-              "sessionId"
+              "sessionId",
+              "userPublicKey"
             ],
             "orders": [],
-            "createSql": "CREATE INDEX IF NOT EXISTS `index_FrostSigningItem_sessionId` ON `${TABLE_NAME}` (`sessionId`)"
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_FrostSigningItem_sessionId_userPublicKey` ON `${TABLE_NAME}` (`sessionId`, `userPublicKey`)"
           }
         ],
         "foreignKeys": [
@@ -3197,17 +3235,19 @@
             "onDelete": "CASCADE",
             "onUpdate": "NO ACTION",
             "columns": [
-              "sessionId"
+              "sessionId",
+              "userPublicKey"
             ],
             "referencedColumns": [
-              "id"
+              "id",
+              "userPublicKey"
             ]
           }
         ]
       },
       {
         "tableName": "FrostSigningSession",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `chatRoomId` TEXT NOT NULL, `coordinatorPublicKey` TEXT NOT NULL, `userPublicKey` TEXT NOT NULL, `dkgSessionId` TEXT NOT NULL, `threshold` INTEGER NOT NULL, `participantCount` INTEGER NOT NULL, `signerId` INTEGER NOT NULL, `derivationPath` TEXT, `generation` INTEGER, `stage` TEXT NOT NULL, `signerIds` TEXT, `failureReason` TEXT, `signApprovedAt` INTEGER, `signDeclinedAt` INTEGER, `approvalRequestedAt` INTEGER, `resentAt` INTEGER, `subject` TEXT NOT NULL DEFAULT 'EVENTS', `ownPartialSignedAt` INTEGER, `stateAuthMac` TEXT, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, `savedAt` INTEGER NOT NULL, PRIMARY KEY(`id`), FOREIGN KEY(`chatRoomId`) REFERENCES `ChatRoom`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `chatRoomId` TEXT NOT NULL, `coordinatorPublicKey` TEXT NOT NULL, `userPublicKey` TEXT NOT NULL, `dkgSessionId` TEXT NOT NULL, `threshold` INTEGER NOT NULL, `participantCount` INTEGER NOT NULL, `signerId` INTEGER NOT NULL, `derivationPath` TEXT, `generation` INTEGER, `stage` TEXT NOT NULL, `signerIds` TEXT, `failureReason` TEXT, `signApprovedAt` INTEGER, `signDeclinedAt` INTEGER, `approvalRequestedAt` INTEGER, `resentAt` INTEGER, `subject` TEXT NOT NULL DEFAULT 'EVENTS', `ownPartialSignedAt` INTEGER, `stateAuthMac` TEXT, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, `savedAt` INTEGER NOT NULL, PRIMARY KEY(`id`, `userPublicKey`), FOREIGN KEY(`chatRoomId`) REFERENCES `ChatRoom`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
         "fields": [
           {
             "fieldPath": "id",
@@ -3342,7 +3382,8 @@
         "primaryKey": {
           "autoGenerate": false,
           "columnNames": [
-            "id"
+            "id",
+            "userPublicKey"
           ]
         },
         "indices": [
@@ -3381,11 +3422,17 @@
       },
       {
         "tableName": "FrostSigningSessionLedger",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`sessionId` TEXT NOT NULL, `stateAuthMac` TEXT NOT NULL, PRIMARY KEY(`sessionId`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`sessionId` TEXT NOT NULL, `userPublicKey` TEXT NOT NULL, `stateAuthMac` TEXT NOT NULL, PRIMARY KEY(`sessionId`, `userPublicKey`))",
         "fields": [
           {
             "fieldPath": "sessionId",
             "columnName": "sessionId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "userPublicKey",
+            "columnName": "userPublicKey",
             "affinity": "TEXT",
             "notNull": true
           },
@@ -3399,7 +3446,8 @@
         "primaryKey": {
           "autoGenerate": false,
           "columnNames": [
-            "sessionId"
+            "sessionId",
+            "userPublicKey"
           ]
         }
       },
@@ -5100,7 +5148,7 @@
       },
       {
         "tableName": "InboxKeyCeremony",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `chatRoomId` TEXT NOT NULL, `generation` INTEGER NOT NULL, `coordinatorPublicKey` TEXT NOT NULL, `userPublicKey` TEXT NOT NULL, `participantPublicKeys` TEXT NOT NULL, `stage` TEXT NOT NULL, `hostPublicKey` TEXT, `round1Random` TEXT, `round2AuxRandom` TEXT, `announceRelays` TEXT, `inboxPublicKey` TEXT, `failureReason` TEXT, `culprit` TEXT, `lastMessageAt` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`id`), FOREIGN KEY(`chatRoomId`) REFERENCES `ChatRoom`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `chatRoomId` TEXT NOT NULL, `generation` INTEGER NOT NULL, `coordinatorPublicKey` TEXT NOT NULL, `userPublicKey` TEXT NOT NULL, `participantPublicKeys` TEXT NOT NULL, `stage` TEXT NOT NULL, `hostPublicKey` TEXT, `round1Random` TEXT, `round2AuxRandom` TEXT, `announceRelays` TEXT, `inboxPublicKey` TEXT, `failureReason` TEXT, `culprit` TEXT, `lastMessageAt` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`id`, `userPublicKey`), FOREIGN KEY(`chatRoomId`) REFERENCES `ChatRoom`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
         "fields": [
           {
             "fieldPath": "id",
@@ -5201,7 +5249,8 @@
         "primaryKey": {
           "autoGenerate": false,
           "columnNames": [
-            "id"
+            "id",
+            "userPublicKey"
           ]
         },
         "indices": [
@@ -5231,11 +5280,17 @@
       },
       {
         "tableName": "InboxKeyCeremonyMessage",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`sessionId` TEXT NOT NULL, `senderPublicKey` TEXT NOT NULL, `kind` INTEGER NOT NULL, `payload` TEXT NOT NULL, `receivedAt` INTEGER NOT NULL, PRIMARY KEY(`sessionId`, `senderPublicKey`, `kind`), FOREIGN KEY(`sessionId`) REFERENCES `InboxKeyCeremony`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`sessionId` TEXT NOT NULL, `userPublicKey` TEXT NOT NULL, `senderPublicKey` TEXT NOT NULL, `kind` INTEGER NOT NULL, `payload` TEXT NOT NULL, `receivedAt` INTEGER NOT NULL, PRIMARY KEY(`sessionId`, `userPublicKey`, `senderPublicKey`, `kind`), FOREIGN KEY(`sessionId`, `userPublicKey`) REFERENCES `InboxKeyCeremony`(`id`, `userPublicKey`) ON UPDATE NO ACTION ON DELETE CASCADE )",
         "fields": [
           {
             "fieldPath": "sessionId",
             "columnName": "sessionId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "userPublicKey",
+            "columnName": "userPublicKey",
             "affinity": "TEXT",
             "notNull": true
           },
@@ -5268,6 +5323,7 @@
           "autoGenerate": false,
           "columnNames": [
             "sessionId",
+            "userPublicKey",
             "senderPublicKey",
             "kind"
           ]
@@ -5278,10 +5334,12 @@
             "onDelete": "CASCADE",
             "onUpdate": "NO ACTION",
             "columns": [
-              "sessionId"
+              "sessionId",
+              "userPublicKey"
             ],
             "referencedColumns": [
-              "id"
+              "id",
+              "userPublicKey"
             ]
           }
         ]
@@ -5352,11 +5410,17 @@
       },
       {
         "tableName": "KeyShareGeneration",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`dkgSessionId` TEXT NOT NULL, `generation` INTEGER NOT NULL, `secretShare` TEXT, `publicShares` TEXT NOT NULL, `state` TEXT NOT NULL, `refreshSessionId` TEXT, `recoveryData` TEXT, `activatedAt` INTEGER, `wipedAt` INTEGER, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, `savedAt` INTEGER NOT NULL, PRIMARY KEY(`dkgSessionId`, `generation`), FOREIGN KEY(`dkgSessionId`) REFERENCES `DkgSession`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`dkgSessionId` TEXT NOT NULL, `userPublicKey` TEXT NOT NULL, `generation` INTEGER NOT NULL, `secretShare` TEXT, `publicShares` TEXT NOT NULL, `state` TEXT NOT NULL, `refreshSessionId` TEXT, `recoveryData` TEXT, `activatedAt` INTEGER, `wipedAt` INTEGER, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, `savedAt` INTEGER NOT NULL, PRIMARY KEY(`dkgSessionId`, `userPublicKey`, `generation`), FOREIGN KEY(`dkgSessionId`, `userPublicKey`) REFERENCES `DkgSession`(`id`, `userPublicKey`) ON UPDATE NO ACTION ON DELETE CASCADE )",
         "fields": [
           {
             "fieldPath": "dkgSessionId",
             "columnName": "dkgSessionId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "userPublicKey",
+            "columnName": "userPublicKey",
             "affinity": "TEXT",
             "notNull": true
           },
@@ -5426,18 +5490,20 @@
           "autoGenerate": false,
           "columnNames": [
             "dkgSessionId",
+            "userPublicKey",
             "generation"
           ]
         },
         "indices": [
           {
-            "name": "index_KeyShareGeneration_dkgSessionId",
+            "name": "index_KeyShareGeneration_dkgSessionId_userPublicKey",
             "unique": false,
             "columnNames": [
-              "dkgSessionId"
+              "dkgSessionId",
+              "userPublicKey"
             ],
             "orders": [],
-            "createSql": "CREATE INDEX IF NOT EXISTS `index_KeyShareGeneration_dkgSessionId` ON `${TABLE_NAME}` (`dkgSessionId`)"
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_KeyShareGeneration_dkgSessionId_userPublicKey` ON `${TABLE_NAME}` (`dkgSessionId`, `userPublicKey`)"
           }
         ],
         "foreignKeys": [
@@ -5446,21 +5512,29 @@
             "onDelete": "CASCADE",
             "onUpdate": "NO ACTION",
             "columns": [
-              "dkgSessionId"
+              "dkgSessionId",
+              "userPublicKey"
             ],
             "referencedColumns": [
-              "id"
+              "id",
+              "userPublicKey"
             ]
           }
         ]
       },
       {
         "tableName": "KeyShareMember",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`dkgSessionId` TEXT NOT NULL, `generation` INTEGER NOT NULL, `participantId` INTEGER NOT NULL, `memberPublicKey` TEXT NOT NULL, `hostPublicKey` TEXT NOT NULL, `standing` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, `savedAt` INTEGER NOT NULL, PRIMARY KEY(`dkgSessionId`, `generation`, `participantId`), FOREIGN KEY(`dkgSessionId`, `generation`) REFERENCES `KeyShareGeneration`(`dkgSessionId`, `generation`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`dkgSessionId` TEXT NOT NULL, `userPublicKey` TEXT NOT NULL, `generation` INTEGER NOT NULL, `participantId` INTEGER NOT NULL, `memberPublicKey` TEXT NOT NULL, `hostPublicKey` TEXT NOT NULL, `standing` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, `savedAt` INTEGER NOT NULL, PRIMARY KEY(`dkgSessionId`, `userPublicKey`, `generation`, `participantId`), FOREIGN KEY(`dkgSessionId`, `userPublicKey`, `generation`) REFERENCES `KeyShareGeneration`(`dkgSessionId`, `userPublicKey`, `generation`) ON UPDATE NO ACTION ON DELETE CASCADE )",
         "fields": [
           {
             "fieldPath": "dkgSessionId",
             "columnName": "dkgSessionId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "userPublicKey",
+            "columnName": "userPublicKey",
             "affinity": "TEXT",
             "notNull": true
           },
@@ -5517,20 +5591,22 @@
           "autoGenerate": false,
           "columnNames": [
             "dkgSessionId",
+            "userPublicKey",
             "generation",
             "participantId"
           ]
         },
         "indices": [
           {
-            "name": "index_KeyShareMember_dkgSessionId_generation",
+            "name": "index_KeyShareMember_dkgSessionId_userPublicKey_generation",
             "unique": false,
             "columnNames": [
               "dkgSessionId",
+              "userPublicKey",
               "generation"
             ],
             "orders": [],
-            "createSql": "CREATE INDEX IF NOT EXISTS `index_KeyShareMember_dkgSessionId_generation` ON `${TABLE_NAME}` (`dkgSessionId`, `generation`)"
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_KeyShareMember_dkgSessionId_userPublicKey_generation` ON `${TABLE_NAME}` (`dkgSessionId`, `userPublicKey`, `generation`)"
           }
         ],
         "foreignKeys": [
@@ -5540,10 +5616,12 @@
             "onUpdate": "NO ACTION",
             "columns": [
               "dkgSessionId",
+              "userPublicKey",
               "generation"
             ],
             "referencedColumns": [
               "dkgSessionId",
+              "userPublicKey",
               "generation"
             ]
           }
@@ -5597,568 +5675,18 @@
         }
       },
       {
-        "tableName": "MeshBroadcast",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `userPublicKey` TEXT NOT NULL, `senderPeerId` TEXT NOT NULL, `senderFingerprint` TEXT, `nickname` TEXT NOT NULL, `content` TEXT NOT NULL, `isMine` INTEGER NOT NULL, `sentAtMs` INTEGER NOT NULL, `receivedAt` INTEGER NOT NULL, FOREIGN KEY(`userPublicKey`) REFERENCES `Profile`(`publicKey`) ON UPDATE NO ACTION ON DELETE CASCADE )",
-        "fields": [
-          {
-            "fieldPath": "id",
-            "columnName": "id",
-            "affinity": "INTEGER",
-            "notNull": true
-          },
-          {
-            "fieldPath": "userPublicKey",
-            "columnName": "userPublicKey",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "senderPeerId",
-            "columnName": "senderPeerId",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "senderFingerprint",
-            "columnName": "senderFingerprint",
-            "affinity": "TEXT"
-          },
-          {
-            "fieldPath": "nickname",
-            "columnName": "nickname",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "content",
-            "columnName": "content",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "isMine",
-            "columnName": "isMine",
-            "affinity": "INTEGER",
-            "notNull": true
-          },
-          {
-            "fieldPath": "sentAtMs",
-            "columnName": "sentAtMs",
-            "affinity": "INTEGER",
-            "notNull": true
-          },
-          {
-            "fieldPath": "receivedAt",
-            "columnName": "receivedAt",
-            "affinity": "INTEGER",
-            "notNull": true
-          }
-        ],
-        "primaryKey": {
-          "autoGenerate": true,
-          "columnNames": [
-            "id"
-          ]
-        },
-        "indices": [
-          {
-            "name": "index_MeshBroadcast_userPublicKey_senderPeerId_sentAtMs",
-            "unique": true,
-            "columnNames": [
-              "userPublicKey",
-              "senderPeerId",
-              "sentAtMs"
-            ],
-            "orders": [],
-            "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `index_MeshBroadcast_userPublicKey_senderPeerId_sentAtMs` ON `${TABLE_NAME}` (`userPublicKey`, `senderPeerId`, `sentAtMs`)"
-          },
-          {
-            "name": "index_MeshBroadcast_receivedAt",
-            "unique": false,
-            "columnNames": [
-              "receivedAt"
-            ],
-            "orders": [],
-            "createSql": "CREATE INDEX IF NOT EXISTS `index_MeshBroadcast_receivedAt` ON `${TABLE_NAME}` (`receivedAt`)"
-          }
-        ],
-        "foreignKeys": [
-          {
-            "table": "Profile",
-            "onDelete": "CASCADE",
-            "onUpdate": "NO ACTION",
-            "columns": [
-              "userPublicKey"
-            ],
-            "referencedColumns": [
-              "publicKey"
-            ]
-          }
-        ]
-      },
-      {
-        "tableName": "MeshConversation",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`userPublicKey` TEXT NOT NULL, `fingerprint` TEXT NOT NULL, `noisePublicKey` TEXT NOT NULL, `signingPublicKey` TEXT, `nickname` TEXT NOT NULL, `claimedNpub` TEXT, `favouritedByMe` INTEGER NOT NULL, `favouritedMe` INTEGER NOT NULL, `theirNostrPublicKey` TEXT, `favouriteNotified` INTEGER, `blocked` INTEGER NOT NULL, `lastMessageAt` INTEGER, `lastReadMessageId` INTEGER, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`userPublicKey`, `fingerprint`), FOREIGN KEY(`userPublicKey`) REFERENCES `Profile`(`publicKey`) ON UPDATE NO ACTION ON DELETE CASCADE )",
-        "fields": [
-          {
-            "fieldPath": "userPublicKey",
-            "columnName": "userPublicKey",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "fingerprint",
-            "columnName": "fingerprint",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "noisePublicKey",
-            "columnName": "noisePublicKey",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "signingPublicKey",
-            "columnName": "signingPublicKey",
-            "affinity": "TEXT"
-          },
-          {
-            "fieldPath": "nickname",
-            "columnName": "nickname",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "claimedNpub",
-            "columnName": "claimedNpub",
-            "affinity": "TEXT"
-          },
-          {
-            "fieldPath": "favouritedByMe",
-            "columnName": "favouritedByMe",
-            "affinity": "INTEGER",
-            "notNull": true
-          },
-          {
-            "fieldPath": "favouritedMe",
-            "columnName": "favouritedMe",
-            "affinity": "INTEGER",
-            "notNull": true
-          },
-          {
-            "fieldPath": "theirNostrPublicKey",
-            "columnName": "theirNostrPublicKey",
-            "affinity": "TEXT"
-          },
-          {
-            "fieldPath": "favouriteNotified",
-            "columnName": "favouriteNotified",
-            "affinity": "INTEGER"
-          },
-          {
-            "fieldPath": "blocked",
-            "columnName": "blocked",
-            "affinity": "INTEGER",
-            "notNull": true
-          },
-          {
-            "fieldPath": "lastMessageAt",
-            "columnName": "lastMessageAt",
-            "affinity": "INTEGER"
-          },
-          {
-            "fieldPath": "lastReadMessageId",
-            "columnName": "lastReadMessageId",
-            "affinity": "INTEGER"
-          },
-          {
-            "fieldPath": "createdAt",
-            "columnName": "createdAt",
-            "affinity": "INTEGER",
-            "notNull": true
-          },
-          {
-            "fieldPath": "updatedAt",
-            "columnName": "updatedAt",
-            "affinity": "INTEGER",
-            "notNull": true
-          }
-        ],
-        "primaryKey": {
-          "autoGenerate": false,
-          "columnNames": [
-            "userPublicKey",
-            "fingerprint"
-          ]
-        },
-        "indices": [
-          {
-            "name": "index_MeshConversation_theirNostrPublicKey",
-            "unique": false,
-            "columnNames": [
-              "theirNostrPublicKey"
-            ],
-            "orders": [],
-            "createSql": "CREATE INDEX IF NOT EXISTS `index_MeshConversation_theirNostrPublicKey` ON `${TABLE_NAME}` (`theirNostrPublicKey`)"
-          }
-        ],
-        "foreignKeys": [
-          {
-            "table": "Profile",
-            "onDelete": "CASCADE",
-            "onUpdate": "NO ACTION",
-            "columns": [
-              "userPublicKey"
-            ],
-            "referencedColumns": [
-              "publicKey"
-            ]
-          }
-        ]
-      },
-      {
-        "tableName": "MeshConversationMessage",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `userPublicKey` TEXT NOT NULL, `fingerprint` TEXT NOT NULL, `messageId` TEXT NOT NULL, `isMine` INTEGER NOT NULL, `content` TEXT NOT NULL, `state` TEXT NOT NULL, `transport` TEXT, `sentAt` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL, `expiresAt` INTEGER, `parts` TEXT, FOREIGN KEY(`userPublicKey`, `fingerprint`) REFERENCES `MeshConversation`(`userPublicKey`, `fingerprint`) ON UPDATE NO ACTION ON DELETE CASCADE )",
-        "fields": [
-          {
-            "fieldPath": "id",
-            "columnName": "id",
-            "affinity": "INTEGER",
-            "notNull": true
-          },
-          {
-            "fieldPath": "userPublicKey",
-            "columnName": "userPublicKey",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "fingerprint",
-            "columnName": "fingerprint",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "messageId",
-            "columnName": "messageId",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "isMine",
-            "columnName": "isMine",
-            "affinity": "INTEGER",
-            "notNull": true
-          },
-          {
-            "fieldPath": "content",
-            "columnName": "content",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "state",
-            "columnName": "state",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "transport",
-            "columnName": "transport",
-            "affinity": "TEXT"
-          },
-          {
-            "fieldPath": "sentAt",
-            "columnName": "sentAt",
-            "affinity": "INTEGER",
-            "notNull": true
-          },
-          {
-            "fieldPath": "createdAt",
-            "columnName": "createdAt",
-            "affinity": "INTEGER",
-            "notNull": true
-          },
-          {
-            "fieldPath": "expiresAt",
-            "columnName": "expiresAt",
-            "affinity": "INTEGER"
-          },
-          {
-            "fieldPath": "parts",
-            "columnName": "parts",
-            "affinity": "TEXT"
-          }
-        ],
-        "primaryKey": {
-          "autoGenerate": true,
-          "columnNames": [
-            "id"
-          ]
-        },
-        "indices": [
-          {
-            "name": "index_MeshConversationMessage_userPublicKey_fingerprint_messageId_isMine",
-            "unique": true,
-            "columnNames": [
-              "userPublicKey",
-              "fingerprint",
-              "messageId",
-              "isMine"
-            ],
-            "orders": [],
-            "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `index_MeshConversationMessage_userPublicKey_fingerprint_messageId_isMine` ON `${TABLE_NAME}` (`userPublicKey`, `fingerprint`, `messageId`, `isMine`)"
-          },
-          {
-            "name": "index_MeshConversationMessage_state",
-            "unique": false,
-            "columnNames": [
-              "state"
-            ],
-            "orders": [],
-            "createSql": "CREATE INDEX IF NOT EXISTS `index_MeshConversationMessage_state` ON `${TABLE_NAME}` (`state`)"
-          },
-          {
-            "name": "index_MeshConversationMessage_expiresAt",
-            "unique": false,
-            "columnNames": [
-              "expiresAt"
-            ],
-            "orders": [],
-            "createSql": "CREATE INDEX IF NOT EXISTS `index_MeshConversationMessage_expiresAt` ON `${TABLE_NAME}` (`expiresAt`)"
-          }
-        ],
-        "foreignKeys": [
-          {
-            "table": "MeshConversation",
-            "onDelete": "CASCADE",
-            "onUpdate": "NO ACTION",
-            "columns": [
-              "userPublicKey",
-              "fingerprint"
-            ],
-            "referencedColumns": [
-              "userPublicKey",
-              "fingerprint"
-            ]
-          }
-        ]
-      },
-      {
-        "tableName": "MeshHandoff",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`nostrEventId` TEXT NOT NULL, `recipientPublicKey` TEXT NOT NULL, `chatMessageId` INTEGER, `state` TEXT NOT NULL, `attempts` INTEGER NOT NULL, `lastAttemptAt` INTEGER, `deliveredAt` INTEGER, `deliveredBy` TEXT, `expiresAt` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL, PRIMARY KEY(`nostrEventId`, `recipientPublicKey`), FOREIGN KEY(`nostrEventId`) REFERENCES `NostrEvent`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
-        "fields": [
-          {
-            "fieldPath": "nostrEventId",
-            "columnName": "nostrEventId",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "recipientPublicKey",
-            "columnName": "recipientPublicKey",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "chatMessageId",
-            "columnName": "chatMessageId",
-            "affinity": "INTEGER"
-          },
-          {
-            "fieldPath": "state",
-            "columnName": "state",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "attempts",
-            "columnName": "attempts",
-            "affinity": "INTEGER",
-            "notNull": true
-          },
-          {
-            "fieldPath": "lastAttemptAt",
-            "columnName": "lastAttemptAt",
-            "affinity": "INTEGER"
-          },
-          {
-            "fieldPath": "deliveredAt",
-            "columnName": "deliveredAt",
-            "affinity": "INTEGER"
-          },
-          {
-            "fieldPath": "deliveredBy",
-            "columnName": "deliveredBy",
-            "affinity": "TEXT"
-          },
-          {
-            "fieldPath": "expiresAt",
-            "columnName": "expiresAt",
-            "affinity": "INTEGER",
-            "notNull": true
-          },
-          {
-            "fieldPath": "createdAt",
-            "columnName": "createdAt",
-            "affinity": "INTEGER",
-            "notNull": true
-          }
-        ],
-        "primaryKey": {
-          "autoGenerate": false,
-          "columnNames": [
-            "nostrEventId",
-            "recipientPublicKey"
-          ]
-        },
-        "indices": [
-          {
-            "name": "index_MeshHandoff_recipientPublicKey",
-            "unique": false,
-            "columnNames": [
-              "recipientPublicKey"
-            ],
-            "orders": [],
-            "createSql": "CREATE INDEX IF NOT EXISTS `index_MeshHandoff_recipientPublicKey` ON `${TABLE_NAME}` (`recipientPublicKey`)"
-          },
-          {
-            "name": "index_MeshHandoff_state",
-            "unique": false,
-            "columnNames": [
-              "state"
-            ],
-            "orders": [],
-            "createSql": "CREATE INDEX IF NOT EXISTS `index_MeshHandoff_state` ON `${TABLE_NAME}` (`state`)"
-          },
-          {
-            "name": "index_MeshHandoff_chatMessageId",
-            "unique": false,
-            "columnNames": [
-              "chatMessageId"
-            ],
-            "orders": [],
-            "createSql": "CREATE INDEX IF NOT EXISTS `index_MeshHandoff_chatMessageId` ON `${TABLE_NAME}` (`chatMessageId`)"
-          }
-        ],
-        "foreignKeys": [
-          {
-            "table": "NostrEvent",
-            "onDelete": "CASCADE",
-            "onUpdate": "NO ACTION",
-            "columns": [
-              "nostrEventId"
-            ],
-            "referencedColumns": [
-              "id"
-            ]
-          }
-        ]
-      },
-      {
-        "tableName": "MeshPreferences",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`userPublicKey` TEXT NOT NULL, `enabled` INTEGER NOT NULL, `visibility` TEXT NOT NULL, `gateway` INTEGER NOT NULL, `bitchatChat` INTEGER NOT NULL, `nearbyName` TEXT, PRIMARY KEY(`userPublicKey`))",
-        "fields": [
-          {
-            "fieldPath": "userPublicKey",
-            "columnName": "userPublicKey",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "enabled",
-            "columnName": "enabled",
-            "affinity": "INTEGER",
-            "notNull": true
-          },
-          {
-            "fieldPath": "visibility",
-            "columnName": "visibility",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "gateway",
-            "columnName": "gateway",
-            "affinity": "INTEGER",
-            "notNull": true
-          },
-          {
-            "fieldPath": "bitchatChat",
-            "columnName": "bitchatChat",
-            "affinity": "INTEGER",
-            "notNull": true
-          },
-          {
-            "fieldPath": "nearbyName",
-            "columnName": "nearbyName",
-            "affinity": "TEXT"
-          }
-        ],
-        "primaryKey": {
-          "autoGenerate": false,
-          "columnNames": [
-            "userPublicKey"
-          ]
-        }
-      },
-      {
-        "tableName": "NostrEventArrival",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`nostrEventId` TEXT NOT NULL, `transport` TEXT NOT NULL, `peerId` TEXT, `arrivedAt` INTEGER NOT NULL, PRIMARY KEY(`nostrEventId`, `transport`), FOREIGN KEY(`nostrEventId`) REFERENCES `NostrEvent`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
-        "fields": [
-          {
-            "fieldPath": "nostrEventId",
-            "columnName": "nostrEventId",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "transport",
-            "columnName": "transport",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "peerId",
-            "columnName": "peerId",
-            "affinity": "TEXT"
-          },
-          {
-            "fieldPath": "arrivedAt",
-            "columnName": "arrivedAt",
-            "affinity": "INTEGER",
-            "notNull": true
-          }
-        ],
-        "primaryKey": {
-          "autoGenerate": false,
-          "columnNames": [
-            "nostrEventId",
-            "transport"
-          ]
-        },
-        "foreignKeys": [
-          {
-            "table": "NostrEvent",
-            "onDelete": "CASCADE",
-            "onUpdate": "NO ACTION",
-            "columns": [
-              "nostrEventId"
-            ],
-            "referencedColumns": [
-              "id"
-            ]
-          }
-        ]
-      },
-      {
         "tableName": "ShareRefreshConfirmation",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`dkgSessionId` TEXT NOT NULL, `baseGeneration` INTEGER NOT NULL, `refreshSessionId` TEXT NOT NULL, `confirmedAt` INTEGER NOT NULL, PRIMARY KEY(`dkgSessionId`, `baseGeneration`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`dkgSessionId` TEXT NOT NULL, `userPublicKey` TEXT NOT NULL, `baseGeneration` INTEGER NOT NULL, `refreshSessionId` TEXT NOT NULL, `confirmedAt` INTEGER NOT NULL, PRIMARY KEY(`dkgSessionId`, `userPublicKey`, `baseGeneration`))",
         "fields": [
           {
             "fieldPath": "dkgSessionId",
             "columnName": "dkgSessionId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "userPublicKey",
+            "columnName": "userPublicKey",
             "affinity": "TEXT",
             "notNull": true
           },
@@ -6185,17 +5713,24 @@
           "autoGenerate": false,
           "columnNames": [
             "dkgSessionId",
+            "userPublicKey",
             "baseGeneration"
           ]
         }
       },
       {
         "tableName": "ShareRefreshMessage",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`sessionId` TEXT NOT NULL, `participantPublicKey` TEXT NOT NULL, `kind` INTEGER NOT NULL, `payload` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, `savedAt` INTEGER NOT NULL, PRIMARY KEY(`sessionId`, `participantPublicKey`, `kind`), FOREIGN KEY(`sessionId`) REFERENCES `ShareRefreshSession`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`sessionId` TEXT NOT NULL, `userPublicKey` TEXT NOT NULL, `participantPublicKey` TEXT NOT NULL, `kind` INTEGER NOT NULL, `payload` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, `savedAt` INTEGER NOT NULL, PRIMARY KEY(`sessionId`, `userPublicKey`, `participantPublicKey`, `kind`), FOREIGN KEY(`sessionId`, `userPublicKey`) REFERENCES `ShareRefreshSession`(`id`, `userPublicKey`) ON UPDATE NO ACTION ON DELETE CASCADE )",
         "fields": [
           {
             "fieldPath": "sessionId",
             "columnName": "sessionId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "userPublicKey",
+            "columnName": "userPublicKey",
             "affinity": "TEXT",
             "notNull": true
           },
@@ -6240,6 +5775,7 @@
           "autoGenerate": false,
           "columnNames": [
             "sessionId",
+            "userPublicKey",
             "participantPublicKey",
             "kind"
           ]
@@ -6250,17 +5786,19 @@
             "onDelete": "CASCADE",
             "onUpdate": "NO ACTION",
             "columns": [
-              "sessionId"
+              "sessionId",
+              "userPublicKey"
             ],
             "referencedColumns": [
-              "id"
+              "id",
+              "userPublicKey"
             ]
           }
         ]
       },
       {
         "tableName": "ShareRefreshSession",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `chatRoomId` TEXT NOT NULL, `dkgSessionId` TEXT NOT NULL, `coordinatorPublicKey` TEXT NOT NULL, `userPublicKey` TEXT NOT NULL, `baseGeneration` INTEGER NOT NULL, `recipientIds` TEXT NOT NULL, `withheld` TEXT, `stage` TEXT NOT NULL, `round1Random` TEXT NOT NULL, `auxRandom` TEXT NOT NULL, `dealApprovedAt` INTEGER, `confirmApprovedAt` INTEGER, `approvalRequestedThrough` TEXT, `coordinatorRound1` TEXT, `certificate` TEXT, `failureReason` TEXT, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, `savedAt` INTEGER NOT NULL, PRIMARY KEY(`id`), FOREIGN KEY(`chatRoomId`) REFERENCES `ChatRoom`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `chatRoomId` TEXT NOT NULL, `dkgSessionId` TEXT NOT NULL, `coordinatorPublicKey` TEXT NOT NULL, `userPublicKey` TEXT NOT NULL, `baseGeneration` INTEGER NOT NULL, `recipientIds` TEXT NOT NULL, `withheld` TEXT, `stage` TEXT NOT NULL, `round1Random` TEXT NOT NULL, `auxRandom` TEXT NOT NULL, `dealApprovedAt` INTEGER, `confirmApprovedAt` INTEGER, `approvalRequestedThrough` TEXT, `coordinatorRound1` TEXT, `certificate` TEXT, `failureReason` TEXT, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, `savedAt` INTEGER NOT NULL, PRIMARY KEY(`id`, `userPublicKey`), FOREIGN KEY(`chatRoomId`) REFERENCES `ChatRoom`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
         "fields": [
           {
             "fieldPath": "id",
@@ -6379,7 +5917,8 @@
         "primaryKey": {
           "autoGenerate": false,
           "columnNames": [
-            "id"
+            "id",
+            "userPublicKey"
           ]
         },
         "indices": [
@@ -6418,11 +5957,17 @@
       },
       {
         "tableName": "ShareRepairMessage",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`sessionId` TEXT NOT NULL, `senderPublicKey` TEXT NOT NULL, `kind` INTEGER NOT NULL, `recipientPublicKey` TEXT NOT NULL, `payload` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, `savedAt` INTEGER NOT NULL, PRIMARY KEY(`sessionId`, `senderPublicKey`, `kind`, `recipientPublicKey`), FOREIGN KEY(`sessionId`) REFERENCES `ShareRepairSession`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`sessionId` TEXT NOT NULL, `userPublicKey` TEXT NOT NULL, `senderPublicKey` TEXT NOT NULL, `kind` INTEGER NOT NULL, `recipientPublicKey` TEXT NOT NULL, `payload` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, `savedAt` INTEGER NOT NULL, PRIMARY KEY(`sessionId`, `userPublicKey`, `senderPublicKey`, `kind`, `recipientPublicKey`), FOREIGN KEY(`sessionId`, `userPublicKey`) REFERENCES `ShareRepairSession`(`id`, `userPublicKey`) ON UPDATE NO ACTION ON DELETE CASCADE )",
         "fields": [
           {
             "fieldPath": "sessionId",
             "columnName": "sessionId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "userPublicKey",
+            "columnName": "userPublicKey",
             "affinity": "TEXT",
             "notNull": true
           },
@@ -6473,6 +6018,7 @@
           "autoGenerate": false,
           "columnNames": [
             "sessionId",
+            "userPublicKey",
             "senderPublicKey",
             "kind",
             "recipientPublicKey"
@@ -6484,17 +6030,19 @@
             "onDelete": "CASCADE",
             "onUpdate": "NO ACTION",
             "columns": [
-              "sessionId"
+              "sessionId",
+              "userPublicKey"
             ],
             "referencedColumns": [
-              "id"
+              "id",
+              "userPublicKey"
             ]
           }
         ]
       },
       {
         "tableName": "ShareRepairSession",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `chatRoomId` TEXT NOT NULL, `dkgSessionId` TEXT NOT NULL, `generation` INTEGER NOT NULL, `targetId` INTEGER NOT NULL, `targetPublicKey` TEXT NOT NULL, `targetHostPublicKey` TEXT NOT NULL, `helperIds` TEXT NOT NULL, `userPublicKey` TEXT NOT NULL, `stage` TEXT NOT NULL, `sessionRandom` TEXT NOT NULL, `helpApprovedAt` INTEGER, `approvalRequested` INTEGER NOT NULL, `failureReason` TEXT, `nParticipants` INTEGER, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, `savedAt` INTEGER NOT NULL, PRIMARY KEY(`id`), FOREIGN KEY(`chatRoomId`) REFERENCES `ChatRoom`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `chatRoomId` TEXT NOT NULL, `dkgSessionId` TEXT NOT NULL, `generation` INTEGER NOT NULL, `targetId` INTEGER NOT NULL, `targetPublicKey` TEXT NOT NULL, `targetHostPublicKey` TEXT NOT NULL, `helperIds` TEXT NOT NULL, `userPublicKey` TEXT NOT NULL, `stage` TEXT NOT NULL, `sessionRandom` TEXT NOT NULL, `helpApprovedAt` INTEGER, `approvalRequested` INTEGER NOT NULL, `failureReason` TEXT, `nParticipants` INTEGER, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, `savedAt` INTEGER NOT NULL, PRIMARY KEY(`id`, `userPublicKey`), FOREIGN KEY(`chatRoomId`) REFERENCES `ChatRoom`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
         "fields": [
           {
             "fieldPath": "id",
@@ -6605,7 +6153,8 @@
         "primaryKey": {
           "autoGenerate": false,
           "columnNames": [
-            "id"
+            "id",
+            "userPublicKey"
           ]
         },
         "indices": [
@@ -10070,7 +9619,7 @@
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '6aaf15ee60a8f0b6f26cf7b415fa91db')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '2ed6e46c3e08e1f18399a6b539c4ee9b')"
     ]
   }
 }

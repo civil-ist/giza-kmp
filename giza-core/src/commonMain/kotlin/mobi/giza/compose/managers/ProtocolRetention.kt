@@ -32,12 +32,20 @@ object ProtocolRetention : PayloadRetention {
         DisappearingMessages.classOf(payload.kind) == DisappearingMessages.ExpiryClass.Written -> true
         payload.kind == WelcomeEvent.KIND || payload.kind == MarmotPqWelcomeV1.KIND -> true
         payload.kind in DkgRitualEvents.ALL -> {
-            val session = DkgRitualEvents.parseSessionId(payload.tags)?.let { database.dkgSessionDao().getSessionById(it) }
-            session == null || session.stage == DkgRitualStage.COMPLETE || session.stage == DkgRitualStage.FAILED
+            // Released once no profile here is still running the ceremony: each has its own row
+            // (docs/two-profiles-in-one-group.md, D3), and the round is an input to every one.
+            val sessionId = DkgRitualEvents.parseSessionId(payload.tags)
+            sessionId == null || database.dkgSessionDao().getOwnersOf(sessionId).all { owner ->
+                val session = database.dkgSessionDao().getSessionById(sessionId, owner)
+                session == null || session.stage == DkgRitualStage.COMPLETE || session.stage == DkgRitualStage.FAILED
+            }
         }
         payload.kind in FrostSigningEvents.ALL -> {
-            val session = FrostSigningEvents.parseSessionId(payload.tags)?.let { database.frostSigningSessionDao().getSessionById(it) }
-            session == null || session.stage == FrostSigningStage.COMPLETE || session.stage == FrostSigningStage.FAILED
+            val sessionId = FrostSigningEvents.parseSessionId(payload.tags)
+            sessionId == null || database.frostSigningSessionDao().getOwnersOfSession(sessionId).all { owner ->
+                val session = database.frostSigningSessionDao().getSessionById(sessionId, owner)
+                session == null || session.stage == FrostSigningStage.COMPLETE || session.stage == FrostSigningStage.FAILED
+            }
         }
         else -> true
     }

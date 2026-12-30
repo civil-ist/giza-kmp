@@ -88,7 +88,7 @@ class GroupInboxHarness(
 
         suspend fun keys() = db.inboxKeyDao().getKeys(roomId, publicKey)
 
-        suspend fun ceremony(id: String) = db.inboxKeyDao().getCeremony(id)
+        suspend fun ceremony(id: String) = db.inboxKeyDao().getCeremony(id, publicKey)
 
         suspend fun lines(types: Set<String>) =
             db.chatMessageDao().getChatMessagesByChatRoomId(roomId).map { it.chatMessage }.filter { it.messageType in types }
@@ -134,7 +134,7 @@ class GroupInboxHarness(
             )
             signers.forEachIndexed { index, signer ->
                 db.dkgSessionDao().upsert(
-                    DkgParticipantMessage(sessionId = ceremonyId, participantPublicKey = signer, kind = DkgRitualEvents.HOST_KEY, payload = signingHostKeys[index])
+                    DkgParticipantMessage(sessionId = ceremonyId, userPublicKey = publicKey, participantPublicKey = signer, kind = DkgRitualEvents.HOST_KEY, payload = signingHostKeys[index])
                 )
             }
         }

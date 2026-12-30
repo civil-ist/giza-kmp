@@ -238,6 +238,7 @@ class AccountDevicesActivationJvmTest {
             db.dkgSessionDao().upsert(
                 DkgParticipantMessage(
                     sessionId = ceremonyId,
+                    userPublicKey = userHex,
                     participantPublicKey = holder,
                     kind = DkgRitualEvents.HOST_KEY,
                     payload = hosts[index],
@@ -548,7 +549,7 @@ class AccountDevicesActivationJvmTest {
         assertEquals(AccountDevicesActivationResult.PROPOSED_FOR_QUORUM, outcome)
 
         val proposal = db.governanceProposalDao().getAll().single()
-        val sessionItem = db.frostSigningSessionDao().getItems(proposal.frostSigningSessionId).single()
+        val sessionItem = db.frostSigningSessionDao().getItems(proposal.frostSigningSessionId, userHex).single()
         val unsignedStatement = assertNotNull(Event.fromJsonOrNull(sessionItem.unsignedEventJson))
         assertEquals(GovernanceStatementEvent.KIND, unsignedStatement.kind)
         val parsedStatement = assertNotNull(GovernanceStatementEvent.parse(unsignedStatement))

@@ -29,8 +29,8 @@ data class LocalFrostSigningSession(
      * presentation -- see [FrostSigningItem.itemIndex].
      */
     @Relation(
-        parentColumns = ["id"],
-        entityColumns = ["sessionId"]
+        parentColumns = ["id", "userPublicKey"],
+        entityColumns = ["sessionId", "userPublicKey"]
     )
     val unorderedItems: List<FrostSigningItem> = emptyList(),
 

@@ -257,9 +257,9 @@ class GroupDmSendJvmTest {
         net.pump()
         val sessionId = sendWhenReady(listOf(r), "hello from the group")
         net.pump()
-        FrostSigningManager.approve(b.db, b.room, sessionId)
+        FrostSigningManager.approve(b.db, b.room, sessionId, b.publicKey)
         net.pump()
-        assertEquals(FrostSigningStage.COMPLETE, a.db.frostSigningSessionDao().getSessionById(sessionId)?.stage)
+        assertEquals(FrostSigningStage.COMPLETE, a.db.frostSigningSessionDao().getSessionById(sessionId, a.publicKey)?.stage)
 
         // The proposer wrapped it, ordinary NIP-59, and owes it to R's relays.
         val owed = a.db.groupDmDao().getOutbound(sessionId).single()
@@ -301,7 +301,7 @@ class GroupDmSendJvmTest {
         send(listOf(r), "x"); net.pump()
         val sessionId = sendWhenReady(listOf(r), "x")
         net.pump()
-        FrostSigningManager.approve(b.db, b.room, sessionId)
+        FrostSigningManager.approve(b.db, b.room, sessionId, b.publicKey)
         net.pump()
         val onB = b.db.groupDmDao().getOutbound(sessionId).single()
         assertNull(onB.wrapJson, "only the proposer wraps on its own")
@@ -338,10 +338,10 @@ class GroupDmSendJvmTest {
 
     private suspend fun assertDeclinedBy(device: GroupDmNetwork.Device, sessionId: String, reason: String = GroupDmRefusal.REASON) {
         net.pump(between = listOf(a, device))
-        val session = assertNotNull(device.db.frostSigningSessionDao().getSessionById(sessionId), "filed on $device")
+        val session = assertNotNull(device.db.frostSigningSessionDao().getSessionById(sessionId, device.publicKey), "filed on $device")
         assertNotNull(session.signDeclinedAt, "declined on $device")
         assertNull(device.db.groupDmDao().getMessageBySigningSession(sessionId), "and not filed as the group's")
-        val declines = a.db.frostSigningSessionDao().getMessagesByKind(sessionId, FrostSigningEvents.DECLINE)
+        val declines = a.db.frostSigningSessionDao().getMessagesByKind(sessionId, a.publicKey, FrostSigningEvents.DECLINE)
         assertTrue(declines.any { it.signerPublicKey == device.publicKey }, "the proposer's device shows the decline")
         val sent = net.outbox(device, listOf(FrostSigningEvents.DECLINE)).map { it.content }
         assertTrue(reason in sent, "said with its reason: $sent")
@@ -407,7 +407,7 @@ class GroupDmSendJvmTest {
         keysReady()
         val id = proposeRaw(listOf(GroupDmSeal.build(rumorTo(r), keyOf(r), now - 60)), manifestOf(r to evidenceOf(recipient)))
         assertDeclinedBy(d, id, GroupDmRefusal.CANNOT_READ)
-        val item = d.db.frostSigningSessionDao().getItems(id).single()
+        val item = d.db.frostSigningSessionDao().getItems(id, d.publicKey).single()
         assertEquals("A private message from the group", ProposedEvent.summarize(Event.fromJson(item.unsignedEventJson)).label)
         assertEquals(emptyList(), d.db.groupDmDao().getMessages(net.roomId), "and learns nothing more")
     }
@@ -433,7 +433,7 @@ class GroupDmSendJvmTest {
         )
         val accepted = proposeRaw(listOf(GroupDmSeal.build(matching, keyOf(r), now - 60)), manifest)
         net.pump(between = listOf(a, b))
-        assertNull(b.db.frostSigningSessionDao().getSessionById(accepted)!!.signDeclinedAt)
+        assertNull(b.db.frostSigningSessionDao().getSessionById(accepted, b.publicKey)!!.signDeclinedAt)
     }
 
     @Test
@@ -449,9 +449,9 @@ class GroupDmSendJvmTest {
         keysReady()
         val id = proposeRaw(listOf(GroupDmSeal.build(rumorTo(r, text = "fine"), keyOf(r), now - 60)), manifestOf(r to evidenceOf(recipient)))
         net.pump(between = listOf(a, b))
-        val session = assertNotNull(b.db.frostSigningSessionDao().getSessionById(id))
+        val session = assertNotNull(b.db.frostSigningSessionDao().getSessionById(id, b.publicKey))
         assertNull(session.signDeclinedAt)
-        assertTrue(FrostSigningManager.isAwaitingApproval(session, b.db.frostSigningSessionDao().getItems(id)))
+        assertTrue(FrostSigningManager.isAwaitingApproval(session, b.db.frostSigningSessionDao().getItems(id, b.publicKey)))
         assertEquals("fine", Event.fromJson(assertNotNull(b.db.groupDmDao().getMessageBySigningSession(id)).rumorJson).content)
     }
 
@@ -460,7 +460,7 @@ class GroupDmSendJvmTest {
         send(listOf(r), "stable wrap"); net.pump()
         val sessionId = sendWhenReady(listOf(r), "stable wrap")
         net.pump()
-        FrostSigningManager.approve(b.db, b.room, sessionId)
+        FrostSigningManager.approve(b.db, b.room, sessionId, b.publicKey)
         net.pump()
         a.db.groupDmDao().markPublished(sessionId, a.db.groupDmDao().getOutbound(sessionId).single().sealId, Clock.System.now())
         val before = a.db.groupDmDao().getOutbound(sessionId).single()

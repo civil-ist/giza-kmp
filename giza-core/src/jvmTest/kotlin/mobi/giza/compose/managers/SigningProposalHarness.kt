@@ -58,6 +58,9 @@ class SigningProposalHarness(
     lateinit var room: LocalChatRoom
         private set
 
+    /** The profile on the open device: whose session and ceremony rows it holds. */
+    val publicKey: HexKey get() = room.chatRoom.userPublicKey
+
     fun close() {
         if (::db.isInitialized) db.close()
     }
@@ -105,7 +108,7 @@ class SigningProposalHarness(
         )
         members.forEachIndexed { i, member ->
             db.dkgSessionDao().upsert(
-                DkgParticipantMessage(sessionId = ceremonyId, participantPublicKey = member, kind = DkgRitualEvents.HOST_KEY, payload = hostKeys[i])
+                DkgParticipantMessage(sessionId = ceremonyId, userPublicKey = owner, participantPublicKey = member, kind = DkgRitualEvents.HOST_KEY, payload = hostKeys[i])
             )
         }
 

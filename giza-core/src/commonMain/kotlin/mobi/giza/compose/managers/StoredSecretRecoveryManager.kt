@@ -99,7 +99,7 @@ object StoredSecretRecoveryManager {
         if (recovery.state != StoredSecretRecoveryState.REQUESTED || recovery.requesterPublicKey == userPublicKey) return
         if (answered(database, requestId, userPublicKey)) return
         val secret = heldOpaque(database, recovery.secretId)?.takeIf { it.chatRoomId == localChatRoom.chatRoom.id } ?: return
-        val key = database.dkgSessionDao().getSessionById(secret.id) ?: return
+        val key = database.dkgSessionDao().getSessionById(secret.id, secret.userPublicKey) ?: return
         val shares = ShareGenerations.active(database, key)
         val share = shares.secretShare ?: throw IllegalStateException("This device holds no share of “${secret.label}”")
         val id = shares.signerIds[userPublicKey] ?: throw IllegalStateException("This device is not one of its holders")
@@ -267,7 +267,7 @@ object StoredSecretRecoveryManager {
         val secret = database.storedSecretDao().getById(recovery.secretId)
             ?.takeIf { it.type == StoredSecretType.OPAQUE && it.state == StoredSecretState.HELD }
             ?: return null
-        val key = database.dkgSessionDao().getSessionById(secret.id) ?: return null
+        val key = database.dkgSessionDao().getSessionById(secret.id, secret.userPublicKey) ?: return null
         val shares = ShareGenerations.active(database, key)
         val capsule = pointOf(secret.capsule) ?: return null
         val publicShares = shares.publicShares ?: return null

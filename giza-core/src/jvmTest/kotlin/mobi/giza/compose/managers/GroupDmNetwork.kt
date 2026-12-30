@@ -102,7 +102,7 @@ class GroupDmNetwork(n: Int = 4, val t: Int = 2, secret: String = "6d0000".padEn
             )
         )
         members.forEachIndexed { i, member ->
-            db.dkgSessionDao().upsert(DkgParticipantMessage(sessionId = ceremonyId, participantPublicKey = member, kind = DkgRitualEvents.HOST_KEY, payload = hostKeys[i]))
+            db.dkgSessionDao().upsert(DkgParticipantMessage(sessionId = ceremonyId, userPublicKey = members[index], participantPublicKey = member, kind = DkgRitualEvents.HOST_KEY, payload = hostKeys[i]))
         }
         return Device(index, db, LocalChatRoom(chatRoom = chatRoom)).also { devices += it }
     }
@@ -166,7 +166,7 @@ class GroupDmNetwork(n: Int = 4, val t: Int = 2, secret: String = "6d0000".padEn
     suspend fun openMessages(proposer: Device = devices[0], approver: Device = devices[1], relays: List<String> = listOf("wss://dm.example.com")) {
         val session = GroupDmRelays.propose(proposer.db, proposer.room, proposer.publicKey, relays)
         pump()
-        FrostSigningManager.approve(approver.db, approver.room, session.id)
+        FrostSigningManager.approve(approver.db, approver.room, session.id, approver.publicKey)
         pump()
         check(devices.all { GroupDmRelays.relaysOf(it.db, roomId) != null }) { "the 10050 did not reach every device" }
     }

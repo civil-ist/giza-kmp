@@ -69,8 +69,7 @@ class ChillDkgAdversarialJvmTest {
                 assertEquals(before, snapshot(receiver, ceremony.id), "kind $kind replaced first-seen state")
                 assertEquals(
                     original.content,
-                    receiver.db.dkgSessionDao()
-                        .getMessage(ceremony.id, kind, sender.publicKey)?.payload,
+                    receiver.db.dkgSessionDao().getMessage(ceremony.id, receiver.publicKey, kind, sender.publicKey)?.payload,
                 )
 
                 network.deliverUntilQuiet()
@@ -258,7 +257,7 @@ class ChillDkgAdversarialJvmTest {
                 assertNotEquals(first.secretShare, second.secretShare)
                 assertEquals(
                     setOf(ekklesia.id, agora.id),
-                    device.db.dkgSessionDao().getOwnSessionsForChatRoom(network.roomId).map { it.id }.toSet(),
+                    device.db.dkgSessionDao().getOwnSessionsForChatRoom(network.roomId, device.publicKey).map { it.id }.toSet(),
                 )
             }
         }
@@ -301,6 +300,7 @@ class ChillDkgAdversarialJvmTest {
                     abandoning.db,
                     network.room(abandoning),
                     first.id,
+                    abandoning.publicKey,
                 ),
             )
             assertFalse(
@@ -308,6 +308,7 @@ class ChillDkgAdversarialJvmTest {
                     abandoning.db,
                     network.room(abandoning),
                     first.id,
+                    abandoning.publicKey,
                 ),
             )
             assertEquals(0, network.resume(abandoning))
@@ -348,7 +349,7 @@ class ChillDkgAdversarialJvmTest {
             val before = snapshot(receiver, ceremony.id)
 
             assertFalse(
-                ChillDkgRitualManager.abandon(receiver.db, network.room(receiver), ceremony.id),
+                ChillDkgRitualManager.abandon(receiver.db, network.room(receiver), ceremony.id, receiver.publicKey),
             )
             assertEquals(0, network.resume(receiver))
             ingress(
@@ -388,7 +389,7 @@ class ChillDkgAdversarialJvmTest {
                 }
                 finalizeEntered.await()
 
-                assertTrue(ChillDkgRitualManager.abandon(coordinator.db, network.room(coordinator), ceremony.id))
+                assertTrue(ChillDkgRitualManager.abandon(coordinator.db, network.room(coordinator), ceremony.id, coordinator.publicKey))
                 val failed = assertNotNull(network.session(coordinator, ceremony.id))
                 assertEquals(DkgRitualStage.FAILED, failed.stage)
                 assertNull(failed.thresholdPublicKey)
@@ -432,7 +433,7 @@ class ChillDkgAdversarialJvmTest {
 
             try {
                 val abandoning = async(Dispatchers.Default) {
-                    ChillDkgRitualManager.abandon(coordinator.db, network.room(coordinator), ceremony.id)
+                    ChillDkgRitualManager.abandon(coordinator.db, network.room(coordinator), ceremony.id, coordinator.publicKey)
                 }
                 abandonEntered.await()
                 val finalizing = async(Dispatchers.Default) {
@@ -502,7 +503,7 @@ class ChillDkgAdversarialJvmTest {
                 assertEquals(completedShare, afterUpdate.secretShare)
                 assertEquals(completed, afterUpdate)
 
-                assertFalse(ChillDkgRitualManager.abandon(coordinator.db, network.room(coordinator), ceremony.id))
+                assertFalse(ChillDkgRitualManager.abandon(coordinator.db, network.room(coordinator), ceremony.id, coordinator.publicKey))
                 assertEquals(completed, network.session(coordinator, ceremony.id))
                 assertEquals(1, transcriptCount(network, coordinator, ceremony.id, ChatMessage.TYPE_DKG_COMPLETE))
                 assertEquals(0, transcriptCount(network, coordinator, ceremony.id, ChatMessage.TYPE_DKG_FAILED))
@@ -543,7 +544,7 @@ class ChillDkgAdversarialJvmTest {
                 }
                 publishEntered.await()
 
-                assertTrue(ChillDkgRitualManager.abandon(bob.db, network.room(bob), ceremony.id))
+                assertTrue(ChillDkgRitualManager.abandon(bob.db, network.room(bob), ceremony.id, bob.publicKey))
                 val failed = assertNotNull(network.session(bob, ceremony.id))
                 assertEquals(DkgRitualStage.FAILED, failed.stage)
 
@@ -556,7 +557,7 @@ class ChillDkgAdversarialJvmTest {
                         DkgRitualEvents.parseSessionId(it.tags) == ceremony.id
                     },
                 )
-                assertNull(bob.db.dkgSessionDao().getMessage(ceremony.id, DkgRitualEvents.ROUND_1, bob.publicKey.lowercase()))
+                assertNull(bob.db.dkgSessionDao().getMessage(ceremony.id, bob.publicKey, DkgRitualEvents.ROUND_1, bob.publicKey.lowercase()))
                 assertEquals(0, transcriptCount(network, bob, ceremony.id, ChatMessage.TYPE_DKG_COMPLETE))
                 assertEquals(1, transcriptCount(network, bob, ceremony.id, ChatMessage.TYPE_DKG_FAILED))
                 assertEquals(
@@ -593,7 +594,7 @@ class ChillDkgAdversarialJvmTest {
             val s2 = secondAttempt.await()
 
             assertEquals(s1.id, s2.id)
-            assertEquals(1, alice.db.dkgSessionDao().getOwnSessionsForChatRoom(network.roomId).size)
+            assertEquals(1, alice.db.dkgSessionDao().getOwnSessionsForChatRoom(network.roomId, alice.publicKey).size)
             assertEquals(
                 1,
                 network.sent(alice, DkgRitualEvents.PROPOSAL).count {
@@ -633,7 +634,7 @@ class ChillDkgAdversarialJvmTest {
                         DkgRitualEvents.parseSessionId(it.tags) == sessionId
                     },
                 )
-                assertTrue(ChillDkgRitualManager.abandon(alice.db, network.room(alice), sessionId))
+                assertTrue(ChillDkgRitualManager.abandon(alice.db, network.room(alice), sessionId, alice.publicKey))
 
                 releasePublish.complete(Unit)
                 val proposed = proposing.await()
@@ -645,7 +646,7 @@ class ChillDkgAdversarialJvmTest {
                     },
                 )
                 assertNull(
-                    alice.db.dkgSessionDao().getMessage(sessionId, DkgRitualEvents.HOST_KEY, alice.publicKey.lowercase()),
+                    alice.db.dkgSessionDao().getMessage(sessionId, alice.publicKey, DkgRitualEvents.HOST_KEY, alice.publicKey.lowercase()),
                 )
                 assertEquals(
                     1,
@@ -667,7 +668,7 @@ class ChillDkgAdversarialJvmTest {
                 assertFailsWith<IllegalArgumentException> { network.propose(threshold = threshold) }
                 assertTrue(
                     network.coordinator.db.dkgSessionDao()
-                        .getOwnSessionsForChatRoom(network.roomId)
+                        .getOwnSessionsForChatRoom(network.roomId, network.coordinator.publicKey)
                         .isEmpty(),
                 )
                 assertTrue(
@@ -887,12 +888,13 @@ class ChillDkgAdversarialJvmTest {
 
     private suspend fun join(device: CeremonyNetwork.Device, sessionId: String) {
         val database = device.db
-        val session = database.dkgSessionDao().getSessionById(sessionId) ?: return
+        val session = database.dkgSessionDao().getSessionById(sessionId, device.publicKey) ?: return
         if (ChillDkgRitualManager.pendingApproval(database, session) == DkgApprovalStep.HOST_KEY) {
             ChillDkgRitualManager.approve(
                 database = database,
                 localChatRoom = checkNotNull(database.chatRoomDao().findChatRoomById(session.chatRoomId)),
                 sessionId = sessionId,
+                userPublicKey = device.publicKey,
                 step = DkgApprovalStep.HOST_KEY,
                 nostrPrivateKey = device.privateKey,
             )
@@ -931,16 +933,16 @@ class ChillDkgAdversarialJvmTest {
         )
         network.deliverUntilQuiet(Random(111))
         network.devices.drop(1).forEach { device ->
-            assertNotNull(device.db.frostSigningSessionDao().getSessionById(signing.id))
-            FrostSigningManager.approve(device.db, network.room(device), signing.id)
+            assertNotNull(device.db.frostSigningSessionDao().getSessionById(signing.id, device.publicKey))
+            FrostSigningManager.approve(device.db, network.room(device), signing.id, device.publicKey)
         }
         network.deliverUntilQuiet(Random(112))
 
         val roomId = SharedKeyDerivation.marmotGroupId(thresholdPublicKey)
         network.devices.forEach { device ->
-            val stored = assertNotNull(device.db.frostSigningSessionDao().getSessionById(signing.id))
+            val stored = assertNotNull(device.db.frostSigningSessionDao().getSessionById(signing.id, device.publicKey))
             assertEquals(FrostSigningStage.COMPLETE, stored.stage, "$device: ${stored.failureReason}")
-            val item = device.db.frostSigningSessionDao().getItems(signing.id).single()
+            val item = device.db.frostSigningSessionDao().getItems(signing.id, device.publicKey).single()
             val signature = assertNotNull(item.signature)
             assertTrue(
                 Nip01Crypto.verify(
@@ -959,7 +961,7 @@ class ChillDkgAdversarialJvmTest {
     )
 
     private suspend fun snapshot(device: CeremonyNetwork.Device, sessionId: String) = Snapshot(
-        session = device.db.dkgSessionDao().getSessionById(sessionId),
+        session = device.db.dkgSessionDao().getSessionById(sessionId, device.publicKey),
         messages = messages(device, sessionId),
     )
 
@@ -967,7 +969,7 @@ class ChillDkgAdversarialJvmTest {
         device: CeremonyNetwork.Device,
         sessionId: String,
     ): List<DkgParticipantMessage> = DkgRitualEvents.ALL.sorted().flatMap { kind ->
-        device.db.dkgSessionDao().getMessagesByKind(sessionId, kind)
+        device.db.dkgSessionDao().getMessagesByKind(sessionId, device.publicKey, kind)
     }
 
     private suspend fun process(

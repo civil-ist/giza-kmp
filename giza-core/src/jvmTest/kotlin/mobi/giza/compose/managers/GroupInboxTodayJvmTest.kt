@@ -42,12 +42,12 @@ class GroupInboxTodayJvmTest {
     }
 
     private fun assertPutToTheMemberByNumber(sent: SigningProposalHarness.Sent, kind: Int) = runBlocking {
-        val session = assertNotNull(harness.db.frostSigningSessionDao().getSessionById(sent.session.id))
+        val session = assertNotNull(harness.db.frostSigningSessionDao().getSessionById(sent.session.id, harness.publicKey))
         assertNull(session.signDeclinedAt, "nothing declines it today")
-        assertTrue(FrostSigningManager.isAwaitingApproval(session, harness.db.frostSigningSessionDao().getItems(session.id)))
+        assertTrue(FrostSigningManager.isAwaitingApproval(session, harness.db.frostSigningSessionDao().getItems(session.id, harness.publicKey)))
         assertEquals(emptyList(), harness.queued(FrostSigningEvents.DECLINE))
 
-        val item = harness.db.frostSigningSessionDao().getItems(session.id).single()
+        val item = harness.db.frostSigningSessionDao().getItems(session.id, harness.publicKey).single()
         assertEquals("Event of kind $kind", ProposedEvent.summarize(Event.fromJson(item.unsignedEventJson)).label)
     }
 
@@ -56,7 +56,7 @@ class GroupInboxTodayJvmTest {
         // Flipped by Phase 5: the signer refuses an announcement of a key the group's
         // admins did not make together (docs/group-inbox.md, D5).
         val sent = proposeAndDeliver(10044, arrayOf(arrayOf("n", "e".repeat(64))), "")
-        val session = assertNotNull(harness.db.frostSigningSessionDao().getSessionById(sent.session.id))
+        val session = assertNotNull(harness.db.frostSigningSessionDao().getSessionById(sent.session.id, harness.publicKey))
         assertNotNull(session.signDeclinedAt)
         assertEquals(listOf(InboxRefusal.KEY_NOT_MADE), harness.queued(FrostSigningEvents.DECLINE).map { it.content })
     }
@@ -66,7 +66,7 @@ class GroupInboxTodayJvmTest {
         // Flipped by Phase 8: a member asked to sign bytes it cannot read would be the rubber
         // stamp docs/giza-wallet-removal.md says a Giza device must not be (docs/group-inbox.md, D12).
         val sent = proposeAndDeliver(13, arrayOf(arrayOf("n", "e".repeat(64))), "AnOpaqueCiphertext")
-        val session = assertNotNull(harness.db.frostSigningSessionDao().getSessionById(sent.session.id))
+        val session = assertNotNull(harness.db.frostSigningSessionDao().getSessionById(sent.session.id, harness.publicKey))
         assertNotNull(session.signDeclinedAt)
         assertEquals(listOf(InboxRefusal.REPLY_UNREADABLE), harness.queued(FrostSigningEvents.DECLINE).map { it.content })
     }

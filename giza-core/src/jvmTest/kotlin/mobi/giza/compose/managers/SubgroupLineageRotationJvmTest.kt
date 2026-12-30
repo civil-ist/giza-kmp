@@ -154,6 +154,7 @@ class SubgroupLineageRotationJvmTest {
         db.keyShareDao().upsert(
             KeyShareGeneration(
                 dkgSessionId = ceremonyId,
+                userPublicKey = key.userPublicKey,
                 generation = 1,
                 secretShare = key.secretShare,
                 publicShares = publicShares,
@@ -165,6 +166,7 @@ class SubgroupLineageRotationJvmTest {
             members.mapIndexed { id, member ->
                 KeyShareMember(
                     dkgSessionId = ceremonyId,
+                    userPublicKey = key.userPublicKey,
                     generation = 1,
                     participantId = id,
                     memberPublicKey = member,

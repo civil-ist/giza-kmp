@@ -120,13 +120,20 @@ GizaApp(navController, runtime, ui = GizaUiExtensions(colorSchemes = CivilistCol
   group's key verifies), and whether the group says it publicly (`broadcast`: a member may send it
   from the broadcast screen, which sends nothing else it does not know is public, to relays the host
   names beside the group's own). Curare's curated lists use the last three.
-- **Screens and items:** `GizaUiExtensions.destinations` adds the host's routes to the graph, and
-  `topLevelDestinations` adds items after Messages, Search and Profile.
+- **Screens and items:** `GizaUiExtensions.destinations` adds the host's routes to the graph,
+  `topLevelDestinations` adds items after Messages, Search and Profile, `profileActions` rows on the
+  signed-in profile's screen, and `roomDetailRows` rows on a group's detail screen, under its posts
+  (Curare's curated schemas and entries).
 - **Colours:** `GizaColorSchemes`, the six schemes and the brand pair. Spacing, type, shape and motion
   stay the library's (D14).
 - **QR mark:** `GizaUiExtensions.qrLogo` is the mark in the middle of every QR code, a `HostQrLogo`
   (a painter, and the colour behind it, the brand pair's by default). Null draws codes with none.
   Left alone, a host's codes carry the library's mark.
+- **A wallet of its own** reads the phrase of the profile it runs as through `runtime.seedAccess`
+  (`SeedAccess.phraseOf(identity)`), never through a `SeedManager` of its own (D9): the words for a
+  phrase profile, `None` for any other or for a seed the device no longer holds, and `Unreadable`
+  when the store would not open, which is never to be taken for no phrase. Curare's Phoenix wallet
+  is the first.
 - **Data of its own** goes in the host's own database. The library's database takes no host tables
   (D4). `GizaExtensions(lifecycle = HostLifecycleHooks)` keeps it in step with a forgotten profile
   or a wipe. `HostDatabaseKeyFiles` gives the host the at-rest primitives `aux.db`'s key is kept with

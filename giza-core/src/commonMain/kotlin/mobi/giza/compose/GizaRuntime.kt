@@ -251,6 +251,9 @@ class GizaRuntime(
         manager
     }
 
+    /** Profiles' recovery phrases, read only, for a host's own wallet (docs/giza-library.md, D9). */
+    val seedAccess: mobi.giza.compose.identity.SeedAccess by lazy { mobi.giza.compose.identity.SeedAccess(phoenixGlobal) }
+
     val auxDatabaseManager: AuxDatabaseManager = AuxDatabaseManager(gizaGlobal, host.legacyNames)
 
     val nostrRepository: DatabaseNostrRepository by lazy {
@@ -274,7 +277,7 @@ class GizaRuntime(
     }
 
     val dkgRepository: DatabaseDkgRepository by lazy {
-        DatabaseDkgRepository(database = auxDatabaseManager.auxDatabase, ioScope)
+        DatabaseDkgRepository(database = auxDatabaseManager.auxDatabase, ioScope, activeIdentity = activeIdentity)
     }
 
     val frostSigningRepository: DatabaseFrostSigningRepository by lazy {

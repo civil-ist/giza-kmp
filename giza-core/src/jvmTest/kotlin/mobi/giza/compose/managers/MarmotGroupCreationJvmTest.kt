@@ -490,6 +490,7 @@ class MarmotGroupCreationJvmTest {
         db.dkgSessionDao().upsert(
             mobi.giza.compose.database.model.DkgParticipantMessage(
                 sessionId = session.id,
+                userPublicKey = session.userPublicKey,
                 participantPublicKey = peerHex,
                 kind = mobi.giza.compose.nostr.dkg.DkgRitualEvents.HOST_KEY,
                 payload = peerHex,
@@ -575,6 +576,7 @@ class MarmotGroupCreationJvmTest {
         db.dkgSessionDao().upsert(
             mobi.giza.compose.database.model.DkgParticipantMessage(
                 sessionId = session.id,
+                userPublicKey = session.userPublicKey,
                 participantPublicKey = peerHex,
                 kind = mobi.giza.compose.nostr.dkg.DkgRitualEvents.HOST_KEY,
                 payload = peerHex,
@@ -651,6 +653,7 @@ class MarmotGroupCreationJvmTest {
         db.dkgSessionDao().upsert(
             mobi.giza.compose.database.model.DkgParticipantMessage(
                 sessionId = session.id,
+                userPublicKey = session.userPublicKey,
                 participantPublicKey = peerHex,
                 kind = mobi.giza.compose.nostr.dkg.DkgRitualEvents.HOST_KEY,
                 payload = peerHex,

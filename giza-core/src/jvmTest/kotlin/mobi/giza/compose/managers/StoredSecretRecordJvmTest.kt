@@ -36,7 +36,7 @@ class StoredSecretRecordJvmTest {
         val recordSession = assertNotNull(alice.secret(dealt.id)!!.recordSessionId, "the dealer proposed the record")
         // Nobody else proposed one.
         listOf(bob, carol).forEach { device ->
-            val proposals = device.db.frostSigningSessionDao().getSessionsForChatRoom(network.roomId)
+            val proposals = device.db.frostSigningSessionDao().getSessionsForChatRoom(network.roomId, device.publicKey)
             assertEquals(listOf(recordSession), proposals.map { it.id }, "device ${device.index} was asked once")
         }
 
@@ -70,7 +70,7 @@ class StoredSecretRecordJvmTest {
             content = StoredSecretStatement(secret = dealt.id, deal = "0".repeat(64)).encode(),
         )
         network.pump(between = listOf(bob, carol))
-        val atCarol = assertNotNull(carol.db.frostSigningSessionDao().getSessionById(forged.id))
+        val atCarol = assertNotNull(carol.db.frostSigningSessionDao().getSessionById(forged.id, carol.publicKey))
         assertNotNull(atCarol.signDeclinedAt, "Carol declined it on arrival")
         assertEquals(StoredSecretState.AWAITING_RECORD, carol.secret(dealt.id)!!.state)
     }

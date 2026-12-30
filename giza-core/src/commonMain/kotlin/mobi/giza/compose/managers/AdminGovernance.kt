@@ -46,12 +46,12 @@ object AdminGovernance {
      * a device that holds none -- a member welcomed after the founding -- applies
      * the size floor alone.
      */
-    suspend fun adminFloor(database: GizaDatabase, chatRoomId: String, group: MlsGroup): Int {
+    suspend fun adminFloor(database: GizaDatabase, chatRoomId: String, group: MlsGroup, userPublicKey: HexKey): Int {
         if (!isKeyedRoom(group)) return 1
         val key = GroupKeyStateManager.keyStateFor(database, chatRoomId)?.dkgSessionId
-            ?.let { database.dkgSessionDao().getSessionById(it) }
+            ?.let { database.dkgSessionDao().getSessionById(it, userPublicKey) }
             ?.takeIf { it.stage == DkgRitualStage.COMPLETE }
-            ?: FrostSigningManager.completedKey(database, chatRoomId)
+            ?: FrostSigningManager.completedKey(database, chatRoomId, userPublicKey)
         return maxOf(GovernanceGate.minimumAdmins(group) ?: 0, Quorum.minimumAdmins(key?.threshold))
     }
 
@@ -147,8 +147,8 @@ object AdminGovernance {
      * The other direction, a rotation waiting on an admin change, is
      * [ShareRefreshManager.rotationHold]'s. Null in a room without a key.
      */
-    suspend fun adminChangeHold(database: GizaDatabase, localChatRoom: mobi.giza.compose.database.model.intermdiate.LocalChatRoom): RotationHold? {
-        val key = keyOf(database, localChatRoom.chatRoom.id) ?: return null
+    suspend fun adminChangeHold(database: GizaDatabase, localChatRoom: mobi.giza.compose.database.model.intermdiate.LocalChatRoom, userPublicKey: HexKey): RotationHold? {
+        val key = keyOf(database, localChatRoom.chatRoom.id, userPublicKey) ?: return null
         return ShareRefreshManager.rotationPending(database, localChatRoom, key)
     }
 
@@ -179,12 +179,13 @@ object AdminGovernance {
         localChatRoom: mobi.giza.compose.database.model.intermdiate.LocalChatRoom,
         change: mobi.giza.compose.nostr.frost.GovernanceChange,
         currentAdmins: Set<HexKey>,
+        userPublicKey: HexKey,
     ): String? {
-        val key = keyOf(database, localChatRoom.chatRoom.id) ?: return null
+        val key = keyOf(database, localChatRoom.chatRoom.id, userPublicKey) ?: return null
         val shares = ShareGenerations.active(database, key)
         val holders = shares.roster.filter { it.standing == mobi.giza.compose.database.model.types.ShareStanding.LIVE }.map { it.memberPublicKey }.toSet()
         if (!touchesShares(change, holders)) return null
-        if (adminChangeHold(database, localChatRoom) != null) return ROTATION_PENDING_REFUSAL
+        if (adminChangeHold(database, localChatRoom, userPublicKey) != null) return ROTATION_PENDING_REFUSAL
 
         val adminsAfter = (change.admins ?: currentAdmins) - change.removes
         val retire = holders - adminsAfter
@@ -199,11 +200,11 @@ object AdminGovernance {
      * The key [chatRoomId] signs with, as this device holds it -- whether or not it
      * can sign with it now: a member withheld from a rotation still follows it.
      */
-    suspend fun keyOf(database: GizaDatabase, chatRoomId: String): mobi.giza.compose.database.model.DkgSession? =
+    suspend fun keyOf(database: GizaDatabase, chatRoomId: String, userPublicKey: HexKey): mobi.giza.compose.database.model.DkgSession? =
         GroupKeyStateManager.keyStateFor(database, chatRoomId)?.dkgSessionId
-            ?.let { database.dkgSessionDao().getSessionById(it) }
+            ?.let { database.dkgSessionDao().getSessionById(it, userPublicKey) }
             ?.takeIf { it.stage == DkgRitualStage.COMPLETE }
-            ?: FrostSigningManager.completedKey(database, chatRoomId)
+            ?: FrostSigningManager.completedKey(database, chatRoomId, userPublicKey)
 
     /**
      * What [MemberActionPolicy] reads, from [group]'s state: its admins, its

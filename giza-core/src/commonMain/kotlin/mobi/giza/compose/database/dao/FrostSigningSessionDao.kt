@@ -13,19 +13,30 @@ import mobi.giza.compose.database.model.FrostSigningSession
 import mobi.giza.compose.database.model.intermdiate.FrostSignerTally
 import mobi.giza.compose.database.model.intermdiate.LocalFrostSigningSession
 
+/**
+ * A signing session's rows, one per profile taking part (docs/two-profiles-in-one-group.md, D3):
+ * every read by session or room names the profile, whose signer id, nonces and share it is.
+ */
 @Dao
 interface FrostSigningSessionDao {
-    @Query("SELECT * FROM FrostSigningSession WHERE id = :sessionId")
-    suspend fun getSessionById(sessionId: String): FrostSigningSession?
+    @Query("SELECT * FROM FrostSigningSession WHERE id = :sessionId AND userPublicKey = :userPublicKey")
+    suspend fun getSessionById(sessionId: String, userPublicKey: HexKey): FrostSigningSession?
 
-    @Query("SELECT id FROM FrostSigningSession WHERE chatRoomId = :chatRoomId ORDER BY createdAt ASC, id ASC")
-    suspend fun getSessionIdsForChatRoom(chatRoomId: String): List<String>
+    /**
+     * The profiles on this phone with a row in [sessionId], for what ends a session for the
+     * whole room -- a scrub -- rather than for one of them. Names owners, never their state.
+     */
+    @Query("SELECT userPublicKey FROM FrostSigningSession WHERE id = :sessionId ORDER BY userPublicKey")
+    suspend fun getOwnersOfSession(sessionId: String): List<HexKey>
+
+    @Query("SELECT id FROM FrostSigningSession WHERE chatRoomId = :chatRoomId AND userPublicKey = :userPublicKey ORDER BY createdAt ASC, id ASC")
+    suspend fun getSessionIdsForChatRoom(chatRoomId: String, userPublicKey: HexKey): List<String>
 
     @Query("SELECT id FROM FrostSigningSession WHERE userPublicKey = :userPublicKey AND stage = 'COMPLETE' ORDER BY createdAt ASC, id ASC")
     suspend fun getCompletedSessionIdsForUser(userPublicKey: HexKey): List<String>
 
-    @Query("SELECT * FROM FrostSigningSession WHERE id = :sessionId")
-    fun observeSessionById(sessionId: String): Flow<FrostSigningSession?>
+    @Query("SELECT * FROM FrostSigningSession WHERE id = :sessionId AND userPublicKey = :userPublicKey")
+    fun observeSessionById(sessionId: String, userPublicKey: HexKey): Flow<FrostSigningSession?>
 
     /**
      * A room's signing sessions, newest first, each with the events it signs and
@@ -37,8 +48,8 @@ interface FrostSigningSessionDao {
      * the session rather than being fetched per row.
      */
     @Transaction
-    @Query("SELECT * FROM FrostSigningSession WHERE chatRoomId = :chatRoomId ORDER BY createdAt DESC, id DESC")
-    fun observeSessionsForChatRoom(chatRoomId: String): Flow<List<LocalFrostSigningSession>>
+    @Query("SELECT * FROM FrostSigningSession WHERE chatRoomId = :chatRoomId AND userPublicKey = :userPublicKey ORDER BY createdAt DESC, id DESC")
+    fun observeSessionsForChatRoom(chatRoomId: String, userPublicKey: HexKey): Flow<List<LocalFrostSigningSession>>
 
     /**
      * How many members have sent each kind of message, for every session in a
@@ -68,13 +79,15 @@ interface FrostSigningSessionDao {
                m.kind AS kind,
                COUNT(DISTINCT m.signerPublicKey) AS members
           FROM FrostSignerMessage m
-          JOIN FrostSigningSession s ON s.id = m.sessionId
+          JOIN FrostSigningSession s ON s.id = m.sessionId AND s.userPublicKey = m.userPublicKey
          WHERE s.chatRoomId = :chatRoomId
+           AND s.userPublicKey = :userPublicKey
            AND m.kind IN (:kinds)
            AND (
                (COALESCE(s.generation, 0) = 0 AND EXISTS (
                    SELECT 1 FROM DkgParticipantMessage d
                     WHERE d.sessionId = s.dkgSessionId
+                      AND d.userPublicKey = s.userPublicKey
                       AND d.participantPublicKey = m.signerPublicKey
                       AND d.kind = :hostKeyKind
                ))
@@ -82,6 +95,7 @@ interface FrostSigningSessionDao {
                (COALESCE(s.generation, 0) > 0 AND EXISTS (
                    SELECT 1 FROM KeyShareMember k
                     WHERE k.dkgSessionId = s.dkgSessionId
+                      AND k.userPublicKey = s.userPublicKey
                       AND k.generation = s.generation
                       AND k.memberPublicKey = m.signerPublicKey
                       AND k.standing = 'LIVE'
@@ -92,15 +106,16 @@ interface FrostSigningSessionDao {
     )
     fun observeSignerTalliesForChatRoom(
         chatRoomId: String,
+        userPublicKey: HexKey,
         kinds: List<Kind>,
         hostKeyKind: Kind,
     ): Flow<List<FrostSignerTally>>
 
-    @Query("SELECT * FROM FrostSigningSession WHERE chatRoomId = :chatRoomId ORDER BY createdAt DESC, id DESC LIMIT 1")
-    suspend fun getLatestSessionForChatRoom(chatRoomId: String): FrostSigningSession?
+    @Query("SELECT * FROM FrostSigningSession WHERE chatRoomId = :chatRoomId AND userPublicKey = :userPublicKey ORDER BY createdAt DESC, id DESC LIMIT 1")
+    suspend fun getLatestSessionForChatRoom(chatRoomId: String, userPublicKey: HexKey): FrostSigningSession?
 
-    @Query("SELECT * FROM FrostSigningSession WHERE chatRoomId = :chatRoomId ORDER BY createdAt DESC, id DESC")
-    suspend fun getSessionsForChatRoom(chatRoomId: String): List<FrostSigningSession>
+    @Query("SELECT * FROM FrostSigningSession WHERE chatRoomId = :chatRoomId AND userPublicKey = :userPublicKey ORDER BY createdAt DESC, id DESC")
+    suspend fun getSessionsForChatRoom(chatRoomId: String, userPublicKey: HexKey): List<FrostSigningSession>
 
     /** Sessions of one key still running: what a share rotation has to end. */
     /** Sessions still running that [userPublicKey]'s owner has neither approved nor declined. */
@@ -110,8 +125,8 @@ interface FrostSigningSessionDao {
     )
     suspend fun getOpenUnansweredSessionsFor(userPublicKey: HexKey): List<FrostSigningSession>
 
-    @Query("SELECT * FROM FrostSigningSession WHERE dkgSessionId = :dkgSessionId AND stage NOT IN ('COMPLETE', 'FAILED')")
-    suspend fun getOpenSessionsForKey(dkgSessionId: String): List<FrostSigningSession>
+    @Query("SELECT * FROM FrostSigningSession WHERE dkgSessionId = :dkgSessionId AND userPublicKey = :userPublicKey AND stage NOT IN ('COMPLETE', 'FAILED')")
+    suspend fun getOpenSessionsForKey(dkgSessionId: String, userPublicKey: HexKey): List<FrostSigningSession>
 
     @Upsert
     suspend fun upsert(frostSigningSession: FrostSigningSession)
@@ -127,14 +142,14 @@ interface FrostSigningSessionDao {
      * two devices reading a batch in different orders aggregate against
      * different messages.
      */
-    @Query("SELECT * FROM FrostSigningItem WHERE sessionId = :sessionId ORDER BY itemIndex ASC")
-    suspend fun getItems(sessionId: String): List<FrostSigningItem>
+    @Query("SELECT * FROM FrostSigningItem WHERE sessionId = :sessionId AND userPublicKey = :userPublicKey ORDER BY itemIndex ASC")
+    suspend fun getItems(sessionId: String, userPublicKey: HexKey): List<FrostSigningItem>
 
-    @Query("SELECT * FROM FrostSigningItem WHERE sessionId = :sessionId ORDER BY itemIndex ASC")
-    fun observeItems(sessionId: String): Flow<List<FrostSigningItem>>
+    @Query("SELECT * FROM FrostSigningItem WHERE sessionId = :sessionId AND userPublicKey = :userPublicKey ORDER BY itemIndex ASC")
+    fun observeItems(sessionId: String, userPublicKey: HexKey): Flow<List<FrostSigningItem>>
 
-    @Query("SELECT * FROM FrostSigningItem WHERE sessionId = :sessionId AND itemIndex = :itemIndex")
-    suspend fun getItem(sessionId: String, itemIndex: Int): FrostSigningItem?
+    @Query("SELECT * FROM FrostSigningItem WHERE sessionId = :sessionId AND userPublicKey = :userPublicKey AND itemIndex = :itemIndex")
+    suspend fun getItem(sessionId: String, userPublicKey: HexKey, itemIndex: Int): FrostSigningItem?
 
     @Upsert
     suspend fun upsert(frostSigningItem: FrostSigningItem)
@@ -182,18 +197,18 @@ interface FrostSigningSessionDao {
     }
 
     /** How many events this session signs. Derived rather than stored — see [FrostSigningItem]. */
-    @Query("SELECT COUNT(*) FROM FrostSigningItem WHERE sessionId = :sessionId")
-    suspend fun countItems(sessionId: String): Int
+    @Query("SELECT COUNT(*) FROM FrostSigningItem WHERE sessionId = :sessionId AND userPublicKey = :userPublicKey")
+    suspend fun countItems(sessionId: String, userPublicKey: HexKey): Int
 
     /** How many of them the group has finished. Equal to [countItems] once it is done. */
-    @Query("SELECT COUNT(*) FROM FrostSigningItem WHERE sessionId = :sessionId AND signature IS NOT NULL")
-    suspend fun countSignedItems(sessionId: String): Int
+    @Query("SELECT COUNT(*) FROM FrostSigningItem WHERE sessionId = :sessionId AND userPublicKey = :userPublicKey AND signature IS NOT NULL")
+    suspend fun countSignedItems(sessionId: String, userPublicKey: HexKey): Int
 
-    @Query("SELECT * FROM FrostSignerMessage WHERE sessionId = :sessionId AND kind = :kind ORDER BY createdAt ASC")
-    suspend fun getMessagesByKind(sessionId: String, kind: Kind): List<FrostSignerMessage>
+    @Query("SELECT * FROM FrostSignerMessage WHERE sessionId = :sessionId AND userPublicKey = :userPublicKey AND kind = :kind ORDER BY createdAt ASC")
+    suspend fun getMessagesByKind(sessionId: String, userPublicKey: HexKey, kind: Kind): List<FrostSignerMessage>
 
-    @Query("SELECT * FROM FrostSignerMessage WHERE sessionId = :sessionId ORDER BY createdAt ASC")
-    fun observeMessages(sessionId: String): Flow<List<FrostSignerMessage>>
+    @Query("SELECT * FROM FrostSignerMessage WHERE sessionId = :sessionId AND userPublicKey = :userPublicKey ORDER BY createdAt ASC")
+    fun observeMessages(sessionId: String, userPublicKey: HexKey): Flow<List<FrostSignerMessage>>
 
     /**
      * Every message a session has received, of every kind.
@@ -204,12 +219,12 @@ interface FrostSigningSessionDao {
      * once the signers are chosen, only their partial signature or their
      * refusal. See `FrostSigningManager.membersOwing`.
      */
-    @Query("SELECT * FROM FrostSignerMessage WHERE sessionId = :sessionId ORDER BY createdAt ASC")
-    suspend fun getMessagesForSession(sessionId: String): List<FrostSignerMessage>
+    @Query("SELECT * FROM FrostSignerMessage WHERE sessionId = :sessionId AND userPublicKey = :userPublicKey ORDER BY createdAt ASC")
+    suspend fun getMessagesForSession(sessionId: String, userPublicKey: HexKey): List<FrostSignerMessage>
 
-    @Query("SELECT COUNT(*) FROM FrostSignerMessage WHERE sessionId = :sessionId AND kind = :kind")
-    suspend fun countMessagesByKind(sessionId: String, kind: Kind): Int
+    @Query("SELECT COUNT(*) FROM FrostSignerMessage WHERE sessionId = :sessionId AND userPublicKey = :userPublicKey AND kind = :kind")
+    suspend fun countMessagesByKind(sessionId: String, userPublicKey: HexKey, kind: Kind): Int
 
-    @Query("SELECT * FROM FrostSignerMessage WHERE sessionId = :sessionId AND kind = :kind AND signerPublicKey = :signerPublicKey")
-    suspend fun getMessage(sessionId: String, kind: Kind, signerPublicKey: HexKey): FrostSignerMessage?
+    @Query("SELECT * FROM FrostSignerMessage WHERE sessionId = :sessionId AND userPublicKey = :userPublicKey AND kind = :kind AND signerPublicKey = :signerPublicKey")
+    suspend fun getMessage(sessionId: String, userPublicKey: HexKey, kind: Kind, signerPublicKey: HexKey): FrostSignerMessage?
 }

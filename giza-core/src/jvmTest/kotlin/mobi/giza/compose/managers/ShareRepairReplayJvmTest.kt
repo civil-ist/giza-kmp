@@ -95,6 +95,7 @@ class ShareRepairReplayJvmTest {
             db.dkgSessionDao().upsert(
                 DkgParticipantMessage(
                     sessionId = keyId,
+                    userPublicKey = alice.hex,
                     participantPublicKey = memberHex,
                     kind = DkgRitualEvents.HOST_KEY,
                     payload = memberHost,
@@ -105,6 +106,7 @@ class ShareRepairReplayJvmTest {
         db.keyShareDao().upsert(
             KeyShareGeneration(
                 dkgSessionId = keyId,
+                userPublicKey = alice.hex,
                 generation = 1,
                 secretShare = null,
                 publicShares = listOf(pk, pk, pk).joinToString(","),
@@ -114,9 +116,9 @@ class ShareRepairReplayJvmTest {
         )
         db.keyShareDao().upsert(
             listOf(
-                KeyShareMember(keyId, 1, 0, alice.hex, aliceHost, ShareStanding.LIVE),
-                KeyShareMember(keyId, 1, 1, "b".repeat(64), "02" + "2".repeat(64), ShareStanding.LIVE),
-                KeyShareMember(keyId, 1, 2, "c".repeat(64), "02" + "3".repeat(64), ShareStanding.LIVE),
+                KeyShareMember(keyId, alice.hex, 1, 0, alice.hex, aliceHost, ShareStanding.LIVE),
+                KeyShareMember(keyId, alice.hex, 1, 1, "b".repeat(64), "02" + "2".repeat(64), ShareStanding.LIVE),
+                KeyShareMember(keyId, alice.hex, 1, 2, "c".repeat(64), "02" + "3".repeat(64), ShareStanding.LIVE),
             )
         )
 
@@ -170,12 +172,13 @@ class ShareRepairReplayJvmTest {
             alice.hex,
             aliceKeyPair.privKey!!,
         )
-        assertNull(db.shareRepairDao().getSessionById(sessionId))
+        assertNull(db.shareRepairDao().getSessionById(sessionId, alice.hex))
 
         // Now extend table to 4 entries with targetId=3 bound to Bob.
         db.keyShareDao().upsert(
             KeyShareGeneration(
                 dkgSessionId = keyId,
+                userPublicKey = alice.hex,
                 generation = 1,
                 secretShare = null,
                 publicShares = listOf(pk, pk, pk, pk).joinToString(","),
@@ -184,13 +187,13 @@ class ShareRepairReplayJvmTest {
             )
         )
         db.keyShareDao().upsert(
-            listOf(KeyShareMember(keyId, 1, 3, bob.hex, bobHost, ShareStanding.STALE))
+            listOf(KeyShareMember(keyId, alice.hex, 1, 3, bob.hex, bobHost, ShareStanding.STALE))
         )
 
         ShareRepairManager.replayPending(db, alice.hex, aliceKeyPair.privKey!!)
-        val replayed = assertNotNull(db.shareRepairDao().getSessionById(sessionId))
+        val replayed = assertNotNull(db.shareRepairDao().getSessionById(sessionId, alice.hex))
         assertEquals(ShareRepairStage.COLLECTING, replayed.stage)
-        val recordedShares = db.shareRepairDao().getMessagesByKind(sessionId, ShareRepairEvents.SHARE)
+        val recordedShares = db.shareRepairDao().getMessagesByKind(sessionId, alice.hex, ShareRepairEvents.SHARE)
         assertEquals(1, recordedShares.size)
         assertEquals("encrypted-share", recordedShares.first().payload)
     }

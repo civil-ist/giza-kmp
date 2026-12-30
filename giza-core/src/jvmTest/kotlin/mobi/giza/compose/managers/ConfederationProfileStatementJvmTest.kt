@@ -137,13 +137,13 @@ class ConfederationProfileStatementJvmTest {
             .filter { it.publicKey == device.publicKey }.map { it.content }
 
     private suspend fun assertAsked(device: GroupInboxHarness.Device, sessionId: String) {
-        val session = assertNotNull(device.db.frostSigningSessionDao().getSessionById(sessionId))
-        assertNull(session.signDeclinedAt, "not declined: ${ConfederationRefusal.reasonFor(device.db, sessionId)}")
+        val session = assertNotNull(device.db.frostSigningSessionDao().getSessionById(sessionId, device.publicKey))
+        assertNull(session.signDeclinedAt, "not declined: ${ConfederationRefusal.reasonFor(device.db, sessionId, device.publicKey)}")
     }
 
     private suspend fun assertDeclined(device: GroupInboxHarness.Device, roomId: HexKey, sessionId: String, reason: String) {
-        val session = assertNotNull(device.db.frostSigningSessionDao().getSessionById(sessionId))
-        assertNotNull(session.signDeclinedAt, "declined: ${ConfederationRefusal.reasonFor(device.db, sessionId)}")
+        val session = assertNotNull(device.db.frostSigningSessionDao().getSessionById(sessionId, device.publicKey))
+        assertNotNull(session.signDeclinedAt, "declined: ${ConfederationRefusal.reasonFor(device.db, sessionId, device.publicKey)}")
         assertEquals(listOf(reason), declines(device, roomId))
     }
 
@@ -154,7 +154,7 @@ class ConfederationProfileStatementJvmTest {
     fun `a change is put to the member with what it would change`() = runBlocking {
         val session = propose { ConfederationProfileManager.proposeChange(it.db, it.room(), it.publicKey, atlas, emptyArray(), profile) }
         assertAsked(signer, session.id)
-        val notes = ConfederationRefusal.notes(signer.db, agora.roomId, session.id, signer.db.frostSigningSessionDao().getItems(session.id).map { Event.fromJson(it.unsignedEventJson) })
+        val notes = ConfederationRefusal.notes(signer.db, agora.roomId, session.id, signer.publicKey, signer.db.frostSigningSessionDao().getItems(session.id, signer.publicKey).map { Event.fromJson(it.unsignedEventJson) })
         assertTrue(notes.contains("A new profile for {{Atlas}}"), "$notes")
         assertTrue(notes.contains("Name: (none) → Atlas of the Coast"), "$notes")
         assertTrue(notes.contains("2 of 3 groups must endorse it"), "$notes")

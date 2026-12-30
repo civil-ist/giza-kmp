@@ -1911,21 +1911,22 @@ object DatabaseSecretMigration {
         connection.execSQL("BEGIN IMMEDIATE")
         try {
             connection.prepare(
-                "UPDATE `FrostSigningSession` SET `ownPartialSignedAt` = ?, `stateAuthMac` = ? WHERE `id` = ?",
+                "UPDATE `FrostSigningSession` SET `ownPartialSignedAt` = ?, `stateAuthMac` = ? WHERE `id` = ? AND `userPublicKey` = ?",
             ).use { updateSessionStmt ->
                 connection.prepare(
-                    "UPDATE `FrostSigningItem` SET `nonceRandom` = ? WHERE `sessionId` = ? AND `itemIndex` = ?",
+                    "UPDATE `FrostSigningItem` SET `nonceRandom` = ? WHERE `sessionId` = ? AND `userPublicKey` = ? AND `itemIndex` = ?",
                 ).use { updateItemStmt ->
                     for (s in sessions) {
                         var ownPartialTs = s.ownPartialSignedAt
                         if (ownPartialTs == null && hasMessagesTable) {
                             connection.prepare(
                                 "SELECT `createdAt` FROM `FrostSignerMessage` " +
-                                    "WHERE `sessionId` = ? AND `signerPublicKey` = ? AND `kind` = ? LIMIT 1",
+                                    "WHERE `sessionId` = ? AND `userPublicKey` = ? AND `signerPublicKey` = ? AND `kind` = ? LIMIT 1",
                             ).use { msgStmt ->
                                 msgStmt.bindText(1, s.id)
                                 msgStmt.bindText(2, s.userPublicKey)
-                                msgStmt.bindLong(3, FrostSigningEvents.PARTIAL_SIGNATURE.toLong())
+                                msgStmt.bindText(3, s.userPublicKey)
+                                msgStmt.bindLong(4, FrostSigningEvents.PARTIAL_SIGNATURE.toLong())
                                 if (msgStmt.step()) {
                                     ownPartialTs = if (msgStmt.isNull(0)) 1L else msgStmt.getLong(0)
                                 }
@@ -1935,9 +1936,10 @@ object DatabaseSecretMigration {
                         val items = mutableListOf<RawItemRow>()
                         connection.prepare(
                             "SELECT `itemIndex`, `eventId`, `unsignedEventJson`, `nonceRandom`, `aggregatedNonce`, `signature` " +
-                                "FROM `FrostSigningItem` WHERE `sessionId` = ? ORDER BY `itemIndex` ASC",
+                                "FROM `FrostSigningItem` WHERE `sessionId` = ? AND `userPublicKey` = ? ORDER BY `itemIndex` ASC",
                         ).use { itemStmt ->
                             itemStmt.bindText(1, s.id)
+                            itemStmt.bindText(2, s.userPublicKey)
                             while (itemStmt.step()) {
                                 items += RawItemRow(
                                     itemIndex = itemStmt.getLong(0).toInt(),
@@ -1974,7 +1976,8 @@ object DatabaseSecretMigration {
                                 updateItemStmt.clearBindings()
                                 updateItemStmt.bindText(1, wipedEncrypted)
                                 updateItemStmt.bindText(2, s.id)
-                                updateItemStmt.bindLong(3, item.itemIndex.toLong())
+                                updateItemStmt.bindText(3, s.userPublicKey)
+                                updateItemStmt.bindLong(4, item.itemIndex.toLong())
                                 updateItemStmt.step()
                                 true
                             } else {
@@ -2018,6 +2021,7 @@ object DatabaseSecretMigration {
                         }
                         updateSessionStmt.bindText(2, mac)
                         updateSessionStmt.bindText(3, s.id)
+                        updateSessionStmt.bindText(4, s.userPublicKey)
                         updateSessionStmt.step()
                     }
                 }
