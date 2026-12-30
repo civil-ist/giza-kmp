@@ -53,6 +53,7 @@ import kotlin.io.encoding.Base64
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
+import mobi.giza.compose.nostr.MessageTime
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.withLock
 import mobi.giza.compose.database.GENESIS_AT
@@ -1880,7 +1881,10 @@ abstract class NostrDao(
                 // Filed, so its line is replaced rather than repeated when a relay
                 // hands it over again.
                 upsertMarmotGroupEvent(groupEvent, chatRoomId, activeKeyPair)
-                announceChangeNotApplied(chatRoomId, activeKeyPair, groupEvent.id, "A change arrived without the group's signature, so it was not applied")
+                announceChangeNotApplied(
+                    chatRoomId, activeKeyPair, groupEvent.id, "A change arrived without the group's signature, so it was not applied",
+                    MessageTime.claimed(groupEvent.createdAt),
+                )
                 return IndexGroupEventOutcome()
             }
         }
@@ -2129,6 +2133,8 @@ abstract class NostrDao(
                     priorIncarnations = priorIncarnations,
                     commitMembershipDelta = commitMembershipDelta,
                     accountInternalDeviceChange = accountInternalDeviceChange,
+                    // A commit carries no inner event: the kind:445's time is the only one it has.
+                    commitCreatedAt = Instant.fromEpochSeconds(groupEvent.createdAt),
                 )
             }
             // A member's standalone proposal -- their SelfRemove -- sits in the
@@ -2286,7 +2292,7 @@ abstract class NostrDao(
                                         giftWrapPayloadId = null,
                                         marmotGroupEventId = groupEvent.id,
                                         marmotInnerEventId = innerEvent.id,
-                                        createdAt = Instant.fromEpochSeconds(groupEvent.createdAt),
+                                        createdAt = MessageTime.claimed(groupEvent.createdAt),
                                     )
                                 )
                             }
@@ -2572,7 +2578,10 @@ abstract class NostrDao(
             },
             onFailure = { refusal ->
                 logger.w("Refused envelope ${envelope.id.take(8)}…: ${refusal.message}")
-                announceChangeNotApplied(localChatRoom.chatRoom.id, activeKeyPair, null, "A change was not applied: ${refusal.message}")
+                announceChangeNotApplied(
+                    localChatRoom.chatRoom.id, activeKeyPair, null, "A change was not applied: ${refusal.message}",
+                    MessageTime.claimed(envelope.createdAt),
+                )
             },
         )
     }
@@ -2581,7 +2590,14 @@ abstract class NostrDao(
      * A line saying a change to the room was refused -- once per group event, when
      * [eventId] names the one that carried it.
      */
-    private suspend fun announceChangeNotApplied(chatRoomId: String, activeKeyPair: KeyPair, eventId: HexKey?, content: String) {
+    private suspend fun announceChangeNotApplied(
+        chatRoomId: String,
+        activeKeyPair: KeyPair,
+        eventId: HexKey?,
+        content: String,
+        // The refused change's own time (docs/message-timestamps.md, F3).
+        at: Instant,
+    ) {
         persistMarmotChatMessage(
             ChatMessage(
                 content = content,
@@ -2592,6 +2608,7 @@ abstract class NostrDao(
                 giftWrapPayloadId = null,
                 marmotGroupEventId = eventId,
                 marmotInnerEventId = null,
+                createdAt = at,
             )
         )
     }
@@ -3160,6 +3177,7 @@ abstract class NostrDao(
                                             announceAdditions = true,
                                             priorAdmins = priorAdmins,
                                             commitMembershipDelta = commitMembershipDelta,
+                                            commitCreatedAt = Instant.fromEpochSeconds(innerCommit.createdAt),
                                         )
                                     }
                                     if (database.marmotGroupEventDao().getMarmotGroupEventById(innerCommit.id) != null &&
@@ -3174,7 +3192,7 @@ abstract class NostrDao(
                                                 senderPublicKey = innerCommit.pubKey,
                                                 isUserMessage = false,
                                                 chatRoomId = chatRoomId,
-                                                createdAt = Instant.fromEpochSeconds(innerCommit.createdAt),
+                                                createdAt = MessageTime.claimed(innerCommit.createdAt),
                                                 content = "Processed Commit in epoch ${liveGroup.epoch}",
                                             )
                                         )
@@ -3257,7 +3275,7 @@ abstract class NostrDao(
                                     giftWrapPayloadId = null,
                                     marmotGroupEventId = gid,
                                     marmotInnerEventId = innerRow.id,
-                                    createdAt = groupEventRow.createdAt,
+                                    createdAt = MessageTime.claimed(groupEventRow.createdAt),
                                 )
                             )
                         }
@@ -3446,8 +3464,9 @@ abstract class NostrDao(
                 content = if (decryptedGiftWrapPayload.kind == FILE_MESSAGE_KIND) "" else decryptedGiftWrapPayload.content,
                 // The rumor's own timestamp, not the wrap's -- NIP-17 fuzzes the
                 // wrap and the seal by up to two days to frustrate correlation, and
-                // ordering the feed by that would shuffle the conversation.
-                createdAt = decryptedGiftWrapPayload.createdAt,
+                // ordering the feed by that would shuffle the conversation. Held
+                // back from the future (docs/message-timestamps.md, F5).
+                createdAt = MessageTime.claimed(decryptedGiftWrapPayload.createdAt),
                 expiresAt = decryptedGiftWrapPayload.expiresAt,
             )
         )
@@ -3514,6 +3533,7 @@ abstract class NostrDao(
                 giftWrapPayloadId = null,
                 marmotGroupEventId = null,
                 marmotInnerEventId = null,
+                createdAt = Clock.System.now(),
             )
         )
     }

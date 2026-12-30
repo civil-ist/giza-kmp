@@ -19,6 +19,7 @@ import fr.acinq.secp256k1.ChilldkgFault
 import kotlin.time.Clock
 import kotlin.time.Instant
 import kotlinx.coroutines.CancellationException
+import mobi.giza.compose.nostr.MessageTime
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.model.ChatMessage
 import mobi.giza.compose.database.model.InboxKey
@@ -143,7 +144,7 @@ object InboxKeyRitualManager {
         )
         database.withWriteTransaction {
             database.inboxKeyDao().upsertCeremony(ceremony)
-            announceStarted(database, ceremony)
+            announceStarted(database, ceremony, Clock.System.now())
             broadcast(
                 database, localChatRoom, ceremony, InboxKeyRitualEvents.PROPOSAL, "",
                 proposal = true,
@@ -264,7 +265,7 @@ object InboxKeyRitualManager {
             base
         }
         database.inboxKeyDao().upsertCeremony(mine)
-        announceStarted(database, mine)
+        announceStarted(database, mine, MessageTime.claimed(innerEvent.createdAt))
 
         // D4: the participants are the admins, exactly, as this device reads them. A
         // ceremony over anyone else would hand the group's mail to whoever the coordinator
@@ -352,7 +353,7 @@ object InboxKeyRitualManager {
                         val watched = runCatching { watchedKey(database, current) }.getOrNull()
                         val done = current.copy(stage = InboxKeyCeremonyStage.COMPLETE, inboxPublicKey = watched, updatedAt = Clock.System.now())
                         database.inboxKeyDao().upsertCeremony(done)
-                        announce(database, done, ChatMessage.TYPE_INBOX_KEY_COMPLETE, "The group's admins finished making its inbox key.", done.coordinatorPublicKey)
+                        announce(database, done, ChatMessage.TYPE_INBOX_KEY_COMPLETE, "The group's admins finished making its inbox key.", done.coordinatorPublicKey, Clock.System.now())
                         completedWatcher = done
                     }
                     completedWatcher?.let { done ->
@@ -364,7 +365,7 @@ object InboxKeyRitualManager {
             }
             InboxKeyRitualEvents.FAILURE -> {
                 if (sender !in participants && sender !in (RoomAdmins.of(database, ceremony.chatRoomId)?.admins ?: emptySet())) return true
-                fail(database, ceremony, innerEvent.content.ifBlank { ABANDONED }, sender)
+                fail(database, ceremony, innerEvent.content.ifBlank { ABANDONED }, sender, at = MessageTime.claimed(innerEvent.createdAt))
                 return false
             }
         }
@@ -467,6 +468,7 @@ object InboxKeyRitualManager {
                     database, completed, ChatMessage.TYPE_INBOX_KEY_COMPLETE,
                     "The group's admins made its inbox key. It reaches nobody until the group announces it.",
                     completed.coordinatorPublicKey,
+                    Clock.System.now(),
                 )
                 completed
             } ?: return
@@ -567,13 +569,15 @@ object InboxKeyRitualManager {
         reason: String,
         culprit: HexKey,
         broadcastTo: LocalChatRoom? = null,
+        // A member's FAILURE is dated by their message; anything this device decided, now.
+        at: Instant = Clock.System.now(),
     ): Boolean = database.withWriteTransaction {
         val current = database.inboxKeyDao().getCeremony(ceremony.id, ceremony.userPublicKey) ?: return@withWriteTransaction false
         if (!current.isRunning) return@withWriteTransaction false
         database.inboxKeyDao().upsertCeremony(
             current.copy(stage = InboxKeyCeremonyStage.FAILED, failureReason = reason, culprit = culprit, updatedAt = Clock.System.now())
         )
-        announce(database, current, ChatMessage.TYPE_INBOX_KEY_FAILED, "ended the inbox key ceremony: $reason. No key was made, and it is safe to run it again.", culprit)
+        announce(database, current, ChatMessage.TYPE_INBOX_KEY_FAILED, "ended the inbox key ceremony: $reason. No key was made, and it is safe to run it again.", culprit, at)
         if (broadcastTo != null) {
             broadcast(database, broadcastTo, current, InboxKeyRitualEvents.FAILURE, reason)
         }
@@ -642,17 +646,26 @@ object InboxKeyRitualManager {
 
     // ---- the transcript ------------------------------------------------------------------------
 
-    private suspend fun announceStarted(database: GizaDatabase, ceremony: InboxKeyCeremony) {
+    private suspend fun announceStarted(database: GizaDatabase, ceremony: InboxKeyCeremony, at: Instant) {
         val n = ceremony.participants().size
         val text = if (ceremony.generation == 0) {
             "started making the group's inbox key with its $n admins. Every admin will hold it, and it finishes once all of them have taken part."
         } else {
             "started changing the group's inbox key with its $n admins. Every admin will hold the new one, and it finishes once all of them have taken part."
         }
-        announce(database, ceremony, ChatMessage.TYPE_INBOX_KEY_STARTED, text, ceremony.coordinatorPublicKey)
+        announce(database, ceremony, ChatMessage.TYPE_INBOX_KEY_STARTED, text, ceremony.coordinatorPublicKey, at)
     }
 
-    private suspend fun announce(database: GizaDatabase, ceremony: InboxKeyCeremony, type: String, content: String, actor: HexKey) {
+    private suspend fun announce(
+        database: GizaDatabase,
+        ceremony: InboxKeyCeremony,
+        type: String,
+        content: String,
+        actor: HexKey,
+        // When it happened: the member's message for a step they took, this device's clock
+        // for what this device did or concluded (docs/message-timestamps.md, Phase 2).
+        at: Instant,
+    ) {
         val alreadyWritten = database.chatMessageDao().getChatMessagesByChatRoomId(ceremony.chatRoomId).any {
             it.chatMessage.messageType == type && it.chatMessage.dkgSessionId == ceremony.id
         }
@@ -668,6 +681,7 @@ object InboxKeyRitualManager {
                 content = content,
                 messageType = type,
                 dkgSessionId = ceremony.id,
+                createdAt = at,
             )
         )
     }

@@ -5,7 +5,9 @@ import com.vitorpamplona.marmot.appComponents.AdminPolicyV1
 import com.vitorpamplona.marmot.appComponents.CurrentProfileGroupFactory
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
+import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerInternal
+import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerSync
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -14,6 +16,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlin.time.Instant
 import kotlinx.coroutines.runBlocking
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
@@ -97,6 +100,37 @@ class AdminCaptionsJvmTest {
         danaSetsAdmins(roomId, listOf(dana.hex, erin.pubKey.toHexKey()))
 
         assertEquals(listOf("Erin is now an admin"), adminLines(roomId).map { it.content })
+    }
+
+    /**
+     * A commit heard late is captioned when it was made, not when this device applied it
+     * (docs/message-timestamps.md, F3). A commit has no inner event, so the kind:445's own
+     * time is the one it carries.
+     */
+    @Test
+    fun `a member added by a commit heard late is dated by the commit`() = runBlocking {
+        val roomId = danasRoom()
+        val erin = KeyPair()
+        MarmotStandIn.seedProfile(db, erin.pubKey.toHexKey(), "Erin")
+        val add = dana.commitLocally(roomId) {
+            dana.manager.addMember(roomId, CurrentProfileGroupFactory.createKeyPackage(NostrSignerInternal(erin)).keyPackage.toTlsBytes())
+        }
+        val built = dana.outbound.buildCommitEvent(roomId, add.framedCommitBytes, add.preCommitExporterSecret).signedEvent
+        // Published three hours ago: the outer key is ephemeral, so re-signing under another changes nothing else.
+        val madeAt = built.createdAt - 3 * 3_600
+        val late = NostrSignerSync(KeyPair()).signNormal<Event>(madeAt, built.kind, built.tags, built.content)
+        // This device joined before it, as it would have to have: an event from before joining is not read.
+        val joined = assertNotNull(db.chatRoomDao().findChatRoomById(roomId)).chatRoom
+        db.chatRoomDao().upsert(joined.copy(joinedGroupAt = Instant.fromEpochSeconds(madeAt - 60)))
+
+        MarmotStandIn.storeInApp(db, user, late)
+
+        val lines = db.chatMessageDao().getChatMessagesByChatRoomId(roomId).map { it.chatMessage }
+        val added = assertNotNull(
+            lines.singleOrNull { it.messageType == ChatMessage.TYPE_MEMBER_ADDED && it.content.contains("Erin") },
+            "no line for Erin among ${lines.map { "${it.messageType}:${it.content}@${it.createdAt}" }}",
+        )
+        assertEquals(Instant.fromEpochSeconds(madeAt), added.createdAt)
     }
 
     @Test

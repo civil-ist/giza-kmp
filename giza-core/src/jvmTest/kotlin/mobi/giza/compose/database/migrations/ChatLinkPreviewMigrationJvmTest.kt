@@ -135,6 +135,7 @@ class ChatLinkPreviewMigrationJvmTest {
                     marmotInnerEventId = rumor,
                     chatRoomId = roomId,
                     content = "see $url",
+                    createdAt = kotlin.time.Clock.System.now(),
                 )
             )
             assertEquals("T", assertNotNull(database.chatMessageDao().getLinkPreview(rumor)).title)

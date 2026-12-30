@@ -17,6 +17,9 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Instant
+import mobi.giza.compose.nostr.MessageTime
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import mobi.giza.compose.identity.readingAs
@@ -205,7 +208,13 @@ class FrostSigningDeclineJvmTest {
     }
 
     /** One signing message from [member], as the inbound path would hand it over. */
-    private suspend fun receive(sessionId: String, kind: Kind, member: HexKey, content: String = "") {
+    private suspend fun receive(
+        sessionId: String,
+        kind: Kind,
+        member: HexKey,
+        content: String = "",
+        createdAt: Long = Clock.System.now().epochSeconds,
+    ) {
         FrostSigningManager.processSigningPayload(
             database = db,
             localChatRoom = room,
@@ -214,7 +223,7 @@ class FrostSigningDeclineJvmTest {
                 // event under it before dispatching, which this test does not do.
                 id = "$kind$member".hashCode().toUInt().toString(16).padStart(64, '0'),
                 pubKey = member,
-                createdAt = Clock.System.now().epochSeconds,
+                createdAt = createdAt,
                 kind = kind,
                 tags = FrostSigningEvents.assembleTags(sessionId),
                 content = content,
@@ -260,6 +269,40 @@ class FrostSigningDeclineJvmTest {
         assertEquals(bob, declined.single().senderPublicKey)
         assertTrue(declined.single().content.contains("2 could still sign"), declined.single().content)
         assertEquals(emptyList(), transcript(ChatMessage.TYPE_FROST_FAILED))
+    }
+
+    /**
+     * A refusal heard late is dated when it was sent, not when this device got round to it
+     * (docs/message-timestamps.md, Phase 2) -- and so is the end it brings about.
+     */
+    @Test
+    fun `a refusal heard late is dated when it was sent, and so is the abandonment`() = runBlocking {
+        openDevice()
+        val session = propose()
+        val anHourAgo = Clock.System.now().epochSeconds - 3_600
+        val halfAnHourAgo = anHourAgo + 1_800
+
+        receive(session.id, FrostSigningEvents.DECLINE, bob, "Declined to sign", createdAt = anHourAgo)
+        receive(session.id, FrostSigningEvents.DECLINE, carol, "Declined to sign", createdAt = halfAnHourAgo)
+
+        assertEquals(Instant.fromEpochSeconds(anHourAgo), transcript(ChatMessage.TYPE_FROST_DECLINED).single().createdAt)
+        assertEquals(Instant.fromEpochSeconds(halfAnHourAgo), transcript(ChatMessage.TYPE_FROST_FAILED).single().createdAt)
+    }
+
+    @Test
+    fun `a refusal dated in the future is held to arrival plus the skew`() = runBlocking {
+        openDevice()
+        val session = propose()
+        val before = Clock.System.now()
+
+        receive(session.id, FrostSigningEvents.DECLINE, bob, "Declined to sign", createdAt = before.epochSeconds + 86_400)
+
+        val line = transcript(ChatMessage.TYPE_FROST_DECLINED).single()
+        assertTrue(
+            line.createdAt <= Clock.System.now().plus(MessageTime.MAX_FUTURE_SKEW_SECONDS.seconds),
+            "a day-ahead claim was believed: ${line.createdAt}",
+        )
+        assertTrue(line.createdAt >= before, "held back too far: ${line.createdAt}")
     }
 
     @Test

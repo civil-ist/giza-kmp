@@ -175,6 +175,7 @@ class ChatPaneSelectionJvmTest {
             marmotInnerEventId = null,
             chatRoomId = room.chatRoom.id,
             content = content,
+            createdAt = kotlin.time.Clock.System.now(),
         ),
         profile = profile.profile,
     )

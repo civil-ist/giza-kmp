@@ -261,6 +261,7 @@ object GroupInboxManager {
                         chatRoomId = chatRoomId,
                         content = "This device forgot the group's inbox key and its mail, since you are no longer an admin.",
                         messageType = ChatMessage.TYPE_INBOX_FORGOTTEN,
+                        createdAt = Clock.System.now(),
                     )
                 )
             }
