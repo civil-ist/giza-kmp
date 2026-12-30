@@ -601,10 +601,9 @@ class DatabaseChatRepository(
             mobi.giza.compose.nostr.ChatThreads.ATTACHABLE_TYPES.toList(),
         )
 
-    override fun observeThreadApprovalLines(chatRoomId: String): Flow<List<LocalChatMessage>> =
-        database.chatMessageDao().observeThreadApprovalLines(
+    override fun observeApprovalLines(chatRoomId: String): Flow<List<LocalChatMessage>> =
+        database.chatMessageDao().observeApprovalLines(
             chatRoomId,
-            mobi.giza.compose.nostr.ChatThreads.ATTACHABLE_TYPES.toList(),
             mobi.giza.compose.database.model.ChatMessage.AGENT_APPROVAL_TYPES.toList(),
         )
 

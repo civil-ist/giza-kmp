@@ -14,8 +14,8 @@ sealed interface ChatMessageListUIState {
      * default to being computed from what they derive from, so a state made anywhere is whole.
      *
      * The channel holds no reply attached to a thread (Phase 2.2): [threadSummaries] counts them for
-     * the chips, the open thread is read on its own, and [threadApprovalLines] carries the few the
-     * room's approvals need.
+     * the chips, the open thread is read on its own, and [approvalLines] carries every approval line
+     * of the room, so a prompt in a thread or older than the window still counts.
      */
     data class Loaded(
         val chatMessageList: List<LocalChatMessage>,
@@ -24,11 +24,11 @@ sealed interface ChatMessageListUIState {
         /** What each thread's chip says, by lowercase root id. */
         val threadSummaries: Map<HexKey, ChatThreads.ThreadSummary> =
             partitioned.threadsByRootId.mapValues { (_, thread) -> thread.summary() },
-        /** Agent approval prompts and answers that sit in threads. */
-        val threadApprovalLines: List<LocalChatMessage> = emptyList(),
+        /** Every agent approval prompt and answer of the room, in its channel or its threads. */
+        val approvalLines: List<LocalChatMessage> = emptyList(),
         /** Every agent approval prompt that has been answered, in the channel or a thread, by its key. */
         val approvalDecisions: Map<AgentApprovals.ApprovalKey, AgentApprovals.ApprovalResolution.Decided> =
-            AgentApprovals.resolveDecisions(chatMessageList + threadApprovalLines),
+            AgentApprovals.resolveDecisions(roomApprovalLinesOf(chatMessageList, approvalLines)),
         /** Ceremony and signing requests a later line answered. */
         val answeredRequests: Set<Long> = ChatMessage.answeredRequests(chatMessageList.map { it.chatMessage }),
         /** Signing requests a later line settled. */
@@ -39,11 +39,19 @@ sealed interface ChatMessageListUIState {
          */
         val canLoadOlder: Boolean = false,
     ): ChatMessageListUIState {
-        /** The approval prompts a room waits on can sit in the channel or in a thread. */
+        /** The room's approval lines: the window's, and every other the room holds, once each. */
         val roomApprovalLines: List<LocalChatMessage>
-            get() = if (threadApprovalLines.isEmpty()) chatMessageList else chatMessageList + threadApprovalLines
+            get() = roomApprovalLinesOf(chatMessageList, approvalLines)
     }
 
     data object Error: ChatMessageListUIState
     data object Loading: ChatMessageListUIState
+}
+
+/** The approval lines in [window] and [approvalLines] together, each row once. */
+private fun roomApprovalLinesOf(window: List<LocalChatMessage>, approvalLines: List<LocalChatMessage>): List<LocalChatMessage> {
+    val fromWindow = window.filter { it.chatMessage.messageType in ChatMessage.AGENT_APPROVAL_TYPES }
+    if (approvalLines.isEmpty()) return fromWindow
+    val seen = fromWindow.mapTo(HashSet()) { it.chatMessage.id }
+    return fromWindow + approvalLines.filter { it.chatMessage.id !in seen }
 }

@@ -198,10 +198,11 @@ data class ChatRoom(
 
         /**
          * What `mlsGroupState` reads in a chat-list summary row for a room that has state: not
-         * null, so the room still reads as a group, and not state, so nothing can restore one
-         * from it. `ChatRoomDao.observeChatRoomSummaryListByUserPublicKey`.
+         * null, so the room still reads as a group, and not hex, so it is never mistaken for state
+         * (an empty string is, in places, a placeholder for state yet to come).
+         * `ChatRoomDao.observeChatRoomSummaryListByUserPublicKey`.
          */
-        const val MLS_STATE_ELIDED = ""
+        const val MLS_STATE_ELIDED = "elided:summary"
 
         @Ignore
         val logger = Logger.withTag(TAG)
@@ -301,6 +302,7 @@ data class ChatRoom(
      * The profile picks the room's pipeline -- see `MarmotEngine`.
      */
     fun marmotProfile(): MarmotProfile {
+        check(mlsGroupState != MLS_STATE_ELIDED) { "A chat-list summary row has no MLS state to read; read the room by its id" }
         val state = mlsGroupState ?: return MarmotProfile.LEGACY
         return runCatching {
             val extensions = MlsGroupState.decodeTls(state.hexToByteArray()).groupContext.extensions
@@ -314,6 +316,7 @@ data class ChatRoom(
      * without rebuilding the MLS key schedule or secret tree.
      */
     fun announcedRoomRelays(): List<String> {
+        check(mlsGroupState != MLS_STATE_ELIDED) { "A chat-list summary row has no MLS state to read; read the room by its id" }
         val state = mlsGroupState ?: return emptyList()
         return runCatching {
             val extensions = MlsGroupState.decodeTls(state.hexToByteArray()).groupContext.extensions

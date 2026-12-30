@@ -59,7 +59,7 @@ private const val CHAT_ROOM_WITH_LAST_MESSAGE = "SELECT ChatRoom.*, " + CHAT_ROO
  */
 private const val CHAT_ROOM_SUMMARY_WITH_LAST_MESSAGE =
     "SELECT ChatRoom.id, ChatRoom.userPublicKey, ChatRoom.subject, ChatRoom.description, " +
-        "CASE WHEN ChatRoom.mlsGroupState IS NULL THEN NULL ELSE '' END AS mlsGroupState, " +
+        "CASE WHEN ChatRoom.mlsGroupState IS NULL THEN NULL ELSE '" + ChatRoom.MLS_STATE_ELIDED + "' END AS mlsGroupState, " +
         "ChatRoom.initialGiftWrapPayloadId, ChatRoom.leftGroupAt, ChatRoom.joinedGroupAt, " +
         "ChatRoom.chronicleRequestedAt, ChatRoom.parentChatRoomId, ChatRoom.lastReadMessageId, " +
         "ChatRoom.notifications, ChatRoom.disappearingMessageSecs, ChatRoom.disappearingNoticeShownAt, " +

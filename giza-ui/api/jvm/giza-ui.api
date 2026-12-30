@@ -7736,12 +7736,12 @@ public final class mobi/giza/compose/ui/view/state/ChatMessageListUIState$Loaded
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getAnsweredRequests ()Ljava/util/Set;
 	public final fun getApprovalDecisions ()Ljava/util/Map;
+	public final fun getApprovalLines ()Ljava/util/List;
 	public final fun getCanLoadOlder ()Z
 	public final fun getChatMessageList ()Ljava/util/List;
 	public final fun getPartitioned ()Lmobi/giza/compose/nostr/ChatThreads$PartitionedTranscript;
 	public final fun getRoomApprovalLines ()Ljava/util/List;
 	public final fun getSettledRequests ()Ljava/util/Set;
-	public final fun getThreadApprovalLines ()Ljava/util/List;
 	public final fun getThreadSummaries ()Ljava/util/Map;
 	public fun hashCode ()I
 	public fun toString ()Ljava/lang/String;

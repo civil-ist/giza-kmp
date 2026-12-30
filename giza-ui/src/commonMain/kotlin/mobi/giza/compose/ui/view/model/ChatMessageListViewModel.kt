@@ -1,5 +1,6 @@
 package mobi.giza.compose.ui.view.model
 
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
@@ -385,17 +386,28 @@ class ChatMessageListViewModel(
     }
 
     private fun lookUpQuoted(message: ChatMessage, targetEventId: HexKey?, aliasPayloadId: HexKey?) {
-        val loaded = chatMessageListUIState as? ChatMessageListUIState.Loaded ?: return
-        if (!loaded.canLoadOlder || !quoteLookups.add(message.id)) return
+        // Not only when there are older pages: a quoted line in a thread is never in the channel's
+        // window, however small the room (docs/android-performance.md, Phase 2.2). One lookup at a
+        // time per quoting line; one that finds nothing is let go, so a quoted line that has not
+        // synced yet is found by a later emission once it arrives.
+        var claimed = false
+        quoteLookups.update { inFlight -> claimed = message.id !in inFlight; inFlight + message.id }
+        if (!claimed) return
         viewModelScope.launch(Dispatchers.IO) {
-            val found = runCatching {
-                chatRepository.findQuotedMessage(
+            try {
+                val found = chatRepository.findQuotedMessage(
                     chatRoomId = localChatRoom.chatRoom.id,
                     rowId = message.replyToMessageId,
                     eventIds = listOfNotNull(targetEventId, aliasPayloadId),
                 )
-            }.onFailure { if (it is CancellationException) throw it }.getOrNull() ?: return@launch
-            quotedOutsideWindow = quotedOutsideWindow + (message.id to found)
+                if (found != null) quotedOutsideWindow = quotedOutsideWindow + (message.id to found)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                logger.w("Could not look up a quoted line", e)
+            } finally {
+                quoteLookups.update { inFlight -> inFlight - message.id }
+            }
         }
     }
 
@@ -494,6 +506,14 @@ class ChatMessageListViewModel(
                 .map { rows -> ThreadLookup(rootId, ChatThreads.threadFrom(rootId, rows)) }
                 .flowOn(Dispatchers.Default)
                 .conflate()
+                // A failed read leaves the thread loading and tries again, rather than ending its
+                // updates for as long as it stays open.
+                .retryWhen { cause, attempt ->
+                    if (cause is CancellationException) return@retryWhen false
+                    logger.w("Could not read the open thread; trying again", cause)
+                    kotlinx.coroutines.delay(retryBackoffMillis(attempt))
+                    true
+                }
                 .collect { lookup -> if (activeThreadRootEventId == rootId) threadLookup = lookup }
         }
     }
@@ -506,8 +526,14 @@ class ChatMessageListViewModel(
         partitioned: ChatThreads.PartitionedTranscript,
     ): ChatThreads.ThreadData? {
         val rootId = activeThreadRootEventId ?: return null
-        threadLookup?.takeIf { it.rootId == rootId }?.thread?.let { return it }
+        val lookup = threadLookup?.takeIf { it.rootId == rootId }
+        lookup?.thread?.let { return it }
         partitioned.threadsByRootId[rootId]?.let { return it }
+        // Until the thread's own query answers, nothing: a root alone would draw "No replies yet"
+        // for a thread whose replies are on their way, and a route would settle on it
+        // (docs/android-performance.md, Phase 2.2). Once it has answered without the thread, a
+        // root in the channel is a thread nobody has replied to yet.
+        if (lookup == null) return null
         val root = partitioned.mainMessages.firstOrNull {
             ChatThreads.normalizeEventIdOrNull(it.chatMessage.marmotInnerEventId) == rootId
         } ?: return null
@@ -558,7 +584,8 @@ class ChatMessageListViewModel(
     /** Lines quoted by a line in the window but older than it, read on their own: by quoting line. */
     var quotedOutsideWindow: Map<Long, LocalChatMessage> by mutableStateOf(emptyMap())
         private set
-    private val quoteLookups = mutableSetOf<Long>()
+    /** Quoting lines whose quoted line is being looked up; read from composition and IO alike. */
+    private val quoteLookups = kotlinx.coroutines.flow.MutableStateFlow<Set<Long>>(emptySet())
     private var reactionsObserver: Job? = null
     private var nip17AliasesObserver: Job? = null
     private var proposalsObserver: Job? = null
@@ -929,7 +956,7 @@ class ChatMessageListViewModel(
                 kotlinx.coroutines.flow.combine(
                     chatRepository.observeChatMessageListByChatRoomId(roomId, limit).distinctUntilChanged(),
                     chatRepository.observeThreadSummaries(roomId),
-                    chatRepository.observeThreadApprovalLines(roomId),
+                    chatRepository.observeApprovalLines(roomId),
                 ) { chatMessages, summaries, approvalLines -> Triple(limit, chatMessages, summaries to approvalLines) }
             }
                 // Built off the main thread with everything the transcript derives from it, so
@@ -944,7 +971,7 @@ class ChatMessageListViewModel(
                         partitioned = partitioned,
                         // A list that holds a thread's replies (a test's, a host's) counts them itself.
                         threadSummaries = partitioned.threadsByRootId.mapValues { (_, thread) -> thread.summary() } + summaries,
-                        threadApprovalLines = approvalLines,
+                        approvalLines = approvalLines,
                         canLoadOlder = limit != Int.MAX_VALUE && chatMessages.size >= limit,
                     )
                 }
@@ -1155,6 +1182,9 @@ class ChatMessageListViewModel(
          * (docs/android-performance.md, Phase 2.1). A screen shows a dozen or so.
          */
         const val TRANSCRIPT_PAGE = 25
+
+        /** How long to wait before the [attempt]th retry of a failed read: doubling, at most 30 s. */
+        internal fun retryBackoffMillis(attempt: Long): Long = (1_000L shl attempt.coerceAtMost(5).toInt()).coerceAtMost(30_000L)
 
         const val TAG = "ChatMessageListViewModel"
 

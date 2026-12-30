@@ -1546,9 +1546,9 @@ public abstract class mobi/giza/compose/database/dao/ChatMessageDao {
 	public abstract fun hasLinkPreview (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun insertLinkPreview (Lmobi/giza/compose/database/model/ChatLinkPreview;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun markUnresolvedOuterMarmotEventsAttempted (Ljava/lang/String;Ljava/util/List;Ljava/util/Collection;Lkotlin/time/Instant;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun observeApprovalLines (Ljava/lang/String;Ljava/util/List;)Lkotlinx/coroutines/flow/Flow;
 	public abstract fun observeChatMessagesByChatRoomId (Ljava/lang/String;Ljava/util/List;I)Lkotlinx/coroutines/flow/Flow;
 	public abstract fun observeThread (Ljava/lang/String;Ljava/lang/String;Ljava/util/List;)Lkotlinx/coroutines/flow/Flow;
-	public abstract fun observeThreadApprovalLines (Ljava/lang/String;Ljava/util/List;Ljava/util/List;)Lkotlinx/coroutines/flow/Flow;
 	public abstract fun observeThreadSummaries (Ljava/lang/String;Ljava/util/List;Ljava/util/List;)Lkotlinx/coroutines/flow/Flow;
 	public abstract fun rekeyGiftWrapPayloadId (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun rekeyLinkPreviewGiftWrapPayloadId (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -7051,6 +7051,7 @@ public final class mobi/giza/compose/database/repository/DatabaseChatRepository 
 	public fun markChatRoomRead (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun memberActionOptions (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun memberConfederations (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun observeApprovalLines (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public fun observeBlossomServersOf (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public fun observeChatAttachments (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public fun observeChatMessageListByChatRoomId (Ljava/lang/String;ILkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -7067,7 +7068,6 @@ public final class mobi/giza/compose/database/repository/DatabaseChatRepository 
 	public fun observePendingPromotion (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public fun observeSharesInputs (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public fun observeThread (Ljava/lang/String;Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
-	public fun observeThreadApprovalLines (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public fun observeThreadSummaries (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public fun observeUnreadCounts (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public fun observeUnsealedGiftWrapPayloads (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -16672,6 +16672,7 @@ public abstract interface class mobi/giza/compose/repository/ChatRepository {
 	public fun markChatRoomRead (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun memberActionOptions (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun memberConfederations (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun observeApprovalLines (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public fun observeBlossomServersOf (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public fun observeChatAttachments (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public abstract fun observeChatMessageListByChatRoomId (Ljava/lang/String;ILkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -16690,7 +16691,6 @@ public abstract interface class mobi/giza/compose/repository/ChatRepository {
 	public fun observePendingPromotion (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public abstract fun observeSharesInputs (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public fun observeThread (Ljava/lang/String;Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
-	public fun observeThreadApprovalLines (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public fun observeThreadSummaries (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public fun observeUnreadCounts (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public abstract fun observeUnsealedGiftWrapPayloads (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -16764,6 +16764,7 @@ public final class mobi/giza/compose/repository/ChatRepository$DefaultImpls {
 	public static fun inboxSummary (Lmobi/giza/compose/repository/ChatRepository;Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static fun markChatRoomRead (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static fun memberConfederations (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static fun observeApprovalLines (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public static fun observeBlossomServersOf (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public static fun observeChatAttachments (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public static fun observeChatMessageRelayListAuthors (Lmobi/giza/compose/repository/ChatRepository;Ljava/util/List;)Lkotlinx/coroutines/flow/Flow;
@@ -16778,7 +16779,6 @@ public final class mobi/giza/compose/repository/ChatRepository$DefaultImpls {
 	public static fun observeOldestOwedDeliveryReceipt (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public static fun observePendingPromotion (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public static fun observeThread (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
-	public static fun observeThreadApprovalLines (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public static fun observeThreadSummaries (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public static fun observeUnreadCounts (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public static fun proposeAsConfederation (Lmobi/giza/compose/repository/ChatRepository;Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/lang/String;I[[Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;

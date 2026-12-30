@@ -242,7 +242,9 @@ class ChatRoomListViewModel(
             )
 
             // Get/observe groupIds for publicKey
-            val chatRooms = chatRepository.getChatRoomSummaryListByPublicKey(publicKey)
+            // The full rows: the relays a group announces are read off its MLS state, which a
+            // summary row does not carry.
+            val chatRooms = chatRepository.getChatRoomListByPublicKey(publicKey)
             // The addresses the rooms' traffic travels under, not their ids: a relay
             // indexes the `h` tag, and on the current profile that is the routing id.
             val allRoutingIds = chatRooms.flatMap { localChatRoom -> localChatRoom.routingIds }.distinct()

@@ -86,6 +86,8 @@ internal fun LinkPreviewCard(
     // (docs/android-performance.md, Phase 3.3). The card draws without its picture for the frame
     // or two the decode takes.
     val decoded = produceState<ImageBitmap?>(null, image) {
+        // produceState keeps its value across a change of key: drop the last picture first.
+        value = null
         value = image?.let { withContext(Dispatchers.Default) { runCatching { it.bytes.decodeToImageBitmap() }.getOrNull() } }
     }
     val bitmap: ImageBitmap? = decoded.value

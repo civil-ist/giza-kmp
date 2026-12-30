@@ -1,7 +1,7 @@
 package mobi.giza.compose.ui.view.model
 
 import kotlin.coroutines.cancellation.CancellationException
-import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.retryWhen
 import mobi.giza.compose.nostr.MarmotProfile
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
@@ -65,9 +65,13 @@ class ChatRoomMessagingViewModel(
                 ChatRoomMessagingUIState.Loaded(localChatRoom = localChatRoom, promotionOffer = null)
             }
             if (localChatRoom != null) {
-                chatRepository.observePendingPromotion(localChatRoom.chatRoom.id).catch { e ->
-                    if (e is CancellationException) throw e
-                    logger.w("Could not work out a pending promotion", e)
+                // A failure tries again with a growing pause, rather than ending the offer's updates
+                // (and leaving a stale one showing) for as long as the room is open.
+                chatRepository.observePendingPromotion(localChatRoom.chatRoom.id).retryWhen { e, attempt ->
+                    if (e is CancellationException) return@retryWhen false
+                    logger.w("Could not work out a pending promotion; trying again", e)
+                    kotlinx.coroutines.delay(ChatMessageListViewModel.retryBackoffMillis(attempt))
+                    true
                 }.collect { offer ->
                     val current = chatRoomMessagingUIState
                     if (current is ChatRoomMessagingUIState.Loaded) {

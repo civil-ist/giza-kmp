@@ -161,8 +161,12 @@ fun HomeScreen(
             chatRepository = chatRepository
         ),
     )
-    LaunchedEffect(chatRoomListViewModel) {
-        chatRoomListViewModel.initiate()
+    // Only for an identity that can sign: a read-only one draws no list, and must not queue the
+    // notes room, the inbox sync or the MLS negentropy the list would (see the `!canSign` branch).
+    if (canSign) {
+        LaunchedEffect(chatRoomListViewModel) {
+            chatRoomListViewModel.initiate()
+        }
     }
 
     ScreenStateTransition(homeScreenViewModel.homeScreenUIState) { uiState ->

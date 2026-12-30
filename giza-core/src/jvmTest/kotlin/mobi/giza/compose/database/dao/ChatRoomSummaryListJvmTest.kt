@@ -169,8 +169,13 @@ class ChatRoomSummaryListJvmTest {
         assertEquals("early reply", thread.replies.first().chatMessage.content)
         assertEquals(thread.summary().replyCount, summary.replyCount, "the chip and the thread agree")
 
-        val approvals = dao.observeThreadApprovalLines(groupId, attachable, ChatMessage.AGENT_APPROVAL_TYPES.toList()).first()
-        assertEquals(listOf("approval"), approvals.map { it.chatMessage.content })
+        line("channel approval", 0, type = ChatMessage.TYPE_AGENT_APPROVAL)
+        val approvals = dao.observeApprovalLines(groupId, ChatMessage.AGENT_APPROVAL_TYPES.toList()).first()
+        assertEquals(
+            listOf("approval", "channel approval"),
+            approvals.map { it.chatMessage.content },
+            "a thread's prompt, and a channel prompt older than any window",
+        )
     }
 
     private val attachable = mobi.giza.compose.nostr.ChatThreads.ATTACHABLE_TYPES.toList()

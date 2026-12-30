@@ -112,17 +112,17 @@ abstract class ChatMessageDao {
     ): Flow<List<mobi.giza.compose.database.model.intermdiate.LocalChatMessage>>
 
     /**
-     * The agent approval prompts and answers attached to [chatRoomId]'s threads: few, and what the
-     * room's pending-approval strip and its decisions read without loading the threads they sit in.
+     * Every agent approval prompt and answer in [chatRoomId], in its channel or its threads: few,
+     * and what the room's pending-approval strip and its decisions read whatever the transcript's
+     * window holds -- a prompt older than the window, or in a thread, still waits on someone.
      */
     @Transaction
     @Query(
-        "SELECT * FROM ChatMessage WHERE chatRoomId = :chatRoomId AND messageType IN (:approvalTypes) AND " +
-            ATTACHED_REPLY + " ORDER BY createdAt DESC, id DESC"
+        "SELECT * FROM ChatMessage WHERE chatRoomId = :chatRoomId AND messageType IN (:approvalTypes) " +
+            "ORDER BY createdAt DESC, id DESC"
     )
-    abstract fun observeThreadApprovalLines(
+    abstract fun observeApprovalLines(
         chatRoomId: String,
-        attachableTypes: List<String>,
         approvalTypes: List<String>,
     ): Flow<List<mobi.giza.compose.database.model.intermdiate.LocalChatMessage>>
 

@@ -298,8 +298,11 @@ interface ChatRepository {
     fun observeThread(chatRoomId: String, rootId: HexKey): Flow<List<LocalChatMessage>> =
         kotlinx.coroutines.flow.flowOf(emptyList())
 
-    /** The agent approval prompts and answers sitting in [chatRoomId]'s threads, as they change. */
-    fun observeThreadApprovalLines(chatRoomId: String): Flow<List<LocalChatMessage>> =
+    /**
+     * Every agent approval prompt and answer in [chatRoomId] -- its channel's, however old, and its
+     * threads' -- as they change.
+     */
+    fun observeApprovalLines(chatRoomId: String): Flow<List<LocalChatMessage>> =
         kotlinx.coroutines.flow.flowOf(emptyList())
 
     /**
