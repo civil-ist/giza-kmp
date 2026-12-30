@@ -229,6 +229,8 @@ class DkgRitualViewModel(
                     )
                 }
 
+                val ceremonyLeadership = dkgRepository.ceremonyLeadership(session.userPublicKey, session.id)
+                val canAbandonCeremony = dkgRepository.canAbandonCeremony(session.userPublicKey, session.id)
                 DkgRitualUIState.Loaded(
                     localChatRoom = localChatRoom,
                     session = session,
@@ -250,6 +252,8 @@ class DkgRitualViewModel(
                         ?.let { runCatching { SharedKeyDerivation.marmotGroupId(it) }.getOrNull() }
                         ?.let { it in snapshot.roomIds } == true,
                     otherGroups = otherGroups,
+                    ceremonyLeadership = ceremonyLeadership,
+                    canAbandonCeremony = canAbandonCeremony,
                 )
             }
     }
@@ -372,6 +376,7 @@ class DkgRitualViewModel(
         if (isActionPending.value) return
 
         val loaded = dkgRitualUIState as? DkgRitualUIState.Loaded ?: return
+        if (!loaded.ceremonyLeadership.isLeader) return
         val session = loaded.session
         if (session.thresholdPublicKey == null) return
 
@@ -434,6 +439,7 @@ class DkgRitualViewModel(
         if (isActionPending.value) return
 
         val loaded = dkgRitualUIState as? DkgRitualUIState.Loaded ?: return
+        if (!loaded.ceremonyLeadership.isLeader) return
         // The state's, not the route's. Every step after the ceremony is open to
         // any of the subgroup's admins -- see `SubgroupManager` -- and they reach
         // this screen from the room, with no route to have told them anything.

@@ -174,6 +174,17 @@ interface DkgSessionDao {
     suspend fun getKeyHoldingSessions(userPublicKey: HexKey): List<DkgSession>
 
     /**
+     * Every completed ceremony row for [userPublicKey] with a derived threshold key (whether or
+     * not this device holds a local secret share), newest first. Used by multi-device ceremony
+     * leadership to compute generation-pinned active share holdings and non-holder attestations.
+     */
+    @Query(
+        "SELECT * FROM DkgSession WHERE origin = 'CEREMONY' AND userPublicKey = :userPublicKey " +
+            "AND stage = 'COMPLETE' AND thresholdPublicKey IS NOT NULL ORDER BY createdAt DESC"
+    )
+    suspend fun getCompletedSessionsForUser(userPublicKey: HexKey): List<DkgSession>
+
+    /**
      * Ceremonies opened to make a subgroup of [parentChatRoomId], newest first.
      *
      * How a member gets back into a subgroup flow they closed the app during:
@@ -202,6 +213,19 @@ interface DkgSessionDao {
             "ORDER BY createdAt ASC"
     )
     suspend fun getRunningSessionsFor(userPublicKey: HexKey): List<DkgSession>
+
+    /**
+     * Nonterminal ceremonies for [userPublicKey] where this device has not locally approved
+     * (`hostKeyApprovedAt IS NULL`), oldest first. Used by `ChillDkgRitualManager.resumeRunning`
+     * to recover passive linked-device observers across crashes between `CERTIFICATE` ingest and
+     * passive completion.
+     */
+    @Query(
+        "SELECT * FROM DkgSession WHERE origin = 'CEREMONY' AND userPublicKey = :userPublicKey AND " +
+            "hostKeyApprovedAt IS NULL AND stage NOT IN ('COMPLETE', 'FAILED') " +
+            "ORDER BY createdAt ASC"
+    )
+    suspend fun getUnapprovedRunningSessionsFor(userPublicKey: HexKey): List<DkgSession>
 
     /**
      * Every ceremony [userPublicKey] opened that has finished with a key: what

@@ -1,9 +1,9 @@
 package mobi.giza.compose.database.dao
 
-import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import androidx.room3.Dao
 import androidx.room3.Query
 import androidx.room3.Upsert
+import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.Kind
 import mobi.giza.compose.database.model.ShareRepairMessage
 import mobi.giza.compose.database.model.ShareRepairSession
@@ -20,6 +20,9 @@ interface ShareRepairDao {
     /** Every profile's repairs of one key waiting on a binding: each moves as its own row. */
     @Query("SELECT * FROM ShareRepairSession WHERE dkgSessionId = :dkgSessionId AND stage = 'AWAITING_BINDING' ORDER BY createdAt ASC")
     suspend fun getAwaitingBindingForKey(dkgSessionId: String): List<ShareRepairSession>
+
+    @Query("SELECT * FROM ShareRepairSession WHERE userPublicKey = :userPublicKey AND stage NOT IN ('COMPLETE', 'FAILED') ORDER BY createdAt ASC")
+    suspend fun getRunningSessionsFor(userPublicKey: HexKey): List<ShareRepairSession>
 
     @Upsert
     suspend fun upsert(session: ShareRepairSession)

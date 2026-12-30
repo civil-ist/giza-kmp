@@ -91,6 +91,8 @@ import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.database.model.types.MarmotReindexReport
 import mobi.giza.compose.identity.Identity
 import mobi.giza.compose.identity.toKeyPair
+import mobi.giza.compose.managers.CeremonyLeadership
+import mobi.giza.compose.managers.DeviceCeremonyLeadership
 import mobi.giza.compose.managers.ShareRefreshManager
 import mobi.giza.compose.repository.model.GovernanceStatus
 import mobi.giza.compose.repository.model.MemberActionOption
@@ -2031,6 +2033,12 @@ class DatabaseChatRepository(
         return GroupKeyStateManager.keyStateFor(database, roomId)?.dkgSessionId?.let { database.dkgSessionDao().getSessionById(it, me) }
             ?.takeIf { it.stage == DkgRitualStage.COMPLETE }
             ?: FrostSigningManager.completedKey(database, roomId, me)
+            ?: database.dkgSessionDao()
+                .getCompletedSessionsForUser(me)
+                .firstOrNull { key ->
+                    val threshold = key.thresholdPublicKey ?: return@firstOrNull false
+                    mobi.giza.compose.managers.SharedKeyDerivation.marmotGroupId(threshold).equals(roomId, ignoreCase = true)
+                }
     }
 
     override suspend fun sharesSummary(localChatRoom: LocalChatRoom): SharesSummary? = runCatching {
@@ -2086,12 +2094,48 @@ class DatabaseChatRepository(
             }
         )
         val mine = members.firstOrNull { it.isSelf }
-        val repairing = repairs.any { it.targetPublicKey == me && it.stage != ShareRepairStage.FAILED && it.stage != ShareRepairStage.COMPLETE }
+        val activeRefresh = refreshes.firstOrNull { it.stage != ShareRefreshStage.COMPLETE && it.stage != ShareRefreshStage.FAILED }
+        val openOwnRepairs = repairs.filter {
+            it.targetPublicKey.equals(me, ignoreCase = true) &&
+                it.generation == shares.generation &&
+                it.stage != ShareRepairStage.FAILED &&
+                it.stage != ShareRepairStage.COMPLETE
+        }
+        val activeOwnRepair = openOwnRepairs.firstOrNull {
+            !DeviceCeremonyLeadership.isOrphanedPinnedSession(database, me, it.id)
+        }
+        val refreshLeadership = DeviceCeremonyLeadership.resolveForShareRefresh(
+            database = database,
+            userPublicKey = me,
+            key = key,
+            baseGeneration = activeRefresh?.baseGeneration,
+            refreshSessionId = activeRefresh?.id,
+        )
+        val repairTargetLeadership = DeviceCeremonyLeadership.resolveForShareRepairTarget(
+            database = database,
+            userPublicKey = me,
+            key = key,
+            repairSessionId = activeOwnRepair?.id,
+        )
+        val canRecoverMissingLiveShare = DeviceCeremonyLeadership.canRecoverMissingLiveShare(database, me, key)
+        // Do not gate retry on `activeOwnRepair == null`: ShareRepair has no wire abort event, so
+        // if a helper emits SHARE and is unlinked (auto-abandoning locally on the surviving helper)
+        // or no surviving helper holds this generation's share, the target's COLLECTING session
+        // stalls indefinitely. Keeping `canAskToBeRepaired` enabled for the target leader lets
+        // `askToBeRepaired` abandon the stalled own session and start a fresh repair, while passive
+        // siblings still see `repairTargetLeadership.isLeader == false` and cannot collide.
+        val canAskToBeRepaired = repairTargetLeadership.isLeader &&
+            (mine?.standing == ShareStanding.STALE || canRecoverMissingLiveShare)
+        val passiveLeadership = (if (mine?.standing == ShareStanding.STALE || canRecoverMissingLiveShare) {
+            repairTargetLeadership
+        } else {
+            refreshLeadership
+        }) as? CeremonyLeadership.Passive
         SharesSummary(
             generation = shares.generation,
             members = members,
             pending = pending,
-            rotation = if (shares.secretShare == null) {
+            rotation = if (shares.secretShare == null || !refreshLeadership.isLeader) {
                 SharesSummary.Rotation.Unavailable
             } else {
                 when (val hold = ShareRefreshManager.rotationHold(database, localChatRoom, key)) {
@@ -2106,9 +2150,11 @@ class DatabaseChatRepository(
                     is RotationHold.Enrolling -> SharesSummary.Rotation.Held(SharesSummary.Rotation.Reason.ENROLLING, who = nameOf(hold.memberPublicKey))
                 }
             },
-            canAskToBeRepaired = mine?.standing == ShareStanding.STALE && !repairing,
+            canAskToBeRepaired = canAskToBeRepaired,
             running = running,
             lastFailure = refreshes.firstOrNull()?.takeIf { it.stage == ShareRefreshStage.FAILED }?.failureReason,
+            isPassiveDevice = passiveLeadership != null,
+            handledOnDeviceLabel = passiveLeadership?.leaderLabel,
         )
     }.getOrNull()
 
@@ -2220,7 +2266,56 @@ class DatabaseChatRepository(
     override suspend fun askToBeRepaired(localChatRoom: LocalChatRoom): String? {
         val (me, privateKey) = privateKeyOrNull() ?: return "This identity cannot sign"
         val key = shareKeyOf(localChatRoom) ?: return "This group has no shared key"
-        return failureOf(runCatching { ShareRepairManager.requestRepair(database, localChatRoom, me, privateKey, key) }.exceptionOrNull())
+        val shares = ShareGenerations.active(database, key)
+        val hasMissingLiveShare = shares.secretShare == null && shares.roster.any {
+            it.memberPublicKey.equals(me, ignoreCase = true) && it.standing == ShareStanding.LIVE
+        }
+        val openOwnRepairs = database.shareRepairDao().getSessionsForKey(key.id, me)
+            .filter {
+                it.targetPublicKey.equals(me, ignoreCase = true) &&
+                    it.generation == shares.generation &&
+                    it.stage != ShareRepairStage.FAILED &&
+                    it.stage != ShareRepairStage.COMPLETE
+            }
+        if (hasMissingLiveShare) {
+            val recovered = runCatching {
+                DeviceCeremonyLeadership.recoverShareForCustodyTakeover(database, me, key, privateKey)
+            }.getOrElse { return failureOf(it) }
+            if (recovered) {
+                openOwnRepairs.forEach { openRepair ->
+                    ShareRepairManager.abandon(database, openRepair.id, openRepair.userPublicKey)
+                }
+                return null
+            }
+        }
+        for (openRepair in openOwnRepairs) {
+            if (!ShareRepairManager.abandon(database, openRepair.id, openRepair.userPublicKey)) {
+                val leadership = DeviceCeremonyLeadership.resolveForShareRepairTarget(
+                    database = database,
+                    userPublicKey = me,
+                    key = key,
+                    repairSessionId = openRepair.id,
+                )
+                return (leadership as? CeremonyLeadership.Passive)?.passiveMessage()
+                    ?: "A share repair is already in progress on another linked device"
+            }
+        }
+        val enrollmentRetry = openOwnRepairs.firstOrNull {
+            it.nParticipants != null && it.generation == shares.generation
+        }
+        return failureOf(
+            runCatching {
+                ShareRepairManager.requestRepair(
+                    database = database,
+                    localChatRoom = localChatRoom,
+                    userPublicKey = me,
+                    nostrPrivateKey = privateKey,
+                    key = key,
+                    targetId = enrollmentRetry?.targetId,
+                    nParticipants = enrollmentRetry?.nParticipants,
+                )
+            }.exceptionOrNull()
+        )
     }
 
     override suspend fun rotateSharesWithout(localChatRoom: LocalChatRoom, memberPublicKey: HexKey): String? {

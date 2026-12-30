@@ -642,6 +642,11 @@ internal class EncryptedDkgSessionDao(
     override suspend fun getKeyHoldingSessions(userPublicKey: HexKey): List<DkgSession> =
         delegate.getKeyHoldingSessions(userPublicKey).map { RowSecretCodec.decryptDkgSession(holder.requireCipher(), it) }
 
+    override suspend fun getCompletedSessionsForUser(userPublicKey: HexKey): List<DkgSession> =
+        delegate.getCompletedSessionsForUser(userPublicKey).map {
+            RowSecretCodec.decryptDkgSession(holder.requireCipher(), it)
+        }
+
     override suspend fun getByParentChatRoomId(parentChatRoomId: String, userPublicKey: HexKey): List<DkgSession> =
         delegate.getByParentChatRoomId(parentChatRoomId, userPublicKey).map {
             RowSecretCodec.decryptDkgSession(holder.requireCipher(), it)
@@ -649,6 +654,11 @@ internal class EncryptedDkgSessionDao(
 
     override suspend fun getRunningSessionsFor(userPublicKey: HexKey): List<DkgSession> =
         delegate.getRunningSessionsFor(userPublicKey).map {
+            RowSecretCodec.decryptDkgSession(holder.requireCipher(), it)
+        }
+
+    override suspend fun getUnapprovedRunningSessionsFor(userPublicKey: HexKey): List<DkgSession> =
+        delegate.getUnapprovedRunningSessionsFor(userPublicKey).map {
             RowSecretCodec.decryptDkgSession(holder.requireCipher(), it)
         }
 
@@ -790,6 +800,11 @@ internal class EncryptedShareRepairDao(
 
     override suspend fun getAwaitingBindingForKey(dkgSessionId: String): List<ShareRepairSession> =
         delegate.getAwaitingBindingForKey(dkgSessionId).map {
+            RowSecretCodec.decryptShareRepairSession(holder.requireCipher(), it)
+        }
+
+    override suspend fun getRunningSessionsFor(userPublicKey: HexKey): List<ShareRepairSession> =
+        delegate.getRunningSessionsFor(userPublicKey).map {
             RowSecretCodec.decryptShareRepairSession(holder.requireCipher(), it)
         }
 
