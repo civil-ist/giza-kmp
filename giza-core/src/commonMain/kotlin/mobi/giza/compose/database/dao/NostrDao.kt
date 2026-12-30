@@ -25,7 +25,9 @@ import com.vitorpamplona.marmot.groups.currentGroupState
 import com.vitorpamplona.marmot.groups.currentMarmotData
 import com.vitorpamplona.marmot.groups.currentNostrGroupId
 import com.vitorpamplona.marmot.mip00KeyPackages.KeyPackageUtils
+import com.vitorpamplona.mls.codec.TlsReader
 import com.vitorpamplona.mls.group.MlsGroup
+import com.vitorpamplona.mls.group.MlsGroupState
 import com.vitorpamplona.mls.messages.KeyPackageBundle
 import com.vitorpamplona.mls.tree.Credential
 import com.vitorpamplona.quartz.marmot.mip00KeyPackages.KeyPackageEvent
@@ -2564,7 +2566,36 @@ abstract class NostrDao(
             if (!wasUnapplied) return
         }
 
-        GovernanceGate.admit(group, localChatRoom.chatRoom.id, envelope).fold(
+        val liveResult = GovernanceGate.admit(group, localChatRoom.chatRoom.id, envelope)
+        val admittedResult = if (liveResult.isSuccess) {
+            liveResult
+        } else {
+            val targetEpoch = GovernanceEvents.epochOf(envelope)
+            val retainedResult = if (targetEpoch != null && targetEpoch < group.epoch) {
+                val windowBytes = engine.groupManager.loadConvergenceWindow(localChatRoom.routingId)
+                val matchingStates = windowBytes?.let { bytes ->
+                    runCatching {
+                        val reader = TlsReader(bytes)
+                        val version = reader.readUint8()
+                        if (version !in 1..4) return@runCatching emptyList<MlsGroupState>()
+                        val stateCount = reader.readUint16()
+                        List(stateCount) { MlsGroupState.decodeTls(reader.readOpaqueVarInt()) }
+                    }.getOrDefault(emptyList())
+                }.orEmpty().filter { it.groupContext.epoch == targetEpoch }
+                matchingStates.firstNotNullOfOrNull { state ->
+                    val parentGroup = runCatching { MlsGroup.restore(state, MarmotGroupPolicy) }.getOrNull()
+                        ?: return@firstNotNullOfOrNull null
+                    if (!GovernanceGate.isGoverned(parentGroup)) return@firstNotNullOfOrNull null
+                    GovernanceGate.admit(parentGroup, localChatRoom.chatRoom.id, envelope)
+                        .takeIf { it.isSuccess }
+                }
+            } else {
+                null
+            }
+            retainedResult ?: liveResult
+        }
+
+        admittedResult.fold(
             onSuccess = { commit ->
                 val fresh = database.chatRoomDao().findChatRoomById(localChatRoom.chatRoom.id) ?: return
                 // Stored as the event it is, as if a relay had handed it over: the

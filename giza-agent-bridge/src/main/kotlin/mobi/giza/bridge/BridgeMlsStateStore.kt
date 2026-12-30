@@ -165,6 +165,7 @@ private data class PersistedBridgeIndex(
     val approvalPrompts: List<StoredApprovalPrompt> = emptyList(),
     val pendingInboundDeliveries: List<BridgeInboundMessage> = emptyList(),
     @SerialName("pending_leaf_refreshes") val pendingLeafRefreshes: Map<String, StoredPendingLeafRefresh> = emptyMap(),
+    @SerialName("convergence_windows") val convergenceWindows: Map<String, String> = emptyMap(),
 )
 
 @Serializable
@@ -689,6 +690,7 @@ class BridgeMlsStateStore(
             senderRatchets = state.senderRatchets - nostrGroupId,
             rooms = state.rooms - nostrGroupId,
             pendingLeafRefreshes = state.pendingLeafRefreshes - nostrGroupId.lowercase(),
+            convergenceWindows = state.convergenceWindows - nostrGroupId,
         )
         persist()
     }
@@ -704,6 +706,18 @@ class BridgeMlsStateStore(
 
     override suspend fun loadRetainedEpochs(nostrGroupId: String): List<ByteArray> =
         state.retainedEpochs[nostrGroupId].orEmpty().map { it.hexToByteArray() }
+
+    override suspend fun saveConvergenceWindow(nostrGroupId: String, window: ByteArray): Boolean {
+        if (nostrGroupId !in state.groups) return false
+        state = state.copy(
+            convergenceWindows = state.convergenceWindows + (nostrGroupId to window.toHexKey()),
+        )
+        persist()
+        return true
+    }
+
+    override suspend fun loadConvergenceWindow(nostrGroupId: String): ByteArray? =
+        state.convergenceWindows[nostrGroupId]?.hexToByteArray()
 
     /**
      * Stages `MlsGroupStateStore.saveSenderRatchet` updates in memory during outbound MLS
