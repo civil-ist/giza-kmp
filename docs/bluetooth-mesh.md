@@ -912,6 +912,25 @@ Tests:
 D10. The gateway preference, uplink of carried events to the right relays, the loop rules, and
 tests for each rule.
 
+**Built:**
+
+- **Two new `GizaPayload` subtypes.** `GatewayOffer` is sent to each newly bound peer while
+  `MeshPreferences.gateway` is on. `Uplink` carries an event and the relays it should go to, at
+  most eight.
+- **The gateway's half: `MeshGateway`.** It accepts an uplink only from a bound peer and only
+  while the setting is on. The event must verify, be a 1059 or 445, and be unexpired. Each relay
+  is filtered through `RelayUrlSecurity`, so no cleartext, no downgrade and no credentials. An
+  event is published at most once, through the relay socket manager, unless the publish failed.
+- **The sender's half: `MeshCarrier.uplinkStuck`.** It runs each tick and asks the bound peers
+  that offered, once per event and peer. It asks only for an event that is owed to someone and
+  none of whose relay rows has published for a minute. It never asks the event's own addressee,
+  which already has it.
+
+`MeshGatewayJvmTest` covers each rule, a failed publish handed over again, and the sender asking
+carol but not bob, once, and nobody after a relay took the event.
+
+The gateway setting is in `MeshPreferences`, but `NearbySettingsScreen` does not show it yet.
+
 ### Phase 10: device runs
 
 Pairs to run:

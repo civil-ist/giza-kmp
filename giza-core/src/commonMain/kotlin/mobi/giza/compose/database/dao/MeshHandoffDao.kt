@@ -22,6 +22,10 @@ interface MeshHandoffDao {
     )
     suspend fun owedTo(recipientPublicKey: HexKey, now: Instant, limit: Int = 64): List<MeshHandoff>
 
+    /** Everything still owed to anyone, oldest first: the gateway's candidates (D10). */
+    @Query("SELECT * FROM MeshHandoff WHERE state != 'delivered' AND expiresAt > :now ORDER BY createdAt ASC LIMIT :limit")
+    suspend fun allOwed(now: Instant, limit: Int = 64): List<MeshHandoff>
+
     /** Every addressee something is still owed to, so the dispatcher knows whom to look for. */
     @Query("SELECT DISTINCT recipientPublicKey FROM MeshHandoff WHERE state != 'delivered' AND expiresAt > :now")
     fun observeOwedRecipients(now: Instant): Flow<List<HexKey>>

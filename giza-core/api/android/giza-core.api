@@ -2505,6 +2505,8 @@ public abstract interface class mobi/giza/compose/database/dao/MentionDao {
 }
 
 public abstract interface class mobi/giza/compose/database/dao/MeshHandoffDao {
+	public abstract fun allOwed (Lkotlin/time/Instant;ILkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun allOwed$default (Lmobi/giza/compose/database/dao/MeshHandoffDao;Lkotlin/time/Instant;ILkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public abstract fun deleteAll (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun deleteExpired (Lkotlin/time/Instant;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun forChatMessage (JLkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -2518,6 +2520,7 @@ public abstract interface class mobi/giza/compose/database/dao/MeshHandoffDao {
 }
 
 public final class mobi/giza/compose/database/dao/MeshHandoffDao$DefaultImpls {
+	public static synthetic fun allOwed$default (Lmobi/giza/compose/database/dao/MeshHandoffDao;Lkotlin/time/Instant;ILkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public static synthetic fun owedTo$default (Lmobi/giza/compose/database/dao/MeshHandoffDao;Ljava/lang/String;Lkotlin/time/Instant;ILkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 }
 
@@ -12204,8 +12207,8 @@ public abstract interface class mobi/giza/compose/mesh/MeshKeyStateStore {
 }
 
 public final class mobi/giza/compose/mesh/MeshRuntime {
-	public fun <init> (Lmobi/giza/compose/database/GizaDatabase;Lmobi/giza/compose/database/repository/DatabaseNostrRepository;Lkotlinx/coroutines/flow/StateFlow;Lkotlin/jvm/functions/Function0;Lmobi/giza/compose/mesh/MeshKeyStateStore;Lkotlinx/coroutines/CoroutineScope;Lmobi/giza/compose/mesh/engine/MeshConfig;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;)V
-	public synthetic fun <init> (Lmobi/giza/compose/database/GizaDatabase;Lmobi/giza/compose/database/repository/DatabaseNostrRepository;Lkotlinx/coroutines/flow/StateFlow;Lkotlin/jvm/functions/Function0;Lmobi/giza/compose/mesh/MeshKeyStateStore;Lkotlinx/coroutines/CoroutineScope;Lmobi/giza/compose/mesh/engine/MeshConfig;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (Lmobi/giza/compose/database/GizaDatabase;Lmobi/giza/compose/database/repository/DatabaseNostrRepository;Lkotlinx/coroutines/flow/StateFlow;Lkotlin/jvm/functions/Function0;Lmobi/giza/compose/mesh/MeshKeyStateStore;Lkotlinx/coroutines/CoroutineScope;Lmobi/giza/compose/mesh/engine/MeshConfig;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function3;)V
+	public synthetic fun <init> (Lmobi/giza/compose/database/GizaDatabase;Lmobi/giza/compose/database/repository/DatabaseNostrRepository;Lkotlinx/coroutines/flow/StateFlow;Lkotlin/jvm/functions/Function0;Lmobi/giza/compose/mesh/MeshKeyStateStore;Lkotlinx/coroutines/CoroutineScope;Lmobi/giza/compose/mesh/engine/MeshConfig;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function3;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun getDirectory ()Lmobi/giza/compose/mesh/identity/MeshPeerDirectory;
 	public final fun getStatus ()Lkotlinx/coroutines/flow/StateFlow;
 }
@@ -12333,6 +12336,7 @@ public final class mobi/giza/compose/mesh/bitchat/BitchatReceipts {
 public abstract interface class mobi/giza/compose/mesh/carrier/GizaPayload {
 	public static final field Companion Lmobi/giza/compose/mesh/carrier/GizaPayload$Companion;
 	public static final field MAX_EVENT_JSON_BYTES I
+	public static final field MAX_UPLINK_RELAYS I
 	public fun encode ()[B
 	public fun toPlaintext ()[B
 }
@@ -12353,12 +12357,22 @@ public final class mobi/giza/compose/mesh/carrier/GizaPayload$CarriedEvent : mob
 
 public final class mobi/giza/compose/mesh/carrier/GizaPayload$Companion {
 	public static final field MAX_EVENT_JSON_BYTES I
+	public static final field MAX_UPLINK_RELAYS I
 	public final fun decode ([B)Lmobi/giza/compose/mesh/carrier/GizaPayload;
 }
 
 public final class mobi/giza/compose/mesh/carrier/GizaPayload$DefaultImpls {
 	public static fun encode (Lmobi/giza/compose/mesh/carrier/GizaPayload;)[B
 	public static fun toPlaintext (Lmobi/giza/compose/mesh/carrier/GizaPayload;)[B
+}
+
+public final class mobi/giza/compose/mesh/carrier/GizaPayload$GatewayOffer : mobi/giza/compose/mesh/carrier/GizaPayload {
+	public static final field INSTANCE Lmobi/giza/compose/mesh/carrier/GizaPayload$GatewayOffer;
+	public fun encode ()[B
+	public fun equals (Ljava/lang/Object;)Z
+	public fun hashCode ()I
+	public fun toPlaintext ()[B
+	public fun toString ()Ljava/lang/String;
 }
 
 public final class mobi/giza/compose/mesh/carrier/GizaPayload$StoredAck : mobi/giza/compose/mesh/carrier/GizaPayload {
@@ -12375,19 +12389,56 @@ public final class mobi/giza/compose/mesh/carrier/GizaPayload$Tags : mobi/giza/c
 	public fun toPlaintext ()[B
 }
 
+public final class mobi/giza/compose/mesh/carrier/GizaPayload$Uplink : mobi/giza/compose/mesh/carrier/GizaPayload {
+	public fun <init> (Ljava/lang/String;Ljava/util/List;)V
+	public fun encode ()[B
+	public final fun getJson ()Ljava/lang/String;
+	public final fun getRelays ()Ljava/util/List;
+	public fun toPlaintext ()[B
+}
+
 public final class mobi/giza/compose/mesh/carrier/MeshCarrier {
 	public static final field ACK_EVIDENCE_KIND I
 	public static final field Companion Lmobi/giza/compose/mesh/carrier/MeshCarrier$Companion;
 	public static final field INBOUND_EVENTS_PER_MINUTE I
-	public fun <init> (Lmobi/giza/compose/database/GizaDatabase;Lmobi/giza/compose/database/repository/DatabaseNostrRepository;Lmobi/giza/compose/mesh/identity/MeshPeerDirectory;Lmobi/giza/compose/mesh/carrier/MeshSender;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;)V
+	public fun <init> (Lmobi/giza/compose/database/GizaDatabase;Lmobi/giza/compose/database/repository/DatabaseNostrRepository;Lmobi/giza/compose/mesh/identity/MeshPeerDirectory;Lmobi/giza/compose/mesh/carrier/MeshSender;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lmobi/giza/compose/mesh/carrier/MeshGateway;)V
+	public synthetic fun <init> (Lmobi/giza/compose/database/GizaDatabase;Lmobi/giza/compose/database/repository/DatabaseNostrRepository;Lmobi/giza/compose/mesh/identity/MeshPeerDirectory;Lmobi/giza/compose/mesh/carrier/MeshSender;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lmobi/giza/compose/mesh/carrier/MeshGateway;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun deliverAllOwed (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun deliverOwed (Ljava/lang/String;Ljava/util/Set;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun onPayload (Lmobi/giza/compose/mesh/wire/MeshId;Lmobi/giza/compose/mesh/carrier/GizaPayload;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun sweep (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun uplinkStuck (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 }
 
 public final class mobi/giza/compose/mesh/carrier/MeshCarrier$Companion {
 	public final fun getRESEND_AFTER-UwyO8pc ()J
+	public final fun getSTUCK_AFTER-UwyO8pc ()J
+}
+
+public final class mobi/giza/compose/mesh/carrier/MeshGateway {
+	public fun <init> (Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function3;Lkotlin/jvm/functions/Function0;)V
+	public final fun onUplink (ZLjava/lang/String;Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
+public abstract interface class mobi/giza/compose/mesh/carrier/MeshGateway$Outcome {
+}
+
+public final class mobi/giza/compose/mesh/carrier/MeshGateway$Outcome$Published : mobi/giza/compose/mesh/carrier/MeshGateway$Outcome {
+	public static final field INSTANCE Lmobi/giza/compose/mesh/carrier/MeshGateway$Outcome$Published;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/mesh/carrier/MeshGateway$Outcome$Refused : mobi/giza/compose/mesh/carrier/MeshGateway$Outcome {
+	public fun <init> (Ljava/lang/String;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;)Lmobi/giza/compose/mesh/carrier/MeshGateway$Outcome$Refused;
+	public static synthetic fun copy$default (Lmobi/giza/compose/mesh/carrier/MeshGateway$Outcome$Refused;Ljava/lang/String;ILjava/lang/Object;)Lmobi/giza/compose/mesh/carrier/MeshGateway$Outcome$Refused;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getReason ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
 }
 
 public final class mobi/giza/compose/mesh/carrier/MeshHandoffPlanner {

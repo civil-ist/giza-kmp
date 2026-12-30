@@ -40,6 +40,12 @@ sealed interface GizaPayload {
     /** A kind 30435 binding (D4 step 3), after a tag matched. */
     class Binding(val json: String) : GizaPayload
 
+    /** "I will publish for you" (D10): sent to bound peers while the gateway setting is on. */
+    data object GatewayOffer : GizaPayload
+
+    /** "Publish this for me" (D10): a carried event and the relays its sender would have used. */
+    class Uplink(val json: String, val relays: List<String>) : GizaPayload
+
     fun encode(): ByteArray {
         val w = ByteWriter()
         fun tlv(type: Int, value: ByteArray) {
@@ -63,6 +69,12 @@ sealed interface GizaPayload {
                 tlv(TLV_SUBTYPE, byteArrayOf(SUB_BINDING.toByte()))
                 tlv(TLV_EVENT, json.encodeToByteArray())
             }
+            GatewayOffer -> tlv(TLV_SUBTYPE, byteArrayOf(SUB_GATEWAY_OFFER.toByte()))
+            is Uplink -> {
+                tlv(TLV_SUBTYPE, byteArrayOf(SUB_UPLINK.toByte()))
+                tlv(TLV_EVENT, json.encodeToByteArray())
+                tlv(TLV_RELAYS, relays.take(MAX_UPLINK_RELAYS).joinToString("\n").encodeToByteArray())
+            }
         }
         return w.toByteArray()
     }
@@ -81,10 +93,16 @@ sealed interface GizaPayload {
         private const val TLV_EVENT = 0x02
         private const val TLV_EVENT_ID = 0x03
         private const val TLV_TAGS = 0x04
+        private const val TLV_RELAYS = 0x05
+
+        /** An uplink names at most this many relays; the gateway checks each. */
+        const val MAX_UPLINK_RELAYS: Int = 8
         private const val SUB_EVENT = 0x01
         private const val SUB_ACK = 0x02
         private const val SUB_TAGS = 0x03
         private const val SUB_BINDING = 0x04
+        private const val SUB_GATEWAY_OFFER = 0x05
+        private const val SUB_UPLINK = 0x06
 
         /** The payload in a `0x47` body, or null for anything malformed, oversized or unknown. */
         fun decode(body: ByteArray): GizaPayload? = try {
@@ -102,6 +120,12 @@ sealed interface GizaPayload {
                 SUB_ACK -> fields[TLV_EVENT_ID]?.takeIf { it.size == 32 }?.let(::StoredAck)
                 SUB_TAGS -> fields[TLV_TAGS]?.let(mobi.giza.compose.mesh.identity.PresenceTags::decode)?.let(::Tags)
                 SUB_BINDING -> fields[TLV_EVENT]?.takeIf { it.size <= 4_096 }?.decodeUtf8OrNull()?.let(::Binding)
+                SUB_GATEWAY_OFFER -> GatewayOffer
+                SUB_UPLINK -> {
+                    val json = fields[TLV_EVENT]?.takeIf { it.size <= MAX_EVENT_JSON_BYTES }?.decodeUtf8OrNull()
+                    val relays = fields[TLV_RELAYS]?.decodeUtf8OrNull()?.split('\n')?.filter { it.isNotBlank() }?.take(MAX_UPLINK_RELAYS)
+                    if (json == null || relays == null) null else Uplink(json, relays)
+                }
                 else -> null
             }
         } catch (_: MeshWireException) {

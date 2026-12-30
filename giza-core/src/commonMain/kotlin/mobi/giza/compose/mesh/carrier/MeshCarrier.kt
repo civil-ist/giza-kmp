@@ -69,7 +69,12 @@ class MeshCarrier(
     private val sender: MeshSender,
     private val activeKeyPair: () -> KeyPair?,
     private val now: () -> Instant,
+    /** This phone's gateway (D10), or null where it has no way to publish. */
+    private val gateway: MeshGateway? = null,
 ) {
+    /** Bound peers that offered to publish for this phone (D10). */
+    private val gatewayPeers = HashSet<MeshId>()
+    private val uplinked = HashSet<String>()
     private val logger = Logger.withTag("MeshCarrier")
     private val inboundWindows = HashMap<MeshId, ArrayDeque<Long>>()
 
@@ -102,7 +107,39 @@ class MeshCarrier(
         when (payload) {
             is GizaPayload.CarriedEvent -> onCarriedEvent(peerId, payload.json)
             is GizaPayload.StoredAck -> onStoredAck(peerId, payload.eventId.toHexKey())
+            GizaPayload.GatewayOffer -> if (directory.npubOf(peerId, now().epochSeconds) != null) gatewayPeers += peerId
+            is GizaPayload.Uplink -> gateway?.onUplink(
+                fromBoundPeer = directory.npubOf(peerId, now().epochSeconds) != null,
+                json = payload.json,
+                relays = payload.relays,
+            )?.let { logger.d { "uplink from $peerId: $it" } }
             else -> Unit
+        }
+    }
+
+    /**
+     * Hands events whose relay leg is stuck to a nearby contact who offered to publish them (D10):
+     * owed to someone, with relay rows of which none has published for [STUCK_AFTER]. Each event goes
+     * to each gateway once; never to a gateway that is the event's own addressee, which already has it.
+     */
+    suspend fun uplinkStuck() {
+        val at = now()
+        val nowSeconds = at.epochSeconds
+        val gateways = gatewayPeers.filter { directory.npubOf(it, nowSeconds) != null }.toSet()
+        if (gateways.isEmpty()) return
+        val owedTo = database.meshHandoffDao().allOwed(at)
+        for (handoff in owedTo) {
+            val rows = database.broadcastNostrEventRequestDao().getBroadcastNostrEventRequestsByNostrEventId(handoff.nostrEventId)
+            if (rows.isEmpty() || rows.any { it.status == mobi.giza.compose.database.model.BroadcastStatus.PUBLISHED }) continue
+            if (at - rows.minOf { it.createdAt } < STUCK_AFTER) continue
+            if (!repository.isMeshSendAuthorized(handoff.nostrEventId)) continue
+            val event = database.nostrEventDao().getNostrEventById(handoff.nostrEventId) ?: continue
+            val payload = GizaPayload.Uplink(event.toEvent().toJson(), rows.map { it.relayURL }.distinct()).toPlaintext()
+            for (gatewayPeer in gateways) {
+                if (directory.npubOf(gatewayPeer, nowSeconds) == handoff.recipientPublicKey) continue
+                if (!uplinked.add(handoff.nostrEventId + gatewayPeer.hex)) continue
+                sender.sendPrivate(gatewayPeer, payload)
+            }
         }
     }
 
@@ -160,6 +197,9 @@ class MeshCarrier(
 
     companion object {
         val RESEND_AFTER = 2.minutes
+
+        /** How long a relay leg may fail before a gateway is asked (D10). */
+        val STUCK_AFTER = 1.minutes
         const val INBOUND_EVENTS_PER_MINUTE = 60
 
         /**

@@ -83,6 +83,8 @@ class MeshRuntime(
     private val config: MeshConfig = MeshConfig(),
     private val clock: () -> Instant = { Clock.System.now() },
     private val monotonicMs: () -> Long = { Clock.System.now().toEpochMilliseconds() },
+    /** Publishes for a nearby contact (D10); null where this runtime has no relays to publish to. */
+    private val publish: (suspend (mobi.giza.compose.database.model.NostrEvent, Set<mobi.giza.compose.network.dto.RelayDTO>) -> Boolean)? = null,
 ) {
     private val logger = Logger.withTag("MeshRuntime")
     private val _status = MutableStateFlow<MeshStatus>(MeshStatus.Off)
@@ -142,7 +144,7 @@ class MeshRuntime(
             val meshIdentity = key.toIdentity(nickname)
             val binding = ensureBinding(identity, state, key.day, meshIdentity.noise.publicKey, nowSeconds)
             keyStore.save(binding.first)
-            runDay(radio, identity, meshIdentity, binding.second, nextDayStart(nowSeconds), public)
+            runDay(radio, identity, meshIdentity, binding.second, nextDayStart(nowSeconds), public, prefs.gateway)
             if (prefs.bitchatChat) return // a stable identity has no day to turn; only a change restarts it
         }
     }
@@ -168,6 +170,7 @@ class MeshRuntime(
         binding: Event?,
         dayEndsAt: Long,
         announcePublicly: Boolean,
+        gatewayOn: Boolean,
     ) {
         // Sonar's 0x53 with only version, npub and no capability Giza lacks: 40 bytes, never compressed (D13).
         val sonarAnnounce = if (announcePublicly) {
@@ -197,6 +200,9 @@ class MeshRuntime(
             },
             activeKeyPair = { keyPair },
             now = clock,
+            gateway = publish?.let { p ->
+                mobi.giza.compose.mesh.carrier.MeshGateway(enabled = { gatewayOn }, publish = p, nowSeconds = { clock().epochSeconds })
+            },
         )
         val presence = MeshPresence(
             ourNoiseStatic = meshIdentity.noise.publicKey,
@@ -211,7 +217,7 @@ class MeshRuntime(
                 presence.onEvent(event, engine, monotonicMs(), clock().epochSeconds).forEach { dispatch(it) }
                 if (event is MeshEvent.PrivatePayload && event.type == NoisePayloadType.GIZA) {
                     val payload = GizaPayload.decode(event.body)
-                    if (payload is GizaPayload.CarriedEvent || payload is GizaPayload.StoredAck) {
+                    if (payload != null && payload !is GizaPayload.Tags && payload !is GizaPayload.Binding) {
                         carrierWork.trySend { carrier.onPayload(event.peerId, payload) }
                     }
                 }
@@ -232,6 +238,12 @@ class MeshRuntime(
                     for ((npub, peers) in byNpub) {
                         val fresh = peers.map { it.peerId }.filter { it !in known }.toSet()
                         if (fresh.isNotEmpty()) carrierWork.trySend { carrier.deliverOwed(npub, directory.peersOf(npub, nowSeconds)) }
+                        // Offer to publish for each newly bound contact while the setting is on (D10).
+                        if (gatewayOn && publish != null) for (peer in fresh) {
+                            carrierWork.trySend {
+                                lock.withLock { dispatch(engine.sendPrivate(peer, GizaPayload.GatewayOffer.toPlaintext(), monotonicMs()).second) }
+                            }
+                        }
                     }
                     known = bound
                 }
@@ -247,6 +259,7 @@ class MeshRuntime(
                 carrierWork.trySend {
                     carrier.sweep()
                     carrier.deliverAllOwed()
+                    carrier.uplinkStuck()
                 }
                 _status.value = MeshStatus.Running(
                     meshIdentity.peerId,

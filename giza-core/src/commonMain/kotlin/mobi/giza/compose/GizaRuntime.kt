@@ -1,5 +1,7 @@
 package mobi.giza.compose
 
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.take
 import com.vitorpamplona.marmot.client.MarmotManager
 import com.vitorpamplona.marmot.features.deviceGroup.MarmotDeviceGroupConfig
 import mobi.giza.compose.managers.DeviceGroupMarmotPublisher
@@ -483,6 +485,14 @@ class GizaRuntime(
                     mobi.giza.compose.mesh.identity.MeshIdentityStore.write(phoenixGlobal, state)
             },
             scope = ioScope,
+            publish = { event, relays ->
+                // A nearby contact's event, on the relays its sender named (docs/bluetooth-mesh.md, D10).
+                kotlinx.coroutines.withTimeoutOrNull(mobi.giza.compose.network.relays.RelayPool.PUBLISH_TIMEOUT.toLong()) {
+                    synchronization.relaysSocketManager.publishEvent(event, relays)
+                        .take(relays.size)
+                        .firstOrNull { it.error == null && (it.result as? mobi.giza.compose.network.sockets.NostrIncomingMessage.OkMessage)?.success == true }
+                } != null
+            },
         )
     }
 
