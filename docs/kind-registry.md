@@ -41,7 +41,8 @@ three places:
 | 30431 | device-group FROST custody advertisement (`frost-custody-v1`) | inner (device group) | `managers/DeviceGroupFrostCustody.kt` |
 | 30432 | device-group FROST remote signing intent & outcome (`frost-remote-sign-v1`) | inner (device group) | `managers/DeviceGroupRemoteSigning.kt` |
 | 30433, 30434 | device-group signed-state snapshot and request | inner | `managers/DeviceGroupSignedStateBridge.kt` |
-| 30435 | mesh binding: an npub vouching for its device's Noise key, sent only inside a Bluetooth mesh session ([bluetooth-mesh.md](./bluetooth-mesh.md), D4) | mesh (never on a relay) | `mesh/identity/MeshBinding.kt` |
+| 30435 | device-group ceremony share-custody sync | inner (device group) | `managers/DeviceCeremonyLeadership.kt` |
+| 30436 | mesh binding: an npub vouching for its device's Noise key, sent only inside a Bluetooth mesh session ([bluetooth-mesh.md](./bluetooth-mesh.md), D4) | mesh (never on a relay) | `mesh/identity/MeshBinding.kt` |
 | 21059, 25100 | WebTorrent peer signals | relay (ephemeral) | `nostr/media/PeerSignals.kt` |
 | 25050–25055 | NIP-AC call events ([nips#2301](https://github.com/nostr-protocol/nips/pull/2301)): a NIP's, with quartz's constants, read by the library | relay (ephemeral, in 21059) | `nostr/call/CallSignals.kt` |
 | 31980, 31981 | group bunker policy | relay | `bunker/GroupBunkerPolicy.kt` |

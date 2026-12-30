@@ -104,7 +104,7 @@ class MemberActionUnavailableViewModel(
         if (observer != null) return
         observer = viewModelScope.launch(Dispatchers.IO) {
             merge(
-                chatRepository.observeChatRoomListByPublicKey(activeUserPublicKey).map { },
+                chatRepository.observeChatRoomSummaryListByPublicKey(activeUserPublicKey).map { },
                 chatRepository.observeSharesInputs(chatRoomId),
             )
                 .debounce(SETTLE_MILLIS)

@@ -254,7 +254,11 @@ private class FakeConfederationRepository : ConfederationRepository by Confedera
 }
 
 private class ConfederationRooms(private val rooms: StateFlow<List<LocalChatRoom>>) : ChatRepository by ChatRepository.NO_OP_CHAT_REPOSITORY {
+    override suspend fun observeChatRoomSummaryListByPublicKey(publicKey: String): Flow<List<LocalChatRoom>> = observeChatRoomListByPublicKey(publicKey)
+
     override suspend fun observeChatRoomListByPublicKey(publicKey: String): Flow<List<LocalChatRoom>> = rooms
+    override suspend fun getChatRoomSummaryListByPublicKey(publicKey: String): List<LocalChatRoom> = getChatRoomListByPublicKey(publicKey)
+
     override suspend fun getChatRoomListByPublicKey(publicKey: String): List<LocalChatRoom> = rooms.value
 }
 

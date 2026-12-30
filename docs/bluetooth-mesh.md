@@ -189,7 +189,7 @@ authenticated static keys:
    bucket. Because A's Noise static key is in the input, a tag copied into another session never
    matches. Lists are capped at 256 tags, most recently active first.
 3. **A match is confirmed with a binding.** On a match, each side sends a **mesh binding**: a
-   Nostr event of kind **30435**, signed by the npub. It carries tags `["noise", <A's static key
+   Nostr event of kind **30436**, signed by the npub. It carries tags `["noise", <A's static key
    hex>]` and `["expiration", <end of the key's day>]`. It is never published to relays. The
    receiver checks three things:
    - the signature;
@@ -388,7 +388,7 @@ A `0x53` received from someone else is a **claim, not a proof**. It is signed by
 mesh key, not by the npub, so anyone can claim any npub. Giza shows it on the nearby person as
 *says they are …* and never treats it as a binding:
 
-- Giza events (D3) still need the kind 30435 binding;
+- Giza events (D3) still need the kind 30436 binding;
 - a `0x53` never folds a bitchat conversation (D14) into a NIP-17 or Marmot room.
 
 Sonar folds on the claim. Giza deliberately does not.
@@ -647,11 +647,11 @@ originated.
     ([storage-security.md](./storage-security.md)), plus seven pre-signed bindings for remote
     signers.
   - `PresenceTags`: contact and group tags, padded and capped.
-  - `MeshBinding`, kind 30435: build and verify.
+  - `MeshBinding`, kind 30436: build and verify.
   - `MeshPeerDirectory`: a flow of `npub → Set<peerID>`.
-- **The new kind.** 30435 goes in `KindRegistry`, in a row of `kind-registry.md`, and in
-  `DisappearingMessages.classOf` as a protocol kind with a one-day floor. 30435 is the first
-  free slot in the 30370–30439 band; 30431–30434 are the device group's.
+- **The new kind.** 30436 goes in `KindRegistry`, in a row of `kind-registry.md`, and in
+  `DisappearingMessages.classOf` as a protocol kind with a one-day floor. 30436 is the first
+  free slot in the 30370–30439 band; 30431–30435 are the device group's.
 - **The Giza payload.** `mesh/carrier/GizaNoisePayload`: the `0x47` TLV codec, and the marker TLV
   in the announce.
 - **Sonar's announce.** `mesh/wire/SonarAnnounce` (`0x53`): encode and decode, held until the
@@ -670,7 +670,7 @@ originated.
 
 - `PresenceTags` and `PresenceTagger`: contact tags keyed by the NIP-44 conversation key, and
   group tags over every exporter secret held. Matching tries yesterday, today and tomorrow.
-- `MeshBinding` (30435): signed through any `NostrSigner`, verified against the session's key, the
+- `MeshBinding` (30436): signed through any `NostrSigner`, verified against the session's key, the
   matched npubs, its expiry, an eight-day ceiling and ten minutes of clock skew.
 - `MeshKeyRotation`: daily rotation, a week ahead, rotate now, and stable for D14.
 - `MeshIdentityStore` (`mesh-identity.dat`): `HostKeySeedStore`'s envelope.
@@ -685,14 +685,14 @@ originated.
 `MeshPresenceJvmTest` runs the whole exchange on the simulator: contacts, groupmates, a stranger
 who gets tags but never a binding, an unmarked phone that opens a session and gets nothing, and
 a matched peer replaying another device's binding. `KindRegistry`, `DisappearingMessages` (a
-day's protocol floor), its test and `kind-registry.md` know 30435.
+day's protocol floor), its test and `kind-registry.md` know 30436.
 
 The `0x53` claim test is left for Phase 7, where *anyone nearby* is wired: until then nothing
-produces a binding from anything but a 30435.
+produces a binding from anything but a 30436.
 
 ### Phase 4: carrying events
 
-- **Storage**, schema 74 → 75: `MeshHandoff`, `NostrEventArrival`, and `MeshPreferences` (enabled,
+- **Storage**, schema 75 → 76: `MeshHandoff`, `NostrEventArrival`, and `MeshPreferences` (enabled,
   visibility, gateway), with an AutoMigration.
 - **Outbound.** Plan handoffs in `persistAndBroadcastGiftWrap` and `MarmotDelivery.plan` (D6).
   `MeshDispatcher` sends, retries on relink, records acks and expires rows. The sweeper learns the
@@ -717,8 +717,9 @@ produces a binding from anything but a 30435.
 
 **Built.**
 
-- **Schema 75** (`AutoMigration(74, 75)`, new tables only): `MeshHandoff`, `NostrEventArrival` and
-  `MeshPreferences`, with their DAOs.
+- **Schema 76** (`AutoMigration(75, 76)`, new tables only): `MeshHandoff`, `NostrEventArrival` and
+  `MeshPreferences`, with their DAOs. Built as 75; `giza` took 75 for its indexes meanwhile, so the
+  mesh's two steps were folded into one version 76 before merging, as neither had shipped.
 - **Outbound.** `MeshHandoffPlanner` decides and both choke points file it in their transaction.
   `persistAndBroadcastGiftWrap` owes the wrap to its recipient, never the self-copy. The Marmot path
   owes the 445 to each recipient, inside the user-message branch, so a commit or protocol round
@@ -731,7 +732,7 @@ produces a binding from anything but a 30435.
 - **`MeshCarrier`.** It sends owed rows to bound peers, once per two minutes per row. It saves and
   acks only what is held, within 60 events a minute per peer. It accepts an ack only from a peer
   bound to the npub the row was owed to, then confirms that recipient through the existing
-  `ChatMessageRecipientDao.confirm`, with `confirmedByKind` 30435. `DeliveryStatus` is unchanged:
+  `ChatMessageRecipientDao.confirm`, with `confirmedByKind` 30436. `DeliveryStatus` is unchanged:
   a confirmed recipient already reads as delivered.
 - **`MeshRuntime`.** It holds the radio, engine, presence and carrier behind one lock, with a tick
   loop and a day boundary. It runs only while the active identity's `MeshPreferences.enabled` is
@@ -834,7 +835,7 @@ and the Info.plist keys and background modes from D11.
 - **The bubble.** `LocalChatMessage` gains `meshArrivals` and `meshHandoffs`, and
   `travelledOverMesh`. The transcript draws `TravelledNearbyIcon` beside the time, with a real
   description.
-- **Message info.** `MessageInfoSheet` words a confirmation by kind 30435 as *Received it over
+- **Message info.** `MessageInfoSheet` words a confirmation by kind 30436 as *Received it over
   Bluetooth*.
 
 Not done: the room's *Nearby* subtitle. The messaging top bar would need the directory threaded
@@ -851,7 +852,7 @@ D14 and D15. It is two PRs: 8a is the engine and storage, 8b the screens.
   - Pinned by Sonar's `private_message`, `nip17` and compression vectors.
 - **8a, the identity.** The stable mesh identity while D14 is on, the Nearby name, and the nearby
   Nostr key, stored like the mesh keys.
-- **8a, storage**, schema 75 → 76: `MeshConversation`, the mesh `ChatRoom` type,
+- **8a, storage**, schema 76: `MeshConversation`, the mesh `ChatRoom` type,
   `ChatMessage.meshMessageId`, `MeshBroadcast` with its 24-hour sweep, the bitchat outbox, and the
   block list.
 - **8a, over the internet.**
@@ -901,7 +902,7 @@ Tests:
 
 **Built: 8a storage and runtime.**
 
-- **Schema 76, kept apart from Giza's rooms.** It adds `MeshConversation`, keyed by profile and
+- **Schema 76, kept apart from Giza's rooms.** The same version as Phase 4's tables. It adds `MeshConversation`, keyed by profile and
   fingerprint, and `MeshConversationMessage`, which carries bitchat's id as `messageId`. It also
   adds `MeshBroadcast`. This is a deviation from the plan above: there is no `ChatRoom` mesh type
   and no `ChatMessage.meshMessageId`. Giza's rooms and lines are read by some 200 files that
@@ -1129,5 +1130,5 @@ after Phase 4's.
 ./gradlew check
 ```
 
-`check` runs the M3, layer, brand and wallet audits, `KindRegistryJvmTest` (for 30435) and
+`check` runs the M3, layer, brand and wallet audits, `KindRegistryJvmTest` (for 30436) and
 `DisappearingMessagesTest` (for its class).

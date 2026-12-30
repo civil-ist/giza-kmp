@@ -99,6 +99,8 @@ class SearchMemberToAddToChatRoomViewModelJvmTest {
         override suspend fun getChatRoomByIdentifier(id: HexKey): LocalChatRoom? =
             if (id == targetRoom.chatRoom.id) targetRoom else null
 
+        override suspend fun getChatRoomSummaryListByPublicKey(publicKey: String): List<LocalChatRoom> = getChatRoomListByPublicKey(publicKey)
+
         override suspend fun getChatRoomListByPublicKey(publicKey: String): List<LocalChatRoom> = allRooms
 
         override suspend fun getPublicKeysWithMarmotKeyPackage(roomProfile: MarmotProfile): Set<HexKey> = readyKeys

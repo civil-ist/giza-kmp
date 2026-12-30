@@ -37,7 +37,7 @@ sealed interface GizaPayload {
     /** This phone's presence tags (D4 step 2). */
     class Tags(val tags: List<ByteArray>) : GizaPayload
 
-    /** A kind 30435 binding (D4 step 3), after a tag matched. */
+    /** A kind 30436 binding (D4 step 3), after a tag matched. */
     class Binding(val json: String) : GizaPayload
 
     /** "I will publish for you" (D10): sent to bound peers while the gateway setting is on. */

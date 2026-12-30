@@ -25,7 +25,10 @@ sealed interface CreateSharedKeyUIState {
     }
 
     /** This room cannot hold a ceremony of its own, and the screen says why. */
-    data class Refused(val reason: Reason) : CreateSharedKeyUIState {
+    data class Refused(
+        val reason: Reason,
+        val leaderLabel: String? = null,
+    ) : CreateSharedKeyUIState {
         enum class Reason {
             /**
              * A Marmot room's id is derived from the key it already has, so a key
@@ -36,6 +39,9 @@ sealed interface CreateSharedKeyUIState {
 
             /** A key held by one person is just a key. */
             TOO_FEW_MEMBERS,
+
+            /** Another linked device leads key ceremonies for this account. */
+            HANDLED_ON_OTHER_DEVICE,
         }
     }
 

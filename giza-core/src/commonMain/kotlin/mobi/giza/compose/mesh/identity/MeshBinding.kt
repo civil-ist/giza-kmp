@@ -14,7 +14,7 @@ import mobi.giza.compose.mesh.wire.toLowerHex
  * matched, and is never published to a relay.
  *
  * ```
- * kind 30435, content "", tags [["noise", <32-byte static key hex>], ["expiration", <unix seconds>]]
+ * kind 30436, content "", tags [["noise", <32-byte static key hex>], ["expiration", <unix seconds>]]
  * ```
  *
  * A receiver accepts one only when it verifies, names the session's own remote static key (so a
@@ -22,7 +22,7 @@ import mobi.giza.compose.mesh.wire.toLowerHex
  * [MAX_LIFETIME_SECONDS], and is signed by the npub the tag matched.
  */
 object MeshBinding {
-    const val KIND: Kind = 30435
+    const val KIND: Kind = 30436
     const val NOISE_TAG = "noise"
 
     /** A day's key, or one of seven pre-signed for a remote signer, plus a day's slack. */

@@ -86,6 +86,7 @@ import mobi.giza.compose.exceptions.MarmotMissingChatGroupException
 import mobi.giza.compose.exceptions.MarmotMissingNostrGroupDataExtension
 import mobi.giza.compose.exceptions.MarmotNotMemberOfChatGroupException
 import mobi.giza.compose.extensions.toHex
+import mobi.giza.compose.extensions.shortened
 import mobi.giza.compose.managers.AdminFlags
 import mobi.giza.compose.managers.ChillDkgRitualManager
 import mobi.giza.compose.managers.ShareRefreshManager
@@ -1222,8 +1223,26 @@ abstract class NostrDao(
                                         logger.w("Refusing a welcome to ${nostrGroupId.take(12)}: it is a confederation's id, and a confederation has no room")
                                     }
 
+                                    // A room another of this device's profiles holds, deleted or not:
+                                    // `ChatRoom` is keyed by the group id, so letting a second local
+                                    // member in would overwrite the holder's row and MLS state with the
+                                    // joiner's. Refused out loud, in the holder's room, until the
+                                    // membership row (docs/two-profiles-in-one-group.md, slice 0). A
+                                    // deleted room is still the holder's row, and the upsert below
+                                    // would take it over, history and all.
+                                    val heldByAnother = (localChatRoom?.chatRoom
+                                        ?: database.chatRoomDao().getChatRoomByIdIncludingDeleted(nostrGroupId))
+                                        ?.takeIf { !it.userPublicKey.equals(activeKeyPair.pubKey.toHex(), ignoreCase = true) }
+
+                                    if (heldByAnother != null && !confederationsId) {
+                                        refuseWelcomeForOtherProfile(
+                                            chatRoomId = nostrGroupId,
+                                            holderPublicKey = heldByAnother.userPublicKey,
+                                            inviteePublicKey = activeKeyPair.pubKey.toHex(),
+                                            inviterPublicKey = decryptedGiftWrapPayload.publicKey,
+                                        )
                                     // A room this device holds already ignores a welcome.
-                                    if (localChatRoom == null && !confederationsId) {
+                                    } else if (localChatRoom == null && !confederationsId) {
                                         logger.d("processWelcome: welcomeBytes=${welcomeBytes.size}B profile=${if (group.currentGroupState() != null) "current" else "legacy"} epoch=${group.epoch}")
 
 
@@ -3458,6 +3477,47 @@ abstract class NostrDao(
      * room needs. Creating a group locally sends nothing to anyone, which is why the
      * first arrival for a group is just as likely to be a key ceremony as a message.
      */
+    /**
+     * A Welcome for a group this device holds under another of its profiles, refused, with a line in
+     * the holder's room (docs/two-profiles-in-one-group.md, slice 0; Mantra's 679d5249).
+     *
+     * The line goes in the room that exists, because it is the only place on this device the group
+     * has, and its holder is the one who can act: leave, or tell the inviter which profile to invite.
+     * The inviter's device sees nothing of this and believes the invite landed, so the line names all
+     * three. The invitee's key package is left unconsumed, as the branch always left it; another
+     * Welcome for it arrives here again and writes another line.
+     */
+    private suspend fun refuseWelcomeForOtherProfile(
+        chatRoomId: String,
+        holderPublicKey: HexKey,
+        inviteePublicKey: HexKey,
+        inviterPublicKey: HexKey,
+    ) {
+        logger.w(
+            "Refusing a welcome to ${chatRoomId.take(12)} for ${inviteePublicKey.take(8)}: this device holds " +
+                "the group as ${holderPublicKey.take(8)}, another of its profiles"
+        )
+
+        suspend fun nameOf(publicKey: HexKey): String =
+            database.profileDao().getProfileByPublicKey(publicKey)?.humanReadableNameOrPubkey()
+                ?: publicKey.shortened()
+
+        database.chatMessageDao().upsert(
+            ChatMessage(
+                content = "${nameOf(inviterPublicKey)} invited ${nameOf(inviteePublicKey)}, another profile on this " +
+                    "device, to this group. The invitation was not taken up: this device already holds the group " +
+                    "as ${nameOf(holderPublicKey)}, and holds a group once.",
+                messageType = ChatMessage.TYPE_WELCOME_REFUSED_OTHER_PROFILE,
+                chatRoomId = chatRoomId,
+                senderPublicKey = holderPublicKey,
+                isUserMessage = true,
+                giftWrapPayloadId = null,
+                marmotGroupEventId = null,
+                marmotInnerEventId = null,
+            )
+        )
+    }
+
     private suspend fun getOrCreateNip17ChatRoom(
         decryptedGiftWrapPayload: GiftWrapPayload,
         activeKeyPair: KeyPair,

@@ -879,14 +879,14 @@ internal class LinkPreviewDispatchRegistry {
         // v74 adds `LegacyImportRecord`, the import of an adopting host's old database, written by
         // that import's own transaction (docs/giza-library.md, D11). A new table only.
         AutoMigration(from = 73, to = 74),
-        // v75 adds the Bluetooth mesh's three tables: `MeshHandoff`, what is owed to whom over the
-        // mesh; `NostrEventArrival`, what came in over it; and `MeshPreferences`, no row reading as
-        // off (docs/bluetooth-mesh.md, Phase 4). New tables only.
+        // v75 adds the indexes the chat list, a transcript and ingestion read through
+        // (docs/android-performance.md, Phase 1.2). Indexes only: no table changes shape.
         AutoMigration(from = 74, to = 75),
-        // v76 adds the conversations with bitchat users and the public channel, kept apart from
-        // Giza's rooms so that nothing folds them together: `MeshConversation`,
-        // `MeshConversationMessage` and `MeshBroadcast` (docs/bluetooth-mesh.md, D14, D15). New
-        // tables only.
+        // v76 adds the Bluetooth mesh's tables (docs/bluetooth-mesh.md). For Giza's own events:
+        // `MeshHandoff`, what is owed to whom over the mesh; `NostrEventArrival`, what came in over
+        // it; and `MeshPreferences`, no row reading as off (Phase 4). For bitchat users, kept apart
+        // from Giza's rooms so that nothing folds them together: `MeshConversation`,
+        // `MeshConversationMessage` and `MeshBroadcast` (Phase 8, D14, D15). New tables only.
         AutoMigration(from = 75, to = 76),
     ]
 )

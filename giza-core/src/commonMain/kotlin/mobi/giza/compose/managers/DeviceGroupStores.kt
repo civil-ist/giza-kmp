@@ -274,6 +274,7 @@ class DeviceGroupStores(
     private val inventoryRevisionsMutex = Mutex()
     private val frostCustodyMutex = Mutex()
     private val frostRemoteSigningMutex = Mutex()
+    private val ceremonyLeadershipMutex = Mutex()
     private val workWriteMutex = Mutex()
     private val epochLeafSlotsMutex = Mutex()
     private val workStateLock = PlatformLock()
@@ -1632,6 +1633,7 @@ class DeviceGroupStores(
         blobDao.deleteIgnoringOwnerCase(owner, INVENTORY_REVISIONS)
         blobDao.deleteIgnoringOwnerCase(owner, FROST_CUSTODY)
         blobDao.deleteIgnoringOwnerCase(owner, FROST_REMOTE_SIGNING)
+        blobDao.deleteIgnoringOwnerCase(owner, CEREMONY_LEADERSHIP)
         pendingPairingApprovalBlobs.forEach { blob -> blobDao.deleteIgnoringOwnerCase(owner, blob.name) }
         pendingPairingOutboundBlobs.forEach { blob -> blobDao.deleteIgnoringOwnerCase(owner, blob.name) }
         pendingShards.forEach { blob -> blobDao.deleteIgnoringOwnerCase(owner, blob.name) }
@@ -1639,6 +1641,49 @@ class DeviceGroupStores(
         overflowAttKeyBlobs.forEach { blob -> blobDao.deleteIgnoringOwnerCase(owner, blob.name) }
         historyBlobs.forEach { blob -> blobDao.deleteIgnoringOwnerCase(owner, blob.name) }
         retractionBlobs.forEach { blob -> blobDao.deleteIgnoringOwnerCase(owner, blob.name) }
+        failRunningCeremoniesOnUnlinkInTx()
+    }
+
+    /**
+     * Marks any in-flight ChillDKG, ShareRefresh, and ShareRepair sessions for [owner] as `FAILED`
+     * atomically inside the unlink scrub transaction so an unlinked device restarting as
+     * `SingleDevice` before `FAILURE` delivery can never resume and emit conflicting contributions
+     * against a surviving sibling's replacement ceremony.
+     */
+    private suspend fun failRunningCeremoniesOnUnlinkInTx() {
+        val now = kotlin.time.Clock.System.now()
+        val unlinkReason = "Device unlinked from device group"
+        val runningDkg = (
+            database.dkgSessionDao().getRunningSessionsFor(owner) +
+                database.dkgSessionDao().getUnapprovedRunningSessionsFor(owner)
+            ).distinctBy { it.id }
+        runningDkg.forEach { session ->
+            database.dkgSessionDao().upsert(
+                session.copy(
+                    stage = mobi.giza.compose.database.model.types.DkgRitualStage.FAILED,
+                    failureReason = unlinkReason,
+                    updatedAt = now,
+                ),
+            )
+        }
+        database.shareRefreshDao().getRunningSessionsFor(owner).forEach { session ->
+            database.shareRefreshDao().upsert(
+                session.copy(
+                    stage = mobi.giza.compose.database.model.types.ShareRefreshStage.FAILED,
+                    failureReason = unlinkReason,
+                    updatedAt = now,
+                ),
+            )
+        }
+        database.shareRepairDao().getRunningSessionsFor(owner).forEach { session ->
+            database.shareRepairDao().upsert(
+                session.copy(
+                    stage = mobi.giza.compose.database.model.types.ShareRepairStage.FAILED,
+                    failureReason = unlinkReason,
+                    updatedAt = now,
+                ),
+            )
+        }
     }
 
     suspend fun clearWorkAndHistory() {
@@ -2776,6 +2821,188 @@ class DeviceGroupStores(
         }
     }
 
+    suspend fun loadCeremonyLeadership(): CeremonyLeadershipConfig =
+        loadBlob(CEREMONY_LEADERSHIP)?.let(::decodeCeremonyLeadership) ?: CeremonyLeadershipConfig()
+
+    suspend fun saveCeremonyLeadership(config: CeremonyLeadershipConfig) {
+        checkActive()
+        val normalized = normalizeCeremonyLeadership(config)
+        ceremonyLeadershipMutex.withLock {
+            checkActive()
+            database.withMonotonicStateAdvance {
+                if (normalized.isEmpty()) {
+                    database.marmotDeviceGroupBlobDao().deleteIgnoringOwnerCase(owner, CEREMONY_LEADERSHIP)
+                } else {
+                    database.marmotDeviceGroupBlobDao().upsert(
+                        MarmotDeviceGroupBlob(owner, CEREMONY_LEADERSHIP, encodeCeremonyLeadership(normalized)),
+                    )
+                }
+            }
+        }
+    }
+
+    internal suspend fun setCeremonyAnchorSlot(
+        slot: HexKey?,
+        anchorVersion: Long = 0L,
+        authorSlot: HexKey? = null,
+    ) {
+        checkActive()
+        val normalizedSlot = slot?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        val normalizedAuthor = authorSlot?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        ceremonyLeadershipMutex.withLock {
+            checkActive()
+            database.withMonotonicStateAdvance {
+                val current = loadCeremonyLeadership()
+                val updated = normalizeCeremonyLeadership(
+                    current.copy(
+                        anchorSlot = normalizedSlot,
+                        anchorVersion = if (anchorVersion > 0L) anchorVersion else current.anchorVersion,
+                        anchorSetBySlot = normalizedAuthor ?: current.anchorSetBySlot,
+                    ),
+                )
+                if (updated == current) return@withMonotonicStateAdvance
+                if (updated.isEmpty()) {
+                    database.marmotDeviceGroupBlobDao().deleteIgnoringOwnerCase(owner, CEREMONY_LEADERSHIP)
+                } else {
+                    database.marmotDeviceGroupBlobDao().upsert(
+                        MarmotDeviceGroupBlob(owner, CEREMONY_LEADERSHIP, encodeCeremonyLeadership(updated)),
+                    )
+                }
+            }
+        }
+    }
+
+    internal suspend fun setKeyCustodians(dkgSessionId: HexKey, slots: Set<HexKey>) {
+        checkActive()
+        val normalizedKey = dkgSessionId.trim().lowercase()
+        require(normalizedKey.isNotEmpty()) { "Ceremony custody key id is empty" }
+        val normalizedSlots = slots.mapNotNull { it.trim().lowercase().takeIf(String::isNotEmpty) }.toSet()
+        ceremonyLeadershipMutex.withLock {
+            checkActive()
+            database.withMonotonicStateAdvance {
+                val current = loadCeremonyLeadership()
+                val updatedMap = current.custodiansByKey.toMutableMap()
+                if (normalizedSlots.isEmpty()) {
+                    updatedMap.remove(normalizedKey)
+                } else {
+                    updatedMap[normalizedKey] = normalizedSlots
+                }
+                val updated = normalizeCeremonyLeadership(current.copy(custodiansByKey = updatedMap))
+                if (updated.isEmpty()) {
+                    database.marmotDeviceGroupBlobDao().deleteIgnoringOwnerCase(owner, CEREMONY_LEADERSHIP)
+                } else {
+                    database.marmotDeviceGroupBlobDao().upsert(
+                        MarmotDeviceGroupBlob(owner, CEREMONY_LEADERSHIP, encodeCeremonyLeadership(updated)),
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Atomically reads, transforms, and persists `ceremony_leadership` under
+     * [ceremonyLeadershipMutex] so concurrent mutations (such as DKG session pinning vs. router
+     * custody sync saves or remote merges) can never clobber each other with stale snapshots.
+     */
+    internal suspend fun updateCeremonyLeadership(
+        transform: (CeremonyLeadershipConfig) -> CeremonyLeadershipConfig,
+    ): CeremonyLeadershipConfig {
+        checkActive()
+        return ceremonyLeadershipMutex.withLock {
+            checkActive()
+            lateinit var result: CeremonyLeadershipConfig
+            database.withMonotonicStateAdvance {
+                val current = loadCeremonyLeadership()
+                val updated = normalizeCeremonyLeadership(transform(current))
+                if (updated != current) {
+                    if (updated.isEmpty()) {
+                        database.marmotDeviceGroupBlobDao().deleteIgnoringOwnerCase(owner, CEREMONY_LEADERSHIP)
+                    } else {
+                        database.marmotDeviceGroupBlobDao().upsert(
+                            MarmotDeviceGroupBlob(owner, CEREMONY_LEADERSHIP, encodeCeremonyLeadership(updated)),
+                        )
+                    }
+                }
+                result = updated
+            }
+            result
+        }
+    }
+
+    internal var beforePinDkgSessionSaveForTest: (() -> Unit)? = null
+
+    internal suspend fun pinDkgSessionLeader(
+        dkgSessionId: HexKey,
+        pin: PinnedDkgLeader,
+    ): Boolean = pinDkgSessionLeaderIfUnset(dkgSessionId) { pin }
+
+    /**
+     * Atomically loads the latest persisted [CeremonyLeadershipConfig] under
+     * [ceremonyLeadershipMutex], invokes [resolvePin] on that exact snapshot so both `slot` and
+     * `anchorVersion` come from a single consistent read, merges with any existing pin via
+     * [DeviceCeremonyLeadership.mergePinnedDkgLeader], evicts only terminal/missing ceremony
+     * sessions at [MAX_CEREMONY_PIN_ITEMS] (failing closed if all 512 pinned sessions are live),
+     * and persists the updated blob.
+     */
+    internal suspend fun pinDkgSessionLeaderIfUnset(
+        dkgSessionId: HexKey,
+        allowReplaceExisting: Boolean = false,
+        resolvePin: (CeremonyLeadershipConfig) -> PinnedDkgLeader?,
+    ): Boolean {
+        checkActive()
+        val normalizedSession = dkgSessionId.trim().lowercase()
+        require(normalizedSession.isNotEmpty()) {
+            "Ceremony session pin requires non-empty session id"
+        }
+        return ceremonyLeadershipMutex.withLock {
+            checkActive()
+            var wrote = false
+            database.withMonotonicStateAdvance {
+                val current = loadCeremonyLeadership()
+                val rawPin = resolvePin(current) ?: return@withMonotonicStateAdvance
+                val normalizedPin = PinnedDkgLeader(
+                    slot = rawPin.slot.trim().lowercase(),
+                    anchorVersion = rawPin.anchorVersion.coerceAtLeast(0L),
+                )
+                require(normalizedPin.slot.isNotEmpty()) {
+                    "Ceremony session pin requires non-empty slot"
+                }
+                val existing = current.pinnedDkgLeaderBySession[normalizedSession]
+                val targetPin = if (existing != null && !allowReplaceExisting) {
+                    DeviceCeremonyLeadership.mergePinnedDkgLeader(existing, normalizedPin)
+                } else {
+                    normalizedPin
+                }
+                if (existing == targetPin) {
+                    return@withMonotonicStateAdvance
+                }
+                val nextPinned = current.pinnedDkgLeaderBySession.toMutableMap()
+                if (nextPinned.size >= MAX_CEREMONY_PIN_ITEMS && !nextPinned.containsKey(normalizedSession)) {
+                    // Evict terminal (COMPLETE / FAILED / unknown) ceremony sessions first so active
+                    // in-flight ceremonies are never silently unpinned and persisted pin count
+                    // never exceeds the wire replication cap (MAX_CEREMONY_PIN_ITEMS = 512).
+                    val terminalKeys = nextPinned.keys.filter { existingId ->
+                        DeviceCeremonyLeadership.isTerminalCeremonySession(database, existingId) != false
+                    }
+                    for (key in terminalKeys) {
+                        nextPinned.remove(key)
+                        if (nextPinned.size < MAX_CEREMONY_PIN_ITEMS) break
+                    }
+                    check(nextPinned.size < MAX_CEREMONY_PIN_ITEMS) {
+                        "Active ceremony session pin capacity ($MAX_CEREMONY_PIN_ITEMS) reached; refusing unreplicable pin"
+                    }
+                }
+                nextPinned[normalizedSession] = targetPin
+                val updated = normalizeCeremonyLeadership(current.copy(pinnedDkgLeaderBySession = nextPinned))
+                beforePinDkgSessionSaveForTest?.invoke()
+                database.marmotDeviceGroupBlobDao().upsert(
+                    MarmotDeviceGroupBlob(owner, CEREMONY_LEADERSHIP, encodeCeremonyLeadership(updated)),
+                )
+                wrote = true
+            }
+            wrote
+        }
+    }
     suspend fun loadEpochLeafSlots(): Pair<HexKey, Map<Long, Map<Int, HexKey>>>? {
         beforeLoadEpochLeafSlotsForTest?.invoke()
         return loadBlob(EPOCH_LEAF_SLOTS)?.let(::decodeEpochLeafSlots)
@@ -2893,13 +3120,18 @@ class DeviceGroupStores(
                         blobDao.get(owner, PENDING_HISTORY_DELIVERIES) != null ||
                         blobDao.get(owner, FROST_CUSTODY) != null ||
                         blobDao.get(owner, FROST_REMOTE_SIGNING) != null ||
+                        blobDao.get(owner, CEREMONY_LEADERSHIP) != null ||
                         listRawBlobsByNameRange(PENDING_PAIRING_APPROVAL_PREFIX, PENDING_PAIRING_APPROVAL_PREFIX_END).isNotEmpty() ||
                         listRawBlobsByNameRange(PENDING_PAIRING_OUTBOUND_PREFIX, PENDING_PAIRING_OUTBOUND_PREFIX_END).isNotEmpty() ||
                         blobDao.getByNameRange(owner, HISTORY_META_PREFIX, HISTORY_META_PREFIX_END).isNotEmpty() ||
                         blobDao.getByNameRange(owner, HISTORY_RETRACTION_PREFIX, HISTORY_RETRACTION_PREFIX_END).isNotEmpty() ||
                         blobDao.getByNameRange(owner, PENDING_HISTORY_DELIVERY_PREFIX, PENDING_HISTORY_DELIVERY_PREFIX_END).isNotEmpty() ||
                         blobDao.getByNameRange(owner, KEPT_HISTORY_OVERFLOW_PREFIX, KEPT_HISTORY_OVERFLOW_PREFIX_END).isNotEmpty() ||
-                        blobDao.getByNameRange(owner, OVERFLOW_ATTACHMENT_KEY_PREFIX, OVERFLOW_ATTACHMENT_KEY_PREFIX_END).isNotEmpty()
+                        blobDao.getByNameRange(owner, OVERFLOW_ATTACHMENT_KEY_PREFIX, OVERFLOW_ATTACHMENT_KEY_PREFIX_END).isNotEmpty() ||
+                        database.dkgSessionDao().getRunningSessionsFor(owner).isNotEmpty() ||
+                        database.dkgSessionDao().getUnapprovedRunningSessionsFor(owner).isNotEmpty() ||
+                        database.shareRefreshDao().getRunningSessionsFor(owner).isNotEmpty() ||
+                        database.shareRepairDao().getRunningSessionsFor(owner).isNotEmpty()
                 if (hasLeftoverScrubbedBlobs) {
                     checkActive()
                     database.withMonotonicStateAdvance(requireVerifiedScrubBeforeFinalize = true) {
@@ -2924,6 +3156,7 @@ class DeviceGroupStores(
             INVENTORY_REVISIONS to { decodeInventoryRevisions(it) },
             FROST_CUSTODY to { DeviceGroupFrostCustody.decodeStoreState(it) },
             FROST_REMOTE_SIGNING to { DeviceGroupRemoteSigning.decodeStoreState(it) },
+            CEREMONY_LEADERSHIP to { decodeCeremonyLeadership(it) },
             EPOCH_LEAF_SLOTS to { decodeEpochLeafSlots(it) },
             TRUST to { DeviceGroupTrust.decode(it) },
             PRIVATE_KEY_PACKAGES to { PrivateKeyPackages.decode(it) },
@@ -3531,6 +3764,7 @@ class DeviceGroupStores(
         private const val INVENTORY_REVISIONS = "inventory_revisions"
         private const val FROST_CUSTODY = "frost_custody"
         private const val FROST_REMOTE_SIGNING = "frost_remote_signing"
+        private const val CEREMONY_LEADERSHIP = "ceremony_leadership"
         private const val EPOCH_LEAF_SLOTS = "epoch_leaf_slots"
         private const val PENDING_HISTORY_DELIVERIES = "pending_history_deliveries"
         private const val PENDING_HISTORY_DELIVERY_PREFIX = "pending_history_delivery:"
@@ -3559,6 +3793,12 @@ class DeviceGroupStores(
         private const val PENDING_OUTBOUND_APP_EVENTS_VERSION = 1
         private const val PENDING_SIGNED_STATE_WORK_VERSION = 1
         private const val INVENTORY_REVISIONS_VERSION = 1
+        private const val CEREMONY_LEADERSHIP_VERSION_V1 = 1
+        private const val CEREMONY_LEADERSHIP_VERSION_V2 = 2
+        private const val CEREMONY_LEADERSHIP_VERSION_V3 = 3
+        private const val CEREMONY_LEADERSHIP_VERSION_V4 = 4
+        private const val CEREMONY_LEADERSHIP_VERSION_V5 = 5
+        private const val CEREMONY_LEADERSHIP_VERSION = 6
         private const val EPOCH_LEAF_SLOTS_VERSION = 1
         private const val QUARANTINED_MISFILED_VERSION = 1
         private const val LEGACY_QUARANTINED_MISFILED_V2_VERSION = 2
@@ -3583,6 +3823,7 @@ class DeviceGroupStores(
         internal const val MAX_HISTORY_META_ENTRIES = 16_384
         private const val RETAINED_EPOCHS_VERSION = 1
         private const val MAX_SNAPSHOT_ITEMS = 4096
+        internal const val MAX_CEREMONY_PIN_ITEMS = CeremonyCustodyPayloadV1.MAX_HELD_KEYS
         private const val MAX_RETAINED_EPOCHS = 64
         private const val PENDING_SIBLING_WELCOME_OVERHEAD_BYTES = 512
         private const val PENDING_APP_EVENT_OVERHEAD_BYTES = 256
@@ -5084,6 +5325,376 @@ class DeviceGroupStores(
             }
         }
 
+        private fun normalizeCeremonyLeadership(config: CeremonyLeadershipConfig): CeremonyLeadershipConfig {
+            val anchor = config.anchorSlot?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+            val rawAnchorVersion = config.anchorVersion.coerceIn(0L, CeremonyCustodyPayloadV1.MAX_ANCHOR_VERSION)
+            val rawAnchorSetBy = config.anchorSetBySlot?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+            val anchorVersion = if (anchor != null && rawAnchorVersion == 0L) 1L else rawAnchorVersion
+            val anchorSetBy = when {
+                anchor != null -> rawAnchorSetBy ?: anchor
+                anchorVersion > 0L -> rawAnchorSetBy
+                else -> null
+            }
+            val effectiveAnchorVersion = if (anchorVersion > 0L && anchorSetBy == null) 0L else anchorVersion
+            val normalizedCustodians = linkedMapOf<HexKey, Set<HexKey>>()
+            config.custodiansByKey.entries
+                .sortedBy { it.key.trim().lowercase() }
+                .forEach { (keyId, slots) ->
+                    val normalizedKey = keyId.trim().lowercase()
+                    val normalizedSlots = slots
+                        .mapNotNull { it.trim().lowercase().takeIf(String::isNotEmpty) }
+                        .sorted()
+                        .toSet()
+                    if (normalizedKey.isNotEmpty() && normalizedSlots.isNotEmpty()) {
+                        normalizedCustodians[normalizedKey] = normalizedSlots
+                    }
+                }
+            val normalizedHoldings = linkedMapOf<HexKey, Map<HexKey, Int>>()
+            config.reportedHoldingsBySlot.entries
+                .sortedBy { it.key.trim().lowercase() }
+                .forEach { (slot, genByKey) ->
+                    val normalizedSlot = slot.trim().lowercase()
+                    val normalizedKeys = linkedMapOf<HexKey, Int>()
+                    genByKey.entries
+                        .sortedBy { it.key.trim().lowercase() }
+                        .forEach { (keyId, gen) ->
+                            val nk = keyId.trim().lowercase()
+                            if (nk.isNotEmpty() && gen >= 0) normalizedKeys[nk] = gen
+                        }
+                    if (normalizedSlot.isNotEmpty() && normalizedKeys.isNotEmpty()) {
+                        normalizedHoldings[normalizedSlot] = normalizedKeys
+                    }
+                }
+            val normalizedNonHolders = linkedMapOf<HexKey, Map<HexKey, Int>>()
+            config.reportedNonHolderBySlot.entries
+                .sortedBy { it.key.trim().lowercase() }
+                .forEach { (slot, genByKey) ->
+                    val normalizedSlot = slot.trim().lowercase()
+                    val held = normalizedHoldings[normalizedSlot].orEmpty()
+                    val normalizedKeys = linkedMapOf<HexKey, Int>()
+                    genByKey.entries
+                        .sortedBy { it.key.trim().lowercase() }
+                        .forEach { (keyId, gen) ->
+                            val nk = keyId.trim().lowercase()
+                            if (nk.isNotEmpty() && gen >= 0 && held[nk] != gen) {
+                                normalizedKeys[nk] = gen
+                            }
+                        }
+                    if (normalizedSlot.isNotEmpty() && normalizedKeys.isNotEmpty()) {
+                        normalizedNonHolders[normalizedSlot] = normalizedKeys
+                    }
+                }
+            val normalizedYieldedBySlot = linkedMapOf<HexKey, Map<HexKey, Int>>()
+            config.reportedYieldedBySlot.entries
+                .sortedBy { it.key.trim().lowercase() }
+                .forEach { (slot, genByKey) ->
+                    val normalizedSlot = slot.trim().lowercase()
+                    val normalizedKeys = linkedMapOf<HexKey, Int>()
+                    genByKey.entries
+                        .sortedBy { it.key.trim().lowercase() }
+                        .forEach { (keyId, gen) ->
+                            val nk = keyId.trim().lowercase()
+                            if (nk.isNotEmpty() && gen >= 0) {
+                                val existing = normalizedKeys[nk]
+                                normalizedKeys[nk] = if (existing == null) gen else minOf(existing, gen)
+                            }
+                        }
+                    if (normalizedSlot.isNotEmpty() && normalizedKeys.isNotEmpty()) {
+                        normalizedYieldedBySlot[normalizedSlot] = normalizedKeys
+                    }
+                }
+            val normalizedSeqs = linkedMapOf<HexKey, Long>()
+            config.reportedSeqBySlot.entries
+                .sortedBy { it.key.trim().lowercase() }
+                .forEach { (slot, seq) ->
+                    val normalizedSlot = slot.trim().lowercase()
+                    if (normalizedSlot.isNotEmpty() && seq > 0L) {
+                        normalizedSeqs[normalizedSlot] = seq
+                    }
+                }
+            val normalizedStateSeqs = linkedMapOf<HexKey, Long>()
+            config.reportedStateSeqBySlot.entries
+                .sortedBy { it.key.trim().lowercase() }
+                .forEach { (slot, seq) ->
+                    val normalizedSlot = slot.trim().lowercase()
+                    if (normalizedSlot.isNotEmpty() && seq > 0L) {
+                        normalizedStateSeqs[normalizedSlot] = seq
+                    }
+                }
+            val normalizedAckedStateSeqs = linkedMapOf<HexKey, Long>()
+            config.reportedAckedStateSeqBySlot.entries
+                .sortedBy { it.key.trim().lowercase() }
+                .forEach { (slot, seq) ->
+                    val normalizedSlot = slot.trim().lowercase()
+                    if (normalizedSlot.isNotEmpty() && seq > 0L) {
+                        normalizedAckedStateSeqs[normalizedSlot] = seq
+                    }
+                }
+            val normalizedSelfYielded = linkedMapOf<HexKey, Int>()
+            config.selfYieldedGenerations.entries
+                .sortedBy { it.key.trim().lowercase() }
+                .forEach { (keyId, gen) ->
+                    val nk = keyId.trim().lowercase()
+                    if (nk.isNotEmpty() && gen >= 0) {
+                        val existing = normalizedSelfYielded[nk]
+                        normalizedSelfYielded[nk] = if (existing == null) gen else minOf(existing, gen)
+                    }
+                }
+            val normalizedLocalHeldSince = linkedMapOf<HexKey, Long>()
+            config.localHeldSinceStateSeq.entries
+                .sortedBy { it.key.trim().lowercase() }
+                .forEach { (keyId, stateSeq) ->
+                    val nk = keyId.trim().lowercase()
+                    if (nk.isNotEmpty() && stateSeq > 0L) {
+                        normalizedLocalHeldSince[nk] = stateSeq
+                    }
+                }
+            val normalizedYieldRankBySlot = linkedMapOf<HexKey, Map<HexKey, Int>>()
+            config.reportedYieldRankBySlot.entries
+                .sortedBy { it.key.trim().lowercase() }
+                .forEach { (slot, rankByKey) ->
+                    val normalizedSlot = slot.trim().lowercase()
+                    val normalizedKeys = linkedMapOf<HexKey, Int>()
+                    rankByKey.entries
+                        .sortedBy { it.key.trim().lowercase() }
+                        .forEach { (keyId, rank) ->
+                            val nk = keyId.trim().lowercase()
+                            if (nk.isNotEmpty() && rank >= 1) {
+                                val existing = normalizedKeys[nk]
+                                normalizedKeys[nk] = if (existing == null) rank else maxOf(existing, rank)
+                            }
+                        }
+                    if (normalizedSlot.isNotEmpty() && normalizedKeys.isNotEmpty()) {
+                        normalizedYieldRankBySlot[normalizedSlot] = normalizedKeys
+                    }
+                }
+            val normalizedSelfYieldRank = linkedMapOf<HexKey, Int>()
+            config.selfYieldRankByKey.entries
+                .sortedBy { it.key.trim().lowercase() }
+                .forEach { (keyId, rank) ->
+                    val nk = keyId.trim().lowercase()
+                    if (nk.isNotEmpty() && rank >= 1) {
+                        val existing = normalizedSelfYieldRank[nk]
+                        normalizedSelfYieldRank[nk] = if (existing == null) rank else maxOf(existing, rank)
+                    }
+                }
+            val normalizedPinned = linkedMapOf<HexKey, PinnedDkgLeader>()
+            config.pinnedDkgLeaderBySession.entries
+                .forEach { (sessionId, pin) ->
+                    val ns = sessionId.trim().lowercase()
+                    val nslot = pin.slot.trim().lowercase()
+                    if (ns.isNotEmpty() && nslot.isNotEmpty()) {
+                        normalizedPinned[ns] = PinnedDkgLeader(
+                            slot = nslot,
+                            anchorVersion = pin.anchorVersion.coerceIn(0L, CeremonyCustodyPayloadV1.MAX_ANCHOR_VERSION),
+                        )
+                    }
+                }
+            val normalizedRosterEpochs = linkedMapOf<HexKey, Long>()
+            config.reportedRosterEpochBySlot.entries
+                .sortedBy { it.key.trim().lowercase() }
+                .forEach { (slot, epoch) ->
+                    val ns = slot.trim().lowercase()
+                    if (ns.isNotEmpty() && epoch > 0L) {
+                        val existing = normalizedRosterEpochs[ns]
+                        normalizedRosterEpochs[ns] = if (existing == null) epoch else maxOf(existing, epoch)
+                    }
+                }
+            return CeremonyLeadershipConfig(
+                anchorSlot = anchor,
+                anchorVersion = effectiveAnchorVersion,
+                anchorSetBySlot = anchorSetBy,
+                custodiansByKey = normalizedCustodians,
+                reportedHoldingsBySlot = normalizedHoldings,
+                reportedNonHolderBySlot = normalizedNonHolders,
+                reportedYieldedBySlot = normalizedYieldedBySlot,
+                reportedYieldRankBySlot = normalizedYieldRankBySlot,
+                selfYieldedGenerations = normalizedSelfYielded,
+                selfYieldRankByKey = normalizedSelfYieldRank,
+                pinnedDkgLeaderBySession = normalizedPinned,
+                reportedSeqBySlot = normalizedSeqs,
+                reportedStateSeqBySlot = normalizedStateSeqs,
+                reportedAckedStateSeqBySlot = normalizedAckedStateSeqs,
+                reportedRosterEpochBySlot = normalizedRosterEpochs,
+                observedRosterEpoch = config.observedRosterEpoch.coerceAtLeast(0L),
+                observedRosterEpochSinceEpochSeconds = if (config.observedRosterEpoch > 0L) {
+                    config.observedRosterEpochSinceEpochSeconds.coerceAtLeast(0L)
+                } else {
+                    0L
+                },
+                localSeq = config.localSeq.coerceAtLeast(0L),
+                localStateSeq = config.localStateSeq.coerceAtLeast(0L),
+                localAnchorPendingStateSeq = config.localAnchorPendingStateSeq.coerceAtLeast(0L),
+                localHeldSinceStateSeq = normalizedLocalHeldSince,
+                lastPublishedFingerprint = config.lastPublishedFingerprint?.takeIf { it.isNotEmpty() },
+                lastPublishedStateFingerprint = config.lastPublishedStateFingerprint?.takeIf { it.isNotEmpty() },
+            )
+        }
+
+        private fun encodeCeremonyLeadership(config: CeremonyLeadershipConfig): ByteArray {
+            val normalized = normalizeCeremonyLeadership(config)
+            require(normalized.custodiansByKey.size <= MAX_SNAPSHOT_ITEMS) {
+                "Too many ceremony custody entries: ${normalized.custodiansByKey.size}"
+            }
+            require(normalized.reportedHoldingsBySlot.size <= MAX_SNAPSHOT_ITEMS) {
+                "Too many ceremony holding slots: ${normalized.reportedHoldingsBySlot.size}"
+            }
+            require(normalized.reportedNonHolderBySlot.size <= MAX_SNAPSHOT_ITEMS) {
+                "Too many ceremony non-holder slots: ${normalized.reportedNonHolderBySlot.size}"
+            }
+            require(normalized.reportedYieldedBySlot.size <= MAX_SNAPSHOT_ITEMS) {
+                "Too many ceremony yielded slots: ${normalized.reportedYieldedBySlot.size}"
+            }
+            require(normalized.reportedYieldRankBySlot.size <= MAX_SNAPSHOT_ITEMS) {
+                "Too many ceremony yield rank slots: ${normalized.reportedYieldRankBySlot.size}"
+            }
+            require(normalized.reportedSeqBySlot.size <= MAX_SNAPSHOT_ITEMS) {
+                "Too many ceremony seq slots: ${normalized.reportedSeqBySlot.size}"
+            }
+            require(normalized.reportedStateSeqBySlot.size <= MAX_SNAPSHOT_ITEMS) {
+                "Too many ceremony stateSeq slots: ${normalized.reportedStateSeqBySlot.size}"
+            }
+            require(normalized.reportedAckedStateSeqBySlot.size <= MAX_SNAPSHOT_ITEMS) {
+                "Too many ceremony acked stateSeq slots: ${normalized.reportedAckedStateSeqBySlot.size}"
+            }
+            require(normalized.reportedRosterEpochBySlot.size <= MAX_SNAPSHOT_ITEMS) {
+                "Too many ceremony rosterEpoch slots: ${normalized.reportedRosterEpochBySlot.size}"
+            }
+            require(normalized.selfYieldedGenerations.size <= MAX_SNAPSHOT_ITEMS) {
+                "Too many ceremony self-yielded keys: ${normalized.selfYieldedGenerations.size}"
+            }
+            require(normalized.selfYieldRankByKey.size <= MAX_SNAPSHOT_ITEMS) {
+                "Too many ceremony self-yield-rank keys: ${normalized.selfYieldRankByKey.size}"
+            }
+            require(normalized.localHeldSinceStateSeq.size <= MAX_SNAPSHOT_ITEMS) {
+                "Too many ceremony localHeldSinceStateSeq keys: ${normalized.localHeldSinceStateSeq.size}"
+            }
+            require(normalized.pinnedDkgLeaderBySession.size <= MAX_CEREMONY_PIN_ITEMS) {
+                "Too many pinned DKG sessions: ${normalized.pinnedDkgLeaderBySession.size}"
+            }
+            val writer = TlsWriter()
+            writer.putUint16(CEREMONY_LEADERSHIP_VERSION)
+            writer.putOpaque2((normalized.anchorSlot ?: "").encodeToByteArray())
+            writer.putUint32(normalized.custodiansByKey.size.toLong())
+            normalized.custodiansByKey.forEach { (keyId, slots) ->
+                require(slots.size <= MAX_SNAPSHOT_ITEMS) {
+                    "Too many custodian slots for key $keyId: ${slots.size}"
+                }
+                writer.putOpaque2(keyId.encodeToByteArray())
+                writer.putUint32(slots.size.toLong())
+                slots.forEach { slot ->
+                    writer.putOpaque2(slot.encodeToByteArray())
+                }
+            }
+            // v3/v4 synced CRDT metadata
+            writer.putUint64(normalized.anchorVersion)
+            writer.putOpaque2((normalized.anchorSetBySlot ?: "").encodeToByteArray())
+            writer.putUint64(normalized.localSeq)
+            writer.putOpaque2((normalized.lastPublishedFingerprint ?: "").encodeToByteArray())
+            writer.putUint32(normalized.reportedHoldingsBySlot.size.toLong())
+            normalized.reportedHoldingsBySlot.forEach { (slot, genByKey) ->
+                require(genByKey.size <= MAX_SNAPSHOT_ITEMS) {
+                    "Too many held keys for slot $slot: ${genByKey.size}"
+                }
+                writer.putOpaque2(slot.encodeToByteArray())
+                writer.putUint32(genByKey.size.toLong())
+                genByKey.forEach { (keyId, gen) ->
+                    writer.putOpaque2(keyId.encodeToByteArray())
+                    writer.putUint32(gen.toLong())
+                }
+            }
+            writer.putUint32(normalized.reportedNonHolderBySlot.size.toLong())
+            normalized.reportedNonHolderBySlot.forEach { (slot, genByKey) ->
+                require(genByKey.size <= MAX_SNAPSHOT_ITEMS) {
+                    "Too many non-holder keys for slot $slot: ${genByKey.size}"
+                }
+                writer.putOpaque2(slot.encodeToByteArray())
+                writer.putUint32(genByKey.size.toLong())
+                genByKey.forEach { (keyId, gen) ->
+                    writer.putOpaque2(keyId.encodeToByteArray())
+                    writer.putUint32(gen.toLong())
+                }
+            }
+            writer.putUint32(normalized.reportedSeqBySlot.size.toLong())
+            normalized.reportedSeqBySlot.forEach { (slot, seq) ->
+                writer.putOpaque2(slot.encodeToByteArray())
+                writer.putUint64(seq)
+            }
+            writer.putUint32(normalized.selfYieldedGenerations.size.toLong())
+            normalized.selfYieldedGenerations.forEach { (keyId, gen) ->
+                writer.putOpaque2(keyId.encodeToByteArray())
+                writer.putUint32(gen.toLong())
+            }
+            writer.putUint32(normalized.pinnedDkgLeaderBySession.size.toLong())
+            normalized.pinnedDkgLeaderBySession.forEach { (sessionId, pin) ->
+                writer.putOpaque2(sessionId.encodeToByteArray())
+                writer.putOpaque2(pin.slot.encodeToByteArray())
+                writer.putUint64(pin.anchorVersion)
+            }
+            // v4 replicated yield partition + causal stateSeq acks
+            writer.putUint32(normalized.reportedYieldedBySlot.size.toLong())
+            normalized.reportedYieldedBySlot.forEach { (slot, genByKey) ->
+                require(genByKey.size <= MAX_SNAPSHOT_ITEMS) {
+                    "Too many yielded keys for slot $slot: ${genByKey.size}"
+                }
+                writer.putOpaque2(slot.encodeToByteArray())
+                writer.putUint32(genByKey.size.toLong())
+                genByKey.forEach { (keyId, gen) ->
+                    writer.putOpaque2(keyId.encodeToByteArray())
+                    writer.putUint32(gen.toLong())
+                }
+            }
+            writer.putUint32(normalized.reportedStateSeqBySlot.size.toLong())
+            normalized.reportedStateSeqBySlot.forEach { (slot, seq) ->
+                writer.putOpaque2(slot.encodeToByteArray())
+                writer.putUint64(seq)
+            }
+            writer.putUint32(normalized.reportedAckedStateSeqBySlot.size.toLong())
+            normalized.reportedAckedStateSeqBySlot.forEach { (slot, seq) ->
+                writer.putOpaque2(slot.encodeToByteArray())
+                writer.putUint64(seq)
+            }
+            writer.putUint64(normalized.localStateSeq)
+            writer.putUint32(normalized.localHeldSinceStateSeq.size.toLong())
+            normalized.localHeldSinceStateSeq.forEach { (keyId, stateSeq) ->
+                writer.putOpaque2(keyId.encodeToByteArray())
+                writer.putUint64(stateSeq)
+            }
+            writer.putOpaque2((normalized.lastPublishedStateFingerprint ?: "").encodeToByteArray())
+            // v5 monotonic yield ranks + pending self-authored anchor ack barrier
+            writer.putUint32(normalized.reportedYieldRankBySlot.size.toLong())
+            normalized.reportedYieldRankBySlot.forEach { (slot, rankByKey) ->
+                require(rankByKey.size <= MAX_SNAPSHOT_ITEMS) {
+                    "Too many yield rank keys for slot $slot: ${rankByKey.size}"
+                }
+                writer.putOpaque2(slot.encodeToByteArray())
+                writer.putUint32(rankByKey.size.toLong())
+                rankByKey.forEach { (keyId, rank) ->
+                    writer.putOpaque2(keyId.encodeToByteArray())
+                    writer.putUint32(rank.toLong())
+                }
+            }
+            writer.putUint32(normalized.selfYieldRankByKey.size.toLong())
+            normalized.selfYieldRankByKey.forEach { (keyId, rank) ->
+                writer.putOpaque2(keyId.encodeToByteArray())
+                writer.putUint32(rank.toLong())
+            }
+            writer.putUint64(normalized.localAnchorPendingStateSeq)
+            // v6 acknowledged sibling roster epochs + bounded wait timestamp
+            writer.putUint32(normalized.reportedRosterEpochBySlot.size.toLong())
+            normalized.reportedRosterEpochBySlot.forEach { (slot, epoch) ->
+                writer.putOpaque2(slot.encodeToByteArray())
+                writer.putUint64(epoch)
+            }
+            writer.putUint64(normalized.observedRosterEpoch)
+            writer.putUint64(normalized.observedRosterEpochSinceEpochSeconds)
+            return writer.toByteArray().also {
+                require(it.size <= MAX_SNAPSHOT_BYTES) {
+                    "Ceremony leadership snapshot exceeds maximum size: ${it.size}"
+                }
+            }
+        }
+
         private fun decodePendingSignedStateWork(bytes: ByteArray): List<PendingSignedStateWork> {
             require(bytes.size <= MAX_SNAPSHOT_BYTES) {
                 "Pending signed-state work snapshot exceeds maximum size: ${bytes.size}"
@@ -5117,6 +5728,342 @@ class DeviceGroupStores(
             }
             require(!reader.hasRemaining) { "Trailing data in pending signed-state work snapshot" }
             return entries
+        }
+
+        private fun decodeCeremonyLeadership(bytes: ByteArray): CeremonyLeadershipConfig {
+            require(bytes.size <= MAX_SNAPSHOT_BYTES) {
+                "Ceremony leadership snapshot exceeds maximum size: ${bytes.size}"
+            }
+            val reader = TlsReader(bytes)
+            val version = reader.readUint16()
+            require(
+                version == CEREMONY_LEADERSHIP_VERSION_V1 ||
+                    version == CEREMONY_LEADERSHIP_VERSION_V2 ||
+                    version == CEREMONY_LEADERSHIP_VERSION_V3 ||
+                    version == CEREMONY_LEADERSHIP_VERSION_V4 ||
+                    version == CEREMONY_LEADERSHIP_VERSION_V5 ||
+                    version == CEREMONY_LEADERSHIP_VERSION,
+            ) {
+                "Unsupported ceremony leadership snapshot: $version"
+            }
+            val isV3OrNewer = version >= CEREMONY_LEADERSHIP_VERSION_V3
+            val isV4OrNewer = version >= CEREMONY_LEADERSHIP_VERSION_V4
+            val isV5OrNewer = version >= CEREMONY_LEADERSHIP_VERSION_V5
+            val isV6 = version == CEREMONY_LEADERSHIP_VERSION
+            val anchorRaw = reader.readOpaque2().decodeToString().trim().lowercase()
+            val anchor = anchorRaw.takeIf { it.isNotEmpty() }
+            val keyCount = reader.readUint32().toInt()
+            require(keyCount in 0..MAX_SNAPSHOT_ITEMS) {
+                "Invalid ceremony custody key count: $keyCount"
+            }
+            val custodians = linkedMapOf<HexKey, Set<HexKey>>()
+            repeat(keyCount) {
+                val keyId = reader.readOpaque2().decodeToString().trim().lowercase()
+                require(keyId.isNotEmpty()) { "Ceremony custody key id is empty" }
+                val slotCount = reader.readUint32().toInt()
+                require(slotCount in 1..MAX_SNAPSHOT_ITEMS) {
+                    "Invalid ceremony custody slot count for $keyId: $slotCount"
+                }
+                val slots = linkedSetOf<HexKey>()
+                repeat(slotCount) {
+                    val slot = reader.readOpaque2().decodeToString().trim().lowercase()
+                    require(slot.isNotEmpty()) { "Ceremony custody slot is empty for $keyId" }
+                    slots += slot
+                }
+                custodians[keyId] = slots
+            }
+            if (version == CEREMONY_LEADERSHIP_VERSION_V1) {
+                require(!reader.hasRemaining) { "Trailing data in ceremony leadership snapshot" }
+                return CeremonyLeadershipConfig(
+                    anchorSlot = anchor,
+                    anchorVersion = if (anchor != null) 1L else 0L,
+                    anchorSetBySlot = anchor,
+                    custodiansByKey = custodians,
+                )
+            }
+            val anchorVersion = reader.readUint64()
+            require(anchorVersion in 0L..CeremonyCustodyPayloadV1.MAX_ANCHOR_VERSION) {
+                "Invalid ceremony anchor version: $anchorVersion"
+            }
+            val anchorSetBy = reader.readOpaque2().decodeToString().trim().lowercase().takeIf { it.isNotEmpty() }
+            if (isV3OrNewer) {
+                if (anchor != null) {
+                    require(anchorVersion > 0L && anchorSetBy != null) {
+                        "Inconsistent anchor metadata in ceremony leadership snapshot"
+                    }
+                }
+                if (anchorVersion > 0L) {
+                    require(anchorSetBy != null) {
+                        "Missing anchor author for version $anchorVersion"
+                    }
+                }
+            }
+            val localSeq = reader.readUint64()
+            require(localSeq >= 0L) { "Invalid ceremony localSeq: $localSeq" }
+            val lastFingerprint = reader.readOpaque2().decodeToString().takeIf { it.isNotEmpty() }
+            val holdingSlotCount = reader.readUint32().toInt()
+            require(holdingSlotCount in 0..MAX_SNAPSHOT_ITEMS) {
+                "Invalid ceremony holding slot count: $holdingSlotCount"
+            }
+            val reportedHoldings = linkedMapOf<HexKey, Map<HexKey, Int>>()
+            repeat(holdingSlotCount) {
+                val slot = reader.readOpaque2().decodeToString().trim().lowercase()
+                require(slot.isNotEmpty()) { "Ceremony holding slot is empty" }
+                val heldCount = reader.readUint32().toInt()
+                require(heldCount in 1..MAX_SNAPSHOT_ITEMS) {
+                    "Invalid ceremony held key count for $slot: $heldCount"
+                }
+                val keys = linkedMapOf<HexKey, Int>()
+                repeat(heldCount) {
+                    val keyId = reader.readOpaque2().decodeToString().trim().lowercase()
+                    require(keyId.isNotEmpty()) { "Ceremony held key id is empty for $slot" }
+                    if (isV3OrNewer) {
+                        val rawGen = reader.readUint32()
+                        require(rawGen in 0L..Int.MAX_VALUE.toLong()) { "Invalid ceremony held generation: $rawGen" }
+                        keys[keyId] = rawGen.toInt()
+                    }
+                }
+                if (isV3OrNewer) {
+                    reportedHoldings[slot] = keys
+                }
+            }
+            val reportedNonHolders = linkedMapOf<HexKey, Map<HexKey, Int>>()
+            if (isV3OrNewer) {
+                val nonHolderSlotCount = reader.readUint32().toInt()
+                require(nonHolderSlotCount in 0..MAX_SNAPSHOT_ITEMS) {
+                    "Invalid ceremony non-holder slot count: $nonHolderSlotCount"
+                }
+                repeat(nonHolderSlotCount) {
+                    val slot = reader.readOpaque2().decodeToString().trim().lowercase()
+                    require(slot.isNotEmpty()) { "Ceremony non-holder slot is empty" }
+                    val nonHolderCount = reader.readUint32().toInt()
+                    require(nonHolderCount in 1..MAX_SNAPSHOT_ITEMS) {
+                        "Invalid ceremony non-holder key count for $slot: $nonHolderCount"
+                    }
+                    val keys = linkedMapOf<HexKey, Int>()
+                    repeat(nonHolderCount) {
+                        val keyId = reader.readOpaque2().decodeToString().trim().lowercase()
+                        require(keyId.isNotEmpty()) { "Ceremony non-holder key id is empty for $slot" }
+                        val rawGen = reader.readUint32()
+                        require(rawGen in 0L..Int.MAX_VALUE.toLong()) { "Invalid ceremony non-holder generation: $rawGen" }
+                        keys[keyId] = rawGen.toInt()
+                    }
+                    reportedNonHolders[slot] = keys
+                }
+            }
+            val seqSlotCount = reader.readUint32().toInt()
+            require(seqSlotCount in 0..MAX_SNAPSHOT_ITEMS) {
+                "Invalid ceremony seq slot count: $seqSlotCount"
+            }
+            val reportedSeqs = linkedMapOf<HexKey, Long>()
+            repeat(seqSlotCount) {
+                val slot = reader.readOpaque2().decodeToString().trim().lowercase()
+                require(slot.isNotEmpty()) { "Ceremony seq slot is empty" }
+                val seq = reader.readUint64()
+                require(seq > 0L) { "Invalid ceremony seq for $slot: $seq" }
+                if (isV3OrNewer) {
+                    reportedSeqs[slot] = seq
+                }
+            }
+            val selfYielded = linkedMapOf<HexKey, Int>()
+            val pinnedDkgLeaders = linkedMapOf<HexKey, PinnedDkgLeader>()
+            val reportedYielded = linkedMapOf<HexKey, Map<HexKey, Int>>()
+            val reportedYieldRanks = linkedMapOf<HexKey, Map<HexKey, Int>>()
+            val selfYieldRanks = linkedMapOf<HexKey, Int>()
+            val reportedStateSeqs = linkedMapOf<HexKey, Long>()
+            val reportedAckedStateSeqs = linkedMapOf<HexKey, Long>()
+            val reportedRosterEpochs = linkedMapOf<HexKey, Long>()
+            var observedRosterEpoch = 0L
+            var observedRosterEpochSinceEpochSeconds = 0L
+            var localStateSeq = 0L
+            var localAnchorPendingStateSeq = 0L
+            val localHeldSinceStateSeq = linkedMapOf<HexKey, Long>()
+            var lastStateFingerprint: String? = null
+            if (isV3OrNewer && reader.hasRemaining) {
+                val yieldedCount = reader.readUint32().toInt()
+                require(yieldedCount in 0..MAX_SNAPSHOT_ITEMS) {
+                    "Invalid ceremony self-yielded key count: $yieldedCount"
+                }
+                repeat(yieldedCount) {
+                    val keyId = reader.readOpaque2().decodeToString().trim().lowercase()
+                    require(keyId.isNotEmpty()) { "Ceremony self-yielded key id is empty" }
+                    val rawGen = reader.readUint32()
+                    require(rawGen in 0L..Int.MAX_VALUE.toLong()) { "Invalid ceremony self-yielded generation: $rawGen" }
+                    val gen = rawGen.toInt()
+                    val existing = selfYielded[keyId]
+                    selfYielded[keyId] = if (existing == null) gen else minOf(existing, gen)
+                }
+                if (isV4OrNewer || reader.hasRemaining) {
+                    val pinnedCount = reader.readUint32().toInt()
+                    require(pinnedCount in 0..MAX_SNAPSHOT_ITEMS) {
+                        "Invalid pinned DKG session count: $pinnedCount"
+                    }
+                    repeat(pinnedCount) {
+                        val sessionId = reader.readOpaque2().decodeToString().trim().lowercase()
+                        val slot = reader.readOpaque2().decodeToString().trim().lowercase()
+                        val pinAnchorVersion = if (isV4OrNewer) {
+                            val parsed = reader.readUint64()
+                            require(parsed in 0L..CeremonyCustodyPayloadV1.MAX_ANCHOR_VERSION) {
+                                "Invalid pinned DKG anchorVersion: $parsed"
+                            }
+                            parsed
+                        } else {
+                            0L
+                        }
+                        require(sessionId.isNotEmpty() && slot.isNotEmpty()) {
+                            "Pinned DKG session entry is empty"
+                        }
+                        if (pinnedDkgLeaders.size < MAX_CEREMONY_PIN_ITEMS || pinnedDkgLeaders.containsKey(sessionId)) {
+                            pinnedDkgLeaders[sessionId] = PinnedDkgLeader(slot = slot, anchorVersion = pinAnchorVersion)
+                        }
+                    }
+                }
+                if (isV4OrNewer) {
+                    val yieldedSlotCount = reader.readUint32().toInt()
+                    require(yieldedSlotCount in 0..MAX_SNAPSHOT_ITEMS) {
+                        "Invalid ceremony yielded slot count: $yieldedSlotCount"
+                    }
+                    repeat(yieldedSlotCount) {
+                        val slot = reader.readOpaque2().decodeToString().trim().lowercase()
+                        require(slot.isNotEmpty()) { "Ceremony yielded slot is empty" }
+                        val keyCountForSlot = reader.readUint32().toInt()
+                        require(keyCountForSlot in 1..MAX_SNAPSHOT_ITEMS) {
+                            "Invalid ceremony yielded key count for $slot: $keyCountForSlot"
+                        }
+                        val keys = linkedMapOf<HexKey, Int>()
+                        repeat(keyCountForSlot) {
+                            val keyId = reader.readOpaque2().decodeToString().trim().lowercase()
+                            require(keyId.isNotEmpty()) { "Ceremony yielded key id is empty for $slot" }
+                            val rawGen = reader.readUint32()
+                            require(rawGen in 0L..Int.MAX_VALUE.toLong()) { "Invalid ceremony yielded generation: $rawGen" }
+                            keys[keyId] = rawGen.toInt()
+                        }
+                        reportedYielded[slot] = keys
+                    }
+                    val stateSeqCount = reader.readUint32().toInt()
+                    require(stateSeqCount in 0..MAX_SNAPSHOT_ITEMS) {
+                        "Invalid ceremony stateSeq slot count: $stateSeqCount"
+                    }
+                    repeat(stateSeqCount) {
+                        val slot = reader.readOpaque2().decodeToString().trim().lowercase()
+                        require(slot.isNotEmpty()) { "Ceremony stateSeq slot is empty" }
+                        val seq = reader.readUint64()
+                        require(seq > 0L) { "Invalid ceremony stateSeq for $slot: $seq" }
+                        reportedStateSeqs[slot] = seq
+                    }
+                    val ackedCount = reader.readUint32().toInt()
+                    require(ackedCount in 0..MAX_SNAPSHOT_ITEMS) {
+                        "Invalid ceremony acked stateSeq slot count: $ackedCount"
+                    }
+                    repeat(ackedCount) {
+                        val slot = reader.readOpaque2().decodeToString().trim().lowercase()
+                        require(slot.isNotEmpty()) { "Ceremony acked stateSeq slot is empty" }
+                        val seq = reader.readUint64()
+                        require(seq > 0L) { "Invalid ceremony acked stateSeq for $slot: $seq" }
+                        reportedAckedStateSeqs[slot] = seq
+                    }
+                    localStateSeq = reader.readUint64()
+                    require(localStateSeq >= 0L) { "Invalid ceremony localStateSeq: $localStateSeq" }
+                    val heldSinceCount = reader.readUint32().toInt()
+                    require(heldSinceCount in 0..MAX_SNAPSHOT_ITEMS) {
+                        "Invalid ceremony localHeldSinceStateSeq count: $heldSinceCount"
+                    }
+                    repeat(heldSinceCount) {
+                        val keyId = reader.readOpaque2().decodeToString().trim().lowercase()
+                        require(keyId.isNotEmpty()) { "Ceremony localHeldSinceStateSeq key id is empty" }
+                        val seq = reader.readUint64()
+                        require(seq > 0L) { "Invalid ceremony localHeldSinceStateSeq for $keyId: $seq" }
+                        localHeldSinceStateSeq[keyId] = seq
+                    }
+                    lastStateFingerprint = reader.readOpaque2().decodeToString().takeIf { it.isNotEmpty() }
+                }
+                if (isV5OrNewer) {
+                    val rankSlotCount = reader.readUint32().toInt()
+                    require(rankSlotCount in 0..MAX_SNAPSHOT_ITEMS) {
+                        "Invalid ceremony yield rank slot count: $rankSlotCount"
+                    }
+                    repeat(rankSlotCount) {
+                        val slot = reader.readOpaque2().decodeToString().trim().lowercase()
+                        require(slot.isNotEmpty()) { "Ceremony yield rank slot is empty" }
+                        val keyCountForSlot = reader.readUint32().toInt()
+                        require(keyCountForSlot in 1..MAX_SNAPSHOT_ITEMS) {
+                            "Invalid ceremony yield rank key count for $slot: $keyCountForSlot"
+                        }
+                        val keys = linkedMapOf<HexKey, Int>()
+                        repeat(keyCountForSlot) {
+                            val keyId = reader.readOpaque2().decodeToString().trim().lowercase()
+                            require(keyId.isNotEmpty()) { "Ceremony yield rank key id is empty for $slot" }
+                            val rawRank = reader.readUint32()
+                            require(rawRank in 1L..Int.MAX_VALUE.toLong()) { "Invalid ceremony yield rank: $rawRank" }
+                            keys[keyId] = rawRank.toInt()
+                        }
+                        reportedYieldRanks[slot] = keys
+                    }
+                    val selfRankCount = reader.readUint32().toInt()
+                    require(selfRankCount in 0..MAX_SNAPSHOT_ITEMS) {
+                        "Invalid ceremony self yield rank count: $selfRankCount"
+                    }
+                    repeat(selfRankCount) {
+                        val keyId = reader.readOpaque2().decodeToString().trim().lowercase()
+                        require(keyId.isNotEmpty()) { "Ceremony self yield rank key id is empty" }
+                        val rawRank = reader.readUint32()
+                        require(rawRank in 1L..Int.MAX_VALUE.toLong()) { "Invalid ceremony self yield rank: $rawRank" }
+                        selfYieldRanks[keyId] = rawRank.toInt()
+                    }
+                    localAnchorPendingStateSeq = reader.readUint64()
+                    require(localAnchorPendingStateSeq >= 0L) {
+                        "Invalid ceremony localAnchorPendingStateSeq: $localAnchorPendingStateSeq"
+                    }
+                }
+                if (isV6) {
+                    val rosterEpochCount = reader.readUint32().toInt()
+                    require(rosterEpochCount in 0..MAX_SNAPSHOT_ITEMS) {
+                        "Invalid ceremony rosterEpoch slot count: $rosterEpochCount"
+                    }
+                    repeat(rosterEpochCount) {
+                        val slot = reader.readOpaque2().decodeToString().trim().lowercase()
+                        require(slot.isNotEmpty()) { "Ceremony rosterEpoch slot is empty" }
+                        val epoch = reader.readUint64()
+                        require(epoch > 0L) { "Invalid ceremony rosterEpoch for $slot: $epoch" }
+                        reportedRosterEpochs[slot] = epoch
+                    }
+                    observedRosterEpoch = reader.readUint64()
+                    require(observedRosterEpoch >= 0L) {
+                        "Invalid ceremony observedRosterEpoch: $observedRosterEpoch"
+                    }
+                    observedRosterEpochSinceEpochSeconds = reader.readUint64()
+                    require(observedRosterEpochSinceEpochSeconds >= 0L) {
+                        "Invalid ceremony observedRosterEpochSinceEpochSeconds: $observedRosterEpochSinceEpochSeconds"
+                    }
+                }
+            }
+            require(!reader.hasRemaining) { "Trailing data in ceremony leadership snapshot" }
+            val effectiveYielded = if (isV4OrNewer) reportedYielded else reportedNonHolders
+            return CeremonyLeadershipConfig(
+                anchorSlot = anchor,
+                anchorVersion = if (anchor != null && anchorVersion == 0L) 1L else anchorVersion,
+                anchorSetBySlot = if (anchor != null) (anchorSetBy ?: anchor) else anchorSetBy,
+                custodiansByKey = custodians,
+                reportedHoldingsBySlot = if (isV3OrNewer) reportedHoldings else emptyMap(),
+                reportedNonHolderBySlot = if (isV3OrNewer) reportedNonHolders else emptyMap(),
+                reportedYieldedBySlot = if (isV3OrNewer) effectiveYielded else emptyMap(),
+                reportedYieldRankBySlot = if (isV5OrNewer) reportedYieldRanks else emptyMap(),
+                selfYieldedGenerations = if (isV3OrNewer) selfYielded else emptyMap(),
+                selfYieldRankByKey = if (isV5OrNewer) selfYieldRanks else emptyMap(),
+                pinnedDkgLeaderBySession = if (isV3OrNewer) pinnedDkgLeaders else emptyMap(),
+                reportedSeqBySlot = if (isV3OrNewer) reportedSeqs else emptyMap(),
+                reportedStateSeqBySlot = if (isV4OrNewer) reportedStateSeqs else emptyMap(),
+                reportedAckedStateSeqBySlot = if (isV4OrNewer) reportedAckedStateSeqs else emptyMap(),
+                reportedRosterEpochBySlot = if (isV6) reportedRosterEpochs else emptyMap(),
+                observedRosterEpoch = if (isV6) observedRosterEpoch else 0L,
+                observedRosterEpochSinceEpochSeconds = if (isV6) observedRosterEpochSinceEpochSeconds else 0L,
+                localSeq = localSeq,
+                localStateSeq = if (isV4OrNewer) localStateSeq else localSeq,
+                localAnchorPendingStateSeq = if (isV5OrNewer) localAnchorPendingStateSeq else 0L,
+                localHeldSinceStateSeq = if (isV4OrNewer) localHeldSinceStateSeq else emptyMap(),
+                lastPublishedFingerprint = if (isV6) lastFingerprint else null,
+                lastPublishedStateFingerprint = if (isV6) lastStateFingerprint else null,
+            )
         }
     }
 }

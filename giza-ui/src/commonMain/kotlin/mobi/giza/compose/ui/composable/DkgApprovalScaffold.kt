@@ -32,6 +32,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import mobi.giza.compose.database.model.types.DkgApprovalStep
+import mobi.giza.compose.managers.CeremonyLeadership
 import mobi.giza.compose.repository.ChatRepository
 import mobi.giza.compose.repository.DkgRepository
 import mobi.giza.compose.ui.view.model.DkgRitualViewModel
@@ -42,6 +43,8 @@ import kotlinx.coroutines.flow.StateFlow
 import mobi.giza.compose.ui.theme.spacing
 import mobi.giza.compose.ui.composable.widgets.Decorative
 import mobi.giza.compose.resources.Res
+import mobi.giza.compose.resources.ceremony_handled_on_another_device
+import mobi.giza.compose.resources.ceremony_handled_on_device
 import org.jetbrains.compose.resources.stringResource
 import mobi.giza.compose.resources.back
 import mobi.giza.compose.resources.not_now
@@ -144,9 +147,17 @@ internal fun DkgApprovalScaffold(
                             modifier = Modifier.size(40.dp),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        val passive = state.ceremonyLeadership as? CeremonyLeadership.Passive
                         Text(
-                            text = "There is nothing to approve here right now. The ceremony has " +
-                                "either moved on or is waiting on somebody else.",
+                            text = when {
+                                passive == null -> "There is nothing to approve here right now. The ceremony has " +
+                                    "either moved on or is waiting on somebody else."
+                                !passive.leaderLabel.isNullOrBlank() -> stringResource(
+                                    Res.string.ceremony_handled_on_device,
+                                    passive.leaderLabel!!,
+                                )
+                                else -> stringResource(Res.string.ceremony_handled_on_another_device)
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center

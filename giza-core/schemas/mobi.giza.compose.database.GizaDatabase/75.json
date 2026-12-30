@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 75,
-    "identityHash": "33f8f4b707023cfeb31506e3ea02c982",
+    "identityHash": "5e53e1f00e71f2688b8290a14456ca32",
     "entities": [
       {
         "tableName": "BroadcastNostrEventReceipt",
@@ -526,13 +526,15 @@
         },
         "indices": [
           {
-            "name": "index_ChatMessage_chatRoomId",
+            "name": "index_ChatMessage_chatRoomId_createdAt_id",
             "unique": false,
             "columnNames": [
-              "chatRoomId"
+              "chatRoomId",
+              "createdAt",
+              "id"
             ],
             "orders": [],
-            "createSql": "CREATE INDEX IF NOT EXISTS `index_ChatMessage_chatRoomId` ON `${TABLE_NAME}` (`chatRoomId`)"
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_ChatMessage_chatRoomId_createdAt_id` ON `${TABLE_NAME}` (`chatRoomId`, `createdAt`, `id`)"
           },
           {
             "name": "index_ChatMessage_expiresAt",
@@ -551,6 +553,33 @@
             ],
             "orders": [],
             "createSql": "CREATE INDEX IF NOT EXISTS `index_ChatMessage_threadRootEventId` ON `${TABLE_NAME}` (`threadRootEventId`)"
+          },
+          {
+            "name": "index_ChatMessage_giftWrapPayloadId",
+            "unique": false,
+            "columnNames": [
+              "giftWrapPayloadId"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_ChatMessage_giftWrapPayloadId` ON `${TABLE_NAME}` (`giftWrapPayloadId`)"
+          },
+          {
+            "name": "index_ChatMessage_marmotGroupEventId",
+            "unique": false,
+            "columnNames": [
+              "marmotGroupEventId"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_ChatMessage_marmotGroupEventId` ON `${TABLE_NAME}` (`marmotGroupEventId`)"
+          },
+          {
+            "name": "index_ChatMessage_marmotInnerEventId",
+            "unique": false,
+            "columnNames": [
+              "marmotInnerEventId"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_ChatMessage_marmotInnerEventId` ON `${TABLE_NAME}` (`marmotInnerEventId`)"
           }
         ],
         "foreignKeys": [
@@ -721,6 +750,26 @@
             "id"
           ]
         },
+        "indices": [
+          {
+            "name": "index_ChatMessageBroadcastNostrEventRequestRelation_chatMessageId",
+            "unique": false,
+            "columnNames": [
+              "chatMessageId"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_ChatMessageBroadcastNostrEventRequestRelation_chatMessageId` ON `${TABLE_NAME}` (`chatMessageId`)"
+          },
+          {
+            "name": "index_ChatMessageBroadcastNostrEventRequestRelation_broadcastNostrEventRequestId",
+            "unique": false,
+            "columnNames": [
+              "broadcastNostrEventRequestId"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_ChatMessageBroadcastNostrEventRequestRelation_broadcastNostrEventRequestId` ON `${TABLE_NAME}` (`broadcastNostrEventRequestId`)"
+          }
+        ],
         "foreignKeys": [
           {
             "table": "ChatMessage",
@@ -793,6 +842,26 @@
             "id"
           ]
         },
+        "indices": [
+          {
+            "name": "index_ChatMessageBroadcastNostrEventReceiptRelation_chatMessageId",
+            "unique": false,
+            "columnNames": [
+              "chatMessageId"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_ChatMessageBroadcastNostrEventReceiptRelation_chatMessageId` ON `${TABLE_NAME}` (`chatMessageId`)"
+          },
+          {
+            "name": "index_ChatMessageBroadcastNostrEventReceiptRelation_broadcastNostrEventReceiptId",
+            "unique": false,
+            "columnNames": [
+              "broadcastNostrEventReceiptId"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_ChatMessageBroadcastNostrEventReceiptRelation_broadcastNostrEventReceiptId` ON `${TABLE_NAME}` (`broadcastNostrEventReceiptId`)"
+          }
+        ],
         "foreignKeys": [
           {
             "table": "ChatMessage",
@@ -934,6 +1003,26 @@
             "id"
           ]
         },
+        "indices": [
+          {
+            "name": "index_ChatMessageNostrEventRelation_chatMessageId",
+            "unique": false,
+            "columnNames": [
+              "chatMessageId"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_ChatMessageNostrEventRelation_chatMessageId` ON `${TABLE_NAME}` (`chatMessageId`)"
+          },
+          {
+            "name": "index_ChatMessageNostrEventRelation_nostrEventId",
+            "unique": false,
+            "columnNames": [
+              "nostrEventId"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_ChatMessageNostrEventRelation_nostrEventId` ON `${TABLE_NAME}` (`nostrEventId`)"
+          }
+        ],
         "foreignKeys": [
           {
             "table": "ChatMessage",
@@ -1476,6 +1565,26 @@
             "id"
           ]
         },
+        "indices": [
+          {
+            "name": "index_ChatRoom_userPublicKey",
+            "unique": false,
+            "columnNames": [
+              "userPublicKey"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_ChatRoom_userPublicKey` ON `${TABLE_NAME}` (`userPublicKey`)"
+          },
+          {
+            "name": "index_ChatRoom_initialGiftWrapPayloadId",
+            "unique": false,
+            "columnNames": [
+              "initialGiftWrapPayloadId"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_ChatRoom_initialGiftWrapPayloadId` ON `${TABLE_NAME}` (`initialGiftWrapPayloadId`)"
+          }
+        ],
         "foreignKeys": [
           {
             "table": "Profile",
@@ -3622,6 +3731,16 @@
             ],
             "orders": [],
             "createSql": "CREATE INDEX IF NOT EXISTS `index_GiftWrapPayload_expiresAt` ON `${TABLE_NAME}` (`expiresAt`)"
+          },
+          {
+            "name": "index_GiftWrapPayload_chatRoomId_kind",
+            "unique": false,
+            "columnNames": [
+              "chatRoomId",
+              "kind"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_GiftWrapPayload_chatRoomId_kind` ON `${TABLE_NAME}` (`chatRoomId`, `kind`)"
           }
         ],
         "foreignKeys": [
@@ -5438,213 +5557,6 @@
         }
       },
       {
-        "tableName": "MeshHandoff",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`nostrEventId` TEXT NOT NULL, `recipientPublicKey` TEXT NOT NULL, `chatMessageId` INTEGER, `state` TEXT NOT NULL, `attempts` INTEGER NOT NULL, `lastAttemptAt` INTEGER, `deliveredAt` INTEGER, `deliveredBy` TEXT, `expiresAt` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL, PRIMARY KEY(`nostrEventId`, `recipientPublicKey`), FOREIGN KEY(`nostrEventId`) REFERENCES `NostrEvent`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
-        "fields": [
-          {
-            "fieldPath": "nostrEventId",
-            "columnName": "nostrEventId",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "recipientPublicKey",
-            "columnName": "recipientPublicKey",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "chatMessageId",
-            "columnName": "chatMessageId",
-            "affinity": "INTEGER"
-          },
-          {
-            "fieldPath": "state",
-            "columnName": "state",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "attempts",
-            "columnName": "attempts",
-            "affinity": "INTEGER",
-            "notNull": true
-          },
-          {
-            "fieldPath": "lastAttemptAt",
-            "columnName": "lastAttemptAt",
-            "affinity": "INTEGER"
-          },
-          {
-            "fieldPath": "deliveredAt",
-            "columnName": "deliveredAt",
-            "affinity": "INTEGER"
-          },
-          {
-            "fieldPath": "deliveredBy",
-            "columnName": "deliveredBy",
-            "affinity": "TEXT"
-          },
-          {
-            "fieldPath": "expiresAt",
-            "columnName": "expiresAt",
-            "affinity": "INTEGER",
-            "notNull": true
-          },
-          {
-            "fieldPath": "createdAt",
-            "columnName": "createdAt",
-            "affinity": "INTEGER",
-            "notNull": true
-          }
-        ],
-        "primaryKey": {
-          "autoGenerate": false,
-          "columnNames": [
-            "nostrEventId",
-            "recipientPublicKey"
-          ]
-        },
-        "indices": [
-          {
-            "name": "index_MeshHandoff_recipientPublicKey",
-            "unique": false,
-            "columnNames": [
-              "recipientPublicKey"
-            ],
-            "orders": [],
-            "createSql": "CREATE INDEX IF NOT EXISTS `index_MeshHandoff_recipientPublicKey` ON `${TABLE_NAME}` (`recipientPublicKey`)"
-          },
-          {
-            "name": "index_MeshHandoff_state",
-            "unique": false,
-            "columnNames": [
-              "state"
-            ],
-            "orders": [],
-            "createSql": "CREATE INDEX IF NOT EXISTS `index_MeshHandoff_state` ON `${TABLE_NAME}` (`state`)"
-          },
-          {
-            "name": "index_MeshHandoff_chatMessageId",
-            "unique": false,
-            "columnNames": [
-              "chatMessageId"
-            ],
-            "orders": [],
-            "createSql": "CREATE INDEX IF NOT EXISTS `index_MeshHandoff_chatMessageId` ON `${TABLE_NAME}` (`chatMessageId`)"
-          }
-        ],
-        "foreignKeys": [
-          {
-            "table": "NostrEvent",
-            "onDelete": "CASCADE",
-            "onUpdate": "NO ACTION",
-            "columns": [
-              "nostrEventId"
-            ],
-            "referencedColumns": [
-              "id"
-            ]
-          }
-        ]
-      },
-      {
-        "tableName": "MeshPreferences",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`userPublicKey` TEXT NOT NULL, `enabled` INTEGER NOT NULL, `visibility` TEXT NOT NULL, `gateway` INTEGER NOT NULL, `bitchatChat` INTEGER NOT NULL, `nearbyName` TEXT, PRIMARY KEY(`userPublicKey`))",
-        "fields": [
-          {
-            "fieldPath": "userPublicKey",
-            "columnName": "userPublicKey",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "enabled",
-            "columnName": "enabled",
-            "affinity": "INTEGER",
-            "notNull": true
-          },
-          {
-            "fieldPath": "visibility",
-            "columnName": "visibility",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "gateway",
-            "columnName": "gateway",
-            "affinity": "INTEGER",
-            "notNull": true
-          },
-          {
-            "fieldPath": "bitchatChat",
-            "columnName": "bitchatChat",
-            "affinity": "INTEGER",
-            "notNull": true
-          },
-          {
-            "fieldPath": "nearbyName",
-            "columnName": "nearbyName",
-            "affinity": "TEXT"
-          }
-        ],
-        "primaryKey": {
-          "autoGenerate": false,
-          "columnNames": [
-            "userPublicKey"
-          ]
-        }
-      },
-      {
-        "tableName": "NostrEventArrival",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`nostrEventId` TEXT NOT NULL, `transport` TEXT NOT NULL, `peerId` TEXT, `arrivedAt` INTEGER NOT NULL, PRIMARY KEY(`nostrEventId`, `transport`), FOREIGN KEY(`nostrEventId`) REFERENCES `NostrEvent`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
-        "fields": [
-          {
-            "fieldPath": "nostrEventId",
-            "columnName": "nostrEventId",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "transport",
-            "columnName": "transport",
-            "affinity": "TEXT",
-            "notNull": true
-          },
-          {
-            "fieldPath": "peerId",
-            "columnName": "peerId",
-            "affinity": "TEXT"
-          },
-          {
-            "fieldPath": "arrivedAt",
-            "columnName": "arrivedAt",
-            "affinity": "INTEGER",
-            "notNull": true
-          }
-        ],
-        "primaryKey": {
-          "autoGenerate": false,
-          "columnNames": [
-            "nostrEventId",
-            "transport"
-          ]
-        },
-        "foreignKeys": [
-          {
-            "table": "NostrEvent",
-            "onDelete": "CASCADE",
-            "onUpdate": "NO ACTION",
-            "columns": [
-              "nostrEventId"
-            ],
-            "referencedColumns": [
-              "id"
-            ]
-          }
-        ]
-      },
-      {
         "tableName": "ShareRefreshConfirmation",
         "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`dkgSessionId` TEXT NOT NULL, `baseGeneration` INTEGER NOT NULL, `refreshSessionId` TEXT NOT NULL, `confirmedAt` INTEGER NOT NULL, PRIMARY KEY(`dkgSessionId`, `baseGeneration`))",
         "fields": [
@@ -7103,6 +7015,36 @@
             "id"
           ]
         },
+        "indices": [
+          {
+            "name": "index_MarmotInnerEvent_chatRoomId_kind",
+            "unique": false,
+            "columnNames": [
+              "chatRoomId",
+              "kind"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_MarmotInnerEvent_chatRoomId_kind` ON `${TABLE_NAME}` (`chatRoomId`, `kind`)"
+          },
+          {
+            "name": "index_MarmotInnerEvent_kind",
+            "unique": false,
+            "columnNames": [
+              "kind"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_MarmotInnerEvent_kind` ON `${TABLE_NAME}` (`kind`)"
+          },
+          {
+            "name": "index_MarmotInnerEvent_marmotGroupEventId",
+            "unique": false,
+            "columnNames": [
+              "marmotGroupEventId"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_MarmotInnerEvent_marmotGroupEventId` ON `${TABLE_NAME}` (`marmotGroupEventId`)"
+          }
+        ],
         "foreignKeys": [
           {
             "table": "MarmotGroupEvent",
@@ -8301,6 +8243,26 @@
             "id"
           ]
         },
+        "indices": [
+          {
+            "name": "index_Participant_chatRoomId",
+            "unique": false,
+            "columnNames": [
+              "chatRoomId"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_Participant_chatRoomId` ON `${TABLE_NAME}` (`chatRoomId`)"
+          },
+          {
+            "name": "index_Participant_participantPublicKey",
+            "unique": false,
+            "columnNames": [
+              "participantPublicKey"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_Participant_participantPublicKey` ON `${TABLE_NAME}` (`participantPublicKey`)"
+          }
+        ],
         "foreignKeys": [
           {
             "table": "Profile",
@@ -9512,7 +9474,7 @@
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '33f8f4b707023cfeb31506e3ea02c982')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '5e53e1f00e71f2688b8290a14456ca32')"
     ]
   }
 }

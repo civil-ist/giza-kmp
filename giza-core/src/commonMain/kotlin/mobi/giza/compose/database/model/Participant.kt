@@ -1,6 +1,7 @@
 package mobi.giza.compose.database.model
 
 import androidx.room3.Entity
+import androidx.room3.Index
 import androidx.room3.ForeignKey
 import androidx.room3.PrimaryKey
 import com.vitorpamplona.mls.group.MlsGroup
@@ -39,7 +40,9 @@ import mobi.giza.compose.managers.roomRelays
             childColumns = ["chatRoomId"],
             onDelete = ForeignKey.CASCADE,
         ),
-    ]
+    ],
+    // Read by room for every row of the chat list (docs/android-performance.md, Phase 1.2).
+    indices = [Index("chatRoomId"), Index("participantPublicKey")],
 )
 data class Participant(
     @PrimaryKey(autoGenerate = true)

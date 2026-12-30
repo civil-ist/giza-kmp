@@ -18,6 +18,7 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.HourglassEmpty
 import androidx.compose.runtime.produceState
@@ -80,6 +81,7 @@ import mobi.giza.compose.database.model.intermdiate.LocalParticipant
 import mobi.giza.compose.database.model.types.DkgRitualStage
 import mobi.giza.compose.database.model.types.FrostSigningStage
 import mobi.giza.compose.extensions.memberName
+import mobi.giza.compose.managers.CeremonyLeadership
 import mobi.giza.compose.repository.ChatRepository
 import mobi.giza.compose.repository.DkgRepository
 import mobi.giza.compose.ui.composable.widgets.LoadingDataIndicator
@@ -102,6 +104,9 @@ import kotlinx.coroutines.flow.StateFlow
 import mobi.giza.compose.ui.theme.spacing
 import mobi.giza.compose.ui.composable.widgets.Decorative
 import mobi.giza.compose.resources.Res
+import mobi.giza.compose.resources.ceremony_handled_on_another_device
+import mobi.giza.compose.resources.ceremony_handled_on_device
+import mobi.giza.compose.resources.ceremony_handled_on_device_detail
 import org.jetbrains.compose.resources.stringResource
 import mobi.giza.compose.resources.create_the_admin_room
 import androidx.compose.material.icons.filled.AccountTree
@@ -255,7 +260,7 @@ fun DkgRitualScreen(
 
                         // A failed ceremony is tried again from the screen that knows what
                         // it was for, never from here: this screen only shows a ceremony.
-                        if (session.stage == DkgRitualStage.FAILED) {
+                        if (session.stage == DkgRitualStage.FAILED && dkgRitualUIState.ceremonyLeadership.isLeader) {
                             BottomAppBar(
                                 floatingActionButton = {
                                     ExtendedFab(
@@ -294,6 +299,11 @@ fun DkgRitualScreen(
                                     delay(60_000)
                                     value = Clock.System.now()
                                 }
+                            }
+
+                            val passiveLeadership = dkgRitualUIState.ceremonyLeadership as? CeremonyLeadership.Passive
+                            if (passiveLeadership != null && session.stage != DkgRitualStage.COMPLETE && session.stage != DkgRitualStage.FAILED) {
+                                PassiveCeremonyDeviceCard(leaderLabel = passiveLeadership.leaderLabel)
                             }
 
                             dkgRitualUIState.stalledSince(now)?.let { since ->
@@ -440,6 +450,37 @@ internal fun retryRoute(activeUserPublicKey: HexKey, chatRoomId: String, session
  * whether it is too soon to use. The button opens the same confirmation the
  * other one does.
  */
+@Composable
+private fun PassiveCeremonyDeviceCard(leaderLabel: String?) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        ),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(MaterialTheme.spacing.containerPadding),
+            horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.space125),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Icon(Icons.Default.Devices, contentDescription = Decorative)
+            Column(verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.space50)) {
+                Text(
+                    text = leaderLabel?.takeIf { it.isNotBlank() }?.let {
+                        stringResource(Res.string.ceremony_handled_on_device, it)
+                    } ?: stringResource(Res.string.ceremony_handled_on_another_device),
+                    style = MaterialTheme.typography.titleSmall,
+                )
+                Text(
+                    text = stringResource(Res.string.ceremony_handled_on_device_detail),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun StalledCeremonyCard(
     waitingOn: List<String>,

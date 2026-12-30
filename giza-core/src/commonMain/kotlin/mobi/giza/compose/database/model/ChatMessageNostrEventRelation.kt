@@ -1,6 +1,7 @@
 package mobi.giza.compose.database.model
 
 import androidx.room3.Entity
+import androidx.room3.Index
 import androidx.room3.ForeignKey
 import androidx.room3.PrimaryKey
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
@@ -21,7 +22,9 @@ import kotlin.time.Instant
             childColumns = ["nostrEventId"],
             onDelete = ForeignKey.CASCADE,
         ),
-    ]
+    ],
+    // Read by message for every transcript row (docs/android-performance.md, Phase 1.2).
+    indices = [Index("chatMessageId"), Index("nostrEventId")],
 )
 data class ChatMessageNostrEventRelation(
     @PrimaryKey(autoGenerate = true)

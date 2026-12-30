@@ -21,7 +21,7 @@ object KindRegistry {
         // Named, not spelled: wallet-audit.sh fails on a retired kind's number outside RetiredKinds.
         RetiredKinds.GROUP_LIGHTNING,
         30370..30439,   // governance, confederation ceremony and signing, threshold ECDH, inbox,
-                        // stored secrets, delivery receipts, device group, the mesh binding (30435)
+                        // stored secrets, delivery receipts, device group, the mesh binding (30436)
         31980..31989,   // group bunker policy
     )
 

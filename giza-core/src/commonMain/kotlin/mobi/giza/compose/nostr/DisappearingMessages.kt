@@ -116,6 +116,7 @@ object DisappearingMessages {
             MarmotDevicePairingKinds.ALL +
                 MarmotDeviceGroupKinds.ALL +
                 mobi.giza.compose.managers.DeviceGroupSignedStateBridge.ALL_KINDS +
+                mobi.giza.compose.managers.DeviceCeremonyLeadership.CUSTODY_SYNC_KIND +
                 GroupEvent.KIND +
                 DeliveryReceipt.KIND +
                 // Never published, never wrapped: it travels inside a mesh Noise session and carries
