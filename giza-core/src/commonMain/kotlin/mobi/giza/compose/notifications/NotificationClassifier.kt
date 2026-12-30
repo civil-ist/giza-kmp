@@ -128,6 +128,8 @@ object NotificationClassifier {
         Line.TYPE_VOICE_CALL,
         Line.TYPE_MEMBER_INVITED,
         Line.TYPE_MEMBER_INVITE_SENT,
+        // A refusal: written into the holder's room for the record, about an invite it did not send.
+        Line.TYPE_WELCOME_REFUSED_OTHER_PROFILE,
         Line.TYPE_MEMBER_INVITE_FAILED,
         Line.TYPE_ADMIN_OFFERED,
         Line.TYPE_CHANGE_NOT_APPLIED,
