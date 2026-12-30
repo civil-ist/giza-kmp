@@ -1,5 +1,6 @@
 package mobi.giza.compose.managers
 
+import mobi.giza.compose.nostr.MessageTime
 import mobi.giza.compose.database.repository.DisappearingSettingsStore
 import mobi.giza.compose.database.model.isGuardedSubgroup
 
@@ -364,7 +365,7 @@ object ChillDkgRitualManager {
                 parentChatRoomId = parentChatRoomId
             )
             database.dkgSessionDao().upsert(createdSession)
-            announceStarted(database, createdSession)
+            announceStarted(database, createdSession, Clock.System.now())
 
             logger.i("Proposing DKG ritual $sessionId: $threshold-of-${members.size}")
 
@@ -674,7 +675,8 @@ object ChillDkgRitualManager {
         val (storedSession, inserted) = database.withWriteTransaction {
             database.dkgSessionDao().getSessionById(sessionId, userPublicKey)?.let { return@withWriteTransaction it to false }
             database.dkgSessionDao().upsert(session)
-            announceStarted(database, session)
+            // The proposal's time, not this device's: it may be hearing of it days late.
+            announceStarted(database, session, MessageTime.claimed(innerEvent.createdAt))
             // Deliberately publishes nothing. This used to put the device's host key on
             // the wire, which meant a relay delivering an event was enough to enrol its
             // owner in the group's permanent signing quorum. The session is recorded so
@@ -838,7 +840,7 @@ object ChillDkgRitualManager {
                         )
                     )
 
-                    announceStep(database, session, innerEvent.kind, authorPublicKey)
+                    announceStep(database, session, innerEvent.kind, authorPublicKey, MessageTime.claimed(innerEvent.createdAt))
                 }
 
                 if (
@@ -880,7 +882,7 @@ object ChillDkgRitualManager {
                 }
 
                 if (stored) {
-                    announceStep(database, session, innerEvent.kind, authorPublicKey)
+                    announceStep(database, session, innerEvent.kind, authorPublicKey, MessageTime.claimed(innerEvent.createdAt))
                 }
             }
 
@@ -899,7 +901,7 @@ object ChillDkgRitualManager {
                 }
 
                 if (stored) {
-                    announceStep(database, session, innerEvent.kind, authorPublicKey)
+                    announceStep(database, session, innerEvent.kind, authorPublicKey, MessageTime.claimed(innerEvent.createdAt))
                 }
             }
 
@@ -920,7 +922,8 @@ object ChillDkgRitualManager {
                     database = database,
                     session = session,
                     reason = "Abandoned by ${authorPublicKey.take(8)}: ${innerEvent.content}",
-                    culprit = authorPublicKey
+                    culprit = authorPublicKey,
+                    at = MessageTime.claimed(innerEvent.createdAt),
                 )
                 return false
             }
@@ -1032,7 +1035,8 @@ object ChillDkgRitualManager {
                             database,
                             stamped,
                             DkgRitualEvents.COORDINATOR_ROUND_1,
-                            stamped.userPublicKey
+                            stamped.userPublicKey,
+                            Clock.System.now(),
                         )
                         stamped
                     } else {
@@ -1094,7 +1098,7 @@ object ChillDkgRitualManager {
                         val stamped = current.copy(certificate = cmsg2, updatedAt = Clock.System.now())
                         database.dkgSessionDao().upsert(stamped)
                         broadcast(database, localChatRoom, stamped, DkgRitualEvents.CERTIFICATE, cmsg2)
-                        announceStep(database, stamped, DkgRitualEvents.CERTIFICATE, stamped.userPublicKey)
+                        announceStep(database, stamped, DkgRitualEvents.CERTIFICATE, stamped.userPublicKey, Clock.System.now())
                         stamped
                     } else {
                         current
@@ -1137,7 +1141,9 @@ object ChillDkgRitualManager {
                 messageType = ChatMessage.TYPE_DKG_COMPLETE,
                 content = "${session.subject ?: "The group"} has a shared key. It takes " +
                     "${session.threshold} of ${session.participantCount} members to sign with it.",
-                actor = session.coordinatorPublicKey
+                actor = session.coordinatorPublicKey,
+                // This device's conclusion, written when it reached it.
+                at = Clock.System.now(),
             )
 
             logger.i("DKG ritual $sessionId complete")
@@ -1223,6 +1229,7 @@ object ChillDkgRitualManager {
                             content = "${session.subject ?: "The group"} has a shared key. It takes " +
                                 "${session.threshold} of ${session.participantCount} members to sign with it.",
                             actor = session.coordinatorPublicKey,
+                            at = Clock.System.now(),
                         )
                         logger.i("Passive DKG ritual ${session.id} observed to completion (public shares only)")
                         ShareRefreshManager.replayDeferredPassiveProposals(
@@ -1490,7 +1497,9 @@ object ChillDkgRitualManager {
         // Whoever ended it. A member who sent FAILURE, or this device when it hit a
         // fault of its own -- which amounts to the same thing from the group's side,
         // since hitting one makes this device broadcast FAILURE in turn.
-        culprit: HexKey = session.userPublicKey
+        culprit: HexKey = session.userPublicKey,
+        // A member's FAILURE is dated by their message; a fault of this device's, now.
+        at: Instant = Clock.System.now(),
     ): Boolean {
         val current = database.dkgSessionDao().getSessionById(session.id, session.userPublicKey) ?: session
         if (current.stage == DkgRitualStage.FAILED || current.stage == DkgRitualStage.COMPLETE) return false
@@ -1515,12 +1524,13 @@ object ChillDkgRitualManager {
             // sentence about who walked away.
             content = "abandoned ${ceremonyPhrase(current)}. No key was created, " +
                 "and it is safe to run it again.",
-            actor = culprit
+            actor = culprit,
+            at = at,
         )
         return true
     }
 
-    private suspend fun announceStarted(database: GizaDatabase, session: DkgSession) = announce(
+    private suspend fun announceStarted(database: GizaDatabase, session: DkgSession, at: Instant) = announce(
         database = database,
         session = session,
         messageType = ChatMessage.TYPE_DKG_STARTED,
@@ -1552,7 +1562,8 @@ object ChillDkgRitualManager {
                 "${session.participantCount} members to sign with the key, and it finishes " +
                 "once everyone has taken part."
         },
-        actor = session.coordinatorPublicKey
+        actor = session.coordinatorPublicKey,
+        at = at,
     )
 
     /**
@@ -1745,7 +1756,8 @@ object ChillDkgRitualManager {
             session = session,
             messageType = messageType,
             content = content,
-            actor = session.userPublicKey
+            actor = session.userPublicKey,
+            at = Clock.System.now(),
         )
     }
 
@@ -1772,7 +1784,8 @@ object ChillDkgRitualManager {
         database: GizaDatabase,
         session: DkgSession,
         kind: Kind,
-        actor: HexKey
+        actor: HexKey,
+        at: Instant,
     ) {
         val (messageType, content) = when (kind) {
             DkgRitualEvents.HOST_KEY -> ChatMessage.TYPE_DKG_HOST_KEY to
@@ -1804,7 +1817,8 @@ object ChillDkgRitualManager {
             session = session,
             messageType = messageType,
             content = content,
-            actor = actor
+            actor = actor,
+            at = at,
         )
     }
 
@@ -1839,7 +1853,10 @@ object ChillDkgRitualManager {
         session: DkgSession,
         messageType: String,
         content: String,
-        actor: HexKey
+        actor: HexKey,
+        // When it happened: the member's message for a step they took, this device's clock
+        // for what this device did or concluded (docs/message-timestamps.md, Phase 2).
+        at: Instant,
     ) {
         val actorPublicKey = actor.lowercase()
         database.chatMessageDao().upsert(
@@ -1855,7 +1872,8 @@ object ChillDkgRitualManager {
                 // Which ceremony this line is about. A room can hold more than
                 // one -- see `ChatMessage.dkgSessionId` -- and the transcript is
                 // what a member taps to reach the one that wants them.
-                dkgSessionId = session.id
+                dkgSessionId = session.id,
+                createdAt = at,
             )
         )
     }
@@ -1960,7 +1978,7 @@ object ChillDkgRitualManager {
                     keyPackageEventId = keyPackageEventId,
                 )
             )
-            announceStep(database, current, kind, current.userPublicKey)
+            announceStep(database, current, kind, current.userPublicKey, Clock.System.now())
             true
         }
     }

@@ -17,6 +17,7 @@ import fr.acinq.bitcoin.PrivateKey
 import fr.acinq.bitcoin.PublicKey
 import kotlin.time.Clock
 import kotlin.time.Instant
+import mobi.giza.compose.nostr.MessageTime
 import mobi.giza.compose.bunker.GroupBunkerKeyLifecycle
 import mobi.giza.compose.cryptography.storedsecret.SecretCapsule
 import mobi.giza.compose.cryptography.storedsecret.SecretDealer
@@ -250,7 +251,7 @@ object StoredSecretManager {
 
         // A member who is not a holder learns that a secret was stored, and nothing about it.
         if (hostPublic !in slots) {
-            announceOnce(database, localChatRoom.chatRoom.id, ChatMessage.TYPE_STORED_SECRET_DEALT, "stored a secret with the group's admins.", event.pubKey, userPublicKey)
+            announceOnce(database, localChatRoom.chatRoom.id, ChatMessage.TYPE_STORED_SECRET_DEALT, "stored a secret with the group's admins.", event.pubKey, userPublicKey, MessageTime.claimed(event.createdAt))
             return
         }
 
@@ -338,6 +339,7 @@ object StoredSecretManager {
                     "“${deal.label.take(MAX_LABEL_LENGTH)}” couldn't be stored: $reason",
                     userPublicKey,
                     userPublicKey,
+                    Clock.System.now(),
                 )
             }
             return refuse(reason)
@@ -398,7 +400,7 @@ object StoredSecretManager {
                 deal.holders.mapIndexed { id, holder -> StoredSecretHolder(secretId, id, holder.member, holder.host) }
             )
         }
-        announceOnce(database, localChatRoom.chatRoom.id, ChatMessage.TYPE_STORED_SECRET_DEALT, "stored “${deal.label}” with the group's admins.", event.pubKey, userPublicKey)
+        announceOnce(database, localChatRoom.chatRoom.id, ChatMessage.TYPE_STORED_SECRET_DEALT, "stored “${deal.label}” with the group's admins.", event.pubKey, userPublicKey, MessageTime.claimed(event.createdAt))
 
         sendAck(database, localChatRoom, secretId, share, userPublicKey)
 
@@ -510,6 +512,7 @@ object StoredSecretManager {
                         announceOnce(
                             database, secret.chatRoomId, ChatMessage.TYPE_STORED_SECRET_HELD,
                             "The group now holds \u201c${secret.label}\u201d.", session.coordinatorPublicKey, secret.userPublicKey,
+                            Clock.System.now(),
                         )
                     }
                 }
@@ -581,6 +584,7 @@ object StoredSecretManager {
             announceOnce(
                 database, secret.chatRoomId, ChatMessage.TYPE_STORED_SECRET_RETIRED,
                 "The group no longer holds \u201c${secret.label}\u201d. Every admin's share of it is deleted.", session.coordinatorPublicKey, secret.userPublicKey,
+                Clock.System.now(),
             )
         }
     }
@@ -679,7 +683,7 @@ object StoredSecretManager {
         }
         if (scrubGeneration != null) scrubSecretIfVerified(database, secret.id, scrubGeneration)
         if (transitioned) {
-            announceOnce(database, secret.chatRoomId, ChatMessage.TYPE_STORED_SECRET_FAILED, "“${secret.label}” couldn't be stored: $reason", actor, secret.userPublicKey)
+            announceOnce(database, secret.chatRoomId, ChatMessage.TYPE_STORED_SECRET_FAILED, "“${secret.label}” couldn't be stored: $reason", actor, secret.userPublicKey, Clock.System.now())
         }
     }
 
@@ -1027,7 +1031,17 @@ object StoredSecretManager {
         return Event(id = id, pubKey = author, createdAt = createdAt, kind = kind, tags = tags, content = content, sig = "")
     }
 
-    internal suspend fun announce(database: GizaDatabase, chatRoomId: String, messageType: String, content: String, actor: HexKey, userPublicKey: HexKey) {
+    internal suspend fun announce(
+        database: GizaDatabase,
+        chatRoomId: String,
+        messageType: String,
+        content: String,
+        actor: HexKey,
+        userPublicKey: HexKey,
+        // When it happened: the member's message for what they did, this device's clock for what
+        // this device did or concluded (docs/message-timestamps.md, Phase 2).
+        at: Instant,
+    ) {
         database.chatMessageDao().upsert(
             ChatMessage(
                 senderPublicKey = actor,
@@ -1038,13 +1052,22 @@ object StoredSecretManager {
                 chatRoomId = chatRoomId,
                 content = content,
                 messageType = messageType,
+                createdAt = at,
             )
         )
     }
 
     /** [announce], once: a redelivered message writes no second line. */
-    internal suspend fun announceOnce(database: GizaDatabase, chatRoomId: String, messageType: String, content: String, actor: HexKey, userPublicKey: HexKey) {
+    internal suspend fun announceOnce(
+        database: GizaDatabase,
+        chatRoomId: String,
+        messageType: String,
+        content: String,
+        actor: HexKey,
+        userPublicKey: HexKey,
+        at: Instant,
+    ) {
         if (database.chatMessageDao().countLines(chatRoomId, messageType, actor, content) > 0) return
-        announce(database, chatRoomId, messageType, content, actor, userPublicKey)
+        announce(database, chatRoomId, messageType, content, actor, userPublicKey, at)
     }
 }

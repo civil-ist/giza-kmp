@@ -594,6 +594,7 @@ class NostrDaoJvmTest {
                 giftWrapPayloadId = null,
                 marmotGroupEventId = marmotGroupEventId,
                 marmotInnerEventId = null,
+                createdAt = kotlin.time.Clock.System.now(),
             )
         )
     }

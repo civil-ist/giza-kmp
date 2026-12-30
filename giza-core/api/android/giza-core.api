@@ -11724,8 +11724,8 @@ public final class mobi/giza/compose/managers/MarmotInboundManager {
 	public final fun processCommit (Lmobi/giza/compose/database/GizaDatabase;Lcom/vitorpamplona/mls/group/MlsGroup;[BI[B[BLcom/vitorpamplona/mls/framing/WireFormat;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun processCommit$default (Lmobi/giza/compose/managers/MarmotInboundManager;Lmobi/giza/compose/database/GizaDatabase;Lcom/vitorpamplona/mls/group/MlsGroup;[BI[B[BLcom/vitorpamplona/mls/framing/WireFormat;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public final fun processGroupEvent (Lmobi/giza/compose/database/GizaDatabase;Lcom/vitorpamplona/quartz/nip01Core/crypto/KeyPair;Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lcom/vitorpamplona/mls/group/MlsGroup;Lcom/vitorpamplona/quartz/marmot/mip03GroupMessages/GroupEvent;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
-	public final fun processGroupMembershipChanges (Lmobi/giza/compose/database/GizaDatabase;Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lcom/vitorpamplona/mls/group/MlsGroup;ZLjava/util/Set;Ljava/util/Map;Ljava/util/Set;ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
-	public static synthetic fun processGroupMembershipChanges$default (Lmobi/giza/compose/managers/MarmotInboundManager;Lmobi/giza/compose/database/GizaDatabase;Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lcom/vitorpamplona/mls/group/MlsGroup;ZLjava/util/Set;Ljava/util/Map;Ljava/util/Set;ZLkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+	public final fun processGroupMembershipChanges (Lmobi/giza/compose/database/GizaDatabase;Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lcom/vitorpamplona/mls/group/MlsGroup;ZLjava/util/Set;Ljava/util/Map;Ljava/util/Set;ZLkotlin/time/Instant;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun processGroupMembershipChanges$default (Lmobi/giza/compose/managers/MarmotInboundManager;Lmobi/giza/compose/database/GizaDatabase;Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lcom/vitorpamplona/mls/group/MlsGroup;ZLjava/util/Set;Ljava/util/Map;Ljava/util/Set;ZLkotlin/time/Instant;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public final fun processPrivateMessage (Lmobi/giza/compose/database/GizaDatabase;Lcom/vitorpamplona/mls/group/MlsGroup;Lcom/vitorpamplona/mls/framing/MlsMessage;Lcom/vitorpamplona/quartz/marmot/mip03GroupMessages/GroupEvent;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun processPublicMessage (Lmobi/giza/compose/database/GizaDatabase;Lcom/vitorpamplona/mls/group/MlsGroup;Lcom/vitorpamplona/mls/framing/MlsMessage;Lcom/vitorpamplona/quartz/marmot/mip03GroupMessages/GroupEvent;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun retainedExporterSecrets (Ljava/lang/String;)Ljava/util/List;
@@ -13687,7 +13687,7 @@ public final class mobi/giza/compose/nostr/ChatReplies {
 	public static final field INSTANCE Lmobi/giza/compose/nostr/ChatReplies;
 	public final fun assembleReplyTags (Ljava/lang/String;)[[Ljava/lang/String;
 	public final fun canReplyInline (Lmobi/giza/compose/database/model/ChatMessage;)Z
-	public final fun countUnreadSinceBaseline (Ljava/util/List;Ljava/util/Set;Lkotlin/time/Instant;)I
+	public final fun countUnreadSinceBaseline (Ljava/util/List;Ljava/util/Set;Ljava/lang/Long;)I
 	public final fun extractReplyTargetEventId ([[Ljava/lang/String;Z)Ljava/lang/String;
 	public static synthetic fun extractReplyTargetEventId$default (Lmobi/giza/compose/nostr/ChatReplies;[[Ljava/lang/String;ZILjava/lang/Object;)Ljava/lang/String;
 	public final fun findSearchMatches (Ljava/util/List;Ljava/lang/String;Lkotlin/jvm/functions/Function1;)Ljava/util/List;
@@ -14409,6 +14409,19 @@ public final class mobi/giza/compose/nostr/MemberProfileSync {
 	public final fun requests (Ljava/util/List;)Ljava/util/List;
 	public final fun requests (Ljava/util/List;Ljava/util/List;)Ljava/util/List;
 	public final fun unresolvedMemberPublicKeys (Ljava/util/List;Ljava/lang/String;)Ljava/util/List;
+}
+
+public final class mobi/giza/compose/nostr/MessageTime {
+	public static final field INSTANCE Lmobi/giza/compose/nostr/MessageTime;
+	public static final field LATE_ARRIVAL_SECONDS J
+	public static final field MAX_FUTURE_SKEW_SECONDS J
+	public final fun arrivedLate (Lkotlin/time/Instant;Lkotlin/time/Instant;)Z
+	public final fun claimed (JLkotlin/time/Instant;)Lkotlin/time/Instant;
+	public final fun claimed (Lkotlin/time/Instant;Lkotlin/time/Instant;)Lkotlin/time/Instant;
+	public static synthetic fun claimed$default (Lmobi/giza/compose/nostr/MessageTime;JLkotlin/time/Instant;ILjava/lang/Object;)Lkotlin/time/Instant;
+	public static synthetic fun claimed$default (Lmobi/giza/compose/nostr/MessageTime;Lkotlin/time/Instant;Lkotlin/time/Instant;ILjava/lang/Object;)Lkotlin/time/Instant;
+	public final fun fromWrap (JLjava/lang/Long;Lkotlin/time/Instant;)Lkotlin/time/Instant;
+	public static synthetic fun fromWrap$default (Lmobi/giza/compose/nostr/MessageTime;JLjava/lang/Long;Lkotlin/time/Instant;ILjava/lang/Object;)Lkotlin/time/Instant;
 }
 
 public final class mobi/giza/compose/nostr/Nip17Filters {

@@ -237,6 +237,7 @@ object GroupDmReceiver {
                 chatRoomId = chatRoomId,
                 content = "You are no longer an admin, so this device forgot the group's direct messages",
                 messageType = mobi.giza.compose.database.model.ChatMessage.TYPE_GROUP_DM_FORGOTTEN,
+                createdAt = Clock.System.now(),
             )
         )
         logger.i { "Forgot ${chatRoomId.take(8)}'s direct messages: no longer an admin" }

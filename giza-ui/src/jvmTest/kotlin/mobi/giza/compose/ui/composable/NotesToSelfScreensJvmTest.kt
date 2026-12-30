@@ -115,6 +115,7 @@ class NotesToSelfScreensJvmTest {
                 marmotInnerEventId = null,
                 chatRoomId = notesRoomId,
                 content = "milk",
+                createdAt = kotlin.time.Clock.System.now(),
             ),
             profile = null,
             // Written on another device and fetched from a relay.

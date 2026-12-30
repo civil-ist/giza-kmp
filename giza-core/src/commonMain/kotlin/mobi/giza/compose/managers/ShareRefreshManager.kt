@@ -19,6 +19,7 @@ import fr.acinq.secp256k1.ChilldkgFault
 import kotlin.time.Clock
 import kotlin.time.Instant
 import kotlinx.coroutines.CancellationException
+import mobi.giza.compose.nostr.MessageTime
 import mobi.giza.compose.bunker.GroupBunkerKeyLifecycle
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.model.ChatMessage
@@ -199,7 +200,7 @@ object ShareRefreshManager {
             "took part in rotating the shares without being asked: it leaves out only $names, whom the group removed as admin."
         }
         logger.i("Taking part in refresh ${session.id} unasked: it withholds nobody new")
-        announce(database, session, ChatMessage.TYPE_SHARE_REFRESH_TOOK_PART, line, session.userPublicKey)
+        announce(database, session, ChatMessage.TYPE_SHARE_REFRESH_TOOK_PART, line, session.userPublicKey, Clock.System.now())
         return true
     }
 
@@ -319,7 +320,7 @@ object ShareRefreshManager {
             dealApprovedAt = Clock.System.now(),
         )
         database.shareRefreshDao().upsert(session)
-        announce(database, session, ChatMessage.TYPE_SHARE_REFRESH_STARTED, startedLine(session, shares), userPublicKey)
+        announce(database, session, ChatMessage.TYPE_SHARE_REFRESH_STARTED, startedLine(session, shares), userPublicKey, Clock.System.now())
         logger.i("Proposing refresh ${session.id} of ${key.id} from generation ${shares.generation}")
 
         broadcast(
@@ -653,7 +654,7 @@ object ShareRefreshManager {
                 return null
             }
             database.shareRefreshDao().upsert(session)
-            announce(database, session, ChatMessage.TYPE_SHARE_REFRESH_STARTED, startedLine(session, active), innerEvent.pubKey)
+            announce(database, session, ChatMessage.TYPE_SHARE_REFRESH_STARTED, startedLine(session, active), innerEvent.pubKey, MessageTime.claimed(innerEvent.createdAt))
             logger.w("Refusing refresh $sessionId: $reason")
             // A recipient that cannot take part ends the refresh for everyone,
             // since a certificate needs it; anyone else just stays out. A passive
@@ -667,7 +668,7 @@ object ShareRefreshManager {
         }
 
         database.shareRefreshDao().upsert(session)
-        announce(database, session, ChatMessage.TYPE_SHARE_REFRESH_STARTED, startedLine(session, active), innerEvent.pubKey)
+        announce(database, session, ChatMessage.TYPE_SHARE_REFRESH_STARTED, startedLine(session, active), innerEvent.pubKey, MessageTime.claimed(innerEvent.createdAt))
 
         replayStoredMessages(database, localChatRoom, session)
         return database.shareRefreshDao().getSessionById(sessionId, userPublicKey)
@@ -704,7 +705,7 @@ object ShareRefreshManager {
                 if (!known) {
                     database.shareRefreshDao().upsert(ShareRefreshMessage(session.id, session.userPublicKey, innerEvent.pubKey, innerEvent.kind, innerEvent.content))
                     if (innerEvent.pubKey != session.userPublicKey) {
-                        announce(database, session, stepType(innerEvent.kind), stepLine(innerEvent.kind), innerEvent.pubKey)
+                        announce(database, session, stepType(innerEvent.kind), stepLine(innerEvent.kind), innerEvent.pubKey, MessageTime.claimed(innerEvent.createdAt))
                     }
                 }
             }
@@ -721,7 +722,7 @@ object ShareRefreshManager {
 
             ShareRefreshEvents.FAILURE -> {
                 if (!fromRecipient) return true
-                fail(database, session, "Abandoned by ${innerEvent.pubKey.take(8)}: ${innerEvent.content}")
+                fail(database, session, "Abandoned by ${innerEvent.pubKey.take(8)}: ${innerEvent.content}", at = MessageTime.claimed(innerEvent.createdAt))
                 return false
             }
         }
@@ -844,7 +845,8 @@ object ShareRefreshManager {
             announce(
                 database, session, ChatMessage.TYPE_SHARE_REFRESH_COMPLETE,
                 "The group's shares were rotated. Shares held before stop working once everyone's device has deleted them.",
-                session.coordinatorPublicKey
+                session.coordinatorPublicKey,
+                Clock.System.now(),
             )
             logger.i("Refresh ${session.id} complete: ${key.id} is at generation ${session.baseGeneration + 1}")
 
@@ -912,6 +914,7 @@ object ShareRefreshManager {
                 database, session, ChatMessage.TYPE_SHARE_REFRESH_COMPLETE,
                 "The group's shares were rotated. Shares held before stop working once everyone's device has deleted them.",
                 session.coordinatorPublicKey,
+                Clock.System.now(),
             )
             true
         }.getOrElse { e ->
@@ -1301,11 +1304,17 @@ object ShareRefreshManager {
     private suspend fun moveTo(database: GizaDatabase, session: ShareRefreshSession, stage: ShareRefreshStage): ShareRefreshSession =
         update(database, session) { if (it.stage < stage) it.copy(stage = stage) else it }
 
-    private suspend fun fail(database: GizaDatabase, session: ShareRefreshSession, reason: String) {
+    private suspend fun fail(
+        database: GizaDatabase,
+        session: ShareRefreshSession,
+        reason: String,
+        // A member's FAILURE is dated by their message; anything this device decided, now.
+        at: Instant = Clock.System.now(),
+    ) {
         val now = current(database, session)
         if (now.stage == ShareRefreshStage.FAILED || now.stage == ShareRefreshStage.COMPLETE) return
         update(database, session) { it.copy(stage = ShareRefreshStage.FAILED, failureReason = reason) }
-        announce(database, session, ChatMessage.TYPE_SHARE_REFRESH_FAILED, "The share rotation ended: $reason", session.coordinatorPublicKey)
+        announce(database, session, ChatMessage.TYPE_SHARE_REFRESH_FAILED, "The share rotation ended: $reason", session.coordinatorPublicKey, at)
     }
 
     private suspend fun ownMessage(database: GizaDatabase, session: ShareRefreshSession, kind: Kind): ShareRefreshMessage? =
@@ -1316,7 +1325,7 @@ object ShareRefreshManager {
         broadcast(database, localChatRoom, session, kind, content, ShareRefreshEvents.assembleTags(session.id))
         if (ownMessage(database, session, kind) != null) return
         database.shareRefreshDao().upsert(ShareRefreshMessage(session.id, session.userPublicKey, session.userPublicKey, kind, content))
-        announce(database, session, stepType(kind), stepLine(kind), session.userPublicKey)
+        announce(database, session, stepType(kind), stepLine(kind), session.userPublicKey, Clock.System.now())
     }
 
     /** One of this device's messages, as an inner event of the key's Marmot room. */
@@ -1375,10 +1384,19 @@ object ShareRefreshManager {
             // Unreachable: CONFIRM is no longer asked. Kept because the enum keeps the value.
             ShareRefreshApprovalStep.CONFIRM -> "Your approval is needed to store your new share."
         }
-        announce(database, session, ChatMessage.TYPE_SHARE_REFRESH_APPROVAL_NEEDED, line, session.userPublicKey)
+        announce(database, session, ChatMessage.TYPE_SHARE_REFRESH_APPROVAL_NEEDED, line, session.userPublicKey, Clock.System.now())
     }
 
-    private suspend fun announce(database: GizaDatabase, session: ShareRefreshSession, messageType: String, content: String, actor: HexKey) {
+    private suspend fun announce(
+        database: GizaDatabase,
+        session: ShareRefreshSession,
+        messageType: String,
+        content: String,
+        actor: HexKey,
+        // When it happened: the member's message for a step they took, this device's clock
+        // for what this device did or concluded (docs/message-timestamps.md, Phase 2).
+        at: Instant,
+    ) {
         database.chatMessageDao().upsert(
             ChatMessage(
                 senderPublicKey = actor,
@@ -1389,6 +1407,7 @@ object ShareRefreshManager {
                 chatRoomId = session.chatRoomId,
                 content = content,
                 messageType = messageType,
+                createdAt = at,
             )
         )
     }

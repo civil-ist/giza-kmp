@@ -823,6 +823,7 @@ class LinkPreviewSendJvmTest {
                     giftWrapPayloadId = id,
                     marmotGroupEventId = null,
                     marmotInnerEventId = null,
+                    createdAt = kotlin.time.Clock.System.now(),
                 ),
             )
             return payload
@@ -858,7 +859,7 @@ class LinkPreviewSendJvmTest {
         val plainSentId = EventHasher.hashId(pubKey = senderHex, createdAt = sentSecond, kind = 14, tags = baseTags, content = text)
         val plainSent = GiftWrapPayload(id = plainSentId, kind = 14, tags = baseTags, createdAt = Instant.fromEpochSeconds(sentSecond), content = text, chatRoomId = roomB, publicKey = senderHex)
         db.giftWrapPayloadDao().upsert(plainSent)
-        db.chatMessageDao().upsert(ChatMessage(content = text, chatRoomId = roomB, senderPublicKey = senderHex, isUserMessage = true, giftWrapPayloadId = plainSentId, marmotGroupEventId = null, marmotInnerEventId = null))
+        db.chatMessageDao().upsert(ChatMessage(content = text, chatRoomId = roomB, senderPublicKey = senderHex, isUserMessage = true, giftWrapPayloadId = plainSentId, marmotGroupEventId = null, marmotInnerEventId = null, createdAt = kotlin.time.Clock.System.now()))
         assertTrue(repository.sealGiftWrapPayload(plainSent, NostrSignerInternal(senderKeys)))
         assertNotNull(db.giftWrapPayloadDao().getById(plainSentId)?.giftWrapSealId)
 
@@ -866,7 +867,7 @@ class LinkPreviewSendJvmTest {
         val previewCollisionId = EventHasher.hashId(pubKey = senderHex, createdAt = sentSecond, kind = 14, tags = previewTagsB, content = text)
         val previewCollision = GiftWrapPayload(id = previewCollisionId, kind = 14, tags = previewTagsB, createdAt = Instant.fromEpochSeconds(sentSecond), content = text, chatRoomId = roomB, publicKey = senderHex)
         db.giftWrapPayloadDao().upsert(previewCollision)
-        db.chatMessageDao().upsert(ChatMessage(content = text, chatRoomId = roomB, senderPublicKey = senderHex, isUserMessage = true, giftWrapPayloadId = previewCollisionId, marmotGroupEventId = null, marmotInnerEventId = null))
+        db.chatMessageDao().upsert(ChatMessage(content = text, chatRoomId = roomB, senderPublicKey = senderHex, isUserMessage = true, giftWrapPayloadId = previewCollisionId, marmotGroupEventId = null, marmotInnerEventId = null, createdAt = kotlin.time.Clock.System.now()))
 
         store.setGenerate(senderHex, false)
         val roomBLines = db.chatMessageDao().getChatMessagesByChatRoomId(roomB)
@@ -918,6 +919,7 @@ class LinkPreviewSendJvmTest {
                     giftWrapPayloadId = null,
                     marmotGroupEventId = null,
                     marmotInnerEventId = id,
+                    createdAt = kotlin.time.Clock.System.now(),
                 ),
             )
             return inner
