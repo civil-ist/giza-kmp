@@ -32,16 +32,19 @@ object CallSignalWraps {
         content: String,
         createdAt: Long,
         callType: CallType? = null,
+        roomHint: String? = null,
     ): Event {
         require(recipients.isNotEmpty()) { "a NIP-AC event names at least one recipient" }
         require(CallSignals.isValidCallId(callId)) { "not a call id: $callId" }
         require(type != CallSignal.Type.OFFER || callType != null) { "an offer says whether it is voice or video" }
         require(content.encodeToByteArray().size <= CallSignals.MAX_CONTENT_BYTES) { "content too large" }
+        require(roomHint == null || CallSignals.isValidRoomHint(roomHint)) { "not a room hint" }
 
         val tags = buildList {
             recipients.distinct().forEach { add(arrayOf("p", it)) }
             add(arrayOf(CallSignals.CALL_ID_TAG, callId))
             if (type == CallSignal.Type.OFFER) add(arrayOf(CallSignals.CALL_TYPE_TAG, callType!!.value))
+            roomHint?.let { add(arrayOf(CallSignals.ROOM_TAG, it)) }
             add(arrayOf("alt", altFor(type)))
             add(arrayOf(DisappearingMessages.TAG, (createdAt + CallSignals.LIFETIME_SECONDS).toString()))
         }.toTypedArray()
@@ -97,6 +100,11 @@ object CallSignalWraps {
         if (type == CallSignal.Type.OFFER && callType == null) return null
         if (type == CallSignal.Type.ICE_CANDIDATE && CallSignals.decodeCandidate(inner.content) == null) return null
 
+        // At most one room hint; one that is not a hash is no hint at all.
+        val roomTags = inner.tags.filter { it.size >= 2 && it[0] == CallSignals.ROOM_TAG }
+        if (roomTags.size > 1) return null
+        val roomHint = roomTags.firstOrNull()?.get(1)?.lowercase()?.takeIf { CallSignals.isValidRoomHint(it) }
+
         return CallSignal(
             eventId = inner.id,
             type = type,
@@ -106,6 +114,7 @@ object CallSignalWraps {
             callType = callType,
             content = inner.content,
             createdAt = inner.createdAt,
+            roomHint = roomHint,
         )
     }
 

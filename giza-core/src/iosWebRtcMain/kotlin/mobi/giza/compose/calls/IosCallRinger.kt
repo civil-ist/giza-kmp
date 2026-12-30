@@ -3,7 +3,6 @@
 package mobi.giza.compose.calls
 
 import co.touchlab.kermit.Logger
-import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import kotlinx.cinterop.ObjCSignatureOverride
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -49,7 +48,7 @@ actual fun platformCallRinger(context: PlatformContext): CallRinger = IosCallRin
 class IosCallRinger : CallRinger {
     private val logger = Logger.withTag("IosCallRinger")
 
-    override suspend fun follow(calls: Calls, nameOf: suspend (HexKey) -> String, strings: suspend () -> CallStrings) {
+    override suspend fun follow(calls: Calls, titleOf: suspend (CallState.Active) -> CallTitle, strings: suspend () -> CallStrings) {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val configuration = CXProviderConfiguration().apply {
             supportsVideo = false
@@ -69,11 +68,17 @@ class IosCallRinger : CallRinger {
         try {
             calls.state.collect { state ->
                 when (state) {
-                    is CallState.Incoming -> if (current?.first != state.callId) {
+                    is CallState.Incoming -> if (current?.first != state.callId && state.quiet) {
+                        // A call shown quietly never goes to CallKit, which would ring it: the
+                        // app's own screen shows it, and WebRTC runs the audio session (G6).
+                        current = state.callId to uuidFor(state.callId)
+                        connectedReported = false
+                        audioWithoutCallKitIfStill(calls, state.callId)
+                    } else if (current?.first != state.callId) {
                         val uuid = uuidFor(state.callId)
                         current = state.callId to uuid
                         connectedReported = false
-                        val name = nameOf(state.peer)
+                        val name = titleOf(state).title
                         val update = CXCallUpdate().apply {
                             remoteHandle = CXHandle(CXHandleTypeGeneric, name)
                             localizedCallerName = name
@@ -95,7 +100,7 @@ class IosCallRinger : CallRinger {
                         val uuid = uuidFor(state.callId)
                         current = state.callId to uuid
                         connectedReported = false
-                        val handle = CXHandle(CXHandleTypeGeneric, nameOf(state.peer))
+                        val handle = CXHandle(CXHandleTypeGeneric, titleOf(state).title)
                         val start = CXStartCallAction(uuid, handle).apply { video = false }
                         controller.requestTransaction(CXTransaction(start)) { error ->
                             if (error != null) {

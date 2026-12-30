@@ -42,5 +42,8 @@ interface PresentationServices {
         answer = "Answer",
         decline = "Decline",
         hangUp = "Hang up",
+        incomingGroup = "%1\$s is calling",
+        ongoingGroup = "Group call",
+        join = "Join",
     )
 }

@@ -26,6 +26,11 @@ import mobi.giza.compose.resources.call_line_cancelled
 import mobi.giza.compose.resources.call_line_could_not_connect
 import mobi.giza.compose.resources.call_line_declined
 import mobi.giza.compose.resources.call_line_declined_elsewhere
+import mobi.giza.compose.resources.call_line_group
+import mobi.giza.compose.resources.call_line_group_could_not_connect
+import mobi.giza.compose.resources.call_line_group_missed
+import mobi.giza.compose.resources.call_line_group_not_answered
+import mobi.giza.compose.resources.call_line_group_not_joined
 import mobi.giza.compose.resources.call_line_incoming
 import mobi.giza.compose.resources.call_line_missed
 import mobi.giza.compose.resources.call_line_no_answer
@@ -71,6 +76,7 @@ fun CallLine(chatMessage: ChatMessage) {
 @Composable
 private fun textOf(line: CallLines.Line?): String {
     if (line == null) return stringResource(Res.string.call_line_outgoing, "")
+    if (line.group) return groupTextOf(line)
     line.durationSeconds?.let { seconds ->
         val duration = CallLines.formatDuration(seconds)
         return stringResource(if (line.outgoing) Res.string.call_line_outgoing else Res.string.call_line_incoming, duration)
@@ -92,6 +98,21 @@ private fun textOf(line: CallLines.Line?): String {
                 EndReason.REJECTED_ELSEWHERE -> Res.string.call_line_declined_elsewhere
                 else -> Res.string.call_line_could_not_connect
             }
+        },
+    )
+}
+
+/** A group call's line (docs/p2p-group-calls.md, G8): how long, or why this person was not in it. */
+@Composable
+private fun groupTextOf(line: CallLines.Line): String {
+    line.durationSeconds?.let { return stringResource(Res.string.call_line_group, CallLines.formatDuration(it)) }
+    if (line.missed) return stringResource(Res.string.call_line_group_missed)
+    return stringResource(
+        when {
+            line.outgoing && line.reason in setOf(EndReason.CONNECTION_FAILED, EndReason.ERROR) -> Res.string.call_line_group_could_not_connect
+            line.outgoing -> Res.string.call_line_group_not_answered
+            line.reason == EndReason.ANSWERED_ELSEWHERE -> Res.string.call_line_answered_elsewhere
+            else -> Res.string.call_line_group_not_joined
         },
     )
 }

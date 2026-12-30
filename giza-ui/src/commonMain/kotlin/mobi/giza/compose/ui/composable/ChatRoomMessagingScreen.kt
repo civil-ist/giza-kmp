@@ -624,12 +624,12 @@ fun ChatRoomMessagingScreen(
                                         }
                                     },
                                     actions = {
-                                        // A one-to-one NIP-17 conversation can be called (D6), by
-                                        // the same rule that lets the other side's offer ring.
+                                        // Every conversation with people in it can be called --
+                                        // one to one or a group -- by the same rules that let an
+                                        // offer ring there (docs/p2p-group-calls.md, Phase 5).
                                         val room = chatRoomDetailUIState.localChatRoom
-                                        val callPeer = remember(room) { mobi.giza.compose.calls.CallLines.peerOf(room) }
-                                        if (calls != null && callPeer != null) {
-                                            mobi.giza.compose.ui.composable.calls.CallButton(calls, callPeer)
+                                        if (calls != null) {
+                                            mobi.giza.compose.ui.composable.calls.CallButton(calls, room)
                                         }
                                         IconButton(
                                             onClick = {
@@ -698,6 +698,14 @@ fun ChatRoomMessagingScreen(
                                 }
                             } else {
                                 renderMainChannel(Modifier.readableContent().fillMaxSize())
+                            }
+                            // A group's call going on without this person, to join (docs/p2p-group-calls.md, Phase 7).
+                            if (calls != null) {
+                                mobi.giza.compose.ui.composable.calls.CallInProgressBanner(
+                                    calls,
+                                    chatRoomDetailUIState.localChatRoom,
+                                    Modifier.align(Alignment.TopCenter),
+                                )
                             }
                         }
                         }

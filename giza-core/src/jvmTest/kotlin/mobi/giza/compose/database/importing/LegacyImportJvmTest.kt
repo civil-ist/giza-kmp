@@ -461,7 +461,7 @@ internal object LegacyFixture {
             .associateBy { it["tableName"]!!.jsonPrimitive.content }
 
     /** The library's tables as they are now. */
-    val library: Map<String, JsonObject> by lazy { entities(76) }
+    val library: Map<String, JsonObject> by lazy { entities(77) }
 
     /**
      * A Bennu-family host's tables, which are v75's: a key state's one parent in two columns. A

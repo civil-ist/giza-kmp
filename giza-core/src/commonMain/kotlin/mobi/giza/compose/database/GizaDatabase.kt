@@ -491,7 +491,7 @@ internal class LinkPreviewDispatchRegistry {
         UnsignedNostrEvent::class,
         Zap::class
     ],
-    version = 79,
+    version = 80,
     autoMigrations = [
         // v2 only adds the DkgSession/DkgParticipantMessage tables, so Room can
         // generate the migration itself — nothing existing changes shape.
@@ -899,10 +899,14 @@ internal class LinkPreviewDispatchRegistry {
         // from Giza's rooms so that nothing folds them together: `MeshConversation`,
         // `MeshConversationMessage` and `MeshBroadcast` (Phase 8, D14, D15). New tables only.
         AutoMigration(from = 77, to = 78),
-        // v79 adds a voice message's duration and waveform, and when this device played it, to
+        // v79 adds `CallPreferences.ringForGroupCalls`, on by default: whether a group call rings
+        // or is shown quietly (docs/p2p-group-calls.md, G6); and `groupNoticeSeen`, off: whether
+        // the person was told everyone in a group call sees their address (G9).
+        AutoMigration(from = 78, to = 79),
+        // v80 adds a voice message's duration and waveform, and when this device played it, to
         // `ChatAttachment`, and the playback speed to `ChatPreferences`: four columns, three
         // nullable and one with a default (docs/voice-messages.md, D8).
-        AutoMigration(from = 78, to = 79),
+        AutoMigration(from = 79, to = 80),
     ]
 )
 @OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)

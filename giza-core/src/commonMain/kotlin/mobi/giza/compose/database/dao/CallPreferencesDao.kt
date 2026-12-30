@@ -34,6 +34,24 @@ interface CallPreferencesDao {
     )
     suspend fun updateServers(userPublicKey: HexKey, stun: String?, turn: String?, turnUsername: String?, turnCredential: String?)
 
+    @Query("UPDATE CallPreferences SET ringForGroupCalls = :ring WHERE userPublicKey = :userPublicKey")
+    suspend fun updateRingForGroupCalls(userPublicKey: HexKey, ring: Boolean)
+
+    @Query("UPDATE CallPreferences SET groupNoticeSeen = 1 WHERE userPublicKey = :userPublicKey")
+    suspend fun updateGroupNoticeSeen(userPublicKey: HexKey)
+
+    @Transaction
+    suspend fun setGroupNoticeSeen(userPublicKey: HexKey) {
+        insertDefaults(CallPreferences(userPublicKey))
+        updateGroupNoticeSeen(userPublicKey)
+    }
+
+    @Transaction
+    suspend fun setRingForGroupCalls(userPublicKey: HexKey, ring: Boolean) {
+        insertDefaults(CallPreferences(userPublicKey))
+        updateRingForGroupCalls(userPublicKey, ring)
+    }
+
     @Transaction
     suspend fun setWhoCanCall(userPublicKey: HexKey, who: String) {
         insertDefaults(CallPreferences(userPublicKey))

@@ -2101,7 +2101,12 @@ fun GizaNavHost(
     }
     }
     // A call, over whatever is showing (docs/p2p-voice-calls.md, Phase 5).
-    mobi.giza.compose.ui.composable.calls.CallOverlay(runtime.calls, nameOf = runtime::callerName)
+    mobi.giza.compose.ui.composable.calls.CallOverlay(
+        runtime.calls,
+        nameOf = runtime::callerName,
+        roomTitle = runtime::roomTitle,
+        inviteesOf = runtime::callInvitees,
+    )
     }
 
 }

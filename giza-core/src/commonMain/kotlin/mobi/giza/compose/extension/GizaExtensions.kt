@@ -1,5 +1,6 @@
 package mobi.giza.compose.extension
 
+import mobi.giza.compose.nostr.chronicle.ChronicleKinds
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.Kind
@@ -125,12 +126,47 @@ class GizaExtensions(
     val lifecycle: HostLifecycleHooks = HostLifecycleHooks.NONE,
     /** The daily reminders the host shows, scheduled by the runtime on each platform. Null for none. */
     val reminders: HostReminders? = null,
+    /**
+     * The host's kinds a chronicle carries to a member who joins late, in the order they apply: where
+     * one kind's rows hang off another's, the one they hang off comes first (`ChronicleKinds`).
+     * Mantra's documents are the first: a dialect before an artifact, an artifact before its
+     * chapters.
+     *
+     * Only kinds the host claims, and none of the library's: the library carries none of its own on
+     * purpose (`ChronicleEvent.KINDS`), since a group-signed statement about the group itself, such
+     * as an old key state, replays as validly as the day it was signed. A host names only work it
+     * can apply twice. Empty, a chronicle is neither asked for nor sent.
+     *
+     * Never a [HostKind.localOnly] kind: a page travels as kind:30327, and the guards on the way out
+     * read that outer kind, never the payloads inside it. Never a retired wallet kind either, which
+     * has its own way to a member who joins late.
+     */
+    chronicle: List<Kind> = emptyList(),
 ) {
+    /** The constructor hosts built before [chronicle] call, kept so they link without a rebuild. */
+    @Deprecated("Kept for hosts compiled before chronicle", level = DeprecationLevel.HIDDEN)
+    constructor(
+        kinds: List<HostKind> = emptyList(),
+        lifecycle: HostLifecycleHooks = HostLifecycleHooks.NONE,
+        reminders: HostReminders? = null,
+    ) : this(kinds, lifecycle, reminders, emptyList())
+
     val kinds: Map<Kind, HostKind> = kinds.associateBy { it.kind }
+
+    /** [chronicle] as the chronicle machinery reads it. */
+    val chronicle: ChronicleKinds = ChronicleKinds(chronicle)
 
     init {
         val repeated = kinds.groupBy { it.kind }.filterValues { it.size > 1 }.keys
         require(repeated.isEmpty()) { "kinds claimed twice: $repeated" }
+        val repeatedInChronicle = chronicle.groupBy { it }.filterValues { it.size > 1 }.keys
+        require(repeatedInChronicle.isEmpty()) { "kinds chronicled twice: $repeatedInChronicle" }
+        val unclaimed = chronicle.filterNot { it in this.kinds }
+        require(unclaimed.isEmpty()) { "a host chronicles only kinds it claims, not $unclaimed" }
+        val keptOnDevice = chronicle.filter { this.kinds.getValue(it).localOnly }
+        require(keptOnDevice.isEmpty()) { "a host chronicles no kind it keeps on the device, not $keptOnDevice" }
+        val wallet = chronicle.filter { RetiredKinds.isRetired(it) }
+        require(wallet.isEmpty()) { "a host chronicles no retired wallet kind, not $wallet" }
         kinds.forEach { claimed ->
             require(!KindRegistry.isLibraryKind(claimed.kind) || RetiredKinds.isRetired(claimed.kind)) {
                 "kind ${claimed.kind} is the library's (docs/kind-registry.md): a host claims a kind outside " +

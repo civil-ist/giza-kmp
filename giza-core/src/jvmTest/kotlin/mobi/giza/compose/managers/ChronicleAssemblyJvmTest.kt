@@ -31,7 +31,10 @@ import mobi.giza.compose.database.model.GroupSignedEvent
 import mobi.giza.compose.database.model.MarmotInnerEvent
 import mobi.giza.compose.database.model.NostrEvent
 import mobi.giza.compose.database.model.Profile
+import mobi.giza.compose.extension.GizaExtensions
+import mobi.giza.compose.extension.HostKind
 import mobi.giza.compose.extensions.toHex
+import mobi.giza.compose.nostr.chronicle.ChronicleKinds
 import mobi.giza.compose.nostr.chronicle.ChronicleEvent
 import mobi.giza.compose.nostr.chronicle.TEST_KINDS
 import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
@@ -46,7 +49,7 @@ import mobi.giza.compose.nostr.RetiredKinds
  * built to suit the test. The record is the only source: nothing is rebuilt from
  * rows, so what a chronicle carries is byte for byte what the group signed.
  *
- * The app's own list of kinds is empty, so these assemble with [TEST_KINDS]; the
+ * The app's own list of kinds is empty without a host, so these assemble with [TEST_KINDS]; the
  * last case holds the default to assembling nothing.
  */
 class ChronicleAssemblyJvmTest {
@@ -479,5 +482,56 @@ class ChronicleAssemblyJvmTest {
         assertTrue(db.groupSignedEventDao().getByChatRoomId(chatRoomId).isNotEmpty())
 
         assertEquals(emptyList(), ChronicleManager.assemble(db, chatRoomId, newMember))
+    }
+
+    /**
+     * A page travels as kind:30327, and every localOnly guard on the way out reads that outer kind,
+     * never the payloads. So the chronicle checks each row itself, against the host's kinds as they
+     * stand when it is assembled: a row filed before its kind was kept to the device, or under a list
+     * built by hand, still stays.
+     */
+    @Test
+    fun `a row of a kind the host keeps on the device is never chronicled`() = runBlocking {
+        seedRoom()
+        val document = 30500
+        val privateNote = 30504
+        val shared = signed(template(document, 1_700_000_090L, "{\"title\":\"Shared\"}"))
+        val kept = signed(template(privateNote, 1_700_000_091L, "{\"note\":\"Mine\"}"))
+        record(shared, kept)
+
+        val extensions = GizaExtensions(
+            kinds = listOf(HostKind(document), HostKind(privateNote, localOnly = true)),
+        )
+        val payloads = ChronicleManager.assemble(
+            db, chatRoomId, newMember,
+            kinds = ChronicleKinds(listOf(document, privateNote)),
+            extensions = extensions,
+        ).flatMap { assertNotNull(ChronicleEvent.decodePage(it.content)) }
+
+        assertEquals(listOf(shared.id), payloads.map { it.id })
+    }
+
+    /** The host's own list, as `GizaExtensions` builds it, is what assembly carries. */
+    @Test
+    fun `a host's chronicle kinds carry its documents to a late member`() = runBlocking {
+        seedRoom()
+        val dialect = 30504
+        val artifact = 30500
+        val written = signed(template(dialect, 1_700_000_100L, "{\"name\":\"Plain\"}"))
+        val document = signed(template(artifact, 1_700_000_101L, "{\"title\":\"Shared\"}"))
+        record(document, written)
+
+        val extensions = GizaExtensions(
+            kinds = listOf(HostKind(dialect), HostKind(artifact)),
+            chronicle = listOf(dialect, artifact),
+        )
+        val payloads = ChronicleManager.assemble(
+            db, chatRoomId, newMember,
+            kinds = ChronicleEvent.kindsOf(extensions),
+            extensions = extensions,
+        ).flatMap { assertNotNull(ChronicleEvent.decodePage(it.content)) }
+
+        // The host's order, not the table's: the dialect before the artifact written in it.
+        assertEquals(listOf(written.id, document.id), payloads.map { it.id })
     }
 }

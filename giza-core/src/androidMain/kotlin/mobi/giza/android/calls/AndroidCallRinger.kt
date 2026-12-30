@@ -21,11 +21,11 @@ import co.touchlab.kermit.Logger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
-import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import mobi.giza.compose.PlatformContext
 import mobi.giza.compose.calls.CallRinger
 import mobi.giza.compose.calls.CallState
 import mobi.giza.compose.calls.CallStrings
+import mobi.giza.compose.calls.CallTitle
 import mobi.giza.compose.calls.Calls
 
 /**
@@ -44,14 +44,14 @@ class AndroidCallRinger(private val platformContext: PlatformContext) : CallRing
     private val context: Context get() = platformContext.applicationContext
     private var ringtone: Ringtone? = null
 
-    override suspend fun follow(calls: Calls, nameOf: suspend (HexKey) -> String, strings: suspend () -> CallStrings) = coroutineScope {
+    override suspend fun follow(calls: Calls, titleOf: suspend (CallState.Active) -> CallTitle, strings: suspend () -> CallStrings) = coroutineScope {
         // Telecom's view of the same call: routing, hold, a car or watch answering.
-        launch { TelecomCallBridge.follow(context, calls, nameOf) }
+        launch { TelecomCallBridge.follow(context, calls, titleOf) }
         try {
             calls.state.collect { state ->
                 // A ringer that fails -- no vibrator, a refused notification -- must not stop calls.
                 try {
-                    onState(state, nameOf, strings)
+                    onState(state, titleOf, strings)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Throwable) {
@@ -64,31 +64,40 @@ class AndroidCallRinger(private val platformContext: PlatformContext) : CallRing
         }
     }
 
-    private suspend fun onState(state: CallState, nameOf: suspend (HexKey) -> String, strings: suspend () -> CallStrings) {
+    /** The ringing call last posted, so a group call's changing participants do not re-post it. */
+    private var posted: Pair<String, CallTitle>? = null
+
+    private suspend fun onState(state: CallState, titleOf: suspend (CallState.Active) -> CallTitle, strings: suspend () -> CallStrings) {
         when (state) {
             is CallState.Incoming -> {
                 val words = strings()
-                val name = nameOf(state.peer)
+                val title = titleOf(state)
                 CallService.remember(words)
-                CallService.remember(state.callId, name)
-                ensureChannel(context, words)
-                post(state, name, words)
-                startRinging()
+                CallService.remember(state.callId, title.title)
+                if (posted != state.callId to title) {
+                    ensureChannel(context, words)
+                    post(state, title, words)
+                    posted = state.callId to title
+                }
+                // A group call shown quietly -- a muted room, or group calls set not to ring -- is
+                // a notification with no ringtone (docs/p2p-group-calls.md, G6).
+                if (state.quiet) stopRinging() else startRinging()
             }
             is CallState.Offering, is CallState.Connecting, is CallState.Connected -> {
                 stopRinging()
                 cancelIncoming()
                 CallService.remember(strings())
-                CallService.start(context, state.callId, nameOf(state.peer))
+                CallService.start(context, state.callId, titleOf(state).title)
             }
             else -> {
+                posted = null
                 stopRinging()
                 cancelIncoming()
             }
         }
     }
 
-    private fun post(state: CallState.Incoming, name: String, words: CallStrings) {
+    private fun post(state: CallState.Incoming, title: CallTitle, words: CallStrings) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -96,7 +105,7 @@ class AndroidCallRinger(private val platformContext: PlatformContext) : CallRing
             logger.i { "notifications not allowed: the call rings only in the app" }
             return
         }
-        val caller = Person.Builder().setName(name).setImportant(true).build()
+        val caller = Person.Builder().setName(title.title).setImportant(true).build()
         val answer = PendingIntent.getActivity(
             context, REQUEST_ANSWER,
             CallIntents.bind(Intent(context, CallAnswerActivity::class.java), state.callId).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
@@ -107,19 +116,20 @@ class AndroidCallRinger(private val platformContext: PlatformContext) : CallRing
             context, REQUEST_OPEN, platformContext.launchIntent().addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val notification = NotificationCompat.Builder(context, CHANNEL)
+        val text = title.caller?.let { words.incomingGroupFrom(it) } ?: words.incoming
+        val builder = NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(platformContext.notificationIcon)
-            .setContentTitle(name)
-            .setContentText(words.incoming)
+            .setContentTitle(title.title)
+            .setContentText(text)
             .setCategory(NotificationCompat.CATEGORY_CALL)
-            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setPriority(if (state.quiet) NotificationCompat.PRIORITY_DEFAULT else NotificationCompat.PRIORITY_MAX)
             .setOngoing(true)
             .setContentIntent(open)
-            .setFullScreenIntent(open, true)
             .setStyle(NotificationCompat.CallStyle.forIncomingCall(caller, decline, answer))
             .addPerson(caller)
-            .build()
-            .apply { flags = flags or Notification.FLAG_INSISTENT }
+        // A quiet call takes no screen and does not insist (G6).
+        if (!state.quiet) builder.setFullScreenIntent(open, true)
+        val notification = builder.build().apply { if (!state.quiet) flags = flags or Notification.FLAG_INSISTENT }
         manager.notify(INCOMING_ID, notification)
     }
 

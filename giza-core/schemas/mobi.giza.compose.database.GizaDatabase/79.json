@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 79,
-    "identityHash": "59da8b42c39ee506cf007a1405425c5a",
+    "identityHash": "f100e6d9e919d195801216b350cbe2c8",
     "entities": [
       {
         "tableName": "BroadcastNostrEventReceipt",
@@ -631,7 +631,7 @@
       },
       {
         "tableName": "CallPreferences",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`userPublicKey` TEXT NOT NULL, `whoCanCall` TEXT NOT NULL, `stunServer` TEXT, `turnServer` TEXT, `turnUsername` TEXT, `turnCredential` TEXT, PRIMARY KEY(`userPublicKey`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`userPublicKey` TEXT NOT NULL, `whoCanCall` TEXT NOT NULL, `stunServer` TEXT, `turnServer` TEXT, `turnUsername` TEXT, `turnCredential` TEXT, `ringForGroupCalls` INTEGER NOT NULL DEFAULT 1, `groupNoticeSeen` INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(`userPublicKey`))",
         "fields": [
           {
             "fieldPath": "userPublicKey",
@@ -664,6 +664,20 @@
             "fieldPath": "turnCredential",
             "columnName": "turnCredential",
             "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "ringForGroupCalls",
+            "columnName": "ringForGroupCalls",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "1"
+          },
+          {
+            "fieldPath": "groupNoticeSeen",
+            "columnName": "groupNoticeSeen",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
           }
         ],
         "primaryKey": {
@@ -675,7 +689,7 @@
       },
       {
         "tableName": "ChatPreferences",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`userPublicKey` TEXT NOT NULL, `generateLinkPreviews` INTEGER NOT NULL, `linkPreviewNoticeAnswered` INTEGER NOT NULL, `voicePlaybackSpeed` REAL NOT NULL DEFAULT 1.0, PRIMARY KEY(`userPublicKey`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`userPublicKey` TEXT NOT NULL, `generateLinkPreviews` INTEGER NOT NULL, `linkPreviewNoticeAnswered` INTEGER NOT NULL, PRIMARY KEY(`userPublicKey`))",
         "fields": [
           {
             "fieldPath": "userPublicKey",
@@ -694,13 +708,6 @@
             "columnName": "linkPreviewNoticeAnswered",
             "affinity": "INTEGER",
             "notNull": true
-          },
-          {
-            "fieldPath": "voicePlaybackSpeed",
-            "columnName": "voicePlaybackSpeed",
-            "affinity": "REAL",
-            "notNull": true,
-            "defaultValue": "1.0"
           }
         ],
         "primaryKey": {
@@ -1057,7 +1064,7 @@
       },
       {
         "tableName": "ChatAttachment",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`messageEventId` TEXT NOT NULL, `position` INTEGER NOT NULL, `chatRoomId` TEXT NOT NULL, `isOwn` INTEGER NOT NULL, `scheme` TEXT NOT NULL, `mediaType` TEXT NOT NULL, `filename` TEXT NOT NULL, `plaintextSha256` TEXT NOT NULL, `ciphertextSha256` TEXT NOT NULL, `nonceHex` TEXT NOT NULL, `dim` TEXT, `thumbhash` TEXT, `epoch` INTEGER, `infoHash` TEXT, `torrentFile` BLOB, `blossomUrl` TEXT, `blossomUploadKeyHex` TEXT, `blossomServer` TEXT, `removalStartedAt` INTEGER, `blossomFailed` INTEGER NOT NULL, `localPath` TEXT, `state` TEXT NOT NULL, `sentAt` INTEGER NOT NULL, `seedingEndsAt` INTEGER, `messageExpiresAt` INTEGER, `durationSeconds` INTEGER, `waveform` TEXT, `playedAt` INTEGER, PRIMARY KEY(`messageEventId`, `position`), FOREIGN KEY(`chatRoomId`) REFERENCES `ChatRoom`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`messageEventId` TEXT NOT NULL, `position` INTEGER NOT NULL, `chatRoomId` TEXT NOT NULL, `isOwn` INTEGER NOT NULL, `scheme` TEXT NOT NULL, `mediaType` TEXT NOT NULL, `filename` TEXT NOT NULL, `plaintextSha256` TEXT NOT NULL, `ciphertextSha256` TEXT NOT NULL, `nonceHex` TEXT NOT NULL, `dim` TEXT, `thumbhash` TEXT, `epoch` INTEGER, `infoHash` TEXT, `torrentFile` BLOB, `blossomUrl` TEXT, `blossomUploadKeyHex` TEXT, `blossomServer` TEXT, `removalStartedAt` INTEGER, `blossomFailed` INTEGER NOT NULL, `localPath` TEXT, `state` TEXT NOT NULL, `sentAt` INTEGER NOT NULL, `seedingEndsAt` INTEGER, `messageExpiresAt` INTEGER, PRIMARY KEY(`messageEventId`, `position`), FOREIGN KEY(`chatRoomId`) REFERENCES `ChatRoom`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
         "fields": [
           {
             "fieldPath": "messageEventId",
@@ -1195,21 +1202,6 @@
           {
             "fieldPath": "messageExpiresAt",
             "columnName": "messageExpiresAt",
-            "affinity": "INTEGER"
-          },
-          {
-            "fieldPath": "durationSeconds",
-            "columnName": "durationSeconds",
-            "affinity": "INTEGER"
-          },
-          {
-            "fieldPath": "waveform",
-            "columnName": "waveform",
-            "affinity": "TEXT"
-          },
-          {
-            "fieldPath": "playedAt",
-            "columnName": "playedAt",
             "affinity": "INTEGER"
           }
         ],
@@ -10197,7 +10189,7 @@
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '59da8b42c39ee506cf007a1405425c5a')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'f100e6d9e919d195801216b350cbe2c8')"
     ]
   }
 }

@@ -12,6 +12,7 @@ import com.vitorpamplona.mls.group.RetainedEpochSecrets
 import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CancellationException
+import mobi.giza.compose.PlatformLock
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.model.MarmotRetainedEpochSecret
 import mobi.giza.compose.database.model.MarmotSenderRatchet
@@ -60,6 +61,8 @@ class RoomMlsGroupStateStore(
     private val active: () -> Boolean = { true },
 ) : EngineMlsGroupStateStore {
     private val logger = Logger.withTag("RoomMlsGroupStateStore")
+    private val convergenceWindowLock = PlatformLock()
+    private val convergenceWindows = mutableMapOf<String, ByteArray>()
 
     private fun checkActive() = check(active()) { "The profile's Marmot engine has been retired" }
 
@@ -133,6 +136,9 @@ class RoomMlsGroupStateStore(
             database.marmotSenderRatchetDao().deleteForChatRoomId(chatRoomId)
         }
         database.scrubFreedPages()
+        convergenceWindowLock.withLock {
+            convergenceWindows.remove(nostrGroupId.lowercase())
+        }
     }
 
     override suspend fun listGroups(): List<String> {
@@ -272,4 +278,30 @@ class RoomMlsGroupStateStore(
             throw t
         }
     }
+
+    /**
+     * Retains ordinary-room convergence windows in memory for live fork convergence
+     * (including governed envelope verification against retained parent states).
+     * Durable cross-restart Room storage is a separate schema-migration follow-up.
+     */
+    override suspend fun saveConvergenceWindow(nostrGroupId: String, window: ByteArray): Boolean {
+        checkActive()
+        val chatRoomId = chatRoomIdFor(nostrGroupId)
+        if (!database.chatRoomDao().exists(chatRoomId)) {
+            logger.w("No room for $nostrGroupId; its convergence window is not saved")
+            return false
+        }
+        if (runCatching { DeviceGroupStores.validateConvergenceWindow(window) }.isFailure) {
+            return false
+        }
+        convergenceWindowLock.withLock {
+            convergenceWindows[nostrGroupId.lowercase()] = window.copyOf()
+        }
+        return true
+    }
+
+    override suspend fun loadConvergenceWindow(nostrGroupId: String): ByteArray? =
+        convergenceWindowLock.withLock {
+            convergenceWindows[nostrGroupId.lowercase()]?.copyOf()
+        }
 }
