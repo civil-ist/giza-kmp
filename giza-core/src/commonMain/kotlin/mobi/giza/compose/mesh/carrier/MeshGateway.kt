@@ -40,8 +40,9 @@ class MeshGateway(
     suspend fun onUplink(from: String, fromBoundPeer: Boolean, json: String, relays: List<String>): Outcome {
         if (!enabled()) return Outcome.Refused("gateway off")
         if (!fromBoundPeer) return Outcome.Refused("not a bound peer")
-        if (!withinRate(from)) return Outcome.Refused("rate limited")
+        // The cheap refusals first, so they cost no one else a share of the minute's budget.
         if (json.encodeToByteArray().size > GizaPayload.MAX_EVENT_JSON_BYTES) return Outcome.Refused("oversized")
+        if (!withinRate(from)) return Outcome.Refused("rate limited")
         val event = runCatching { Event.fromJson(json) }.getOrNull() ?: return Outcome.Refused("not an event")
         if (event.kind != GiftWrapEvent.KIND && event.kind != GroupEvent.KIND) return Outcome.Refused("kind not carried")
         val expiration = event.tags.firstOrNull { it.size >= 2 && it[0] == "expiration" }?.get(1)?.toLongOrNull()

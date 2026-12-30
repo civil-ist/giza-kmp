@@ -1026,12 +1026,23 @@ What the review of #223 found, and what changed. Each has a regression test besi
   Nearby settings write one column each, so turning the mesh off cannot be undone by another save.
 - **Commits.** A mesh copy of our own event no longer goes through relay reconciliation, which could
   have confirmed a commit no relay took (D1).
-- **bitchat.** Split parts are filed by number, once each and in order. Conversation writes and
-  deliveries each run under a lock, so a block cannot be undone by a queued line and a line cannot go
-  both ways. The nearby key's inbox takes only mutual favourites. The composer keeps the draft until
-  the text is a line.
-- **Android radio.** GATT callbacks are matched to their connection, a disconnect closes the
-  client, and Bluetooth turned off and on stops and restarts the radio. Compiled only.
+- **bitchat.** Split parts are filed by number, once each and in order. Conversation writes run under
+  one lock, and a line and its conversation's timestamp in one transaction. Delivery runs under a
+  lock that belongs to the profile's conversations, not to one day's chat, taken a line at a time;
+  blocking takes it too, and each line re-reads the block. A line is committed to its leg before
+  anything is sent and only tried again that way, so a send cut short by a crash or a cancellation
+  is never finished the other way. What this does not do: a line already committed to the mesh waits
+  for the mesh, even once NIP-17 opens, until it fails after a day. The nearby key's inbox takes only
+  mutual favourites. The composer keeps the draft until the text is a line.
+- **Android radio.** Link events are never dropped and keep their order with frames; frames are
+  bounded from the moment they are seen, before any copy or post to the main looper; each session's
+  events and delayed writes are fenced from the next. GATT callbacks are matched to their
+  connection, a stuck write drops its link, a dial that stalls is closed after 15 s, and Bluetooth
+  turned off and on stops and restarts the radio. `RadioEventQueue` is tested on the JVM; the radio
+  itself is compiled only.
+- **Restarts.** Mesh keys are never written over a store that cannot be read; the runtime runs on
+  keys in memory meanwhile. An error that ends a session starts it again after a backoff.
+  Revoked handoffs are retired so they cannot fill the owed window.
 - **API.** `LocalChatMessage`'s and `ActiveProfileScreen`'s old signatures stay as hidden overloads.
   The ABI dump lists hidden declarations as removed; the bytecode keeps them.
 
