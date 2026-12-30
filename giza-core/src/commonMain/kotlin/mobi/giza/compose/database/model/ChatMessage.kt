@@ -32,8 +32,13 @@ import com.vitorpamplona.quartz.nip65RelayList.AdvertisedRelayListEvent
 import com.vitorpamplona.quartz.nipC7Chats.ChatEvent
 import kotlin.time.Clock
 import kotlin.time.Instant
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.extension.GizaExtensions
+import mobi.giza.compose.extension.HostChatRoom
+import mobi.giza.compose.extension.HostExtensions
+import com.vitorpamplona.quartz.nip01Core.core.Kind
 import mobi.giza.compose.database.model.traits.LocalStoreEntity
 import mobi.giza.compose.database.model.traits.SoftDeletableEntity
 import mobi.giza.compose.database.model.traits.TimestampedEntity
@@ -625,6 +630,13 @@ data class ChatMessage(
         const val TYPE_GROUP_POST_SIGNED = "groupPostSigned"
 
         /**
+         * The group signed an event of a kind a host claims, and the host said what it was
+         * (`HostKind.line`, docs/giza-library.md, Phase 8): a system line in the host's words, like
+         * the post's in the library's.
+         */
+        const val TYPE_GROUP_HOST_SIGNED = "groupHostSigned"
+
+        /**
          * The group signed one of its relay lists (`GroupRelaySet`): a system line
          * naming which, since the list itself is on the group's relays screen.
          *
@@ -759,6 +771,7 @@ data class ChatMessage(
             TYPE_GROUP_PROFILE_SIGNED,
             TYPE_GROUP_RELAYS_SIGNED,
             TYPE_GROUP_POST_SIGNED,
+            TYPE_GROUP_HOST_SIGNED,
             TYPE_GROUP_DM_FORGOTTEN,
             TYPE_LEGACY_GROUP_SCHEMA_SIGNED,
             TYPE_LEGACY_GROUP_ENTRY_CURATED,
@@ -1554,6 +1567,7 @@ data class ChatMessage(
             createdAt: Instant,
             groupSignedEventId: HexKey? = null,
             authenticatedSender: HexKey = senderPublicKey,
+            extensions: GizaExtensions = HostExtensions.current,
         ): ChatMessage? {
             // The last resort: raw JSON in a bubble, the only trace an
             // unrecognised payload leaves.
@@ -1568,6 +1582,50 @@ data class ChatMessage(
                 createdAt = createdAt,
                 content = event.toJson(),
             )
+
+            // A kind a host claims and has a line for (`HostKind.line`). Above the library's arms:
+            // a host claims nothing in the library's bands but a retired wallet kind it signs
+            // itself, which it can say better than the library's refusal. Verified as the group's
+            // post is, so no member can put a line in the group's mouth. An event that fails is
+            // not the group signing anything, and goes on to the library's arms as it did before
+            // the host claimed the kind -- a member's wallet event is still refused as one, and a
+            // kind the library has no arm for is still unsupported.
+            //
+            // A host whose line throws is treated as one with no line, for the same arms: this runs
+            // inside the transaction that files the group's event, and an exception out of here
+            // would undo the filing and fail again on every retry, for one line's sake.
+            extensions.kinds[event.kind]?.line?.takeIf {
+                GroupSignedEvent.fromEvent(event, chatRoomId = groupId).verifies()
+            }?.let { hostLine ->
+                val room = object : HostChatRoom {
+                    override val chatRoomId: String = groupId
+
+                    override suspend fun signedEvents(kind: Kind): List<GroupSignedEvent> =
+                        database.groupSignedEventDao().getByChatRoomIdAndKind(groupId, kind)
+                }
+                // Wrapped, so a host's null (no line) is told apart from its failure (no answer).
+                val answer = try {
+                    Result.success(hostLine.line(event, room))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    logger.e("The host couldn't say a line for ${event.id} of kind ${event.kind}", e)
+                    null
+                }
+                if (answer == null) return@let
+                val content = answer.getOrNull() ?: return null
+                return ChatMessage(
+                    giftWrapPayloadId = null,
+                    messageType = TYPE_GROUP_HOST_SIGNED,
+                    marmotGroupEventId = marmotGroupEventId,
+                    marmotInnerEventId = marmotInnerEventId,
+                    senderPublicKey = senderPublicKey,
+                    isUserMessage = isUserMessage,
+                    chatRoomId = groupId,
+                    createdAt = createdAt,
+                    content = content,
+                )
+            }
 
             return when (event.kind) {
                 // First, above every content kind: protocol kinds are never

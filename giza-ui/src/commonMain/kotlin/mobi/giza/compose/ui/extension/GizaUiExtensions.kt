@@ -12,6 +12,7 @@ import androidx.navigation.NavGraphBuilder
 import androidx.navigation.NavHostController
 import mobi.giza.compose.resources.Res
 import mobi.giza.compose.resources.compose_multiplatform
+import mobi.giza.compose.ui.composable.navigation.routes.Route
 import mobi.giza.compose.ui.theme.GizaColorSchemes
 import mobi.giza.compose.ui.theme.LocalExtendedColors
 import org.jetbrains.compose.resources.painterResource
@@ -29,6 +30,8 @@ class GizaUiExtensions(
     val topLevelDestinations: List<HostTopLevelDestination> = emptyList(),
     /** Action rows rendered on the active profile screen. */
     val profileActions: List<HostProfileAction> = emptyList(),
+    /** Rows on a group's detail screen, after the library's own (its profile, relays and posts). */
+    val roomDetailRows: List<HostRoomDetailRow> = emptyList(),
     /** The host's screens, added to the library's graph. */
     val destinations: NavGraphBuilder.(NavHostController) -> Unit = {},
     /** The mark in the middle of the app's QR codes. Null draws them with none. */
@@ -92,3 +95,24 @@ class HostTopLevelDestination(
     /** The signed-in key this item's screen carries, read off its back-stack entry. */
     val activeUserPublicKeyOf: (NavBackStackEntry) -> String?,
 )
+
+/**
+ * One row a host adds to a group's detail screen (docs/giza-library.md, Phase 8): Curare's curated
+ * schemas and entries, under the group's posts, because they are more of what the group signs under
+ * its own key for people outside the room.
+ *
+ * Drawn only for a group room, in the section the library's profile, relays and posts rows are in.
+ */
+class HostRoomDetailRow(
+    /** Stable and unique among the host's rows: the row's test tag is built from it. */
+    val key: String,
+    val icon: ImageVector,
+    val headline: @Composable () -> String,
+    /** The line under the headline for the room [chatRoomId] -- a count, say -- or null for none. */
+    val supporting: @Composable (chatRoomId: String) -> String? = { null },
+    /** The route the row opens, for the signed-in key, the room, and the relay the room was found on. */
+    val route: (activeUserPublicKey: String, chatRoomId: String, relayHint: String?) -> Route,
+)
+
+/** The rows [GizaUiExtensions.roomDetailRows] names, provided by `GizaApp`. */
+val LocalHostRoomDetailRows: ProvidableCompositionLocal<List<HostRoomDetailRow>> = staticCompositionLocalOf { emptyList() }

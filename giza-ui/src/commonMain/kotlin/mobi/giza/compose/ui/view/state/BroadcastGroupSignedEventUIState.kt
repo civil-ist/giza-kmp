@@ -1,5 +1,7 @@
 package mobi.giza.compose.ui.view.state
 
+import com.vitorpamplona.quartz.nip01Core.relay.normalizer.NormalizedRelayUrl
+
 import mobi.giza.compose.database.model.GroupSignedEvent
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.nostr.GroupRelayList
@@ -16,6 +18,11 @@ sealed interface BroadcastGroupSignedEventUIState {
          * `BroadcastGroupSignedEventViewModel.defaultRelaysFor`.
          */
         val relayLists: List<GroupRelayList> = emptyList(),
+        /**
+         * The relays a host asks for, for an event of a kind it claims (`HostKind.broadcast`): seeded
+         * beside the General list's, and dropped like any other where the group blocked them.
+         */
+        val hostRelays: List<NormalizedRelayUrl> = emptyList(),
     ): BroadcastGroupSignedEventUIState
 
     data class Error(

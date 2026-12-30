@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -106,9 +107,15 @@ class AndroidNotifier(private val platformContext: PlatformContext) : PlatformNo
         manager.cancel(key, NOTIFICATION_ID)
     }
 
-    private fun openRoom(notification: RoomNotification): PendingIntent {
+    /**
+     * What a tap on [notification] starts. A pending intent is matched on everything but its extras
+     * and its request code is only a hash -- "Aa|Messages" and "BB|Messages" share one -- so the key
+     * goes in the data as well, or one room's tap could be handed another room's id and identity.
+     */
+    internal fun openRoom(notification: RoomNotification): PendingIntent {
         val intent = platformContext.launchIntent()
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            .setData(dataOf(notification.key))
             .putExtra(NotificationTaps.EXTRA_USER_PUBLIC_KEY, notification.userPublicKey)
             .putExtra(NotificationTaps.EXTRA_CHAT_ROOM_ID, notification.chatRoomId)
         return PendingIntent.getActivity(
@@ -122,17 +129,29 @@ class AndroidNotifier(private val platformContext: PlatformContext) : PlatformNo
     private fun actionIntent(action: String, notification: RoomNotification): Intent =
         Intent(context, NotificationActionReceiver::class.java)
             .setAction(action)
+            .setData(dataOf(notification.key))
             .putExtra(NotificationTaps.EXTRA_USER_PUBLIC_KEY, notification.userPublicKey)
             .putExtra(NotificationTaps.EXTRA_CHAT_ROOM_ID, notification.chatRoomId)
             .putExtra(NotificationActions.EXTRA_KEY, notification.key)
 
+    /** The mark-read action's intent, kept apart from another room's as [openRoom]'s is. */
+    internal fun markReadIntent(notification: RoomNotification): PendingIntent = PendingIntent.getBroadcast(
+        context,
+        (notification.key + NotificationActions.ACTION_MARK_READ).hashCode(),
+        actionIntent(NotificationActions.ACTION_MARK_READ, notification),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
+
+    /** The reply action's intent, mutable: the system writes the typed text into it. */
+    internal fun replyIntent(notification: RoomNotification): PendingIntent = PendingIntent.getBroadcast(
+        context,
+        (notification.key + NotificationActions.ACTION_REPLY).hashCode(),
+        actionIntent(NotificationActions.ACTION_REPLY, notification),
+        PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
+
     private fun markReadAction(notification: RoomNotification, names: NotificationChannelNames): NotificationCompat.Action {
-        val pending = PendingIntent.getBroadcast(
-            context,
-            (notification.key + NotificationActions.ACTION_MARK_READ).hashCode(),
-            actionIntent(NotificationActions.ACTION_MARK_READ, notification),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        )
+        val pending = markReadIntent(notification)
         return NotificationCompat.Action.Builder(0, names.markRead, pending)
             .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_MARK_AS_READ)
             .setShowsUserInterface(false)
@@ -140,13 +159,7 @@ class AndroidNotifier(private val platformContext: PlatformContext) : PlatformNo
     }
 
     private fun replyAction(notification: RoomNotification, names: NotificationChannelNames): NotificationCompat.Action {
-        // Mutable: the system writes the typed text into this intent.
-        val pending = PendingIntent.getBroadcast(
-            context,
-            (notification.key + NotificationActions.ACTION_REPLY).hashCode(),
-            actionIntent(NotificationActions.ACTION_REPLY, notification),
-            PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        )
+        val pending = replyIntent(notification)
         val input = RemoteInput.Builder(NotificationActions.REPLY_INPUT).setLabel(names.replyHint).build()
         return NotificationCompat.Action.Builder(0, names.reply, pending)
             .addRemoteInput(input)
@@ -155,6 +168,8 @@ class AndroidNotifier(private val platformContext: PlatformContext) : PlatformNo
             .setShowsUserInterface(false)
             .build()
     }
+
+    private fun dataOf(key: String): Uri = Uri.fromParts(DATA_SCHEME, key, null)
 
     private fun channelOf(category: NotificationCategory) = when (category) {
         NotificationCategory.Messages -> CHANNEL_MESSAGES
@@ -176,5 +191,8 @@ class AndroidNotifier(private val platformContext: PlatformContext) : PlatformNo
 
         /** One id for all: the key is the tag, and a tag and id together name a notification. */
         private const val NOTIFICATION_ID = 1
+
+        /** Names a notification's intents apart; nothing resolves it, so no activity is offered it. */
+        private const val DATA_SCHEME = "giza-notification"
     }
 }
