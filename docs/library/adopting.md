@@ -123,8 +123,9 @@ GizaApp(navController, runtime, ui = GizaUiExtensions(colorSchemes = CivilistCol
   group's key verifies), and whether the group says it publicly (`broadcast`: a member may send it
   from the broadcast screen, which sends nothing else it does not know is public, to relays the host
   names beside the group's own). Curare's curated lists use the last three.
-- **Screens and items:** `GizaUiExtensions.destinations` adds the host's routes to the graph, and
-  `topLevelDestinations` adds items after Messages, Search and Profile.
+- **Screens and items:** `GizaUiExtensions.destinations` adds the host's routes to the graph,
+  `topLevelDestinations` adds items after Messages, Search and Profile, and `roomDetailRows` rows on a
+  group's detail screen, under its posts (Curare's curated schemas and entries).
 - **Profile rows:** `GizaUiExtensions.profileActions` adds rows to the active profile screen; a
   `HostProfileAction`'s `supportingText` is a line under its label: a `Flow<String?>` for the signed-in
   key, collected by the screen. One that throws shows the label alone and is logged.

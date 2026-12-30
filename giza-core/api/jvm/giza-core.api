@@ -10656,7 +10656,9 @@ public final class mobi/giza/compose/managers/FrostShareRotationObligation {
 public final class mobi/giza/compose/managers/FrostSigningManager {
 	public static final field GENERATION_REFUSAL Ljava/lang/String;
 	public static final field INSTANCE Lmobi/giza/compose/managers/FrostSigningManager;
+	public static final field MAX_ARRIVING_PROPOSAL_BYTES I
 	public static final field MAX_BATCH_SIZE I
+	public static final field MAX_PROPOSAL_BYTES I
 	public final fun abortExternal (Lmobi/giza/compose/database/GizaDatabase;Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun approve (Lmobi/giza/compose/database/GizaDatabase;Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun broadcastCompletedSignatureIfMissing (Lmobi/giza/compose/database/GizaDatabase;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
