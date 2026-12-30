@@ -995,6 +995,9 @@ class SecurityValidationWave3JvmTest {
                 // v71's attachments and per-room Blossom server (docs/p2p-media-webtorrent.md, Phase 2).
                 raw.execSQL("DROP TABLE IF EXISTS `ChatAttachment`")
                 raw.execSQL("ALTER TABLE `ChatRoom` DROP COLUMN `blossomServerUrl`")
+                // v76's voice playback speed (docs/voice-messages.md, D8). The table itself is
+                // created again with IF NOT EXISTS on the way up, so only the column is taken off.
+                raw.execSQL("ALTER TABLE `ChatPreferences` DROP COLUMN `voicePlaybackSpeed`")
                 DatabaseStateEpochAuth.writeRow(raw, currentEpoch, legacyV1StateMac)
                 raw.execSQL("PRAGMA user_version = 59")
             }

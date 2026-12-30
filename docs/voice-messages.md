@@ -8,8 +8,10 @@ chosen one for the chat. All of that is already built ([p2p-media-webtorrent.md]
 What this plan adds is the audio: the recorder, the codec, two fields that describe the
 recording, the bubble that plays it, and the composer's gestures.
 
-Written against `874ec92d` on 2026-12-30, on `claude/voice-messages-p2p-76bd69`. **Not built.**
-Phase 0 is a set of checks whose answers can change the plan.
+Written against `874ec92d` on 2026-12-30, on `claude/voice-messages-p2p-76bd69`. **Built through
+Phase 6 on Android and the desktop**, JVM-tested, with no device run yet. iOS neither records nor
+plays until Phase 0's check 3 is done on a Mac. [What was built](#what-was-built) lists the code and
+where it departs from the plan. Phase 0's open checks can still change it.
 
 Read [p2p-media-webtorrent.md](./p2p-media-webtorrent.md) first. Its D-numbers are written
 here as *media D3* and so on. [link-previews.md](./link-previews.md) is the other feature taken
@@ -241,9 +243,10 @@ No new module. No feature flag: it ships on, where `canSendFiles` is true.
 Schema 76 (75 today; take the next number when this lands) adds to `ChatAttachment`:
 
 - `durationSeconds: Int?` and `waveform: String?`, as the tag gave them and after the clamps;
-- `playedAt: Instant?`.
+- `playedAt: Instant?`;
 
-The migration adds the three columns only. `AttachmentRecords` reads the fields off the raw tag,
+and to `ChatPreferences` the playback speed, `voicePlaybackSpeed`, 1 by default. The migration adds
+the four columns only. `AttachmentRecords` reads the fields off the raw tag,
 since marmot-kmp's reference drops them. The sender's own row gets them from the recorder.
 
 ## Phases
@@ -368,3 +371,45 @@ Measure the time from release to playable on the other side, for each.
   spec as optional ones.
 - **A voice is a biometric.** It is encrypted like every file, and never written to disk before
   the send. But the receiver keeps it as long as the message lives, as with any file.
+
+## What was built
+
+Six commits on this branch, one a phase, each with its tests.
+
+| Phase | Code | Tests |
+|---|---|---|
+| 1 | `VoiceNoteMeta`, `OggOpusWriter`/`OggOpusReader`, `Waveform` (`giza-core`) | `VoiceNoteMetaJvmTest` (pins marmot-kmp accepting the extra fields), `OggOpusJvmTest` (CRC check value, fuzzing) |
+| 2 | schema 76; `OutgoingFile.voice` through `AttachmentSender`, `AttachmentRecords`, `AttachmentRekeyer` | `AttachmentSenderJvmTest`, `AttachmentEpochRaceJvmTest` (a re-keyed voice message keeps its fields), `VoiceNoteMigrationJvmTest` |
+| 3 | `OpusCodec` interfaces, `OpusPacket`, `VoiceRecording`, `OpusPcmSource`, `TimeStretch` (core); `PlatformAudio` with Concentus, `AudioRecord`/`AudioTrack`, Java Sound; `VoicePlayer`, `VoicePlayback` (ui) | `OpusPacketJvmTest`; `VoiceAudioJvmTest`: real Opus at 48 and 16 kHz decodes to its exact length and pitch, 2x halves the time at the same pitch, seeks land, the player plays to the end |
+| 4 | `VoiceRecorder.reduce`, `VoiceRecordingSession`, `VoiceComposer` (mic button, lock, bar, draft, dialogs), `sendVoice` | `VoiceRecorderJvmTest`: every gesture from every state |
+| 5 | `VoiceNoteBubble`, `VoiceWaveform`, `VoiceMiniPlayer`, speed, `markPlayed`, the next-message rule | migration test covers the speed column |
+| 6 | chat-list and notification previews, quoted replies, Android audio focus and noisy headphones, calls, `NSMicrophoneUsageDescription` | `ChatRoomLastMessagePreviewTest`, `NotificationContentJvmTest` |
+
+Where it departs from the plan:
+
+- **The codecs live with the devices.** `giza-core` has the interfaces (`OpusEncoder`,
+  `OpusDecoder`, `OpusCodecs`) and everything pure; Concentus sits in `giza-ui`'s `androidMain` and
+  `jvmMain` beside capture and output, in one file copied into each, since no source set is shared
+  by the two alone. The engine never needs to encode.
+- **The encoder's lookahead is flushed.** Without silence after the last frame, the last 6.5 ms of
+  every recording stayed inside the encoder; `VoiceRecording.finish` pads until the stream covers
+  the recording plus the pre-skip, and the granule trims the padding.
+- **Concentus at complexity 5**, until Phase 0's check 4 measures a slow phone.
+- **Android records from `MIC`**, with the platform's noise suppressor and gain control where they
+  exist, rather than `VOICE_RECOGNITION`.
+- **Kind 15 writes NIP-A0's space-separated waveform**, the same as the `imeta` field, until check 2
+  says what Amethyst reads.
+- **Speed is kept per identity** in `ChatPreferences`, beside the link-preview setting, rather than
+  once per device.
+- **The next-message rule** follows the chat's attachments in time: when one ends, the next
+  attachment plays if it is someone else's voice message, here, and unplayed. A text line between
+  the two does not stop it.
+- **The mini player is the chat's**, and leaving the chat stops playback.
+- **D5's extra line on the draft bar** was not built; the disclosure before the first voice message
+  says files may not arrive while the sender is offline.
+- **iOS has no audio yet.** `platformAudio` is null there, so the microphone is not offered and a
+  voice message shows as a file to save. The usage string is in `Info.plist` for calls.
+
+Still open: Phase 0's checks 1 to 5 (MDK, Amethyst, iOS Opus, Concentus on a slow phone, the cap and
+bitrate), Phase 7, and every device run in Phase 8.
+

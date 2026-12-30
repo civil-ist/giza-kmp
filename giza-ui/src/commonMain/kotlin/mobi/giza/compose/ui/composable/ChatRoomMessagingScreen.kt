@@ -329,16 +329,23 @@ fun ChatRoomMessagingScreen(
                 val voiceScope = rememberCoroutineScope()
                 DisposableEffect(chatMessageListViewModel) {
                     val player = VoicePlayback.player
-                    player?.onFinished = { finishedKey ->
+                    val playNext: (String) -> Unit = { finishedKey ->
                         voiceScope.launch {
                             val next = chatMessageListViewModel.nextVoiceAfter(finishedKey) ?: return@launch
-                            player.speed = chatMessageListViewModel.voiceSpeed
-                            player.play(VoicePlayback.keyOf(next)) { chatMessageListViewModel.readAttachment(next) }
+                            player?.speed = chatMessageListViewModel.voiceSpeed
+                            player?.play(VoicePlayback.keyOf(next)) { chatMessageListViewModel.readAttachment(next) }
                         }
                     }
+                    player?.onFinished = playNext
                     onDispose {
-                        player?.onFinished = null
-                        if (player?.state?.value?.key != VoicePlayback.DRAFT_KEY) player?.stop()
+                        // In a wide window the next chat may already have taken the player over:
+                        // only what this chat set up, and only what this chat played, is undone.
+                        if (player?.onFinished === playNext) player.onFinished = null
+                        val playing = player?.state?.value?.key
+                        val ours = chatMessageListViewModel.attachmentsByEventId.values.any { files ->
+                            files.any { VoicePlayback.keyOf(it) == playing }
+                        }
+                        if (ours) player?.stop()
                     }
                 }
 
