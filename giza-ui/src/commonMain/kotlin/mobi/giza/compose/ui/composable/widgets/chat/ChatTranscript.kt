@@ -1210,6 +1210,9 @@ fun ChatTranscript(
                                                             style = MaterialTheme.typography.labelSmall
                                                         )
                                                         localChatMessage.chatMessage.expiresAt?.let { DisappearsIcon(it) }
+                                                        if (localChatMessage.travelledOverMesh) {
+                                                            mobi.giza.compose.ui.composable.nearby.TravelledNearbyIcon()
+                                                        }
                                                         if (localChatMessage.chatMessage.isUserMessage) {
                                                             DeliveryStatusIcon(
                                                                 localChatMessage.deliveryStatus,

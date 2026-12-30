@@ -2258,6 +2258,21 @@ abstract class MarmotOutboundDao(
                         ChatMessageRecipient(chatMessageId = chatMessage.id, recipientPublicKey = recipient)
                     }
                 )
+                // Owed to each member over the Bluetooth mesh as well (docs/bluetooth-mesh.md, D6).
+                // Only here, where a person wrote something: commits and protocol rounds never are.
+                database.meshHandoffDao().insertAll(
+                    mobi.giza.compose.mesh.carrier.MeshHandoffPlanner.plan(
+                        nostrEventId = groupEvent.id,
+                        recipients = recipients,
+                        senderPublicKey = sender,
+                        chatMessageId = chatMessage.id,
+                        isUserMessage = true,
+                        tags = groupEvent.tags,
+                        nowSeconds = kotlin.time.Clock.System.now().epochSeconds,
+                        meshOn = database.meshPreferencesDao().get(sender)?.enabled == true,
+                        eventJsonBytes = groupEvent.toJson().encodeToByteArray().size,
+                    )
+                )
             }
         }
 

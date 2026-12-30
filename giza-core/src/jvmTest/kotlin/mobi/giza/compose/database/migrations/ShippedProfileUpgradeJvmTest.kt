@@ -82,10 +82,10 @@ class ShippedProfileUpgradeJvmTest {
      * and the file has to come out at the last. 75 adds the read-path indexes
      * (docs/android-performance.md, Phase 1.2), 76 moves a key state's parent onto
      * `GroupKeyStateParent` (docs/giza-library.md, 9a), 77 keys the sessions by their profile
-     * (docs/two-profiles-in-one-group.md, D3), and 78 adds a voice message's columns
-     * (docs/voice-messages.md, D8).
+     * (docs/two-profiles-in-one-group.md, D3), 78 adds the Bluetooth mesh's tables
+     * (docs/bluetooth-mesh.md), and 79 adds a voice message's columns (docs/voice-messages.md, D8).
      */
-    private val current = 78
+    private val current = 79
 
     private val directory: File = Files.createTempDirectory("giza-shipped-profile").toFile()
     private val file: File = File(directory, "aux.db")

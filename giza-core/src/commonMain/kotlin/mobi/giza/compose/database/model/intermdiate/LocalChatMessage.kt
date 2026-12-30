@@ -77,7 +77,77 @@ data class LocalChatMessage(
         entityColumns = ["giftWrapPayloadId"]
     )
     val giftWrapLinkPreview: mobi.giza.compose.database.model.ChatLinkPreview? = null,
+
+    // Last, so the components before them keep their numbers for code built against the old class.
+
+    /** Arrivals of this line's event over the Bluetooth mesh (docs/bluetooth-mesh.md, D7). */
+    @Relation(
+        parentColumns = ["id"],
+        entityColumns = ["nostrEventId"],
+        associateBy = Junction(
+            value = mobi.giza.compose.database.model.ChatMessageNostrEventRelation::class,
+            parentColumns = ["chatMessageId"],
+            entityColumns = ["nostrEventId"],
+        )
+    )
+    val meshArrivals: List<mobi.giza.compose.database.model.NostrEventArrival> = emptyList(),
+
+    /** What this line owes, or owed, its recipients over the mesh (D6). */
+    @Relation(
+        parentColumns = ["id"],
+        entityColumns = ["chatMessageId"]
+    )
+    val meshHandoffs: List<mobi.giza.compose.database.model.MeshHandoff> = emptyList(),
 ) {
+    /** The constructor from before the mesh's two relations, for code built against it (D13). */
+    @androidx.room3.Ignore
+    @Deprecated("Kept for binary compatibility", level = DeprecationLevel.HIDDEN)
+    constructor(
+        chatMessage: mobi.giza.compose.database.model.ChatMessage,
+        profile: mobi.giza.compose.database.model.Profile?,
+        chatMessageBroadcastNostrEventReceiptRelation: mobi.giza.compose.database.model.ChatMessageBroadcastNostrEventReceiptRelation? = null,
+        broadcastNostrEventReceipts: List<mobi.giza.compose.database.model.BroadcastNostrEventReceipt> = emptyList(),
+        chatMessageBroadcastNostrEventRequestRelation: mobi.giza.compose.database.model.ChatMessageBroadcastNostrEventRequestRelation? = null,
+        broadcastNostrEventRequests: List<mobi.giza.compose.database.model.BroadcastNostrEventRequest> = emptyList(),
+        chatMessageNostrEventRelation: mobi.giza.compose.database.model.ChatMessageNostrEventRelation? = null,
+        recipients: List<mobi.giza.compose.database.model.ChatMessageRecipient> = emptyList(),
+        marmotLinkPreview: mobi.giza.compose.database.model.ChatLinkPreview? = null,
+        giftWrapLinkPreview: mobi.giza.compose.database.model.ChatLinkPreview? = null,
+    ) : this(
+        chatMessage, profile, chatMessageBroadcastNostrEventReceiptRelation, broadcastNostrEventReceipts,
+        chatMessageBroadcastNostrEventRequestRelation, broadcastNostrEventRequests, chatMessageNostrEventRelation,
+        recipients, marmotLinkPreview, giftWrapLinkPreview, emptyList(), emptyList(),
+    )
+
+    /** The copy from before the mesh's two relations, for code built against it (D13). */
+    @Deprecated("Kept for binary compatibility", level = DeprecationLevel.HIDDEN)
+    fun copy(
+        chatMessage: mobi.giza.compose.database.model.ChatMessage = this.chatMessage,
+        profile: mobi.giza.compose.database.model.Profile? = this.profile,
+        chatMessageBroadcastNostrEventReceiptRelation: mobi.giza.compose.database.model.ChatMessageBroadcastNostrEventReceiptRelation? = this.chatMessageBroadcastNostrEventReceiptRelation,
+        broadcastNostrEventReceipts: List<mobi.giza.compose.database.model.BroadcastNostrEventReceipt> = this.broadcastNostrEventReceipts,
+        chatMessageBroadcastNostrEventRequestRelation: mobi.giza.compose.database.model.ChatMessageBroadcastNostrEventRequestRelation? = this.chatMessageBroadcastNostrEventRequestRelation,
+        broadcastNostrEventRequests: List<mobi.giza.compose.database.model.BroadcastNostrEventRequest> = this.broadcastNostrEventRequests,
+        chatMessageNostrEventRelation: mobi.giza.compose.database.model.ChatMessageNostrEventRelation? = this.chatMessageNostrEventRelation,
+        recipients: List<mobi.giza.compose.database.model.ChatMessageRecipient> = this.recipients,
+        marmotLinkPreview: mobi.giza.compose.database.model.ChatLinkPreview? = this.marmotLinkPreview,
+        giftWrapLinkPreview: mobi.giza.compose.database.model.ChatLinkPreview? = this.giftWrapLinkPreview,
+    ): LocalChatMessage = copy(
+        chatMessage = chatMessage, profile = profile,
+        chatMessageBroadcastNostrEventReceiptRelation = chatMessageBroadcastNostrEventReceiptRelation,
+        broadcastNostrEventReceipts = broadcastNostrEventReceipts,
+        chatMessageBroadcastNostrEventRequestRelation = chatMessageBroadcastNostrEventRequestRelation,
+        broadcastNostrEventRequests = broadcastNostrEventRequests,
+        chatMessageNostrEventRelation = chatMessageNostrEventRelation, recipients = recipients,
+        marmotLinkPreview = marmotLinkPreview, giftWrapLinkPreview = giftWrapLinkPreview,
+        meshArrivals = meshArrivals, meshHandoffs = meshHandoffs,
+    )
+
+    /** It came in over the mesh, or a recipient's device acknowledged it over the mesh (D8). */
+    val travelledOverMesh: Boolean
+        get() = meshArrivals.isNotEmpty() ||
+            meshHandoffs.any { it.state == mobi.giza.compose.database.model.MeshHandoff.DELIVERED }
+
     /** The preview to draw under this line, from whichever rumor it came in. */
     val linkPreview: mobi.giza.compose.database.model.ChatLinkPreview?
         get() = marmotLinkPreview ?: giftWrapLinkPreview

@@ -240,7 +240,7 @@ No new module. No feature flag: it ships on, where `canSendFiles` is true.
 
 ### D8. The data
 
-Schema 78 (`giza` took 76 for room lineage and 77 for per-profile sessions while this was built) adds to `ChatAttachment`:
+Schema 79 (`giza` took 76 for room lineage, 77 for per-profile sessions and 78 for the Bluetooth mesh while this was built) adds to `ChatAttachment`:
 
 - `durationSeconds: Int?` and `waveform: String?`, as the tag gave them and after the clamps;
 - `playedAt: Instant?`;
@@ -279,7 +279,7 @@ Each phase is one pull request, protocol and storage before screens.
 
 ### Phase 2: storage and the wire
 
-- Schema 78 and its migration test.
+- Schema 79 and its migration test.
 - `OutgoingFile.voice`, written by `AttachmentSender` into the `imeta` tag and the kind-15 tags.
 - `AttachmentRecords` reads them, in both schemes.
 - `AttachmentRekeyer` keeps them.
@@ -379,7 +379,7 @@ Six commits on this branch, one a phase, each with its tests.
 | Phase | Code | Tests |
 |---|---|---|
 | 1 | `VoiceNoteMeta`, `OggOpusWriter`/`OggOpusReader`, `Waveform` (`giza-core`) | `VoiceNoteMetaJvmTest` (pins marmot-kmp accepting the extra fields), `OggOpusJvmTest` (CRC check value, fuzzing) |
-| 2 | schema 78; `OutgoingFile.voice` through `AttachmentSender`, `AttachmentRecords`, `AttachmentRekeyer` | `AttachmentSenderJvmTest`, `AttachmentEpochRaceJvmTest` (a re-keyed voice message keeps its fields), `VoiceNoteMigrationJvmTest` |
+| 2 | schema 79; `OutgoingFile.voice` through `AttachmentSender`, `AttachmentRecords`, `AttachmentRekeyer` | `AttachmentSenderJvmTest`, `AttachmentEpochRaceJvmTest` (a re-keyed voice message keeps its fields), `VoiceNoteMigrationJvmTest` |
 | 3 | `OpusCodec` interfaces, `OpusPacket`, `VoiceRecording`, `OpusPcmSource`, `TimeStretch` (core); `PlatformAudio` with Concentus, `AudioRecord`/`AudioTrack`, Java Sound; `VoicePlayer`, `VoicePlayback` (ui) | `OpusPacketJvmTest`; `VoiceAudioJvmTest`: real Opus at 48 and 16 kHz decodes to its exact length and pitch, 2x halves the time at the same pitch, seeks land, the player plays to the end |
 | 4 | `VoiceRecorder.reduce`, `VoiceRecordingSession`, `VoiceComposer` (mic button, lock, bar, draft, dialogs), `sendVoice` | `VoiceRecorderJvmTest`: each state's gestures that change it; `VoiceComposerJvmTest`: a refused send comes back as a draft |
 | 5 | `VoiceNoteBubble`, `VoiceWaveform`, `VoiceMiniPlayer`, speed, `markPlayed`, the next-message rule | migration test covers the speed column |
