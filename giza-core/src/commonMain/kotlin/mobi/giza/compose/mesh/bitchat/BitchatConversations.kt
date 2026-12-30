@@ -3,6 +3,8 @@ package mobi.giza.compose.mesh.bitchat
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
 import fr.acinq.bitcoin.Crypto
+import androidx.room3.immediateTransaction
+import androidx.room3.useWriterConnection
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -56,6 +58,18 @@ class BitchatConversations(
 ) {
     private val dao get() = database.meshConversationDao()
     private val writes = Mutex()
+
+    /**
+     * Held while a line of ours is sent, by every [BitchatChat] this profile's conversations ever
+     * have: one made for the next day, or after a restart, must not send the same line another way
+     * while the last one's send still waits on a relay. Blocking takes it too, so no send starts or
+     * finishes on the other side of a block. Always taken before [writes], never after.
+     */
+    internal val delivery = Mutex()
+
+    /** [block]'s writes as one transaction: a line and its conversation's timestamp land together or not at all. */
+    private suspend fun <T> atomically(block: suspend () -> T): T =
+        database.useWriterConnection { it.immediateTransaction { block() } }
 
     sealed interface Inbound {
         /** A line to show, new or grown by a later part. */
@@ -127,10 +141,12 @@ class BitchatConversations(
         if (message.content.startsWith(FAVORITE_PREFIX) || BitchatFavorites.isUnfavorite(message.content)) {
             return@withLock favourite(conversation, peer, message.content)
         }
-        val split = PART.matchEntire(message.messageId)?.let { m -> m.groupValues[2].toIntOrNull()?.takeIf { it >= 2 }?.let { m.groupValues[1] to it } }
+        // `id#1` is the first part, the same as a bare `id`.
+        val split = PART.matchEntire(message.messageId)?.let { m -> m.groupValues[2].toIntOrNull()?.takeIf { it >= 1 }?.let { m.groupValues[1] to it } }
         val (baseId, number) = split ?: (message.messageId to 1)
         val existing = dao.message(userPublicKey, peer.fingerprint, baseId, isMine = false)
         if (existing != null) return@withLock addPart(conversation, existing, number, message.content)
+        if (message.content.length > MAX_ASSEMBLED_CHARS) return@withLock Inbound.Ignored
         val at = now()
         val parts = if (split != null) mapOf(number to message.content) else null
         val row = MeshConversationMessage(
@@ -146,16 +162,18 @@ class BitchatConversations(
             expiresAt = expiryFor(userPublicKey, at),
             parts = parts?.let(::encodeParts),
         )
-        val id = dao.insertMessage(row)
-        if (id == -1L) return@withLock Inbound.Duplicate
         val touched = conversation.copy(lastMessageAt = at, updatedAt = at)
-        dao.upsert(touched)
+        val id = atomically {
+            dao.insertMessage(row).also { if (it != -1L) dao.upsert(touched) }
+        }
+        if (id == -1L) return@withLock Inbound.Duplicate
         Inbound.Message(touched, row.copy(id = id), isNew = true)
     }
 
     /** Part [number] of a line already here; a part it has is a duplicate, and past the caps it is refused. */
     private suspend fun addPart(conversation: MeshConversation, line: MeshConversationMessage, number: Int, text: String): Inbound {
-        val parts = line.parts?.let(::decodeParts) ?: mapOf(1 to line.content)
+        // Parts that no longer read are kept as one, rather than lost.
+        val parts = line.parts?.let(::decodeParts)?.takeIf { it.isNotEmpty() } ?: mapOf(1 to line.content)
         if (number in parts) return Inbound.Duplicate
         val grown = parts + (number to text)
         val content = grown.toSortedMap().values.joinToString("")
@@ -205,10 +223,17 @@ class BitchatConversations(
             createdAt = at,
             expiresAt = expiryFor(userPublicKey, at),
         )
-        val id = dao.insertMessage(row)
-        dao.upsert(conversation.copy(lastMessageAt = at, updatedAt = at))
+        val id = atomically {
+            dao.insertMessage(row).also { dao.upsert(conversation.copy(lastMessageAt = at, updatedAt = at)) }
+        }
         row.copy(id = id)
     }
+
+    /** Commits [line] to [transport] before it is sent; false when it is already going the other way. */
+    suspend fun claim(line: MeshConversationMessage, transport: String): Boolean = writes.withLock { dao.claimTransport(line.id, transport) > 0 }
+
+    /** Frees [line] for either way again, once nothing of it went. */
+    suspend fun release(line: MeshConversationMessage, transport: String) = writes.withLock { dao.releaseTransport(line.id, transport) }
 
     /** One of ours, by its id, as it stands now. */
     suspend fun mine(userPublicKey: HexKey, fingerprint: String, messageId: String): MeshConversationMessage? =
@@ -230,11 +255,11 @@ class BitchatConversations(
     }
 
     /** Blocking also forgets their public posts; unblocking shows nothing that was missed. */
-    suspend fun setBlocked(userPublicKey: HexKey, peer: BitchatPeerKeys, on: Boolean) = writes.withLock {
+    suspend fun setBlocked(userPublicKey: HexKey, peer: BitchatPeerKeys, on: Boolean) = delivery.withLock { writes.withLock {
         val conversation = ensureLocked(userPublicKey, peer)
         dao.upsert(conversation.copy(blocked = on, updatedAt = now()))
         if (on) dao.deleteBroadcastsFrom(userPublicKey, peer.fingerprint)
-    }
+    } }
 
     /** A `0x53` claim (D13): noted for display; nothing keys on it. */
     suspend fun noteClaim(userPublicKey: HexKey, fingerprint: String, npub: HexKey) {

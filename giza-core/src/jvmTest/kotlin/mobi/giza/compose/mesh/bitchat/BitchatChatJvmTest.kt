@@ -1,6 +1,7 @@
 package mobi.giza.compose.mesh.bitchat
 
 import androidx.room3.Room
+import androidx.room3.useWriterConnection
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
@@ -11,6 +12,7 @@ import kotlinx.coroutines.yield
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
 import mobi.giza.compose.database.model.MeshConversationMessage
@@ -104,6 +106,43 @@ class BitchatChatJvmTest {
     )
 
     private suspend fun lines(fingerprint: String) = db.meshConversationDao().observeMessages(me, fingerprint).first()
+
+    /** A database on the test's own scheduler, so runCurrent() takes a coroutine as far as it can go. */
+    private fun TestScope.schedulerDb(): GizaDatabase {
+        val holder = mobi.giza.compose.database.crypto.DatabaseSecretCipherHolder(mobi.giza.compose.security.DatabaseSecretKeySource.EphemeralForTest)
+        return Room.inMemoryDatabaseBuilder<GizaDatabase>()
+            .setDriver(mobi.giza.compose.database.builder.SecureDeleteDriver(androidx.sqlite.driver.bundled.BundledSQLiteDriver()))
+            .addCallback(object : androidx.room3.RoomDatabase.Callback() {
+                override suspend fun onOpen(connection: androidx.sqlite.SQLiteConnection) = holder.onDatabaseOpen(connection)
+            })
+            .setQueryCoroutineContext(StandardTestDispatcher(testScheduler))
+            .build()
+            .also { it.attachSecretCipherHolder(holder) }
+    }
+
+    private suspend fun seedProfile(into: GizaDatabase) {
+        val id = me.take(63) + "e"
+        into.nostrEventDao().upsert(NostrEvent(id = id, pubKey = me, kind = 0, tags = emptyArray(), content = "{}", sig = "0".repeat(128)))
+        into.profileDao().upsert(Profile(publicKey = me, userName = "me", nostrEventId = id))
+    }
+
+    /** A NIP-17 link that holds each line, not a favourite notice, until [release] completes. */
+    private class HeldNostr(val release: CompletableDeferred<Unit> = CompletableDeferred()) : BitchatNostrLink {
+        val lines = ArrayList<String>()
+        override suspend fun send(recipient: HexKey, content: String, expiresAt: Long?): Boolean {
+            val body = BitchatPrivateMessage.decode(BitchatNostrEmbedding.decode(content)!!.body).content
+            if (body.startsWith("[")) return true
+            release.await()
+            lines += body
+            return true
+        }
+    }
+
+    private fun chatOver(c: BitchatConversations, m: BitchatMeshLink, n: BitchatNostrLink?) = BitchatChat(
+        c, me, ours.peerId, ours.noise.publicKey, ours.signing.publicKey, "peer-abcde", nearbySecret, m, n, nowMs = { now.toEpochMilliseconds() },
+    )
+
+    private fun MeshConversationMessage.leg() = transport
 
     private fun pm(id: String, content: String) = BitchatPrivateMessage(id, content).encode()
 
@@ -357,59 +396,126 @@ class BitchatChatJvmTest {
     }
 
     @Test
-    fun `a line on its way over NIP-17 is not also sent over a session that comes up meanwhile`() = runTest {
-        // On the test's scheduler, database included, so runCurrent() takes the flush as far as it
-        // can go: without the delivery lock that is all the way to a second send over the mesh.
-        val holder = mobi.giza.compose.database.crypto.DatabaseSecretCipherHolder(mobi.giza.compose.security.DatabaseSecretKeySource.EphemeralForTest)
-        val tdb = Room.inMemoryDatabaseBuilder<GizaDatabase>()
-            .setDriver(mobi.giza.compose.database.builder.SecureDeleteDriver(androidx.sqlite.driver.bundled.BundledSQLiteDriver()))
-            .addCallback(object : androidx.room3.RoomDatabase.Callback() {
-                override suspend fun onOpen(connection: androidx.sqlite.SQLiteConnection) = holder.onDatabaseOpen(connection)
-            })
-            .setQueryCoroutineContext(StandardTestDispatcher(testScheduler))
-            .build()
-            .also { it.attachSecretCipherHolder(holder) }
+    fun `a line on its way over NIP-17 is not also sent over a session that comes up meanwhile, even by the next day's chat`() = runTest {
+        val tdb = schedulerDb()
         try {
-            val id = me.take(63) + "e"
-            tdb.nostrEventDao().upsert(NostrEvent(id = id, pubKey = me, kind = 0, tags = emptyArray(), content = "{}", sig = "0".repeat(128)))
-            tdb.profileDao().upsert(Profile(publicKey = me, userName = "me", nostrEventId = id))
+            seedProfile(tdb)
             val tconversations = BitchatConversations(tdb, { now }, { 0 })
             val bob = Stock("bob")
             tconversations.ensure(me, bob.keys)
-            val relayAnswers = CompletableDeferred<Unit>()
-            val lineSends = ArrayList<String>()
-            val slowNostr = BitchatNostrLink { _, content, _ ->
-                val body = BitchatPrivateMessage.decode(BitchatNostrEmbedding.decode(content)!!.body).content
-                if (!body.startsWith("[")) {
-                    relayAnswers.await()
-                    lineSends += body
-                }
-                true
-            }
+            val nostrA = HeldNostr()
             val tmesh = FakeMesh()
-            val slowChat = BitchatChat(
-                tconversations, me, ours.peerId, ours.noise.publicKey, ours.signing.publicKey, "peer-abcde",
-                nearbySecret, tmesh, slowNostr, nowMs = { now.toEpochMilliseconds() },
-            )
-            slowChat.onMeshPayload(bob.keys, NoisePayloadType.PRIVATE_MESSAGE, pm("F1", bob.favourite()), 0)
+            val today = chatOver(tconversations, tmesh, nostrA)
+            today.onMeshPayload(bob.keys, NoisePayloadType.PRIVATE_MESSAGE, pm("F1", bob.favourite()), 0)
             tconversations.setFavourite(me, bob.fingerprint, true)
             tmesh.sent.clear()
 
-            val sending = async { slowChat.send(bob.fingerprint, "one leg only") }
+            val sending = async { today.send(bob.fingerprint, "one leg only") }
             runCurrent() // as far as the relay, which has not answered
-            assertTrue(lineSends.isEmpty())
-            // bob comes into range and a session is established, which flushes, while the relay is slow.
+            // The day turns, and the next day's chat finds bob in session and flushes.
             tmesh.sessions += bob.peerId
-            val flushing = async { slowChat.flush(bob.fingerprint) }
+            val tomorrowNostr = HeldNostr(CompletableDeferred(Unit))
+            val tomorrow = chatOver(tconversations, tmesh, tomorrowNostr)
+            val flushing = async { tomorrow.flush(bob.fingerprint) }
             runCurrent()
-            relayAnswers.complete(Unit)
+            nostrA.release.complete(Unit)
             assertEquals(BitchatChat.Sent.NOSTR, sending.await())
             flushing.await()
-            assertEquals(listOf("one leg only"), lineSends)
+            assertEquals(listOf("one leg only"), nostrA.lines)
             assertTrue(tmesh.sentTypes(bob.peerId).none { it == NoisePayloadType.PRIVATE_MESSAGE }, "the same line went over the mesh as well")
+            assertTrue(tomorrowNostr.lines.isEmpty(), "the next day's chat sent the line a second time")
         } finally {
             tdb.close()
         }
+    }
+
+    @Test
+    fun `a NIP-17 send cut short keeps its leg, and is never finished over the mesh`() = runTest {
+        val tdb = schedulerDb()
+        try {
+            seedProfile(tdb)
+            val tconversations = BitchatConversations(tdb, { now }, { 0 })
+            val bob = Stock("bob")
+            tconversations.ensure(me, bob.keys)
+            val tmesh = FakeMesh()
+            val held = HeldNostr()
+            val first = chatOver(tconversations, tmesh, held)
+            first.onMeshPayload(bob.keys, NoisePayloadType.PRIVATE_MESSAGE, pm("F1", bob.favourite()), 0)
+            tconversations.setFavourite(me, bob.fingerprint, true)
+            tmesh.sent.clear()
+
+            // The relay may already have it when the send is cancelled (or the process dies).
+            val sending = async { first.send(bob.fingerprint, "maybe already there") }
+            runCurrent()
+            sending.cancel()
+            runCurrent()
+            val line = tdb.meshConversationDao().observeMessages(me, bob.fingerprint).first().single()
+            assertEquals(MeshConversationMessage.QUEUED, line.state)
+            assertEquals(MeshConversationMessage.TRANSPORT_NOSTR, line.leg(), "committed before the send")
+
+            // After a restart with no internet, bob comes into range: the line waits for NIP-17.
+            tmesh.sessions += bob.peerId
+            val restarted = chatOver(tconversations, tmesh, null)
+            restarted.flush(bob.fingerprint)
+            assertTrue(tmesh.sentTypes(bob.peerId).none { it == NoisePayloadType.PRIVATE_MESSAGE })
+            // With the internet back, it goes the way it started.
+            val again = HeldNostr(CompletableDeferred(Unit))
+            chatOver(tconversations, tmesh, again).flush(bob.fingerprint)
+            assertEquals(listOf("maybe already there"), again.lines)
+            assertEquals(MeshConversationMessage.SENT, tdb.meshConversationDao().observeMessages(me, bob.fingerprint).first().single().state)
+        } finally {
+            tdb.close()
+        }
+    }
+
+    @Test
+    fun `a block that lands during a send stops every line after it`() = runTest {
+        val tdb = schedulerDb()
+        try {
+            seedProfile(tdb)
+            val tconversations = BitchatConversations(tdb, { now }, { 0 })
+            val bob = Stock("bob")
+            tconversations.ensure(me, bob.keys)
+            val tmesh = FakeMesh()
+            val held = HeldNostr()
+            val chat = chatOver(tconversations, tmesh, held)
+            chat.onMeshPayload(bob.keys, NoisePayloadType.PRIVATE_MESSAGE, pm("F1", bob.favourite()), 0)
+            tconversations.setFavourite(me, bob.fingerprint, true)
+            tconversations.queue(me, bob.fingerprint, "first")
+            tconversations.queue(me, bob.fingerprint, "second")
+
+            val flushing = async { chat.flush(bob.fingerprint) }
+            runCurrent() // the first line is with the relay
+            val blocking = async { tconversations.setBlocked(me, bob.keys, true) }
+            runCurrent()
+            held.release.complete(Unit)
+            flushing.await()
+            blocking.await()
+            assertEquals(listOf("first"), held.lines, "a line went after the block")
+            val states = tdb.meshConversationDao().observeMessages(me, bob.fingerprint).first().associate { it.content to it.state }
+            assertEquals(MeshConversationMessage.QUEUED, states["second"])
+        } finally {
+            tdb.close()
+        }
+    }
+
+    @Test
+    fun `a line and its conversation's timestamp land together, so a failed write leaves nothing hidden`() = runBlocking<Unit> {
+        seedProfile()
+        val bob = Stock("bob")
+        conversations.ensure(me, bob.keys)
+        // The conversation's update fails once, after the line's insert.
+        db.useWriterConnection { c ->
+            c.usePrepared("CREATE TRIGGER fail_once BEFORE UPDATE ON MeshConversation BEGIN SELECT RAISE(ABORT, 'disk full'); END") { it.step() }
+        }
+        val failed = runCatching { chat.onMeshPayload(bob.keys, NoisePayloadType.PRIVATE_MESSAGE, pm("T1", "survives a failure"), 0) }
+        assertTrue(failed.isFailure)
+        db.useWriterConnection { c -> c.usePrepared("DROP TRIGGER fail_once") { it.step() } }
+        // The sender tries again: the line is filed now, and the conversation shows it.
+        chat.onMeshPayload(bob.keys, NoisePayloadType.PRIVATE_MESSAGE, pm("T1", "survives a failure"), 0)
+        assertEquals(listOf("survives a failure"), lines(bob.fingerprint).map { it.content })
+        assertNotNull(assertNotNull(conversations.conversation(me, bob.fingerprint)).lastMessageAt)
+        assertEquals(listOf(bob.fingerprint), conversations.observeConversations(me).first().map { it.fingerprint })
     }
 
     @Test

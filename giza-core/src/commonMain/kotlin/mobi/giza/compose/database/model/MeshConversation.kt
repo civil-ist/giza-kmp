@@ -86,7 +86,11 @@ data class MeshConversationMessage(
     val content: String,
     /** Mine: [QUEUED], [SENT], [DELIVERED], [READ] or [FAILED]. Theirs: [RECEIVED], then [READ]. */
     val state: String,
-    /** [TRANSPORT_MESH] or [TRANSPORT_NOSTR]; null while queued. */
+    /**
+     * [TRANSPORT_MESH] or [TRANSPORT_NOSTR]. Mine get it before anything is sent and keep it, so a
+     * line whose send was cut short, by a crash or a cancellation after the radio or a relay may have
+     * taken it, is only ever tried again the same way. Null while queued and not yet tried.
+     */
     val transport: String? = null,
     /** The sender's clock: their packet's timestamp, or ours for what we write. */
     val sentAt: Instant,

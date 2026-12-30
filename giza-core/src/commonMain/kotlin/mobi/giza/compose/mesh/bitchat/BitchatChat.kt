@@ -44,8 +44,12 @@ fun interface BitchatNostrLink {
  * 2. otherwise a mutual favourite means NIP-17 from the nearby key;
  * 3. otherwise the outbox, until one of those becomes true or a day passes.
  *
- * Sending runs under one lock, so a line is picked and sent by one caller at a time: a NIP-17 send
- * still waiting on a relay when a session comes up must not be sent over the mesh as well.
+ * Sending runs under [BitchatConversations.delivery], shared by every instance for the profile, so
+ * a line is picked and sent by one caller at a time: a NIP-17 send still waiting on a relay when a
+ * session comes up must not be sent over the mesh as well, even by the next day's instance. A line
+ * is committed to its leg before anything is sent and only ever tried again that way, so a send cut
+ * short by a crash or a cancellation cannot be finished the other way. Blocking takes the same lock,
+ * and each line checks the block before it goes.
  */
 class BitchatChat(
     private val conversations: BitchatConversations,
@@ -67,7 +71,7 @@ class BitchatChat(
     enum class Sent { MESH, NOSTR, QUEUED, OUTBOX_FULL }
 
     private val postsBySender = LinkedHashMap<MeshId, ArrayDeque<Long>>()
-    private val delivery = Mutex()
+    private val delivery: Mutex get() = conversations.delivery
 
     // ── Inbound ──
 
@@ -162,15 +166,28 @@ class BitchatChat(
         }
     }
 
-    /** Sends what waits for [fingerprint] if a leg is open now, and a favourite notice not yet sent. */
-    suspend fun flush(fingerprint: String) = delivery.withLock {
-        val conversation = conversations.conversation(userPublicKey, fingerprint) ?: return@withLock
-        if (conversation.blocked) return@withLock
-        val peerId = BitchatPeerKeys.peerIdOf(fingerprint) ?: return@withLock
-        if (!mesh.hasSession(peerId) && mesh.inRange(peerId)) mesh.openSession(peerId)
-        notifyFavourite(conversation)
-        for (line in conversations.outbox(userPublicKey, fingerprint)) {
-            deliver(fingerprint, line) ?: break
+    /**
+     * Sends what waits for [fingerprint] if a leg is open now, and a favourite notice not yet sent.
+     * The lock is taken a line at a time, so a block lands between lines instead of waiting for all
+     * of them, and the next line, reading it, stays.
+     */
+    suspend fun flush(fingerprint: String) {
+        val outbox = delivery.withLock {
+            val conversation = conversations.conversation(userPublicKey, fingerprint) ?: return
+            if (conversation.blocked) return
+            val peerId = BitchatPeerKeys.peerIdOf(fingerprint) ?: return
+            if (!mesh.hasSession(peerId) && mesh.inRange(peerId)) mesh.openSession(peerId)
+            notifyFavourite(conversation)
+            conversations.outbox(userPublicKey, fingerprint)
+        }
+        for (queued in outbox) {
+            val sent = delivery.withLock {
+                // As it stands now: another caller may have sent it, or committed it to a leg, since.
+                val line = conversations.mine(userPublicKey, fingerprint, queued.messageId)
+                    ?.takeIf { it.state == MeshConversationMessage.QUEUED } ?: return@withLock Sent.QUEUED
+                deliver(fingerprint, line)
+            }
+            if (sent == null) break
         }
     }
 
@@ -186,12 +203,12 @@ class BitchatChat(
     }
 
     /** Marks theirs read up to [upToId], and sends read receipts where a leg is open; none wait. */
-    suspend fun markRead(fingerprint: String, upToId: Long) {
+    suspend fun markRead(fingerprint: String, upToId: Long) = delivery.withLock {
         val read = conversations.markRead(userPublicKey, fingerprint, upToId)
-        if (read.isEmpty()) return
-        val conversation = conversations.conversation(userPublicKey, fingerprint) ?: return
-        if (conversation.blocked) return
-        val peerId = BitchatPeerKeys.peerIdOf(fingerprint) ?: return
+        if (read.isEmpty()) return@withLock
+        val conversation = conversations.conversation(userPublicKey, fingerprint) ?: return@withLock
+        if (conversation.blocked) return@withLock
+        val peerId = BitchatPeerKeys.peerIdOf(fingerprint) ?: return@withLock
         for (line in read) {
             val receipt = BitchatReceipts.read(line.messageId)
             when {
@@ -215,22 +232,46 @@ class BitchatChat(
         return true
     }
 
+    /**
+     * Sends [line] on its leg, under [delivery]. A line not yet tried takes the rule's leg; one already
+     * committed to a leg waits for that leg, whatever else opens. When nothing of it went, the claim
+     * is let go; when a part may have, it stays, since a bitchat peer drops a repeat only from the
+     * same leg.
+     */
     private suspend fun deliver(fingerprint: String, line: MeshConversationMessage): Sent? {
+        // Read again for each line: a block that landed since the last one stops it here.
         val conversation = conversations.conversation(userPublicKey, fingerprint) ?: return null
+        if (conversation.blocked) return null
         val peerId = BitchatPeerKeys.peerIdOf(fingerprint) ?: return null
+        val meshOpen = mesh.hasSession(peerId)
+        val nostrOpen = conversation.mutualFavourite && nostr != null
+        val leg = when (line.transport) {
+            MeshConversationMessage.TRANSPORT_MESH -> MeshConversationMessage.TRANSPORT_MESH.takeIf { meshOpen }
+            MeshConversationMessage.TRANSPORT_NOSTR -> MeshConversationMessage.TRANSPORT_NOSTR.takeIf { nostrOpen }
+            else -> when {
+                meshOpen -> MeshConversationMessage.TRANSPORT_MESH
+                nostrOpen -> MeshConversationMessage.TRANSPORT_NOSTR
+                else -> null
+            }
+        }
+        if (!meshOpen && mesh.inRange(peerId)) mesh.openSession(peerId)
+        if (leg == null || !conversations.claim(line, leg)) return null
         val parts = BitchatPrivateMessage.splitForLegacy(line.messageId, line.content)
-        if (mesh.hasSession(peerId)) {
-            for (part in parts) if (!mesh.send(peerId, part.toPlaintext())) return null
-            conversations.sent(userPublicKey, fingerprint, line.messageId, MeshConversationMessage.TRANSPORT_MESH)
-            return Sent.MESH
+        var anyWent = false
+        for (part in parts) {
+            val went = if (leg == MeshConversationMessage.TRANSPORT_MESH) {
+                mesh.send(peerId, part.toPlaintext())
+            } else {
+                sendOverNostr(conversation, part.toPlaintext())
+            }
+            if (!went) {
+                if (!anyWent) conversations.release(line, leg)
+                return null
+            }
+            anyWent = true
         }
-        if (mesh.inRange(peerId)) mesh.openSession(peerId)
-        if (conversation.mutualFavourite && nostr != null) {
-            for (part in parts) if (!sendOverNostr(conversation, part.toPlaintext())) return null
-            conversations.sent(userPublicKey, fingerprint, line.messageId, MeshConversationMessage.TRANSPORT_NOSTR)
-            return Sent.NOSTR
-        }
-        return null
+        conversations.sent(userPublicKey, fingerprint, line.messageId, leg)
+        return if (leg == MeshConversationMessage.TRANSPORT_MESH) Sent.MESH else Sent.NOSTR
     }
 
     private suspend fun notifyFavourite(conversation: MeshConversation) {
@@ -257,7 +298,13 @@ class BitchatChat(
         val link = nostr ?: return false
         val recipient = conversation.theirNostrPublicKey ?: return false
         val content = BitchatNostrEmbedding.encode(ourPeerId, BitchatPeerKeys.peerIdOf(conversation.fingerprint), nowMs(), plaintext)
-        return runCatching { link.send(recipient, content, expiresAt()) }.getOrDefault(false)
+        return try {
+            link.send(recipient, content, expiresAt())
+        } catch (c: kotlin.coroutines.cancellation.CancellationException) {
+            throw c // a cancelled send settles nothing: the line keeps its leg and waits
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     @OptIn(kotlin.uuid.ExperimentalUuidApi::class)

@@ -51,6 +51,17 @@ interface MeshConversationDao {
     )
     suspend fun message(userPublicKey: HexKey, fingerprint: String, messageId: String, isMine: Boolean): MeshConversationMessage?
 
+    /** Commits a queued line to [transport] before anything is sent; zero when it is already another's. */
+    @Query(
+        "UPDATE MeshConversationMessage SET transport = :transport WHERE id = :id AND state = 'queued' " +
+            "AND (transport IS NULL OR transport = :transport)"
+    )
+    suspend fun claimTransport(id: Long, transport: String): Int
+
+    /** Undoes [claimTransport] when nothing went: the line may go either way again. */
+    @Query("UPDATE MeshConversationMessage SET transport = NULL WHERE id = :id AND state = 'queued' AND transport = :transport")
+    suspend fun releaseTransport(id: Long, transport: String): Int
+
     @Query("UPDATE MeshConversationMessage SET content = :content, parts = :parts WHERE id = :id")
     suspend fun setParts(id: Long, content: String, parts: String)
 

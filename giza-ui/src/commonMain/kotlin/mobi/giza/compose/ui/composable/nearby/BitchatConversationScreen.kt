@@ -279,7 +279,9 @@ private fun Line(message: MeshConversationMessage) {
                 Text(message.content, style = MaterialTheme.typography.bodyLarge)
                 if (message.isMine) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.compactPadding)) {
-                        if (message.transport == MeshConversationMessage.TRANSPORT_MESH) TravelledNearbyIcon()
+                        // A waiting line may already be committed to the mesh; it has not travelled yet.
+                        val went = message.state != MeshConversationMessage.QUEUED && message.state != MeshConversationMessage.FAILED
+                        if (went && message.transport == MeshConversationMessage.TRANSPORT_MESH) TravelledNearbyIcon()
                         Text(
                             text = stringResource(
                                 when (message.state) {
