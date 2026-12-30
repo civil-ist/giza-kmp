@@ -125,10 +125,20 @@ class NotificationDispatcher(
                     val knownNames = if (unnamed.isEmpty()) emptyMap() else
                         database.profileDao().getProfileByPublicKeys(unnamed)
                             .associate { it.publicKey to it.humanReadableNameOrPubkey() }
+                    // A line that is a voice message says so, with its length (docs/voice-messages.md).
+                    val voiceSeconds = group.map { it.first }
+                        .filter { it.content.isBlank() }
+                        .mapNotNull { line ->
+                            val eventId = mobi.giza.compose.nostr.ChatReactions.targetEventIdFor(line) ?: return@mapNotNull null
+                            database.chatAttachmentDao().getByMessage(eventId).firstNotNullOfOrNull { it.durationSeconds }
+                                ?.let { line.id to it }
+                        }
+                        .toMap()
                     val arrived = NotificationContent.build(
                         room = room,
                         category = category,
                         lines = group.map { it.first },
+                        voiceSeconds = voiceSeconds,
                         showMessageText = ledger.settings.showMessageText && notifier.supportsReliableWithdrawal,
                         profileName = null,
                         strings = text,

@@ -1867,6 +1867,7 @@ public abstract interface class mobi/giza/compose/database/dao/ChatAttachmentDao
 	public abstract fun getSeedingEnded (Lkotlin/time/Instant;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun insertIfAbsent (Lmobi/giza/compose/database/model/ChatAttachment;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun markFetched (Ljava/lang/String;ILjava/lang/String;Lkotlin/time/Instant;Lmobi/giza/compose/database/model/ChatAttachment$State;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun markPlayed (Ljava/lang/String;ILkotlin/time/Instant;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun markRemovalStarted (Ljava/lang/String;ILkotlin/time/Instant;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun observeByChatRoomId (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public abstract fun observeByState (Lmobi/giza/compose/database/model/ChatAttachment$State;)Lkotlinx/coroutines/flow/Flow;
@@ -1959,6 +1960,7 @@ public abstract interface class mobi/giza/compose/database/dao/ChatPreferencesDa
 	public abstract fun get (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun observe (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public abstract fun setGenerate (Ljava/lang/String;ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun setVoicePlaybackSpeed (Ljava/lang/String;FLkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun upsert (Lmobi/giza/compose/database/model/ChatPreferences;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 }
 
@@ -3535,8 +3537,8 @@ public final class mobi/giza/compose/database/model/CallPreferences$Companion {
 }
 
 public final class mobi/giza/compose/database/model/ChatAttachment {
-	public fun <init> (Ljava/lang/String;ILjava/lang/String;ZLmobi/giza/compose/database/model/ChatAttachment$Scheme;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Long;Ljava/lang/String;[BLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/time/Instant;ZLjava/lang/String;Lmobi/giza/compose/database/model/ChatAttachment$State;Lkotlin/time/Instant;Lkotlin/time/Instant;Lkotlin/time/Instant;)V
-	public synthetic fun <init> (Ljava/lang/String;ILjava/lang/String;ZLmobi/giza/compose/database/model/ChatAttachment$Scheme;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Long;Ljava/lang/String;[BLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/time/Instant;ZLjava/lang/String;Lmobi/giza/compose/database/model/ChatAttachment$State;Lkotlin/time/Instant;Lkotlin/time/Instant;Lkotlin/time/Instant;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (Ljava/lang/String;ILjava/lang/String;ZLmobi/giza/compose/database/model/ChatAttachment$Scheme;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Long;Ljava/lang/String;[BLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/time/Instant;ZLjava/lang/String;Lmobi/giza/compose/database/model/ChatAttachment$State;Lkotlin/time/Instant;Lkotlin/time/Instant;Lkotlin/time/Instant;Ljava/lang/Integer;Ljava/lang/String;Lkotlin/time/Instant;)V
+	public synthetic fun <init> (Ljava/lang/String;ILjava/lang/String;ZLmobi/giza/compose/database/model/ChatAttachment$Scheme;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Long;Ljava/lang/String;[BLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/time/Instant;ZLjava/lang/String;Lmobi/giza/compose/database/model/ChatAttachment$State;Lkotlin/time/Instant;Lkotlin/time/Instant;Lkotlin/time/Instant;Ljava/lang/Integer;Ljava/lang/String;Lkotlin/time/Instant;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun component1 ()Ljava/lang/String;
 	public final fun component10 ()Ljava/lang/String;
 	public final fun component11 ()Ljava/lang/String;
@@ -3555,6 +3557,9 @@ public final class mobi/giza/compose/database/model/ChatAttachment {
 	public final fun component23 ()Lkotlin/time/Instant;
 	public final fun component24 ()Lkotlin/time/Instant;
 	public final fun component25 ()Lkotlin/time/Instant;
+	public final fun component26 ()Ljava/lang/Integer;
+	public final fun component27 ()Ljava/lang/String;
+	public final fun component28 ()Lkotlin/time/Instant;
 	public final fun component3 ()Ljava/lang/String;
 	public final fun component4 ()Z
 	public final fun component5 ()Lmobi/giza/compose/database/model/ChatAttachment$Scheme;
@@ -3562,8 +3567,8 @@ public final class mobi/giza/compose/database/model/ChatAttachment {
 	public final fun component7 ()Ljava/lang/String;
 	public final fun component8 ()Ljava/lang/String;
 	public final fun component9 ()Ljava/lang/String;
-	public final fun copy (Ljava/lang/String;ILjava/lang/String;ZLmobi/giza/compose/database/model/ChatAttachment$Scheme;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Long;Ljava/lang/String;[BLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/time/Instant;ZLjava/lang/String;Lmobi/giza/compose/database/model/ChatAttachment$State;Lkotlin/time/Instant;Lkotlin/time/Instant;Lkotlin/time/Instant;)Lmobi/giza/compose/database/model/ChatAttachment;
-	public static synthetic fun copy$default (Lmobi/giza/compose/database/model/ChatAttachment;Ljava/lang/String;ILjava/lang/String;ZLmobi/giza/compose/database/model/ChatAttachment$Scheme;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Long;Ljava/lang/String;[BLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/time/Instant;ZLjava/lang/String;Lmobi/giza/compose/database/model/ChatAttachment$State;Lkotlin/time/Instant;Lkotlin/time/Instant;Lkotlin/time/Instant;ILjava/lang/Object;)Lmobi/giza/compose/database/model/ChatAttachment;
+	public final fun copy (Ljava/lang/String;ILjava/lang/String;ZLmobi/giza/compose/database/model/ChatAttachment$Scheme;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Long;Ljava/lang/String;[BLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/time/Instant;ZLjava/lang/String;Lmobi/giza/compose/database/model/ChatAttachment$State;Lkotlin/time/Instant;Lkotlin/time/Instant;Lkotlin/time/Instant;Ljava/lang/Integer;Ljava/lang/String;Lkotlin/time/Instant;)Lmobi/giza/compose/database/model/ChatAttachment;
+	public static synthetic fun copy$default (Lmobi/giza/compose/database/model/ChatAttachment;Ljava/lang/String;ILjava/lang/String;ZLmobi/giza/compose/database/model/ChatAttachment$Scheme;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Long;Ljava/lang/String;[BLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/time/Instant;ZLjava/lang/String;Lmobi/giza/compose/database/model/ChatAttachment$State;Lkotlin/time/Instant;Lkotlin/time/Instant;Lkotlin/time/Instant;Ljava/lang/Integer;Ljava/lang/String;Lkotlin/time/Instant;ILjava/lang/Object;)Lmobi/giza/compose/database/model/ChatAttachment;
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getBlossomFailed ()Z
 	public final fun getBlossomServer ()Ljava/lang/String;
@@ -3572,6 +3577,7 @@ public final class mobi/giza/compose/database/model/ChatAttachment {
 	public final fun getChatRoomId ()Ljava/lang/String;
 	public final fun getCiphertextSha256 ()Ljava/lang/String;
 	public final fun getDim ()Ljava/lang/String;
+	public final fun getDurationSeconds ()Ljava/lang/Integer;
 	public final fun getEpoch ()Ljava/lang/Long;
 	public final fun getFilename ()Ljava/lang/String;
 	public final fun getInfoHash ()Ljava/lang/String;
@@ -3581,6 +3587,7 @@ public final class mobi/giza/compose/database/model/ChatAttachment {
 	public final fun getMessageExpiresAt ()Lkotlin/time/Instant;
 	public final fun getNonceHex ()Ljava/lang/String;
 	public final fun getPlaintextSha256 ()Ljava/lang/String;
+	public final fun getPlayedAt ()Lkotlin/time/Instant;
 	public final fun getPosition ()I
 	public final fun getRemovalStartedAt ()Lkotlin/time/Instant;
 	public final fun getScheme ()Lmobi/giza/compose/database/model/ChatAttachment$Scheme;
@@ -3589,6 +3596,7 @@ public final class mobi/giza/compose/database/model/ChatAttachment {
 	public final fun getState ()Lmobi/giza/compose/database/model/ChatAttachment$State;
 	public final fun getThumbhash ()Ljava/lang/String;
 	public final fun getTorrentFile ()[B
+	public final fun getWaveform ()Ljava/lang/String;
 	public fun hashCode ()I
 	public final fun isOwn ()Z
 	public fun toString ()Ljava/lang/String;
@@ -3611,6 +3619,11 @@ public final class mobi/giza/compose/database/model/ChatAttachment$State : java/
 	public static fun getEntries ()Lkotlin/enums/EnumEntries;
 	public static fun valueOf (Ljava/lang/String;)Lmobi/giza/compose/database/model/ChatAttachment$State;
 	public static fun values ()[Lmobi/giza/compose/database/model/ChatAttachment$State;
+}
+
+public final class mobi/giza/compose/database/model/ChatAttachmentKt {
+	public static final fun getVoiceNote (Lmobi/giza/compose/database/model/ChatAttachment;)Lmobi/giza/compose/nostr/media/voice/VoiceNoteMeta;
+	public static final fun isOggOpus (Lmobi/giza/compose/database/model/ChatAttachment;)Z
 }
 
 public final class mobi/giza/compose/database/model/ChatLinkPreview {
@@ -3923,17 +3936,19 @@ public final class mobi/giza/compose/database/model/ChatMessageRecipient {
 }
 
 public final class mobi/giza/compose/database/model/ChatPreferences {
-	public fun <init> (Ljava/lang/String;ZZ)V
-	public synthetic fun <init> (Ljava/lang/String;ZZILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (Ljava/lang/String;ZZF)V
+	public synthetic fun <init> (Ljava/lang/String;ZZFILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun component1 ()Ljava/lang/String;
 	public final fun component2 ()Z
 	public final fun component3 ()Z
-	public final fun copy (Ljava/lang/String;ZZ)Lmobi/giza/compose/database/model/ChatPreferences;
-	public static synthetic fun copy$default (Lmobi/giza/compose/database/model/ChatPreferences;Ljava/lang/String;ZZILjava/lang/Object;)Lmobi/giza/compose/database/model/ChatPreferences;
+	public final fun component4 ()F
+	public final fun copy (Ljava/lang/String;ZZF)Lmobi/giza/compose/database/model/ChatPreferences;
+	public static synthetic fun copy$default (Lmobi/giza/compose/database/model/ChatPreferences;Ljava/lang/String;ZZFILjava/lang/Object;)Lmobi/giza/compose/database/model/ChatPreferences;
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getGenerateLinkPreviews ()Z
 	public final fun getLinkPreviewNoticeAnswered ()Z
 	public final fun getUserPublicKey ()Ljava/lang/String;
+	public final fun getVoicePlaybackSpeed ()F
 	public fun hashCode ()I
 	public fun toString ()Ljava/lang/String;
 }
@@ -7152,8 +7167,8 @@ public final class mobi/giza/compose/database/model/Zap : mobi/giza/compose/data
 }
 
 public final class mobi/giza/compose/database/model/intermdiate/ChatRoomLastMessage {
-	public fun <init> (Ljava/lang/String;ZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/time/Instant;Ljava/lang/String;)V
-	public synthetic fun <init> (Ljava/lang/String;ZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/time/Instant;Ljava/lang/String;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (Ljava/lang/String;ZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/time/Instant;Ljava/lang/String;Ljava/lang/Integer;)V
+	public synthetic fun <init> (Ljava/lang/String;ZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/time/Instant;Ljava/lang/String;Ljava/lang/Integer;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun component1 ()Ljava/lang/String;
 	public final fun component2 ()Z
 	public final fun component3 ()Ljava/lang/String;
@@ -7161,8 +7176,9 @@ public final class mobi/giza/compose/database/model/intermdiate/ChatRoomLastMess
 	public final fun component5 ()Ljava/lang/String;
 	public final fun component6 ()Lkotlin/time/Instant;
 	public final fun component7 ()Ljava/lang/String;
-	public final fun copy (Ljava/lang/String;ZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/time/Instant;Ljava/lang/String;)Lmobi/giza/compose/database/model/intermdiate/ChatRoomLastMessage;
-	public static synthetic fun copy$default (Lmobi/giza/compose/database/model/intermdiate/ChatRoomLastMessage;Ljava/lang/String;ZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/time/Instant;Ljava/lang/String;ILjava/lang/Object;)Lmobi/giza/compose/database/model/intermdiate/ChatRoomLastMessage;
+	public final fun component8 ()Ljava/lang/Integer;
+	public final fun copy (Ljava/lang/String;ZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/time/Instant;Ljava/lang/String;Ljava/lang/Integer;)Lmobi/giza/compose/database/model/intermdiate/ChatRoomLastMessage;
+	public static synthetic fun copy$default (Lmobi/giza/compose/database/model/intermdiate/ChatRoomLastMessage;Ljava/lang/String;ZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/time/Instant;Ljava/lang/String;Ljava/lang/Integer;ILjava/lang/Object;)Lmobi/giza/compose/database/model/intermdiate/ChatRoomLastMessage;
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getContent ()Ljava/lang/String;
 	public final fun getCreatedAt ()Lkotlin/time/Instant;
@@ -7170,6 +7186,7 @@ public final class mobi/giza/compose/database/model/intermdiate/ChatRoomLastMess
 	public final fun getLinkPreviewTitle ()Ljava/lang/String;
 	public final fun getMessageType ()Ljava/lang/String;
 	public final fun getSenderPublicKey ()Ljava/lang/String;
+	public final fun getVoiceDurationSeconds ()Ljava/lang/Integer;
 	public fun hashCode ()I
 	public final fun isUserMessage ()Z
 	public fun toString ()Ljava/lang/String;
@@ -7288,7 +7305,8 @@ public final class mobi/giza/compose/database/model/intermdiate/LocalChatRoom {
 	public fun hashCode ()I
 	public final fun isNotesToSelf ()Z
 	public final fun lastChatMessagePreviewText ()Ljava/lang/String;
-	public final fun lastChatMessagePreviewText (Ljava/util/Map;)Ljava/lang/String;
+	public final fun lastChatMessagePreviewText (Ljava/util/Map;Ljava/lang/String;)Ljava/lang/String;
+	public static synthetic fun lastChatMessagePreviewText$default (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/util/Map;Ljava/lang/String;ILjava/lang/Object;)Ljava/lang/String;
 	public fun toString ()Ljava/lang/String;
 }
 
@@ -7836,6 +7854,7 @@ public final class mobi/giza/compose/database/repository/DatabaseChatRepository 
 	public fun setChatRoomBlossomServer (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun setChatRoomNotifications (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun setPeerToPeerFiles (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun setVoicePlaybackSpeed (Ljava/lang/String;FLkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun sharesSummary (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun signedGroupKeyStateEvent (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun softDeleteChatRoom (Lmobi/giza/compose/database/model/ChatRoom;Lkotlin/jvm/functions/Function0;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -7844,6 +7863,7 @@ public final class mobi/giza/compose/database/repository/DatabaseChatRepository 
 	public fun toggleReaction (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lmobi/giza/compose/database/model/ChatMessage;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun uninvitedFounders (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun updateChatRoomSubject (Ljava/lang/String;Ljava/lang/String;)Lmobi/giza/compose/database/model/ChatRoom;
+	public fun voicePlaybackSpeed (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 }
 
 public final class mobi/giza/compose/database/repository/DatabaseChatRepository$Companion {
@@ -13260,6 +13280,140 @@ public final class mobi/giza/compose/managers/WrittenOnlyRetention : mobi/giza/c
 	public fun isReleased (Lmobi/giza/compose/database/GizaDatabase;Lmobi/giza/compose/database/model/GiftWrapPayload;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 }
 
+public final class mobi/giza/compose/media/audio/OggOpus {
+	public static final field GRANULE_RATE I
+	public static final field INSTANCE Lmobi/giza/compose/media/audio/OggOpus;
+	public static final field MAX_FILE_BYTES I
+	public static final field VENDOR Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/media/audio/OggOpusReader {
+	public static final field INSTANCE Lmobi/giza/compose/media/audio/OggOpusReader;
+	public final fun read ([B)Lmobi/giza/compose/media/audio/OggOpusStream;
+}
+
+public final class mobi/giza/compose/media/audio/OggOpusReader$Malformed : java/lang/Exception {
+	public fun <init> (Ljava/lang/String;)V
+}
+
+public final class mobi/giza/compose/media/audio/OggOpusStream {
+	public fun <init> (IIILjava/util/List;J)V
+	public final fun getChannels ()I
+	public final fun getDurationMillis ()J
+	public final fun getFinalGranule ()J
+	public final fun getInputSampleRate ()I
+	public final fun getPackets ()Ljava/util/List;
+	public final fun getPlayableSamples ()J
+	public final fun getPreSkip ()I
+}
+
+public final class mobi/giza/compose/media/audio/OggOpusWriter {
+	public fun <init> (IIIII)V
+	public synthetic fun <init> (IIIIIILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun add ([BI)V
+	public final fun finish (Ljava/lang/Long;)[B
+	public static synthetic fun finish$default (Lmobi/giza/compose/media/audio/OggOpusWriter;Ljava/lang/Long;ILjava/lang/Object;)[B
+}
+
+public abstract interface class mobi/giza/compose/media/audio/OpusCodecs {
+	public static final field Companion Lmobi/giza/compose/media/audio/OpusCodecs$Companion;
+	public static final field DEFAULT_BITRATE I
+	public abstract fun decoder (I)Lmobi/giza/compose/media/audio/OpusDecoder;
+	public abstract fun encoder (II)Lmobi/giza/compose/media/audio/OpusEncoder;
+	public static synthetic fun encoder$default (Lmobi/giza/compose/media/audio/OpusCodecs;IIILjava/lang/Object;)Lmobi/giza/compose/media/audio/OpusEncoder;
+}
+
+public final class mobi/giza/compose/media/audio/OpusCodecs$Companion {
+	public static final field DEFAULT_BITRATE I
+}
+
+public final class mobi/giza/compose/media/audio/OpusCodecs$DefaultImpls {
+	public static synthetic fun encoder$default (Lmobi/giza/compose/media/audio/OpusCodecs;IIILjava/lang/Object;)Lmobi/giza/compose/media/audio/OpusEncoder;
+}
+
+public abstract interface class mobi/giza/compose/media/audio/OpusDecoder : java/lang/AutoCloseable {
+	public abstract fun decode ([B)[S
+	public abstract fun getChannels ()I
+}
+
+public abstract interface class mobi/giza/compose/media/audio/OpusEncoder : java/lang/AutoCloseable {
+	public abstract fun encode ([S)[B
+	public abstract fun getLookahead ()I
+	public abstract fun getSampleRate ()I
+}
+
+public final class mobi/giza/compose/media/audio/OpusPacket {
+	public static final field INSTANCE Lmobi/giza/compose/media/audio/OpusPacket;
+	public static final field MAX_SAMPLES I
+	public final fun samplesPerChannel ([B)Ljava/lang/Integer;
+}
+
+public final class mobi/giza/compose/media/audio/OpusPcmSource : java/lang/AutoCloseable {
+	public static final field Companion Lmobi/giza/compose/media/audio/OpusPcmSource$Companion;
+	public static final field PRE_ROLL_SAMPLES J
+	public fun <init> (Lmobi/giza/compose/media/audio/OggOpusStream;Lkotlin/jvm/functions/Function1;)V
+	public fun close ()V
+	public final fun framePeaks ()Ljava/util/List;
+	public final fun getDurationMillis ()J
+	public final fun getPosition ()J
+	public final fun getTotalSamples ()J
+	public final fun read ()[S
+	public final fun seek (J)V
+}
+
+public final class mobi/giza/compose/media/audio/OpusPcmSource$Companion {
+}
+
+public final class mobi/giza/compose/media/audio/RecordedVoice {
+	public fun <init> ([BJLmobi/giza/compose/nostr/media/voice/VoiceNoteMeta;)V
+	public final fun getBytes ()[B
+	public final fun getDurationMillis ()J
+	public final fun getMeta ()Lmobi/giza/compose/nostr/media/voice/VoiceNoteMeta;
+}
+
+public final class mobi/giza/compose/media/audio/TimeStretch {
+	public static final field Companion Lmobi/giza/compose/media/audio/TimeStretch$Companion;
+	public static final field MAX_PITCH_HZ I
+	public static final field MIN_PITCH_HZ I
+	public fun <init> (IF)V
+	public final fun flush ()[S
+	public final fun getSpeed ()F
+	public final fun process ([SI)[S
+	public static synthetic fun process$default (Lmobi/giza/compose/media/audio/TimeStretch;[SIILjava/lang/Object;)[S
+}
+
+public final class mobi/giza/compose/media/audio/TimeStretch$Companion {
+	public final fun getSPEEDS ()Ljava/util/List;
+}
+
+public final class mobi/giza/compose/media/audio/VoiceRecording {
+	public static final field Companion Lmobi/giza/compose/media/audio/VoiceRecording$Companion;
+	public static final field FRAMES_PER_SECOND I
+	public static final field MIN_MILLIS J
+	public fun <init> (Lmobi/giza/compose/media/audio/OpusEncoder;)V
+	public final fun finish ()Lmobi/giza/compose/media/audio/RecordedVoice;
+	public final fun getElapsedMillis ()J
+	public final fun getLevel ()F
+	public final fun getRecordedSamples ()J
+	public final fun getSampleRate ()I
+	public final fun isFull ()Z
+	public final fun write ([SI)V
+	public static synthetic fun write$default (Lmobi/giza/compose/media/audio/VoiceRecording;[SIILjava/lang/Object;)V
+}
+
+public final class mobi/giza/compose/media/audio/VoiceRecording$Companion {
+}
+
+public final class mobi/giza/compose/media/audio/Waveform {
+	public static final field INSTANCE Lmobi/giza/compose/media/audio/Waveform;
+	public static final field SILENCE F
+	public final fun fromPcm ([SII)Ljava/util/List;
+	public static synthetic fun fromPcm$default (Lmobi/giza/compose/media/audio/Waveform;[SIIILjava/lang/Object;)Ljava/util/List;
+	public final fun fromPeaks (Ljava/util/List;I)Ljava/util/List;
+	public final fun peakOf ([SII)F
+	public static synthetic fun peakOf$default (Lmobi/giza/compose/media/audio/Waveform;[SIIILjava/lang/Object;)F
+}
+
 public abstract interface class mobi/giza/compose/mesh/BitchatRelays {
 	public abstract fun inbox (Ljava/lang/String;Ljava/util/List;J)Lkotlinx/coroutines/flow/Flow;
 	public abstract fun publish (Lcom/vitorpamplona/quartz/nip01Core/core/Event;Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -18037,6 +18191,7 @@ public final class mobi/giza/compose/nostr/media/AttachmentSweeper$Swept {
 }
 
 public abstract interface class mobi/giza/compose/nostr/media/AttachmentTransfers {
+	public fun markPlayed (Lmobi/giza/compose/database/model/ChatAttachment;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun progress (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun read (Lmobi/giza/compose/database/model/ChatAttachment;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun retry (Lmobi/giza/compose/database/model/ChatAttachment;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -18045,6 +18200,7 @@ public abstract interface class mobi/giza/compose/nostr/media/AttachmentTransfer
 }
 
 public final class mobi/giza/compose/nostr/media/AttachmentTransfers$DefaultImpls {
+	public static fun markPlayed (Lmobi/giza/compose/nostr/media/AttachmentTransfers;Lmobi/giza/compose/database/model/ChatAttachment;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun send$default (Lmobi/giza/compose/nostr/media/AttachmentTransfers;Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lmobi/giza/compose/nostr/media/OutgoingFile;Ljava/lang/String;Lmobi/giza/compose/nostr/media/AttachmentReply;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 }
 
@@ -18164,8 +18320,8 @@ public final class mobi/giza/compose/nostr/media/EncryptedAttachment {
 	public final fun getNip17Cipher ()Lcom/vitorpamplona/crypto/aes/AESGCM;
 	public final fun getNonce ()[B
 	public final fun getPlaintextSha256 ()[B
-	public final fun imetaTag (Ljava/util/List;Ljava/lang/String;Ljava/lang/String;)[Ljava/lang/String;
-	public static synthetic fun imetaTag$default (Lmobi/giza/compose/nostr/media/EncryptedAttachment;Ljava/util/List;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)[Ljava/lang/String;
+	public final fun imetaTag (Ljava/util/List;Ljava/lang/String;Ljava/lang/String;Lmobi/giza/compose/nostr/media/voice/VoiceNoteMeta;)[Ljava/lang/String;
+	public static synthetic fun imetaTag$default (Lmobi/giza/compose/nostr/media/EncryptedAttachment;Ljava/util/List;Ljava/lang/String;Ljava/lang/String;Lmobi/giza/compose/nostr/media/voice/VoiceNoteMeta;ILjava/lang/Object;)[Ljava/lang/String;
 }
 
 public final class mobi/giza/compose/nostr/media/FetchContext {
@@ -18259,6 +18415,7 @@ public final class mobi/giza/compose/nostr/media/MediaRuntime : mobi/giza/compos
 	public synthetic fun <init> (Lmobi/giza/compose/database/GizaDatabase;Lmobi/giza/compose/repository/ChatRepository;Lkotlin/jvm/functions/Function0;Ljava/lang/String;Lkotlinx/coroutines/CoroutineScope;Lio/ktor/client/HttpClient;Lkotlin/jvm/functions/Function3;JLkotlin/jvm/functions/Function0;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public synthetic fun <init> (Lmobi/giza/compose/database/GizaDatabase;Lmobi/giza/compose/repository/ChatRepository;Lkotlin/jvm/functions/Function0;Ljava/lang/String;Lkotlinx/coroutines/CoroutineScope;Lio/ktor/client/HttpClient;Lkotlin/jvm/functions/Function3;JLkotlin/jvm/functions/Function0;Lkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun getDirectory ()Ljava/lang/String;
+	public fun markPlayed (Lmobi/giza/compose/database/model/ChatAttachment;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun progress (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun read (Lmobi/giza/compose/database/model/ChatAttachment;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun retry (Lmobi/giza/compose/database/model/ChatAttachment;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -18406,10 +18563,12 @@ public final class mobi/giza/compose/nostr/media/Orientation$Pixels {
 }
 
 public final class mobi/giza/compose/nostr/media/OutgoingFile {
-	public fun <init> ([BLjava/lang/String;Ljava/lang/String;)V
+	public fun <init> ([BLjava/lang/String;Ljava/lang/String;Lmobi/giza/compose/nostr/media/voice/VoiceNoteMeta;)V
+	public synthetic fun <init> ([BLjava/lang/String;Ljava/lang/String;Lmobi/giza/compose/nostr/media/voice/VoiceNoteMeta;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun getBytes ()[B
 	public final fun getFilename ()Ljava/lang/String;
 	public final fun getMediaType ()Ljava/lang/String;
+	public final fun getVoice ()Lmobi/giza/compose/nostr/media/voice/VoiceNoteMeta;
 }
 
 public final class mobi/giza/compose/nostr/media/PeerSignal {
@@ -18648,6 +18807,40 @@ public final class mobi/giza/compose/nostr/media/Torrents {
 
 public abstract interface class mobi/giza/compose/nostr/media/WrapPublisher {
 	public abstract fun publish (Lcom/vitorpamplona/quartz/nip01Core/core/Event;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
+public final class mobi/giza/compose/nostr/media/voice/VoiceNoteMeta {
+	public static final field Companion Lmobi/giza/compose/nostr/media/voice/VoiceNoteMeta$Companion;
+	public static final field DURATION Ljava/lang/String;
+	public static final field FILENAME Ljava/lang/String;
+	public static final field MAX_AMPLITUDE I
+	public static final field MAX_DURATION_SECONDS I
+	public static final field MAX_RECORDING_SECONDS I
+	public static final field MAX_WAVEFORM_VALUES I
+	public static final field MEDIA_TYPE Ljava/lang/String;
+	public static final field WAVEFORM Ljava/lang/String;
+	public static final field WAVEFORM_SLICES I
+	public fun <init> (ILjava/util/List;)V
+	public final fun appendTo ([Ljava/lang/String;)[Ljava/lang/String;
+	public final fun component1 ()I
+	public final fun component2 ()Ljava/util/List;
+	public final fun copy (ILjava/util/List;)Lmobi/giza/compose/nostr/media/voice/VoiceNoteMeta;
+	public static synthetic fun copy$default (Lmobi/giza/compose/nostr/media/voice/VoiceNoteMeta;ILjava/util/List;ILjava/lang/Object;)Lmobi/giza/compose/nostr/media/voice/VoiceNoteMeta;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun fileMessageTags ()Ljava/util/List;
+	public final fun getDurationSeconds ()I
+	public final fun getWaveform ()Ljava/util/List;
+	public fun hashCode ()I
+	public final fun imetaFields ()Ljava/util/List;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/nostr/media/voice/VoiceNoteMeta$Companion {
+	public final fun clock (I)Ljava/lang/String;
+	public final fun fromFileMessageTags ([[Ljava/lang/String;)Lmobi/giza/compose/nostr/media/voice/VoiceNoteMeta;
+	public final fun fromImeta ([Ljava/lang/String;)Lmobi/giza/compose/nostr/media/voice/VoiceNoteMeta;
+	public final fun of (JLjava/util/List;)Lmobi/giza/compose/nostr/media/voice/VoiceNoteMeta;
+	public final fun parse (Ljava/lang/String;Ljava/lang/String;)Lmobi/giza/compose/nostr/media/voice/VoiceNoteMeta;
 }
 
 public final class mobi/giza/compose/nostr/storedsecret/StoredSecretDeal {
@@ -18987,8 +19180,8 @@ public final class mobi/giza/compose/notifications/NotificationClassifier {
 
 public final class mobi/giza/compose/notifications/NotificationContent {
 	public static final field INSTANCE Lmobi/giza/compose/notifications/NotificationContent;
-	public final fun build (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lmobi/giza/compose/notifications/NotificationCategory;Ljava/util/List;ZLjava/lang/String;Lmobi/giza/compose/notifications/NotificationStrings;Ljava/util/Map;)Lmobi/giza/compose/notifications/RoomNotification;
-	public static synthetic fun build$default (Lmobi/giza/compose/notifications/NotificationContent;Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lmobi/giza/compose/notifications/NotificationCategory;Ljava/util/List;ZLjava/lang/String;Lmobi/giza/compose/notifications/NotificationStrings;Ljava/util/Map;ILjava/lang/Object;)Lmobi/giza/compose/notifications/RoomNotification;
+	public final fun build (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lmobi/giza/compose/notifications/NotificationCategory;Ljava/util/List;ZLjava/lang/String;Lmobi/giza/compose/notifications/NotificationStrings;Ljava/util/Map;Ljava/util/Map;)Lmobi/giza/compose/notifications/RoomNotification;
+	public static synthetic fun build$default (Lmobi/giza/compose/notifications/NotificationContent;Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lmobi/giza/compose/notifications/NotificationCategory;Ljava/util/List;ZLjava/lang/String;Lmobi/giza/compose/notifications/NotificationStrings;Ljava/util/Map;Ljava/util/Map;ILjava/lang/Object;)Lmobi/giza/compose/notifications/RoomNotification;
 	public final fun merge (Lmobi/giza/compose/notifications/RoomNotification;Lmobi/giza/compose/notifications/RoomNotification;)Lmobi/giza/compose/notifications/RoomNotification;
 	public final fun roomTitle (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lmobi/giza/compose/notifications/NotificationStrings;)Ljava/lang/String;
 	public final fun senderName (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/lang/String;)Ljava/lang/String;
@@ -19101,18 +19294,21 @@ public final class mobi/giza/compose/notifications/NotificationSettingsStore {
 }
 
 public final class mobi/giza/compose/notifications/NotificationStrings {
-	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/jvm/functions/Function1;)V
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun component1 ()Ljava/lang/String;
 	public final fun component2 ()Ljava/lang/String;
 	public final fun component3 ()Ljava/lang/String;
 	public final fun component4 ()Lkotlin/jvm/functions/Function1;
-	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/jvm/functions/Function1;)Lmobi/giza/compose/notifications/NotificationStrings;
-	public static synthetic fun copy$default (Lmobi/giza/compose/notifications/NotificationStrings;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lmobi/giza/compose/notifications/NotificationStrings;
+	public final fun component5 ()Lkotlin/jvm/functions/Function1;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;)Lmobi/giza/compose/notifications/NotificationStrings;
+	public static synthetic fun copy$default (Lmobi/giza/compose/notifications/NotificationStrings;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)Lmobi/giza/compose/notifications/NotificationStrings;
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getMoreMessages ()Lkotlin/jvm/functions/Function1;
 	public final fun getNewMessage ()Ljava/lang/String;
 	public final fun getNoteToSelf ()Ljava/lang/String;
 	public final fun getUnknownSender ()Ljava/lang/String;
+	public final fun getVoiceMessage ()Lkotlin/jvm/functions/Function1;
 	public fun hashCode ()I
 	public fun toString ()Ljava/lang/String;
 }
@@ -19419,6 +19615,7 @@ public abstract interface class mobi/giza/compose/repository/ChatRepository {
 	public fun setChatRoomBlossomServer (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun setChatRoomNotifications (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun setPeerToPeerFiles (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun setVoicePlaybackSpeed (Ljava/lang/String;FLkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun sharesSummary (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun signedGroupKeyStateEvent (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun softDeleteChatRoom (Lmobi/giza/compose/database/model/ChatRoom;Lkotlin/jvm/functions/Function0;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -19427,6 +19624,7 @@ public abstract interface class mobi/giza/compose/repository/ChatRepository {
 	public fun toggleReaction (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lmobi/giza/compose/database/model/ChatMessage;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun uninvitedFounders (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun updateChatRoomSubject (Ljava/lang/String;Ljava/lang/String;)Lmobi/giza/compose/database/model/ChatRoom;
+	public fun voicePlaybackSpeed (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 }
 
 public final class mobi/giza/compose/repository/ChatRepository$Companion {
@@ -19490,7 +19688,9 @@ public final class mobi/giza/compose/repository/ChatRepository$DefaultImpls {
 	public static fun setChatRoomBlossomServer (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static fun setChatRoomNotifications (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static fun setPeerToPeerFiles (Lmobi/giza/compose/repository/ChatRepository;Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static fun setVoicePlaybackSpeed (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;FLkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static fun toggleReaction (Lmobi/giza/compose/repository/ChatRepository;Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lmobi/giza/compose/database/model/ChatMessage;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static fun voicePlaybackSpeed (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 }
 
 public abstract interface class mobi/giza/compose/repository/ConfederationRepository {

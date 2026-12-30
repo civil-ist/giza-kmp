@@ -1814,4 +1814,37 @@
     <string name="create_shared_key_handled_on_another_device">New key ceremonies are handled on another linked device. Start the ceremony from that device.</string>
     <string name="shares_handled_on_device">Share rotation and repair are handled on %1$s.</string>
     <string name="shares_handled_on_another_device">Share rotation and repair are handled on another linked device.</string>
+    <!-- Voice messages (docs/voice-messages.md) -->
+    <string name="voice_message">Voice message</string>
+    <string name="record_voice_message">Record a voice message</string>
+    <string name="hold_to_record_release_to_send">Hold to record, release to send</string>
+    <string name="slide_to_cancel">Slide to cancel</string>
+    <string name="slide_up_to_lock">Slide up to lock</string>
+    <string name="recording_voice_message">Recording</string>
+    <string name="stop_recording">Stop recording</string>
+    <string name="delete_voice_message">Delete voice message</string>
+    <string name="send_voice_message">Send voice message</string>
+    <string name="play_voice_message">Play voice message</string>
+    <string name="pause_voice_message">Pause voice message</string>
+    <string name="discard_voice_message_question">Discard voice message?</string>
+    <string name="discard_voice_message_body">What you recorded hasn't been sent.</string>
+    <string name="discard">Discard</string>
+    <string name="keep">Keep</string>
+    <string name="microphone_not_allowed">%1$s needs the microphone to record a voice message. You can allow it in your device's settings.</string>
+    <string name="no_microphone">No microphone could be opened</string>
+    <string name="cannot_record_during_call">A voice message can't be recorded during a call</string>
+    <string name="could_not_send_voice_message">Couldn't send the voice message: %1$s</string>
+    <string name="voice_message_could_not_be_recorded">The voice message could not be recorded</string>
+    <string name="before_you_send_a_voice_message">Before you send a voice message</string>
+    <string name="voice_disclosure_continue">Continue</string>
+    <string name="voice_message_described">Voice message, %1$s</string>
+    <string name="voice_message_described_not_played">Voice message, %1$s, not played</string>
+    <string name="voice_message_position">Position in voice message</string>
+    <string name="voice_message_cannot_play_here">This voice message can't be played on this device</string>
+    <string name="voice_message_could_not_play">The voice message could not be played</string>
+    <string name="playback_speed">Playback speed, %1$s</string>
+    <string name="speed_times">%1$s×</string>
+    <string name="voice_message_preview">Voice message · %1$s</string>
+    <string name="now_playing">Now playing</string>
+    <string name="stop_playback">Stop playing</string>
 </resources>

@@ -1255,6 +1255,13 @@ class DatabaseChatRepository(
         )
     }
 
+    override suspend fun voicePlaybackSpeed(userPublicKey: HexKey): Float =
+        database.chatPreferencesDao().get(userPublicKey)?.voicePlaybackSpeed ?: 1f
+
+    override suspend fun setVoicePlaybackSpeed(userPublicKey: HexKey, speed: Float) {
+        database.chatPreferencesDao().setVoicePlaybackSpeed(userPublicKey, speed)
+    }
+
     /**
      * A message carrying files: `imeta` tags on a kind-9 message in a Marmot room, a kind-15 file
      * message in a NIP-17 room (docs/p2p-media-webtorrent.md, Phase 5). Queued exactly as a

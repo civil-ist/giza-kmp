@@ -80,6 +80,9 @@ class AttachmentReceivingJvmTest {
         }
         override suspend fun stopSeeding(messageEventId: HexKey, position: Int) = Unit
         override suspend fun deleteByMessage(messageEventId: HexKey) = 0
+        override suspend fun markPlayed(messageEventId: HexKey, position: Int, at: Instant) {
+            rows.replaceAll { if (it.messageEventId == messageEventId && it.position == position && it.playedAt == null) it.copy(playedAt = at) else it }
+        }
         override suspend fun existsByMessageEventId(messageEventId: HexKey) =
             rows.any { it.messageEventId.equals(messageEventId, ignoreCase = true) }
         override suspend fun rekeyMessageEventId(oldId: HexKey, newId: HexKey): Int {

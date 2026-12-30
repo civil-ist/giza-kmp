@@ -1,6 +1,7 @@
 package mobi.giza.compose.ui.view.model
 
 import kotlinx.coroutines.flow.retryWhen
+import mobi.giza.compose.database.model.voiceNote
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
@@ -96,6 +97,10 @@ class ChatMessageListViewModel(
     /** [message]'s files, keyed as its reactions are: the inner event id, or the rumor's. */
     fun attachmentsOf(message: LocalChatMessage): List<mobi.giza.compose.database.model.ChatAttachment> =
         ChatReactions.targetEventIdFor(message.chatMessage)?.let { attachmentsByEventId[it.lowercase()] }.orEmpty()
+
+    /** [message]'s voice message, when it is one, for a quote of it to name (docs/voice-messages.md, Phase 6). */
+    fun voiceNoteOf(message: LocalChatMessage): mobi.giza.compose.nostr.media.voice.VoiceNoteMeta? =
+        attachmentsOf(message).firstNotNullOfOrNull { it.voiceNote }
 
     /** Whether [message] is files with no words of its own, which have nothing to show but the files. */
     fun isFileMessageWithoutCaption(message: LocalChatMessage): Boolean =
@@ -904,6 +909,89 @@ class ChatMessageListViewModel(
         }
     }
 
+    /**
+     * Sends a voice message recorded in the composer (docs/voice-messages.md, D4). It goes as a
+     * file does, with no caption: the text field was empty for the microphone to show. [onDone]
+     * gets null once it is queued, or the reason it could not be sent.
+     */
+    fun sendVoice(
+        recorded: mobi.giza.compose.media.audio.RecordedVoice,
+        threadRootEventId: HexKey? = null,
+        onDone: (String?) -> Unit,
+    ) {
+        val transfers = transfers ?: return onDone(null)
+        if (isSendingFile) return onDone(VOICE_ALREADY_SENDING)
+        if (threadRootEventId == null && directMessageRecipient != null) return onDone(FILES_ARE_NOT_PRIVATE)
+        val replyTarget = if (threadRootEventId == null) replyingToMessage else null
+        val replyTo = mobi.giza.compose.nostr.media.AttachmentReply(
+            eventId = replyTarget?.let { ChatReactions.targetEventIdFor(it.chatMessage) },
+            messageId = replyTarget?.chatMessage?.id,
+            threadRootEventId = threadRootEventId?.let { ChatThreads.normalizeEventIdOrNull(it) },
+        ).takeIf { it.eventId != null || it.threadRootEventId != null }
+        val file = mobi.giza.compose.nostr.media.OutgoingFile(
+            bytes = recorded.bytes,
+            filename = mobi.giza.compose.nostr.media.voice.VoiceNoteMeta.FILENAME,
+            mediaType = mobi.giza.compose.nostr.media.voice.VoiceNoteMeta.MEDIA_TYPE,
+            voice = recorded.meta,
+        )
+        isSendingFile = true
+        viewModelScope.launch(Dispatchers.IO) {
+            val failure = runCatching { transfers.send(localChatRoom, file, "", replyTo) }
+                .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it else logger.w(throwable = it) { "Could not send a voice message" } }
+                .exceptionOrNull()
+            withContext(Dispatchers.Main) {
+                isSendingFile = false
+                if (failure == null && replyTarget != null && replyingToMessage?.chatMessage?.id == replyTarget.chatMessage.id) {
+                    replyingToMessage = null
+                }
+                onDone(failure?.let { it.message ?: it::class.simpleName ?: "Unknown error" })
+            }
+        }
+    }
+
+    /** How fast voice messages play here: this identity's preference (docs/voice-messages.md, D6). */
+    var voiceSpeed: Float by mutableStateOf(1f)
+        private set
+
+    /** Reads the saved speed; the screen calls this once as it opens. */
+    fun loadVoiceSpeed() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val saved = runCatching { chatRepository.voicePlaybackSpeed(localChatRoom.chatRoom.userPublicKey) }.getOrDefault(1f)
+            withContext(Dispatchers.Main) { voiceSpeed = saved }
+        }
+    }
+
+    /** The next of the offered speeds, saved for every chat. */
+    fun cycleVoiceSpeed() {
+        val speeds = mobi.giza.compose.media.audio.TimeStretch.SPEEDS
+        val next = speeds[(speeds.indexOf(voiceSpeed) + 1).mod(speeds.size)]
+        voiceSpeed = next
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { chatRepository.setVoicePlaybackSpeed(localChatRoom.chatRoom.userPublicKey, next) }
+        }
+    }
+
+    /** Records that a voice message was played on this device; nobody else is told. */
+    fun markPlayed(attachment: mobi.giza.compose.database.model.ChatAttachment) {
+        if (attachment.isOwn || attachment.playedAt != null) return
+        val transfers = transfers ?: return
+        viewModelScope.launch(Dispatchers.IO) { runCatching { transfers.markPlayed(attachment) } }
+    }
+
+    /**
+     * The voice message to play when the one under [key] ends: the next in this chat, if it is
+     * someone else's, here, and not yet played (D6). Null otherwise, and playback stops.
+     */
+    fun nextVoiceAfter(key: String): mobi.giza.compose.database.model.ChatAttachment? {
+        val ordered = attachmentsByEventId.values.flatten().sortedWith(compareBy({ it.sentAt }, { it.messageEventId }, { it.position }))
+        val index = ordered.indexOfFirst { mobi.giza.compose.ui.audio.VoicePlayback.keyOf(it) == key }
+        if (index < 0) return null
+        val next = ordered.getOrNull(index + 1) ?: return null
+        val playable = next.voiceNote != null && !next.isOwn && next.playedAt == null &&
+            next.state == mobi.giza.compose.database.model.ChatAttachment.State.AVAILABLE
+        return next.takeIf { playable }
+    }
+
     /** Asks again for a file no source had. */
     fun retryAttachment(attachment: mobi.giza.compose.database.model.ChatAttachment) {
         val transfers = transfers ?: return
@@ -1193,6 +1281,9 @@ class ChatMessageListViewModel(
 
         /** Why a file cannot go to one member: a reason, as a send's failure is. */
         const val FILES_ARE_NOT_PRIVATE = "a file cannot be sent privately to one member yet"
+
+        /** Why a voice message waits: the file before it is still going. */
+        const val VOICE_ALREADY_SENDING = "another file is still being sent"
 
         /** How often the screen asks the engine how its transfers are going. */
         private const val TRANSFER_POLL_MILLIS = 2_000L

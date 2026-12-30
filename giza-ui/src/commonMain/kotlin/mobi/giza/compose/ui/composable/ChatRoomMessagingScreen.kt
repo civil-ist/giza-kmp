@@ -75,6 +75,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -90,6 +91,9 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import mobi.giza.compose.ui.composable.widgets.UiTestTags
@@ -152,6 +156,7 @@ import kotlinx.coroutines.delay
 import mobi.giza.compose.ui.theme.spacing
 import mobi.giza.compose.ui.composable.widgets.Decorative
 import mobi.giza.compose.resources.Res
+import mobi.giza.compose.resources.voice_message_preview
 import org.jetbrains.compose.resources.stringResource
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material3.AlertDialog
@@ -165,6 +170,20 @@ import mobi.giza.compose.nostr.media.AttachmentSender
 import mobi.giza.compose.nostr.media.MediaLifetimes
 import mobi.giza.compose.nostr.media.OutgoingFile
 import mobi.giza.compose.ui.platform.rememberLocalNetworkPermission
+import mobi.giza.compose.ui.platform.rememberMicrophonePermission
+import mobi.giza.compose.ui.platform.audio.rememberPlatformAudio
+import mobi.giza.compose.ui.audio.VoiceRecorder
+import mobi.giza.compose.ui.audio.VoicePlayback
+import mobi.giza.compose.ui.composable.widgets.chat.VoiceMiniPlayer
+import mobi.giza.compose.ui.composable.widgets.chat.DiscardVoiceDialog
+import mobi.giza.compose.ui.composable.widgets.chat.VoiceComposer
+import mobi.giza.compose.ui.composable.widgets.chat.VoiceDisclosureDialog
+import mobi.giza.compose.ui.composable.widgets.chat.VoiceHint
+import mobi.giza.compose.ui.composable.widgets.chat.VoiceLockChip
+import mobi.giza.compose.ui.composable.widgets.chat.VoiceMicButton
+import mobi.giza.compose.ui.composable.widgets.chat.VoiceRecordingBar
+import mobi.giza.compose.ui.composable.widgets.chat.microphoneNotAllowedMessage
+import mobi.giza.compose.ui.composable.widgets.chat.rememberVoiceComposer
 import mobi.giza.compose.resources.attach_file
 import mobi.giza.compose.resources.before_you_send_a_file
 import mobi.giza.compose.resources.choose_a_file
@@ -303,6 +322,33 @@ fun ChatRoomMessagingScreen(
                     chatMessageListViewModel.initiate()
                 }
 
+                // Voice messages (docs/voice-messages.md, D6): the saved speed, and when one ends,
+                // the next unplayed one someone sent plays. Leaving the chat stops what it played.
+                LaunchedEffect(chatMessageListViewModel) { chatMessageListViewModel.loadVoiceSpeed() }
+                LaunchedEffect(chatMessageListViewModel.voiceSpeed) { VoicePlayback.player?.speed = chatMessageListViewModel.voiceSpeed }
+                val voiceScope = rememberCoroutineScope()
+                DisposableEffect(chatMessageListViewModel) {
+                    val player = VoicePlayback.player
+                    val playNext: (String) -> Unit = { finishedKey ->
+                        voiceScope.launch {
+                            val next = chatMessageListViewModel.nextVoiceAfter(finishedKey) ?: return@launch
+                            player?.speed = chatMessageListViewModel.voiceSpeed
+                            player?.play(VoicePlayback.keyOf(next)) { chatMessageListViewModel.readAttachment(next) }
+                        }
+                    }
+                    player?.onFinished = playNext
+                    onDispose {
+                        // In a wide window the next chat may already have taken the player over:
+                        // only what this chat set up, and only what this chat played, is undone.
+                        if (player?.onFinished === playNext) player.onFinished = null
+                        val playing = player?.state?.value?.key
+                        val ours = chatMessageListViewModel.attachmentsByEventId.values.any { files ->
+                            files.any { VoicePlayback.keyOf(it) == playing }
+                        }
+                        if (ours) player?.stop()
+                    }
+                }
+
                 LaunchedEffect(chatMessageListViewModel) {
                     savedThreadRoot?.let(chatMessageListViewModel::openThread)
                     snapshotFlow { chatMessageListViewModel.activeThreadRootEventId }
@@ -416,6 +462,7 @@ fun ChatRoomMessagingScreen(
                                 }
                                 HorizontalDivider()
                             }
+                            VoiceMiniPlayer(Modifier.fillMaxWidth())
                             Column(
                                 modifier = Modifier
                                     .weight(1f)
@@ -856,10 +903,15 @@ internal fun ChatMessageComposer(
         if (directMessageRecipient == null && replyingToMessage != null) {
             val replyAuthor = replyingToMessage.profile?.humanReadableNameOrPubkey()
                 ?: viewModel.nameFor(replyingToMessage.chatMessage.senderPublicKey)
-            val replySnippet = ChatReplies.formatQuotePreview(
-                content = replyingToMessage.chatMessage.content,
-                resolveName = viewModel::nameFor,
-            )
+            val replyVoice = replyingToMessage.takeIf { it.chatMessage.content.isBlank() }?.let(viewModel::voiceNoteOf)
+            val replySnippet = if (replyVoice != null) {
+                stringResource(Res.string.voice_message_preview, mobi.giza.compose.nostr.media.voice.VoiceNoteMeta.clock(replyVoice.durationSeconds))
+            } else {
+                ChatReplies.formatQuotePreview(
+                    content = replyingToMessage.chatMessage.content,
+                    resolveName = viewModel::nameFor,
+                )
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1161,6 +1213,53 @@ internal fun ChatMessageComposer(
             val fileScope = rememberCoroutineScope()
             val notifyFile = rememberNotifier(fileScope)
             val localNetworkPermission = rememberLocalNetworkPermission()
+            // A voice message (docs/voice-messages.md, D4): recorded here, sent as a file is.
+            val microphone = rememberMicrophonePermission()
+            val microphoneDenied = microphoneNotAllowedMessage()
+            var showVoiceDisclosure by remember { mutableStateOf(false) }
+            // Per chat: the disclosure is about this chat's peers (D7).
+            var voiceDisclosureSeen by remember(viewModel) { mutableStateOf(false) }
+            // What the press that opened the disclosure would have done, run once it is answered.
+            var afterVoiceDisclosure by remember { mutableStateOf<(() -> Unit)?>(null) }
+            var showDiscardVoice by remember { mutableStateOf(false) }
+            var composerWidth by remember { mutableStateOf(0) }
+            val voice: VoiceComposer? = if (viewModel.canSendFiles) {
+                rememberVoiceComposer(
+                    audio = rememberPlatformAudio(),
+                    send = { recorded, done ->
+                        if (!localNetworkPermission.granted) localNetworkPermission.request()
+                        viewModel.sendVoice(recorded, threadRootEventId, done)
+                    },
+                    isBusy = { viewModel.isSendingFile },
+                    notify = notifyFile,
+                )
+            } else {
+                null
+            }
+            // The first time in a chat, what peer to peer costs; then the microphone's permission.
+            val askForMicrophone: (() -> Unit) -> Unit = { then ->
+                microphone.request { granted -> if (granted) then() else notifyFile(microphoneDenied) }
+            }
+            val voiceGate: (() -> Unit) -> Unit = { then ->
+                if (!viewModel.hasSentAFileHere && !voiceDisclosureSeen) {
+                    afterVoiceDisclosure = then
+                    showVoiceDisclosure = true
+                } else {
+                    askForMicrophone(then)
+                }
+            }
+            val voiceBackState = rememberNavigationEventState(NavigationEventInfo.None)
+            NavigationBackHandler(
+                state = voiceBackState,
+                isBackEnabled = voice?.state == VoiceRecorder.State.Locked || voice?.state == VoiceRecorder.State.Draft,
+                onBackCompleted = {
+                    if (voice != null && voice.elapsedMillis >= VoiceComposer.CONFIRM_DISCARD_MILLIS) {
+                        showDiscardVoice = true
+                    } else {
+                        voice?.dispatch(VoiceRecorder.Event.Delete)
+                    }
+                },
+            )
             val filePicker = rememberFilePickerLauncher { picked ->
                 if (picked == null) return@rememberFilePickerLauncher
                 fileScope.launch {
@@ -1186,6 +1285,7 @@ internal fun ChatMessageComposer(
                 }
             }
             val pickFile = { filePicker.launch() }
+            Box(modifier = Modifier.fillMaxWidth().onSizeChanged { composerWidth = it.width }) {
             OutlinedTextField(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1327,13 +1427,16 @@ internal fun ChatMessageComposer(
                                 }
                             }
                         }
-                        if (textFieldState.text.isEmpty()) {
-                            IconButton(onClick = {}) {
-                                Icon(
-                                    Icons.Default.Mic,
-                                    contentDescription = "Voice",
-                                )
-                            }
+                        if (textFieldState.text.isEmpty() && voice != null) {
+                            val density = LocalDensity.current
+                            VoiceMicButton(
+                                voice = voice,
+                                holdToRecord = !isDesktop,
+                                cancelDistance = with(density) { (composerWidth * VoiceRecorder.CANCEL_FRACTION).toDp() }
+                                    .coerceAtLeast(MaterialTheme.spacing.space900),
+                                lockDistance = MaterialTheme.spacing.space900,
+                                gate = voiceGate,
+                            )
                         } else {
                             IconButton(
                                 onClick = onSend,
@@ -1348,6 +1451,53 @@ internal fun ChatMessageComposer(
                     }
                 },
             )
+            if (voice != null) {
+                when (val state = voice.state) {
+                    VoiceRecorder.State.Idle -> Unit
+                    // Held: the microphone stays uncovered under the finger, with the lock above it.
+                    is VoiceRecorder.State.Holding -> {
+                        VoiceRecordingBar(voice, Modifier.matchParentSize().padding(end = MaterialTheme.spacing.space600))
+                        VoiceLockChip(
+                            lockProgress = state.lockProgress,
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(end = MaterialTheme.spacing.space50)
+                                .offset(y = -(MaterialTheme.spacing.space900 + MaterialTheme.spacing.space400 * state.lockProgress)),
+                        )
+                    }
+                    else -> VoiceRecordingBar(voice, Modifier.matchParentSize())
+                }
+                if (voice.hintShowing) {
+                    VoiceHint(Modifier.align(Alignment.TopEnd).offset(y = -MaterialTheme.spacing.space600))
+                }
+            }
+            }
+            if (showVoiceDisclosure) {
+                VoiceDisclosureDialog(
+                    onContinue = {
+                        showVoiceDisclosure = false
+                        voiceDisclosureSeen = true
+                        // On to the microphone, then what was pressed: a click records hands-free;
+                        // a hold whose finger has lifted does nothing, and the next press records.
+                        val then = afterVoiceDisclosure ?: {}
+                        afterVoiceDisclosure = null
+                        askForMicrophone(then)
+                    },
+                    onDismiss = {
+                        showVoiceDisclosure = false
+                        afterVoiceDisclosure = null
+                    },
+                )
+            }
+            if (showDiscardVoice && voice != null) {
+                DiscardVoiceDialog(
+                    onDiscard = {
+                        showDiscardVoice = false
+                        voice.dispatch(VoiceRecorder.Event.Delete)
+                    },
+                    onKeep = { showDiscardVoice = false },
+                )
+            }
             if (showFileDisclosure) {
                 AlertDialog(
                     onDismissRequest = { showFileDisclosure = false },

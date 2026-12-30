@@ -145,6 +145,10 @@ interface ChatAttachmentDao {
     @Query("UPDATE ChatAttachment SET seedingEndsAt = NULL WHERE messageEventId = :messageEventId AND position = :position")
     suspend fun stopSeeding(messageEventId: HexKey, position: Int)
 
+    /** The first time this device played a voice message (docs/voice-messages.md, D6); never moves later. */
+    @Query("UPDATE ChatAttachment SET playedAt = :at WHERE messageEventId = :messageEventId AND position = :position AND playedAt IS NULL")
+    suspend fun markPlayed(messageEventId: HexKey, position: Int, at: Instant)
+
     @Query("DELETE FROM ChatAttachment WHERE messageEventId = :messageEventId")
     suspend fun deleteByMessage(messageEventId: HexKey): Int
 

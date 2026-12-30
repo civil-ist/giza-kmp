@@ -43,8 +43,16 @@ object AttachmentPlans {
 /** Where in the conversation a file goes: the message it answers, and its thread. */
 data class AttachmentReply(val eventId: HexKey?, val messageId: Long?, val threadRootEventId: HexKey?)
 
-/** A file a person chose to send. */
-class OutgoingFile(val bytes: ByteArray, val filename: String, val mediaType: String)
+/**
+ * A file a person chose to send. [voice] marks a voice message recorded in the composer, whose
+ * duration and waveform go with it (docs/voice-messages.md, D2).
+ */
+class OutgoingFile(
+    val bytes: ByteArray,
+    val filename: String,
+    val mediaType: String,
+    val voice: mobi.giza.compose.nostr.media.voice.VoiceNoteMeta? = null,
+)
 
 /**
  * Sends one file into a chat. docs/p2p-media-webtorrent.md, Phase 5.
@@ -119,7 +127,7 @@ class AttachmentSender(
         // Held until the row that names them is recorded, so the sweeper does not take a file
         // another attachment shares while this one has no row yet.
         return MediaFileClaims.holding(listOf(ciphertextPath, ownCopy)) {
-            sendHeld(room, caption, isGroup, plan, clean, hints, encrypted, torrent, ciphertextPath, ownCopy, messageExpiresAt, epoch, replyTo)
+            sendHeld(room, caption, isGroup, plan, clean, hints, encrypted, torrent, ciphertextPath, ownCopy, messageExpiresAt, epoch, replyTo, file.voice)
         }
     }
 
@@ -137,6 +145,7 @@ class AttachmentSender(
         messageExpiresAt: Instant?,
         epoch: Long?,
         replyTo: AttachmentReply?,
+        voice: mobi.giza.compose.nostr.media.voice.VoiceNoteMeta?,
     ): HexKey {
         // The files are the sweeper's if this goes no further: no row names them, and it deletes
         // what no row names once nothing claims it. What is not on disk is undone below.
@@ -156,7 +165,7 @@ class AttachmentSender(
                 seeder.seed(torrent.bytes, directory, listOfNotNull(uploaded?.url))
                 infoHash = torrent.infoHash
             }
-            queueRecorded(room, caption, isGroup, plan, uploaded, infoHash, hints, encrypted, torrent, ownCopy, messageExpiresAt, epoch, replyTo)
+            queueRecorded(room, caption, isGroup, plan, uploaded, infoHash, hints, encrypted, torrent, ownCopy, messageExpiresAt, epoch, replyTo, voice)
         } catch (e: Throwable) {
             // Nothing names what was made for a message that was not queued: the torrent stops
             // and the Blossom copy goes, even when the send was cancelled. A copy the server will
@@ -188,6 +197,7 @@ class AttachmentSender(
         messageExpiresAt: Instant?,
         epoch: Long?,
         replyTo: AttachmentReply?,
+        voice: mobi.giza.compose.nostr.media.voice.VoiceNoteMeta?,
     ): HexKey {
         val blossomFailed = plan.blossomServer != null && uploaded == null
         val sentAt = now()
@@ -217,12 +227,16 @@ class AttachmentSender(
             epoch = epoch,
             sentAt = sentAt,
             messageExpiresAt = messageExpiresAt,
+            durationSeconds = voice?.durationSeconds,
+            waveform = voice?.waveform?.joinToString(" "),
+            // The sender heard it as they recorded it.
+            playedAt = voice?.let { sentAt },
             seedingEndsAt = infoHash?.let {
                 Instant.fromEpochSeconds(MediaLifetimes.seedingEndsAt(sentAt.epochSeconds, messageExpiresAt?.epochSeconds))
             },
         )
 
-        return queue(room, caption, isGroup, encrypted, infoHash, uploaded, hints, record, replyTo)
+        return queue(room, caption, isGroup, encrypted, infoHash, uploaded, hints, record, replyTo, voice)
     }
 
     private suspend fun sendCaptionAfter(room: LocalChatRoom, isGroup: Boolean, caption: String, replyTo: AttachmentReply?) {
@@ -256,9 +270,10 @@ class AttachmentSender(
         hints: ImageHints?,
         record: ChatAttachment,
         replyTo: AttachmentReply?,
+        voice: mobi.giza.compose.nostr.media.voice.VoiceNoteMeta?,
     ): HexKey =
         if (isGroup) {
-            val tag = encrypted.imetaTag(MediaLocators.forSending(infoHash, uploaded?.url), hints?.dim, hints?.thumbhash)
+            val tag = encrypted.imetaTag(MediaLocators.forSending(infoHash, uploaded?.url), hints?.dim, hints?.thumbhash, voice)
             chatRepository.sendAttachmentMessage(
                 caption, room, MARMOT_CHAT_KIND, arrayOf(tag), listOf(record),
                 replyToEventId = replyTo?.eventId, replyToMessageId = replyTo?.messageId, threadRootEventId = replyTo?.threadRootEventId,
@@ -281,8 +296,9 @@ class AttachmentSender(
                 },
                 thumbhash = hints?.thumbhash,
             )
+            val tags = voice?.let { template.tags + it.fileMessageTags() } ?: template.tags
             chatRepository.sendAttachmentMessage(
-                template.content, room, ChatMessageEncryptedFileHeaderEvent.KIND, template.tags, listOf(record),
+                template.content, room, ChatMessageEncryptedFileHeaderEvent.KIND, tags, listOf(record),
                 replyToEventId = replyTo?.eventId, replyToMessageId = replyTo?.messageId, threadRootEventId = replyTo?.threadRootEventId,
             )
         }

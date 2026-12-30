@@ -19,6 +19,8 @@ data class NotificationStrings(
     val unknownSender: String,
     /** "%1$s and %2$d more": a summary line when a room has more than [RoomNotification.MAX_LINES]. */
     val moreMessages: (count: Int) -> String,
+    /** "Voice message · %1$s": a line that is a voice message, with its length (docs/voice-messages.md). */
+    val voiceMessage: (duration: String) -> String = { newMessage },
 )
 
 /** One line inside a notification. */
@@ -89,6 +91,8 @@ object NotificationContent {
         strings: NotificationStrings,
         /** Names for senders the room's participant rows do not carry -- a NIP-17 peer's, say. */
         knownNames: Map<String, String> = emptyMap(),
+        /** How long each line's voice message runs, by line, for lines that are one. */
+        voiceSeconds: Map<Long, Int> = emptyMap(),
     ): RoomNotification {
         val ordered = lines.sortedBy { it.id }
         return RoomNotification(
@@ -103,6 +107,8 @@ object NotificationContent {
                     senderName = senderName(room, line.senderPublicKey) ?: knownNames[line.senderPublicKey] ?: strings.unknownSender.takeIf { category == NotificationCategory.Messages },
                     text = when {
                         category == NotificationCategory.Messages && !showMessageText -> strings.newMessage
+                        line.content.isBlank() && voiceSeconds[line.id] != null ->
+                            strings.voiceMessage(mobi.giza.compose.nostr.media.voice.VoiceNoteMeta.clock(voiceSeconds.getValue(line.id)))
                         line.messageType == ChatMessage.TYPE_AGENT_APPROVAL ->
                             mobi.giza.compose.nostr.AgentApprovals.previewText(line.content)
                         else -> line.content

@@ -76,6 +76,15 @@ class NotificationContentJvmTest {
     }
 
     @Test
+    fun `a voice message says so with its length - unless message text is off`() {
+        val voiceStrings = strings.copy(voiceMessage = { "Voice message · $it" })
+        val shown = NotificationContent.build(room(), NotificationCategory.Messages, listOf(line(1, ""), line(2, "words")), true, null, voiceStrings, voiceSeconds = mapOf(1L to 9, 2L to 4))
+        assertEquals(listOf("Voice message · 0:09", "words"), shown.lines.map { it.text })
+        val hidden = NotificationContent.build(room(), NotificationCategory.Messages, listOf(line(1, "")), false, null, voiceStrings, voiceSeconds = mapOf(1L to 9))
+        assertEquals("New message", hidden.lines.single().text)
+    }
+
+    @Test
     fun `what arrives is merged into what is showing`() {
         val showing = NotificationContent.build(room(), NotificationCategory.Messages, (1L..4L).map { line(it) }, true, null, strings)
         val arrived = NotificationContent.build(room(), NotificationCategory.Messages, (5L..7L).map { line(it) }, true, null, strings)

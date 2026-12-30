@@ -17,6 +17,7 @@ import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.database.model.title
 import mobi.giza.compose.extensions.shortened
 import mobi.giza.compose.resources.Res
+import mobi.giza.compose.resources.voice_message
 import mobi.giza.compose.resources.chat_room_left_label
 import mobi.giza.compose.resources.chat_room_no_messages_yet
 import mobi.giza.compose.resources.notes_to_self
@@ -138,7 +139,7 @@ fun LocalChatRoom.RenderChatRoomLastMessageText() {
 @Composable
 fun LocalChatRoom.RenderChatRoomLastMessageText(extraProfiles: Map<HexKey, Profile>) {
     Text(
-        text = lastChatMessagePreviewText(extraProfiles)
+        text = lastChatMessagePreviewText(extraProfiles, voiceMessageWord = stringResource(Res.string.voice_message))
             ?: if (isNotesToSelf) stringResource(Res.string.notes_to_self_preview_empty) else stringResource(Res.string.chat_room_no_messages_yet),
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,

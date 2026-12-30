@@ -24,6 +24,8 @@ data class ChatRoomLastMessage(
     val createdAt: Instant,
     /** The title of the line's link preview, if it carries one (docs/link-previews.md, Phase 6). */
     val linkPreviewTitle: String? = null,
+    /** How long the line's voice message runs, when it is one (docs/voice-messages.md, Phase 6). */
+    val voiceDurationSeconds: Int? = null,
 ) {
     override fun toString(): String =
         "ChatRoomLastMessage(sender=${senderPublicKey.take(8)}…, type=$messageType, content=<redacted len=${content.length}>, createdAt=$createdAt)"

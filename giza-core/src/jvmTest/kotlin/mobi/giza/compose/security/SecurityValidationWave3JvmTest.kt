@@ -1009,6 +1009,9 @@ class SecurityValidationWave3JvmTest {
                 raw.execSQL("ALTER TABLE `GroupKeyState` ADD COLUMN `parentChatRoomId` TEXT")
                 raw.execSQL("ALTER TABLE `GroupKeyState` ADD COLUMN `birthCertificateJson` TEXT")
                 raw.execSQL("ALTER TABLE `ChatRoom` ADD COLUMN `parentChatRoomId` TEXT")
+                // v80's voice playback speed (docs/voice-messages.md, D8). The table itself is
+                // created again with IF NOT EXISTS on the way up, so only the column is taken off.
+                raw.execSQL("ALTER TABLE `ChatPreferences` DROP COLUMN `voicePlaybackSpeed`")
                 DatabaseStateEpochAuth.writeRow(raw, currentEpoch, legacyV1StateMac)
                 raw.execSQL("PRAGMA user_version = 59")
             }

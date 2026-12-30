@@ -147,10 +147,15 @@ class AttachmentEpochRaceJvmTest {
         member.inbound.processGroupEvent(event.toGroupEvent(user)!!)
     }
 
-    private suspend fun sendFile(): HexKey {
+    private suspend fun sendFile(voice: mobi.giza.compose.nostr.media.voice.VoiceNoteMeta? = null): HexKey {
         val (epoch, secret) = MediaSecrets.current(appGroup())
+        val outgoing = if (voice == null) {
+            OutgoingFile(file, "notes.bin", "application/octet-stream")
+        } else {
+            OutgoingFile(file, mobi.giza.compose.nostr.media.voice.VoiceNoteMeta.FILENAME, mobi.giza.compose.nostr.media.voice.VoiceNoteMeta.MEDIA_TYPE, voice)
+        }
         return sender.send(
-            room(), OutgoingFile(file, "notes.bin", "application/octet-stream"), "look",
+            room(), outgoing, "look",
             mediaSecret = secret, policy = appGroup().currentGroupState().encryptedMedia, messageExpiresAt = null, epoch = epoch,
         )
     }
@@ -206,6 +211,24 @@ class AttachmentEpochRaceJvmTest {
         // The copy the queue read before the swap is never sent.
         assertFailsWith<AttachmentMessageReplacedException> { marmotRepository.encryptAndSendMarmotInnerEvent(stale, signer) }
 
+        sendQueued(replacement)
+        assertContentEquals(file, memberOpens(replacement))
+    }
+
+    @Test
+    fun `a voice message encrypted again keeps its duration and waveform`() = runBlocking<Unit> {
+        // docs/voice-messages.md, D7: the new imeta tag is built from the one it replaces.
+        roomWithMember()
+        val voice = mobi.giza.compose.nostr.media.voice.VoiceNoteMeta(7, List(64) { it })
+        val id = sendFile(voice)
+        aCommitLands()
+        val replacement = assertNotNull(rekeyer.rekey(id))
+
+        val tag = db.marmotInnerEventDao().getById(replacement)!!.tags.single { it[0] == "imeta" }
+        assertEquals(voice, mobi.giza.compose.nostr.media.voice.VoiceNoteMeta.fromImeta(tag))
+        val row = db.chatAttachmentDao().getByMessage(replacement).single()
+        assertEquals(7, row.durationSeconds)
+        assertEquals(voice.waveform.joinToString(" "), row.waveform)
         sendQueued(replacement)
         assertContentEquals(file, memberOpens(replacement))
     }

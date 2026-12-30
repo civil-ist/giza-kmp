@@ -25,7 +25,13 @@ class EncryptedAttachment(
     val nip17Cipher: AESGCM? = null,
 ) {
     /** The `imeta` tag for a Marmot room, with these [locators] (torrent first, D3). */
-    fun imetaTag(locators: List<MediaLocatorV2>, dim: String? = null, thumbhash: String? = null): Array<String> =
+    fun imetaTag(
+        locators: List<MediaLocatorV2>,
+        dim: String? = null,
+        thumbhash: String? = null,
+        /** A voice message's two fields, appended after marmot-kmp's (docs/voice-messages.md, D2). */
+        voice: mobi.giza.compose.nostr.media.voice.VoiceNoteMeta? = null,
+    ): Array<String> =
         EncryptedMediaReferenceV2(
             locators = locators,
             ciphertextSha256 = ciphertextSha256,
@@ -35,7 +41,7 @@ class EncryptedAttachment(
             filename = filename,
             dim = dim,
             thumbhash = thumbhash,
-        ).toImetaTag()
+        ).toImetaTag().let { tag -> voice?.appendTo(tag) ?: tag }
 }
 
 object AttachmentCrypto {
