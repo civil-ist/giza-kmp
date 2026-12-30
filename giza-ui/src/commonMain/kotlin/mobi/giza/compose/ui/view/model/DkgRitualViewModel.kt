@@ -176,7 +176,7 @@ class DkgRitualViewModel(
         // Which rooms this member is in, so the ladder can tell a room the
         // coordinator's device made on its own from one still to be made. Starts
         // empty: a repository with nothing to say must not hold the screen back.
-        val roomIds = flow { emitAll(chatRepository.observeChatRoomListByPublicKey(activeUserPublicKey)) }
+        val roomIds = flow { emitAll(chatRepository.observeChatRoomSummaryListByPublicKey(activeUserPublicKey)) }
             .map { rooms -> rooms.map { it.chatRoom.id }.toSet() }
             .onStart { emit(emptySet()) }
             .distinctUntilChanged()

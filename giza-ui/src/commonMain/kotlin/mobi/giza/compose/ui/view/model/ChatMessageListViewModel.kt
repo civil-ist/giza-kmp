@@ -515,7 +515,7 @@ class ChatMessageListViewModel(
     private fun observeParticipants() {
         if (participantsObserver != null) return
         participantsObserver = viewModelScope.launch(Dispatchers.IO) {
-            chatRepository.observeChatRoomListByPublicKey(localChatRoom.chatRoom.userPublicKey)
+            chatRepository.observeChatRoomSummaryListByPublicKey(localChatRoom.chatRoom.userPublicKey)
                 .mapNotNull { rooms ->
                     rooms.firstOrNull { it.chatRoom.id == localChatRoom.chatRoom.id }?.accountParticipants
                 }

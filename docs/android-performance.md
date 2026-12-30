@@ -191,16 +191,24 @@ around `partitionTranscript` and `resolveDecisions`, `ReportDrawnWhen` on the ch
    with a migration test. Cheap to do, and it also speeds up ingestion, which holds the writer
    lock that stage A waits on.
 3. **A chat list that carries no secrets.**
-   - Give the list queries their own projection, `ChatRoomSummary`, without `mlsGroupState`.
-   - The list flows stop decrypting. `EncryptedChatRoomDao` keeps decrypting wherever the state
-     is actually read.
-   - Participants on the room screen come from a per-room `Participant` query, not from the
-     whole list.
-   - Apply `distinctUntilChanged()` after the combine.
-   - Extract mentions once in the view model, and carry the preview text, title and timestamp in
-     the row model instead of computing them in composition.
-   - Pass each row only its own unread count.
-   - Skip the `updateMlsGroupState` write when the state is unchanged.
+   - **Done.** `observeChatRoomSummaryListByUserPublicKey` selects every room column but
+     `mlsGroupState`, which reads `ChatRoom.MLS_STATE_ELIDED` (`""`) where there is state. So
+     `mlsGroupState != null` still says "group" everywhere it is asked, and `toMlsGroup()` refuses a
+     summary row.
+   - The callers that only ask which rooms are groups, or read participants and ids, use it:
+     - the chat list
+     - the room's participants
+     - the ceremony and member-action screens
+     - notification read-sync, group DM inboxes
+     - confederation ids and member-profile sync
+   - `followGroupMembership` still reads the full rows, because it needs each room's announced
+     relays.
+   - `distinctUntilChanged()` follows the list's combine.
+   - Dropped: skipping unchanged `updateMlsGroupState` writes. Those saves do change the state
+     (the skipped-key cache), and a cached comparison could drop a needed one. The list no longer
+     decrypts on them anyway.
+   - Moved to Phase 3.1: the row model (mentions, preview, title and timestamp computed once) and
+     per-row unread counts.
 4. **Stage A stops waiting on the engine.**
    - Pass the `LocalChatRoom` the list already holds into the room screen's initial state, so the
      room is `Loaded` at once and the transcript query starts at once.

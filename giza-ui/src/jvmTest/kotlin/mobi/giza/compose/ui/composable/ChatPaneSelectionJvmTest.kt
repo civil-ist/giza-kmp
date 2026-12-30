@@ -199,6 +199,8 @@ class ChatPaneSelectionJvmTest {
      * cancellation is something the test can see.
      */
     private val TwoRooms = object : ChatRepository by ChatRepository.NO_OP_CHAT_REPOSITORY {
+        override suspend fun observeChatRoomSummaryListByPublicKey(publicKey: String): Flow<List<LocalChatRoom>> = observeChatRoomListByPublicKey(publicKey)
+
         override suspend fun observeChatRoomListByPublicKey(
             publicKey: String,
         ): Flow<List<LocalChatRoom>> = flowOf(listOf(alpha, beta))

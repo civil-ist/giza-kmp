@@ -41,6 +41,19 @@ interface ChatRepository {
     suspend fun observeChatRoomListByPublicKey(publicKey: String): Flow<List<LocalChatRoom>>
 
     /**
+     * The chat list for display and for anything that only asks which rooms are groups: every
+     * room as [observeChatRoomListByPublicKey] gives it, but with `mlsGroupState` elided to
+     * [mobi.giza.compose.database.model.ChatRoom.MLS_STATE_ELIDED] -- not loaded, not decrypted.
+     * Never restore a group from these rows (docs/android-performance.md, Phase 1.3).
+     */
+    suspend fun observeChatRoomSummaryListByPublicKey(publicKey: String): Flow<List<LocalChatRoom>> =
+        observeChatRoomListByPublicKey(publicKey)
+
+    /** [observeChatRoomSummaryListByPublicKey], once. */
+    suspend fun getChatRoomSummaryListByPublicKey(publicKey: String): List<LocalChatRoom> =
+        getChatRoomListByPublicKey(publicKey)
+
+    /**
      * Marks [chatRoomId] read up to its newest line. A no-op where nothing stores read state.
      * docs/notifications-and-background-sync.md, D8.
      */

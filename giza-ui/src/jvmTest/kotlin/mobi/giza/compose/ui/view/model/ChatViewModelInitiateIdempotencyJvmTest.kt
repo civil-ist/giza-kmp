@@ -67,6 +67,8 @@ class ChatViewModelInitiateIdempotencyJvmTest {
                 delay(60_000)
             }
 
+            override suspend fun observeChatRoomSummaryListByPublicKey(publicKey: String): Flow<List<LocalChatRoom>> = observeChatRoomListByPublicKey(publicKey)
+
             override suspend fun observeChatRoomListByPublicKey(publicKey: String): Flow<List<LocalChatRoom>> = flow {
                 roomListSubscriptions.incrementAndGet()
                 emit(emptyList())
@@ -116,6 +118,8 @@ class ChatViewModelInitiateIdempotencyJvmTest {
         val profileSubscriptions = AtomicInteger(0)
 
         val countingChatRepo = object : ChatRepository by ChatRepository.NO_OP_CHAT_REPOSITORY {
+            override suspend fun observeChatRoomSummaryListByPublicKey(publicKey: String): Flow<List<LocalChatRoom>> = observeChatRoomListByPublicKey(publicKey)
+
             override suspend fun observeChatRoomListByPublicKey(publicKey: String): Flow<List<LocalChatRoom>> = flow {
                 roomListSubscriptions.incrementAndGet()
                 emit(emptyList())
@@ -200,6 +204,8 @@ class ChatViewModelInitiateIdempotencyJvmTest {
         val queueNegAttempts = AtomicInteger(0)
         val queuedReqCount = AtomicInteger(0)
         val chatRepo = object : ChatRepository by ChatRepository.NO_OP_CHAT_REPOSITORY {
+            override suspend fun observeChatRoomSummaryListByPublicKey(publicKey: String): Flow<List<LocalChatRoom>> = observeChatRoomListByPublicKey(publicKey)
+
             override suspend fun observeChatRoomListByPublicKey(publicKey: String): Flow<List<LocalChatRoom>> = roomsFlow
             override fun observeUnreadCounts(publicKey: String): Flow<Map<String, RoomUnread>> = unreadFlow
         }

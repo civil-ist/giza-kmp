@@ -196,6 +196,13 @@ data class ChatRoom(
         const val NOTIFICATIONS_ALL = "all"
         const val NOTIFICATIONS_MUTED = "muted"
 
+        /**
+         * What `mlsGroupState` reads in a chat-list summary row for a room that has state: not
+         * null, so the room still reads as a group, and not state, so nothing can restore one
+         * from it. `ChatRoomDao.observeChatRoomSummaryListByUserPublicKey`.
+         */
+        const val MLS_STATE_ELIDED = ""
+
         @Ignore
         val logger = Logger.withTag(TAG)
 
@@ -273,6 +280,7 @@ data class ChatRoom(
     fun predatesMembership(publishedAt: Instant): Boolean = publishedAt < memberSince
 
     fun toMlsGroup(): MlsGroup? {
+        check(mlsGroupState != MLS_STATE_ELIDED) { "A chat-list summary row has no MLS state to restore; read the room by its id" }
         return mlsGroupState?.let {
             return MlsGroup.restore(
                 MlsGroupState.decodeTls(

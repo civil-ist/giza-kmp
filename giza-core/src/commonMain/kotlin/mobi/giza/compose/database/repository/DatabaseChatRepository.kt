@@ -305,6 +305,12 @@ class DatabaseChatRepository(
         return database.chatRoomDao().observeChatRoomListByUserPublicKey(publicKey)
     }
 
+    override suspend fun observeChatRoomSummaryListByPublicKey(publicKey: String): Flow<List<LocalChatRoom>> =
+        database.chatRoomDao().observeChatRoomSummaryListByUserPublicKey(publicKey)
+
+    override suspend fun getChatRoomSummaryListByPublicKey(publicKey: String): List<LocalChatRoom> =
+        database.chatRoomDao().getChatRoomSummaryListByUserPublicKey(publicKey)
+
     override suspend fun markChatRoomRead(chatRoomId: String) {
         database.notificationDao().markAllRead(chatRoomId)
     }
