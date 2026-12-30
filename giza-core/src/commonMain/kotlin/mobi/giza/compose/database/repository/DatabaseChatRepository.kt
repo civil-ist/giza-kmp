@@ -426,6 +426,9 @@ class DatabaseChatRepository(
             )
         }
 
+    override suspend fun groupSignedEvents(chatRoomId: String, kind: Kind): List<GroupSignedEvent> =
+        database.groupSignedEventDao().getByChatRoomIdAndKind(chatRoomId, kind)
+
     override suspend fun groupSignedEvent(chatRoomId: String, id: HexKey): GroupSignedEvent? = try {
         database.groupSignedEventDao().getById(id)?.takeIf { it.chatRoomId == chatRoomId }
     } catch (e: Throwable) {

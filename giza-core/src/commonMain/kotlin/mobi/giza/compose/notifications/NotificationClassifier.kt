@@ -106,6 +106,7 @@ object NotificationClassifier {
         "groupEntryCurated",
         Line.TYPE_GROUP_PROFILE_SIGNED,
         Line.TYPE_GROUP_POST_SIGNED,
+        Line.TYPE_GROUP_HOST_SIGNED,
         Line.TYPE_GROUP_RELAYS_SIGNED,
         Line.TYPE_CONFEDERATION_WITHDRAWN,
         Line.TYPE_CONFEDERATION_CEREMONY_STARTED,
