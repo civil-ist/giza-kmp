@@ -363,6 +363,7 @@ class MeshRuntime(
             out.commands.forEach(radio::execute)
             for (event in out.events) {
                 if (chat != null) bitchatEvent(event, engine, chat, claims, carrierWork, me)
+                if (event is MeshEvent.PeerLost) claims.remove(event.peerId)
                 if (event is MeshEvent.PeerSeen || event is MeshEvent.PeerLost || event is MeshEvent.SessionEstablished) refreshNearby()
                 presence.onEvent(event, engine, monotonicMs(), clock().epochSeconds).forEach { dispatch(it) }
                 if (event is MeshEvent.PrivatePayload && event.type == NoisePayloadType.GIZA) {
@@ -492,6 +493,8 @@ class MeshRuntime(
             is MeshEvent.SonarAnnounce -> {
                 val npub = runCatching { mobi.giza.compose.mesh.wire.SonarAnnounce.decode(event.payload).npub.toHexKey() }.getOrNull() ?: return
                 claims[event.peerId] = npub
+                // Only for peers the engine still holds: it caps those, so this stays as small.
+                if (claims.size > MAX_CLAIMS) claims.keys.retainAll { engine.peer(it) != null }
                 val noise = engine.peer(event.peerId)?.noisePublicKey ?: return
                 work.trySend { conversations.noteClaim(me, BitchatPeerKeys.fingerprintOf(noise), npub) }
             }
@@ -567,5 +570,6 @@ class MeshRuntime(
         const val SEEN_WRAPS = 2_048
         const val WORK_CAPACITY = 1_024
         const val UPLINK_CAPACITY = 64
+        const val MAX_CLAIMS = 1_024
     }
 }

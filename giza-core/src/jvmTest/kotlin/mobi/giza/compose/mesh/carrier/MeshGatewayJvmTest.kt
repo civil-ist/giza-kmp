@@ -151,4 +151,29 @@ class MeshGatewayJvmTest {
         val up = assertIs<GizaPayload.Uplink>(GizaPayload.decode(GizaPayload.Uplink("{}", listOf("wss://a", "wss://b")).encode()))
         assertEquals(listOf("wss://a", "wss://b"), up.relays)
     }
+
+    @Test
+    fun `a handover that could not be sent is tried again, and one that went is not`() = runBlocking<Unit> {
+        aliceWrites()
+        val directory = MeshPeerDirectory()
+        val carolPeer = MeshId.fit(byteArrayOf(0xC0.toByte()))
+        var linkUp = false
+        var attempts = 0
+        val clock = Clock.System.now() + 2.minutes // the relay rows are a minute and more old
+        val carrier = MeshCarrier(
+            db, DatabaseNostrRepository(db, scope), directory,
+            sender = { _, _ -> attempts++; linkUp },
+            activeKeyPair = { aliceKeys }, now = { clock },
+        )
+        directory.bind(BoundPeer(carol, carolPeer, clock.epochSeconds + 3_600))
+        carrier.onPayload(carolPeer, GizaPayload.GatewayOffer)
+        carrier.uplinkStuck()
+        assertEquals(1, attempts)
+        carrier.uplinkStuck() // no link the first time: asked again
+        assertEquals(2, attempts)
+        linkUp = true
+        carrier.uplinkStuck()
+        carrier.uplinkStuck() // it went: not again
+        assertEquals(3, attempts)
+    }
 }

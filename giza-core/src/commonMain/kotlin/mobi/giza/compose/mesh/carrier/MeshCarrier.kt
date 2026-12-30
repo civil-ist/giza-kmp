@@ -75,7 +75,9 @@ class MeshCarrier(
 ) {
     /** Bound peers that offered to publish for this phone (D10). */
     private val gatewayPeers = HashSet<MeshId>()
-    private val uplinked = HashSet<String>()
+
+    /** Event and gateway pairs already handed over, oldest first, so the oldest go past [MAX_REMEMBERED]. */
+    private val uplinked = LinkedHashSet<String>()
     private val logger = Logger.withTag("MeshCarrier")
     private val inboundWindows = HashMap<MeshId, ArrayDeque<Long>>()
 
@@ -165,8 +167,10 @@ class MeshCarrier(
             repository.guardMeshSend(handoff.nostrEventId) {
                 for (gatewayPeer in gateways) {
                     if (directory.npubOf(gatewayPeer, nowSeconds) == handoff.recipientPublicKey) continue
-                    if (!uplinked.add(handoff.nostrEventId + gatewayPeer.hex)) continue
-                    sender.sendPrivate(gatewayPeer, payload)
+                    val pair = handoff.nostrEventId + gatewayPeer.hex
+                    if (pair in uplinked) continue
+                    // Remembered only once it went: a handover with no link, or a full queue, is tried again.
+                    if (sender.sendPrivate(gatewayPeer, payload)) remember(uplinked, pair)
                 }
             }
         }
@@ -212,11 +216,17 @@ class MeshCarrier(
 
     private fun withinBudget(peerId: MeshId): Boolean {
         val nowMs = now().toEpochMilliseconds()
+        if (inboundWindows.size > MAX_REMEMBERED) inboundWindows.entries.removeAll { it.value.isEmpty() || nowMs - it.value.last() > 60_000 }
         val window = inboundWindows.getOrPut(peerId) { ArrayDeque() }
         while (window.isNotEmpty() && nowMs - window.first() > 60_000) window.removeFirst()
         if (window.size >= INBOUND_EVENTS_PER_MINUTE) return false
         window.addLast(nowMs)
         return true
+    }
+
+    private fun remember(set: LinkedHashSet<String>, value: String) {
+        set += value
+        if (set.size > MAX_REMEMBERED) set.remove(set.first())
     }
 
     /** Housekeeping: what can no longer be delivered goes. */
@@ -230,6 +240,9 @@ class MeshCarrier(
         /** How long a relay leg may fail before a gateway is asked (D10). */
         val STUCK_AFTER = 1.minutes
         const val INBOUND_EVENTS_PER_MINUTE = 60
+
+        /** How many handovers and per-peer windows a long run keeps before forgetting the oldest. */
+        const val MAX_REMEMBERED = 4_096
 
         /**
          * The `confirmedByKind` a mesh stored-ack writes: the kind of the binding that named the
