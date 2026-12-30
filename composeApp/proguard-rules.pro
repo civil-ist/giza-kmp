@@ -36,8 +36,10 @@
 # Ktor and Coil find engines and fetchers through ServiceLoader.
 -keep class * implements io.ktor.client.HttpClientEngineContainer { *; }
 -keep class io.ktor.** { *; }
--keepnames class * implements coil3.util.FetcherServiceLoaderTarget
--keepnames class * implements coil3.util.DecoderServiceLoaderTarget
+# `-keep`, not `-keepnames`: the latter still lets shrinking remove a target nothing references but
+# the loader, and the loader builds each one through its no-argument constructor.
+-keep class * implements coil3.util.FetcherServiceLoaderTarget { <init>(); }
+-keep class * implements coil3.util.DecoderServiceLoaderTarget { <init>(); }
 
 # Optional and JVM-only classes these libraries reference but Android does not have.
 -dontwarn org.slf4j.**
