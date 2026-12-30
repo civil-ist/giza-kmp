@@ -123,4 +123,12 @@ class CallSignalReceiverJvmTest {
         assertTrue(receiver.receive(wrapFrom(stranger)))
         assertEquals(listOf<CallRoom?>(null), rooms)
     }
+
+    @Test
+    fun `an offer for the call under way naming more people than a call holds is dropped too (G3)`() = runTest {
+        ongoing = callId
+        val crowd = (1..CallRooms.MAX_MESH).map { "%064x".format(0x100 + it) }
+        assertFalse(receiver.receive(wrapFrom(alice, others = crowd)))
+        assertTrue(delivered.isEmpty())
+    }
 }

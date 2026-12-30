@@ -8,6 +8,7 @@ import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import kotlin.time.Clock
 import kotlin.time.Instant
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
@@ -76,6 +77,34 @@ class CallPresenceJvmTest {
         assertEquals(listOf(alice), store.ongoingNow("room", me)?.present)
     }
 
+    @Test
+    fun `a word dated ahead of the clock is no word, so it cannot outrank a later left`() {
+        val clock = 1_800_000_000L
+        val store = CallPresenceStore(now = { clock })
+        store.record("room", alice, CallPresence.Notice(callId, true), clock + CallPresence.MAX_AGE_SECONDS)
+        assertNull(store.ongoingNow("room", me))
+        store.record("room", alice, CallPresence.Notice(callId, true), clock)
+        store.record("room", alice, CallPresence.Notice(callId, false), clock + 1)
+        assertNull(store.ongoingNow("room", me))
+    }
+
+    @Test
+    fun `what a room's members say is bounded -- old words go, and a room keeps a few calls`() {
+        var clock = 1_800_000_000L
+        val store = CallPresenceStore(now = { clock })
+        store.record("room", alice, CallPresence.Notice(callId, true), clock)
+        clock += CallPresence.MAX_AGE_SECONDS + 1
+        // A flood of call ids from one member: only the newest few are kept, the expired one is gone.
+        (0 until 100).forEach { i ->
+            clock += 1
+            store.record("room", bob, CallPresence.Notice("%08d-0000-0000-0000-000000000000".format(i), true), clock)
+        }
+        assertEquals(listOf(bob), store.ongoingNow("room", me)?.present)
+        // Bob leaves the eight calls kept: had the 92 older ones or alice's been kept, one would show.
+        (92..99).forEach { i -> store.record("room", bob, CallPresence.Notice("%08d-0000-0000-0000-000000000000".format(i), false), clock) }
+        assertNull(store.ongoingNow("room", me), "nothing older than the kept calls came back")
+    }
+
     // ---- the announcer ------------------------------------------------------------------------
 
     @Test
@@ -114,6 +143,17 @@ class CallPresenceJvmTest {
         )
     }
 
+    @Test
+    fun `a notice that cannot be sent is logged, and the announcer goes on`() = runTest {
+        val said = mutableListOf<CallPresence.Notice>()
+        var failing = true
+        val announcer = CallPresenceAnnouncer { _, notice -> if (failing) error("database closed") else said += notice }
+        announcer.onState(CallState.Connected(callId, alice, CallType.VOICE, outgoing = false, connectedAt = 1, roomId = "room", group = true))
+        failing = false
+        announcer.onState(CallState.Idle)
+        assertEquals(listOf(CallPresence.Notice(callId, false)), said, "the left is still said after the joined failed")
+    }
+
     // ---- from the group -----------------------------------------------------------------------
 
     private val db: GizaDatabase = getRoomDatabase(Room.inMemoryDatabaseBuilder<GizaDatabase>())
@@ -125,7 +165,9 @@ class CallPresenceJvmTest {
     fun `a presence the group delivers is recorded and never a line, and one in someone else's name is dropped`() = runBlocking {
         val roomId = "presence-" + "c".repeat(55)
         val tags = CallPresence.tagsFor(CallPresence.Notice(callId, true))
-        fun event(from: HexKey) = Event("0".repeat(64), from, 1_800_000_000L, CallPresence.KIND, tags, "", "")
+        // The process's store reads the wall clock, and keeps no word dated ahead of it or hours old.
+        val sent = Clock.System.now().epochSeconds
+        fun event(from: HexKey) = Event("0".repeat(64), from, sent, CallPresence.KIND, tags, "", "")
         val line = ChatMessage.applyInnerEvent(
             database = db,
             groupId = roomId,
@@ -134,7 +176,7 @@ class CallPresenceJvmTest {
             marmotInnerEventId = "2".repeat(64),
             senderPublicKey = alice,
             isUserMessage = false,
-            createdAt = Instant.fromEpochSeconds(1_800_000_000L),
+            createdAt = Instant.fromEpochSeconds(sent),
         )
         assertNull(line)
         val ongoing = CallPresenceStore.shared.ongoingNow(roomId, me)
@@ -149,7 +191,7 @@ class CallPresenceJvmTest {
             marmotInnerEventId = "3".repeat(64),
             senderPublicKey = bob,
             isUserMessage = false,
-            createdAt = Instant.fromEpochSeconds(1_800_000_000L),
+            createdAt = Instant.fromEpochSeconds(sent),
             authenticatedSender = alice,
         )
         assertNull(CallPresenceStore.shared.ongoingNow(forged, me), "the MLS sender must be the one it names")

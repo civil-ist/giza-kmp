@@ -41,6 +41,9 @@ fun GroupCallPicker(
     onStart: (Set<HexKey>) -> Unit,
 ) {
     val chosen = remember { mutableStateListOf<HexKey>() }
+    // Someone removed from the group while the sheet is open is no longer one to ring (G5).
+    val keys = members.map { it.first }.toSet()
+    chosen.retainAll(keys)
     val most = CallRooms.MAX_MESH - 1
     ModalBottomSheet(onDismiss = onDismiss) {
         Text(stringResource(Res.string.call_picker_title), style = MaterialTheme.typography.titleLarge)
@@ -69,7 +72,7 @@ fun GroupCallPicker(
             modifier = Modifier.fillMaxWidth().padding(top = MaterialTheme.spacing.itemGap),
             horizontalArrangement = Arrangement.End,
         ) {
-            Button(onClick = { onStart(chosen.toSet()) }, enabled = chosen.isNotEmpty()) {
+            Button(onClick = { onStart(chosen.filter { it in keys }.toSet()) }, enabled = chosen.isNotEmpty()) {
                 Text(stringResource(Res.string.call_picker_start, chosen.size))
             }
         }

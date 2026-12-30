@@ -106,11 +106,12 @@ class CallSignalReceiver(
 
         val fromSelf = signal.sender.equals(me, ignoreCase = true)
         var room: CallRoom? = null
+        // A call holds MAX_MESH people, whether this offer starts one or joins one under way (G3).
+        if (signal.type == CallSignal.Type.OFFER && !fromSelf && signal.groupMembers.size > CallRooms.MAX_MESH) {
+            logger.d { "$tag dropped: names more people than a call holds" }
+            return false
+        }
         if (signal.type == CallSignal.Type.OFFER && !fromSelf && !isOngoing(signal.callId)) {
-            if (signal.groupMembers.size > CallRooms.MAX_MESH) {
-                logger.d { "$tag dropped: names more people than a call holds" }
-                return false
-            }
             if (!withinRate(signal.sender, signal.callId, at)) {
                 logger.d { "$tag dropped: too many calls from one caller" }
                 return false

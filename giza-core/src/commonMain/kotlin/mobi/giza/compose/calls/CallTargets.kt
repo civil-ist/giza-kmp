@@ -70,7 +70,9 @@ object CallTargets {
      * 1. the room its hint names -- and if the hint names none of [me]'s rooms, nowhere;
      * 2. else, for a call between two people, [me]'s one-to-one conversation with the caller;
      * 3. else the NIP-17 room whose people are exactly the call's;
-     * 4. else the Marmot group, most recently active first, every person of the call is in.
+     * 4. else, for a group call, the Marmot group, most recently active first, every person of
+     *    the call is in. A call between two people without a hint rings only in their one-to-one
+     *    conversation, as before group calls (docs/p2p-voice-calls.md, D1).
      *
      * Whichever is found, every person the offer names must be of it -- exactly, for a NIP-17
      * room, whose identity is its people -- or the offer rings nowhere. [rooms] lists [me]'s

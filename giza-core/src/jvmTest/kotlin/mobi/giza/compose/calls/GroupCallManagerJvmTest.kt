@@ -549,4 +549,70 @@ class GroupCallManagerJvmTest {
         joined(h)
         assertFalse(h.manager.joinCall("22222222-0000-0000-0000-000000000000", roomId, listOf(lower), room.members))
     }
+
+    // ---- the cap where legs are made: G3 ---------------------------------------------------------
+
+    /** Nine others in a ten-person room, every one a higher key than [me]: an answer from one is an offer at once. */
+    private val crowd: List<HexKey> = (1..9).map { "6" + "%063x".format(it) }
+    private val bigRoom = CallRoom(roomId, crowd.toSet() + me)
+
+    /** In a call [crowd]`[0]` placed, naming [me] and two others, with its one leg connected. */
+    private suspend fun TestScope.inBigCall(h: Harness) {
+        val placer = crowd[0]
+        h.manager.onSignal(signal(CallSignal.Type.OFFER, from = placer, to = setOf(me, crowd[1], crowd[2]), content = "placer-offer"), bigRoom)
+        runCurrent()
+        h.manager.accept()
+        runCurrent()
+        h.engine.peers.first().listener.onConnected()
+        runCurrent()
+    }
+
+    @Test
+    fun `offers from eight members of a ten-person room open at most seven legs, the rest told busy (G3)`() = runTest {
+        val h = harness()
+        inBigCall(h)
+        val offerers = crowd.drop(1)
+        offerers.forEach { from ->
+            h.manager.onSignal(signal(CallSignal.Type.OFFER, from = from, to = setOf(me, crowd[0]), content = "offer-from-${from.takeLast(1)}"))
+        }
+        runCurrent()
+
+        assertEquals(CallRooms.MAX_MESH - 1, h.engine.peers.count { !it.closed }, "the placer's leg and six more")
+        // Accepting's answer goes to every member; a mesh answer goes to its offerer alone.
+        val answered = h.sentOf(CallSignal.Type.ANSWER).filter { it.wrapTo.size == 1 }.map { it.wrapTo.single() }
+        assertEquals(offerers.take(6), answered)
+        val busy = h.sentOf(CallSignal.Type.REJECT)
+        assertEquals(offerers.drop(6).map { setOf(it) }, busy.map { it.wrapTo }, "each refused offerer, told alone")
+        assertTrue(busy.all { it.content == CallSignals.BUSY })
+        assertIs<CallState.Connected>(h.state)
+    }
+
+    @Test
+    fun `a member answering a full call is not connected to (G3)`() = runTest {
+        val h = harness()
+        inBigCall(h)
+        crowd.subList(1, 7).forEach { from ->
+            h.manager.onSignal(signal(CallSignal.Type.OFFER, from = from, to = setOf(me, crowd[0]), content = "offer"))
+        }
+        runCurrent()
+        val peers = h.engine.peers.size
+        val offers = h.sentOf(CallSignal.Type.OFFER).size
+
+        h.manager.onSignal(signal(CallSignal.Type.ANSWER, from = crowd[8], to = setOf(me, crowd[0]), content = "answer"))
+        runCurrent()
+        advanceTimeBy(CallManager.MESH_FALLBACK + 1.seconds)
+        runCurrent()
+
+        assertEquals(peers, h.engine.peers.size)
+        assertEquals(offers, h.sentOf(CallSignal.Type.OFFER).size)
+        assertNull(h.participants[crowd[8]])
+    }
+
+    @Test
+    fun `joining a call that is already full is refused, not joined in part (G3)`() = runTest {
+        val h = harness()
+        assertFalse(h.manager.joinCall(callId, roomId, crowd.take(CallRooms.MAX_MESH), bigRoom.members))
+        assertEquals(0, h.engine.peers.size)
+        assertTrue(h.manager.joinCall(callId, roomId, crowd.take(CallRooms.MAX_MESH - 1), bigRoom.members))
+    }
 }

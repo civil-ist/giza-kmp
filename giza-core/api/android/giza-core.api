@@ -953,6 +953,7 @@ public final class mobi/giza/compose/calls/CallPresenceAnnouncer {
 
 public final class mobi/giza/compose/calls/CallPresenceStore {
 	public static final field Companion Lmobi/giza/compose/calls/CallPresenceStore$Companion;
+	public static final field MAX_CALLS_PER_ROOM I
 	public fun <init> ()V
 	public fun <init> (Lkotlin/jvm/functions/Function0;)V
 	public synthetic fun <init> (Lkotlin/jvm/functions/Function0;ILkotlin/jvm/internal/DefaultConstructorMarker;)V

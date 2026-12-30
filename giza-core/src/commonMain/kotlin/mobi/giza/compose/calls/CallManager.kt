@@ -8,6 +8,7 @@ import kotlin.time.Duration.Companion.seconds
 import kotlin.uuid.ExperimentalUuidApi
 import kotlin.uuid.Uuid
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -17,6 +18,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import mobi.giza.compose.nostr.call.CallSignal
 import mobi.giza.compose.nostr.call.CallSignals
 
@@ -191,7 +193,8 @@ class CallManager(
      * Joins the group call [callId] in [roomId] that [present] said they are in
      * (docs/p2p-group-calls.md, Phase 7): an offer to each of them, which each lets in as a member
      * of the call's room (G5). A call this person declined or left may be joined again. False when
-     * a call is already under way here, nobody is left to join, or the engine refused.
+     * a call is already under way here, nobody is left to join, the call is full (G3), or the
+     * engine refused.
      */
     suspend fun joinCall(
         callId: String,
@@ -202,8 +205,8 @@ class CallManager(
     ): Boolean {
         val out = mutex.withLock {
             if (!isFreeLocked() || !CallSignals.isValidCallId(callId)) return false
-            val peers = present.map { it.lowercase() }.filter { it != self }.distinct().take(CallRooms.MAX_MESH - 1)
-            if (peers.isEmpty()) return false
+            val peers = present.map { it.lowercase() }.filter { it != self }.distinct()
+            if (peers.isEmpty() || peers.size > CallRooms.MAX_MESH - 1) return false
             completedCallIds.removeAll { it == callId || it.startsWith("$callId/") }
             val joining = Call(callId, callType, peers.first(), true, now(), roomId, group = true)
             peers.forEach { joining.status[it] = ParticipantState.RINGING }
@@ -501,6 +504,11 @@ class CallManager(
         val from = offer.sender
         if (!current.group || from == current.caller && current.ringing || !admitsLocked(current, from)) return emptyList()
         val existing = current.legs[from]
+        if (existing == null && !roomForLegLocked(current, from)) {
+            // Full (G3): however many of the room offer, this device holds MAX_MESH - 1 legs. Busy
+            // closes the offerer's leg to this person at once rather than at its timeout.
+            return listOf(OutgoingCallSignal(CallSignal.Type.REJECT, current.callId, current.recipients(), setOf(from), CallSignals.BUSY, roomHint = current.roomHint, roomId = current.groupRoomId))
+        }
         if (existing != null) {
             // Both offered at once (the fallback crossed their offer): the lower key's offer stands.
             if (!(existing.awaitingAnswer && from < self)) return emptyList()
@@ -539,6 +547,7 @@ class CallManager(
         admitNamedLocked(current, answer.recipients)
         val state = current.status[answer.sender]
         if (state != null && state.connectingOrConnected()) return emptyList()
+        if (!roomForLegLocked(current, answer.sender)) return emptyList()
         current.status[answer.sender] = ParticipantState.JOINED
         val out = if (current.ringing) emptyList() else connectToLocked(current, answer.sender)
         if (call === current) publishStateLocked()
@@ -699,30 +708,34 @@ class CallManager(
             end(EndReason.ERROR)
             return null
         }
-        ringing.ringing = false
-        cancelTimer(RING_TIMER)
-        val out = mutableListOf<OutgoingCallSignal>()
-        if (callerLeg != null) {
-            ringing.status[callerLeg.peer] = ParticipantState.CONNECTING
-            armTimer(legTimer(callerLeg.peer), ringing.callId, connectTimeout) { onLegConnectTimeoutLocked(ringing.callId, callerLeg.peer) }
-        }
-        // NIP-AC: a group answer goes to every member, and to this person's own devices.
-        out += OutgoingCallSignal(CallSignal.Type.ANSWER, ringing.callId, ringing.recipients(), ringing.recipients() + self, answer, roomHint = ringing.roomHint, roomId = ringing.groupRoomId)
-        if (ringing.group) {
-            for (leg in ringing.legs.values.toList()) {
-                if (call !== ringing) break
-                if (leg.peer != ringing.caller && leg.rtc == null && leg.remoteOffer != null) out += answerLegLocked(ringing, leg)
+        // Answered: from here the call is no longer ringing, so a cancelled accept would lose the
+        // answer and leave the caller ringing to its timeout. The rest runs whatever the caller does.
+        return withContext(NonCancellable) {
+            ringing.ringing = false
+            cancelTimer(RING_TIMER)
+            val out = mutableListOf<OutgoingCallSignal>()
+            if (callerLeg != null) {
+                ringing.status[callerLeg.peer] = ParticipantState.CONNECTING
+                armTimer(legTimer(callerLeg.peer), ringing.callId, connectTimeout) { onLegConnectTimeoutLocked(ringing.callId, callerLeg.peer) }
             }
-            for (peer in ringing.status.filterValues { it == ParticipantState.JOINED }.keys.toList()) {
-                if (call !== ringing) break
-                if (peer !in ringing.legs) out += connectToLocked(ringing, peer)
+            // NIP-AC: a group answer goes to every member, and to this person's own devices.
+            out += OutgoingCallSignal(CallSignal.Type.ANSWER, ringing.callId, ringing.recipients(), ringing.recipients() + self, answer, roomHint = ringing.roomHint, roomId = ringing.groupRoomId)
+            if (ringing.group) {
+                for (leg in ringing.legs.values.toList()) {
+                    if (call !== ringing) break
+                    if (leg.peer != ringing.caller && leg.rtc == null && leg.remoteOffer != null) out += answerLegLocked(ringing, leg)
+                }
+                for (peer in ringing.status.filterValues { it == ParticipantState.JOINED }.keys.toList()) {
+                    if (call !== ringing) break
+                    if (peer !in ringing.legs) out += connectToLocked(ringing, peer)
+                }
             }
+            if (call === ringing) {
+                applyBitrateLocked(ringing)
+                publishStateLocked()
+            }
+            out
         }
-        if (call === ringing) {
-            applyBitrateLocked(ringing)
-            publishStateLocked()
-        }
-        return out
     }
 
     /** Answers [leg]'s waiting offer: a member connecting to this person (G1). */
@@ -755,6 +768,7 @@ class CallManager(
      * both offers cross, the lower key's stands (G1).
      */
     private suspend fun connectToLocked(current: Call, peer: HexKey): List<OutgoingCallSignal> {
+        if (!roomForLegLocked(current, peer)) return emptyList()
         if (self > peer) {
             armTimer(legTimer(peer), current.callId, meshFallback) { onMeshFallbackLocked(current.callId, peer) }
             return emptyList()
@@ -763,6 +777,7 @@ class CallManager(
     }
 
     private suspend fun offerToLocked(current: Call, peer: HexKey): List<OutgoingCallSignal> {
+        if (!roomForLegLocked(current, peer)) return emptyList()
         val leg = Leg(peer, weOffered = true).also { current.legs[peer] = it }
         val sdp = try {
             val rtc = engine.createPeer(iceServers(), listenerFor(current.callId, peer))
@@ -929,6 +944,14 @@ class CallManager(
             runCatching { leg.rtc?.setMaxBitrate(cap) }.onFailure { logger.d(throwable = it) { "bitrate cap not applied" } }
         }
     }
+
+    /**
+     * Whether [current] can hold a leg to [peer]: one it has, or a new one within MAX_MESH - 1
+     * (G3). [admitsLocked] decides who may be in a call; this decides how many this device
+     * connects to, however they came -- offering, answering, or joining past the caller's count.
+     */
+    private fun roomForLegLocked(current: Call, peer: HexKey): Boolean =
+        peer in current.legs || current.legs.size < CallRooms.MAX_MESH - 1
 
     /** Whether [key] may be in [current]: one of its people, or a member of its room (G5). */
     private fun admitsLocked(current: Call, key: HexKey): Boolean =

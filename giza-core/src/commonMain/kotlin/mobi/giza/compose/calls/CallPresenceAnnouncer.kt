@@ -1,5 +1,7 @@
 package mobi.giza.compose.calls
 
+import co.touchlab.kermit.Logger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import mobi.giza.compose.nostr.call.CallPresence
 
@@ -21,7 +23,7 @@ class CallPresenceAnnouncer(private val announce: suspend (roomId: String, notic
         val current = (state as? CallState.Active)?.callId
         joined.keys.filter { it != current }.forEach { ended ->
             val room = joined.remove(ended) ?: return@forEach
-            announce(room, CallPresence.Notice(ended, joined = false))
+            say(room, CallPresence.Notice(ended, joined = false))
         }
         when (state) {
             is CallState.Offering, is CallState.Connecting, is CallState.Connected -> {
@@ -29,9 +31,28 @@ class CallPresenceAnnouncer(private val announce: suspend (roomId: String, notic
                 val room = active.roomId ?: return
                 if (!active.group || active.callId in joined) return
                 joined[active.callId] = room
-                announce(room, CallPresence.Notice(active.callId, joined = true))
+                say(room, CallPresence.Notice(active.callId, joined = true))
             }
             else -> Unit
         }
+    }
+
+    /**
+     * Sends [notice], logging a failure: this runs beside the call itself, and a notice that could
+     * not be queued must not take calls down for the identity. One missed is outlived by the
+     * notice's age (CallPresence.MAX_AGE_SECONDS).
+     */
+    private suspend fun say(room: String, notice: CallPresence.Notice) {
+        try {
+            announce(room, notice)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            logger.w(throwable = e) { "presence for ${notice.callId.take(8)} not sent" }
+        }
+    }
+
+    private companion object {
+        val logger = Logger.withTag("CallPresence")
     }
 }

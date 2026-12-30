@@ -435,9 +435,16 @@ One commit per phase, on `claude/p2p-calls-group-chats-b0be55`.
   notification uses the system's own *Answer* label; *Join* is on the app's screen.
 - **The ongoing notification shows the group's name, not a count (Phase 4).**
 - **Presence is kept in memory (Phase 7).** A notice is worth hours at most, and the group's
-  history brings recent ones back after a restart.
+  history brings recent ones back after a restart. Any member can send notices, so the store drops
+  words past their age or dated ahead of the clock, and keeps a room's eight newest calls.
 - **The rate limit is three new calls per caller in thirty seconds.** An offer for a call already
   counted, such as a member's mesh offer, is never held back.
+- **The cap holds where legs are made, not only where calls are placed (G3).** Membership decides
+  who may connect; the cap decides how many. A device holds at most `MAX_MESH − 1` legs however
+  they arrive: a member's offer past the cap is told busy, to that member alone, and an answer or
+  fallback past it opens nothing. Joining a call that already has `MAX_MESH − 1` others is refused
+  rather than joining some of them. An offer naming more than `MAX_MESH` people is dropped even
+  for a call under way.
 
 **What is left.**
 

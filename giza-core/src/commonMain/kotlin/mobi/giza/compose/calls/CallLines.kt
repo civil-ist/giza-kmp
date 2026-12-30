@@ -3,6 +3,7 @@ package mobi.giza.compose.calls
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip17Dm.messages.ChatMessageEvent
 import kotlin.time.Instant
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import mobi.giza.compose.database.GizaDatabase
@@ -168,8 +169,21 @@ object CallLines {
     }
 
     /** [room]'s Marmot group retention in seconds -- null for none -- or a failure when its state cannot be read. */
-    private suspend fun groupRetentionOf(database: GizaDatabase, room: LocalChatRoom): Result<Long?> = runCatching {
-        val group = runCatching { database.marmotEngine.groupFor(room.routingId) }.getOrNull() ?: room.chatRoom.toMlsGroup()
-        requireNotNull(group) { "no group for ${room.chatRoom.id.take(8)}" }.retentionSeconds()
+    private suspend fun groupRetentionOf(database: GizaDatabase, room: LocalChatRoom): Result<Long?> = try {
+        // A cancelled read is not an unreadable state: falling back to the NIP-17 day would write
+        // the line with the wrong expiry, so cancellation goes on up.
+        val held = try {
+            database.marmotEngine.groupFor(room.routingId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
+        val group = held ?: room.chatRoom.toMlsGroup()
+        Result.success(requireNotNull(group) { "no group for ${room.chatRoom.id.take(8)}" }.retentionSeconds())
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        Result.failure(e)
     }
 }

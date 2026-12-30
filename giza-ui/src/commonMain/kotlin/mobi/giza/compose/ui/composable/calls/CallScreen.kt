@@ -264,7 +264,15 @@ fun CallInProgressBanner(calls: Calls, room: LocalChatRoom, modifier: Modifier =
     val state by calls.state.collectAsState()
     if (!available || room.chatRoom.mlsGroupState == null || state is CallState.Active) return
     val me = room.chatRoom.userPublicKey
-    val ongoing by remember(room.chatRoom.id, me) { CallPresenceStore.shared.ongoing(room.chatRoom.id, me) }.collectAsState(initial = null)
+    val heard by remember(room.chatRoom.id, me) { CallPresenceStore.shared.ongoing(room.chatRoom.id, me) }.collectAsState(initial = null)
+    // A word ages out without anything new arriving, so the banner looks again each minute.
+    val minute by produceState(0) {
+        while (true) {
+            delay(PRESENCE_RECHECK)
+            value++
+        }
+    }
+    val ongoing = remember(heard, minute) { heard?.let { CallPresenceStore.shared.ongoingNow(room.chatRoom.id, me) } }
     val members = remember(room) { CallTargets.membersOf(room) } ?: return
     // Only members still in the room count: a word from someone since removed joins nobody (G5).
     val current = ongoing?.let { found -> found.copy(present = found.present.filter { it in members }) }?.takeIf { it.present.isNotEmpty() } ?: return
@@ -617,6 +625,9 @@ private val SpeakingRingWidth = 3.dp
 
 /** How often the speaking ring reads the connections' levels (G7). */
 private val LEVEL_INTERVAL = 250.milliseconds
+
+/** How often the in-progress banner looks again at words that may have aged out. */
+private val PRESENCE_RECHECK = 60.seconds
 
 /** Above this level (0 to 1) someone counts as speaking. */
 private const val SPEAKING_LEVEL = 0.05

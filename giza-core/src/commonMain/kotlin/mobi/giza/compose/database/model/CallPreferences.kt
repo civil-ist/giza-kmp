@@ -44,7 +44,10 @@ data class CallPreferences(
     val groupNoticeSeen: Boolean = false,
 ) {
     companion object {
-        /** Calls ring from someone the user has a one-to-one conversation with. */
+        /**
+         * Calls ring from someone the user has a one-to-one conversation with, and group calls
+         * from a group the user is in (docs/p2p-group-calls.md, G5).
+         */
         const val WHO_CHATS = "chats"
 
         /** No call rings. */
