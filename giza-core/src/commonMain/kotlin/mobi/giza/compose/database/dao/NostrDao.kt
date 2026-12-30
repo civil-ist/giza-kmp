@@ -2272,7 +2272,7 @@ abstract class NostrDao(
                                         giftWrapPayloadId = null,
                                         marmotGroupEventId = groupEvent.id,
                                         marmotInnerEventId = innerEvent.id,
-                                        createdAt = Instant.fromEpochSeconds(groupEvent.createdAt),
+                                        createdAt = MessageTime.claimed(groupEvent.createdAt),
                                     )
                                 )
                             }
@@ -3172,7 +3172,7 @@ abstract class NostrDao(
                                                 senderPublicKey = innerCommit.pubKey,
                                                 isUserMessage = false,
                                                 chatRoomId = chatRoomId,
-                                                createdAt = Instant.fromEpochSeconds(innerCommit.createdAt),
+                                                createdAt = MessageTime.claimed(innerCommit.createdAt),
                                                 content = "Processed Commit in epoch ${liveGroup.epoch}",
                                             )
                                         )
@@ -3255,7 +3255,7 @@ abstract class NostrDao(
                                     giftWrapPayloadId = null,
                                     marmotGroupEventId = gid,
                                     marmotInnerEventId = innerRow.id,
-                                    createdAt = groupEventRow.createdAt,
+                                    createdAt = MessageTime.claimed(groupEventRow.createdAt),
                                 )
                             )
                         }
@@ -3444,8 +3444,9 @@ abstract class NostrDao(
                 content = if (decryptedGiftWrapPayload.kind == FILE_MESSAGE_KIND) "" else decryptedGiftWrapPayload.content,
                 // The rumor's own timestamp, not the wrap's -- NIP-17 fuzzes the
                 // wrap and the seal by up to two days to frustrate correlation, and
-                // ordering the feed by that would shuffle the conversation.
-                createdAt = decryptedGiftWrapPayload.createdAt,
+                // ordering the feed by that would shuffle the conversation. Held
+                // back from the future (docs/message-timestamps.md, F5).
+                createdAt = MessageTime.claimed(decryptedGiftWrapPayload.createdAt),
                 expiresAt = decryptedGiftWrapPayload.expiresAt,
             )
         )

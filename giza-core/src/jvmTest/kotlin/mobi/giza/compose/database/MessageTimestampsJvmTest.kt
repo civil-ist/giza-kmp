@@ -17,15 +17,18 @@ import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 import kotlinx.coroutines.runBlocking
 import mobi.giza.compose.database.builder.getRoomDatabase
 import mobi.giza.compose.database.model.ChatMessage
+import mobi.giza.compose.database.model.GiftWrapPayload
 import mobi.giza.compose.database.model.GiftWrapSeal
 import mobi.giza.compose.database.model.MarmotGroupEvent
 import mobi.giza.compose.database.model.NostrEvent
 import mobi.giza.compose.database.model.Profile
 import mobi.giza.compose.nostr.MarmotDirectMessage
+import mobi.giza.compose.nostr.MessageTime
 
 /**
  * A line is dated when its author sent it, never when this device received it
@@ -132,6 +135,78 @@ class MessageTimestampsJvmTest {
         )
 
         assertEquals(Instant.fromEpochSeconds(sentAt), line.createdAt)
+    }
+
+    /** Phase 3 (F5): a sender whose clock runs a day fast is held to arrival plus the skew. */
+    @Test
+    fun `an inbound NIP-17 message dated a day ahead is held back to the skew`() = runBlocking {
+        seedProfile(meHex)
+        seedProfile(peerHex)
+        val room = assertNotNull(db.nostrNip17Dao().createNip17ChatRoom(meHex, listOf(peerHex)))
+        val aDayAhead = Clock.System.now().epochSeconds + 1.days.inWholeSeconds
+        val rumor = MarmotDirectMessage.rumor(peerHex, ChatMessageEvent.KIND, aDayAhead, arrayOf(arrayOf("p", meHex)), "from the future")
+        val payload = GiftWrapPayload(
+            id = rumor.id, publicKey = peerHex, chatRoomId = room.chatRoom.id, kind = rumor.kind,
+            tags = rumor.tags, content = rumor.content, createdAt = Instant.fromEpochSeconds(aDayAhead),
+        )
+        db.giftWrapPayloadDao().upsert(payload)
+
+        val before = Clock.System.now()
+        db.nostrDao().persistInboundChatMessage(payload, me)
+
+        val line = db.chatMessageDao().getChatMessagesByChatRoomId(room.chatRoom.id).single().chatMessage
+        assertTrue(line.createdAt <= Clock.System.now() + MessageTime.MAX_FUTURE_SKEW_SECONDS.seconds, "believed: ${line.createdAt}")
+        assertTrue(line.createdAt >= before, "held back too far: ${line.createdAt}")
+        assertEquals(Instant.fromEpochSeconds(aDayAhead), db.giftWrapPayloadDao().getById(payload.id)?.createdAt, "the rumor keeps its claim")
+    }
+
+    /** Phase 3 (F4): a direct message for somebody else, its wrap fuzzed two days back, sits where it was published. */
+    @Test
+    fun `an unreadable direct message under a fuzzed wrap is dated when it was published`() = runBlocking {
+        val chatRoomId = "d1ec".repeat(16)
+        val groupEventId = "%064x".format(4046)
+        val publishedAt = Clock.System.now().epochSeconds - 60
+        db.nostrEventDao().upsert(
+            NostrEvent(
+                id = groupEventId, pubKey = peerHex, kind = GroupEvent.KIND,
+                tags = arrayOf(arrayOf("h", chatRoomId)), content = "ciphertext", sig = "0".repeat(128),
+            )
+        )
+        db.marmotGroupEventDao().upsert(
+            MarmotGroupEvent(
+                id = groupEventId, userPublicKey = meHex, publicKey = peerHex, chatRoomId = chatRoomId,
+                signature = "0".repeat(128), encryptedContent = "ciphertext", expiresAt = null,
+                createdAt = Instant.fromEpochSeconds(publishedAt),
+            )
+        )
+        // For a third member, not this device; dated as NIP-59's default would, two days back.
+        val wrap = MarmotDirectMessage.wrap(
+            signer = peerSigner,
+            recipientPublicKey = KeyPair().pubKey.toHexKey(),
+            kind = ChatMessageEvent.KIND,
+            createdAt = publishedAt - 2.days.inWholeSeconds,
+            tags = emptyArray(),
+            content = "not for you",
+        )
+
+        val line = assertNotNull(
+            ChatMessage.fromGroupEventResult(
+                database = db,
+                activeKeyPair = me,
+                groupEvent = GroupEvent(
+                    id = groupEventId, pubKey = peerHex, createdAt = publishedAt,
+                    tags = arrayOf(arrayOf("h", chatRoomId)), content = "ciphertext", sig = "0".repeat(128),
+                ),
+                groupEventResult = GroupEventResult.ApplicationMessage(
+                    groupId = chatRoomId, innerEventJson = wrap.toJson(), senderLeafIndex = 1, epoch = 1,
+                ),
+                senderIdentity = peerHex,
+            )
+        )
+
+        assertEquals(ChatMessage.TYPE_DIRECT_MESSAGE, line.messageType)
+        assertEquals("", line.content)
+        assertEquals(Instant.fromEpochSeconds(publishedAt), line.createdAt)
     }
 
     @Test

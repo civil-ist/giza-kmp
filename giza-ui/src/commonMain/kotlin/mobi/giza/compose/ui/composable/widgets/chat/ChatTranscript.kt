@@ -164,7 +164,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.setValue
 import kotlin.time.Clock
-import kotlin.time.Instant
 import kotlinx.coroutines.delay
 import mobi.giza.compose.resources.Res
 import mobi.giza.compose.resources.agent_notice_hide_earlier_updates
@@ -416,13 +415,13 @@ fun ChatTranscript(
                 }
                 var baselineInitialized by remember { mutableStateOf(false) }
                 var baselineMessageIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
-                var baselineNewestCreatedAt by remember { mutableStateOf<Instant?>(null) }
+                var baselineNewestId by remember { mutableStateOf<Long?>(null) }
                 val unreadWhileScrolledUp by remember(
                     visibleMainMessages,
                     isScrolledUp,
                     baselineInitialized,
                     baselineMessageIds,
-                    baselineNewestCreatedAt,
+                    baselineNewestId,
                 ) {
                     derivedStateOf {
                         if (!isScrolledUp || !baselineInitialized) {
@@ -431,7 +430,7 @@ fun ChatTranscript(
                             ChatReplies.countUnreadSinceBaseline(
                                 visibleMessages = visibleMainMessages,
                                 baselineMessageIds = baselineMessageIds,
-                                baselineNewestCreatedAt = baselineNewestCreatedAt,
+                                baselineNewestId = baselineNewestId,
                             )
                         }
                     }
@@ -439,7 +438,7 @@ fun ChatTranscript(
                 LaunchedEffect(isScrolledUp, visibleMainMessages) {
                     if (!isScrolledUp || !baselineInitialized) {
                         baselineMessageIds = visibleMainMessages.mapTo(mutableSetOf()) { it.chatMessage.id }
-                        baselineNewestCreatedAt = visibleMainMessages.maxOfOrNull { it.chatMessage.createdAt }
+                        baselineNewestId = visibleMainMessages.maxOfOrNull { it.chatMessage.id }
                         baselineInitialized = true
                     }
                 }

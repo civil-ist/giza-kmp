@@ -1,5 +1,6 @@
 package mobi.giza.compose.nostr
 
+import kotlin.math.abs
 import kotlin.time.Clock
 import kotlin.time.Instant
 
@@ -29,5 +30,23 @@ object MessageTime {
     fun claimed(createdAt: Instant, receivedAt: Instant = Clock.System.now()): Instant {
         val latest = Instant.fromEpochSeconds(receivedAt.epochSeconds + MAX_FUTURE_SKEW_SECONDS)
         return if (createdAt > latest) latest else createdAt
+    }
+
+    /**
+     * The time for a line read off a gift wrap that this device cannot open, inside a group event
+     * published at [publishedAtSeconds] (docs/message-timestamps.md, F4).
+     *
+     * Giza dates an in-group wrap with its rumor's time, but NIP-59's default fuzzes it up to two
+     * days into the past, and a client that keeps the default would put the line days out of place.
+     * The wrap's time is believed only within [MAX_FUTURE_SKEW_SECONDS] of publication; past that it
+     * is taken for fuzz, and the line is dated when it was published.
+     */
+    fun fromWrap(wrapCreatedAtSeconds: Long, publishedAtSeconds: Long?, receivedAt: Instant = Clock.System.now()): Instant {
+        val chosen = when {
+            publishedAtSeconds == null -> wrapCreatedAtSeconds
+            abs(wrapCreatedAtSeconds - publishedAtSeconds) <= MAX_FUTURE_SKEW_SECONDS -> wrapCreatedAtSeconds
+            else -> publishedAtSeconds
+        }
+        return claimed(chosen, receivedAt)
     }
 }
