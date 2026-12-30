@@ -1646,6 +1646,9 @@
     <string name="call_answer">Answer</string>
     <string name="call_decline">Decline</string>
     <string name="call_hang_up">Hang up</string>
+    <string name="call_incoming_group">%1$s is calling</string>
+    <string name="call_ongoing_group">Group call</string>
+    <string name="call_join">Join</string>
     <string name="call_start">Start a voice call</string>
     <string name="call_calling">Calling…</string>
     <string name="call_connecting">Connecting…</string>

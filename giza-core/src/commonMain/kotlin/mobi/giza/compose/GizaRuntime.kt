@@ -51,6 +51,7 @@ import mobi.giza.compose.notifications.PlatformNotifier
 import mobi.giza.compose.notifications.VisibleConversation
 import mobi.giza.compose.notifications.platformNotifier
 import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.model.title
 import mobi.giza.compose.database.repository.DatabaseChatRepository
 import mobi.giza.compose.database.repository.DatabaseConfederationRepository
 import mobi.giza.compose.database.repository.DatabaseDkgRepository
@@ -469,6 +470,17 @@ class GizaRuntime(
             .firstOrNull()?.humanReadableNameOrPubkey()
             ?: publicKey.take(8)
 
+    /**
+     * How a call is named where it rings and runs: the person, or a group's name -- drawn as the
+     * room draws it -- with who is calling (docs/p2p-group-calls.md, Phase 4).
+     */
+    suspend fun callTitle(call: mobi.giza.compose.calls.CallState.Active): mobi.giza.compose.calls.CallTitle =
+        mobi.giza.compose.calls.CallTitles.of(call, roomTitle = ::roomTitle, nameOf = ::callerName)
+
+    /** A conversation's name as the chat list draws it, or null for one with none. */
+    suspend fun roomTitle(roomId: String): String? =
+        auxDatabaseManager.auxDatabase.chatRoomDao().findChatRoomById(roomId)?.chatRoom?.title
+
     /** [calls], running for whichever identity is active, and this platform ringing for them. Beside [files]. */
     val calling: Job by lazy {
         ioScope.launch {
@@ -478,7 +490,7 @@ class GizaRuntime(
                 launch {
                     try {
                         mobi.giza.compose.calls.platformCallRinger(gizaGlobal.platformContext)
-                            .follow(calls, nameOf = ::callerName, strings = { presentation.callStrings() })
+                            .follow(calls, titleOf = ::callTitle, strings = { presentation.callStrings() })
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Throwable) {
