@@ -1,5 +1,6 @@
 package mobi.giza.compose.managers
 
+import mobi.giza.compose.nostr.MessageTime
 import mobi.giza.compose.extension.HostExtensions
 import mobi.giza.compose.database.repository.DisappearingSettingsStore
 import androidx.room3.immediateTransaction
@@ -1148,7 +1149,7 @@ object FrostSigningManager {
                 )
 
                 if (!known) {
-                    announceStep(database, session, innerEvent.kind, innerEvent.pubKey)
+                    announceStep(database, session, innerEvent.kind, innerEvent.pubKey, MessageTime.claimed(innerEvent.createdAt))
                 }
             }
 
@@ -1182,7 +1183,7 @@ object FrostSigningManager {
                     // and a session left reading COLLECTING_NONCES would show that member a proposal
                     // still short of members when it is already being signed.
                     moveTo(database, session, FrostSigningStage.COLLECTING_PARTIAL_SIGNATURES)
-                    announceStep(database, session, innerEvent.kind, innerEvent.pubKey)
+                    announceStep(database, session, innerEvent.kind, innerEvent.pubKey, MessageTime.claimed(innerEvent.createdAt))
                 }
             }
 
@@ -1198,7 +1199,7 @@ object FrostSigningManager {
                     ?: return true
 
                 if (applySignatures(database, session, signatures)) {
-                    announceStep(database, session, innerEvent.kind, innerEvent.pubKey)
+                    announceStep(database, session, innerEvent.kind, innerEvent.pubKey, MessageTime.claimed(innerEvent.createdAt))
                 }
             }
 
@@ -1221,7 +1222,8 @@ object FrostSigningManager {
                     database = database,
                     session = session,
                     reason = "Abandoned by ${innerEvent.pubKey.take(8)}: ${innerEvent.content}",
-                    culprit = innerEvent.pubKey
+                    culprit = innerEvent.pubKey,
+                    at = MessageTime.claimed(innerEvent.createdAt),
                 )
                 return false
             }
@@ -1231,7 +1233,8 @@ object FrostSigningManager {
                     database = database,
                     session = session,
                     member = innerEvent.pubKey,
-                    reason = innerEvent.content
+                    reason = innerEvent.content,
+                    at = MessageTime.claimed(innerEvent.createdAt),
                 )
             }
         }
@@ -1268,7 +1271,8 @@ object FrostSigningManager {
         database: GizaDatabase,
         session: FrostSigningSession,
         member: HexKey,
-        reason: String
+        reason: String,
+        at: Instant,
     ): Boolean {
         val key = database.dkgSessionDao().getSessionById(session.dkgSessionId) ?: return true
         val participants = participantIds(database, key, session).keys
@@ -1325,7 +1329,8 @@ object FrostSigningManager {
                 culprit = member,
                 content = "declined to sign. That leaves fewer than the ${session.threshold} of " +
                     "${session.participantCount} members it takes, so the signature is " +
-                    "abandoned. Nothing was signed, and it is safe to ask again."
+                    "abandoned. Nothing was signed, and it is safe to ask again.",
+                at = at,
             )
             return false
         }
@@ -1337,7 +1342,8 @@ object FrostSigningManager {
                 messageType = ChatMessage.TYPE_FROST_DECLINED,
                 content = "declined to sign. It takes ${session.threshold} of " +
                     "${session.participantCount} members, and $willing could still sign.",
-                actor = member
+                actor = member,
+                at = at,
             )
         }
 
@@ -1765,7 +1771,7 @@ object FrostSigningManager {
                 if (recorded) {
                     database.scrubFreedPages()
                     session = current(database, session)
-                    announceStep(database, session, FrostSigningEvents.PARTIAL_SIGNATURE, session.userPublicKey)
+                    announceStep(database, session, FrostSigningEvents.PARTIAL_SIGNATURE, session.userPublicKey, Clock.System.now())
                 }
             }
 
@@ -1919,7 +1925,7 @@ object FrostSigningManager {
             }
         }
         if (!published) return false
-        announceStep(database, session, kind, session.userPublicKey)
+        announceStep(database, session, kind, session.userPublicKey, Clock.System.now())
         return true
     }
 
@@ -2154,7 +2160,9 @@ object FrostSigningManager {
                 messageType = ChatMessage.TYPE_FROST_COMPLETE,
                 content = "The group signed ${describe(signedEvents.size)}. It took " +
                     "${session.threshold} of ${session.participantCount} members.",
-                actor = session.coordinatorPublicKey
+                actor = session.coordinatorPublicKey,
+                // This device's conclusion, written when it reached it.
+                at = Clock.System.now(),
             )
         }
 
@@ -3045,8 +3053,10 @@ object FrostSigningManager {
         session: FrostSigningSession,
         reason: String,
         culprit: HexKey = session.userPublicKey,
-        content: String = "abandoned the signature. Nothing was signed, and it is safe to ask again."
-    ) = failOnce(database, null, session, reason, culprit, content, null)
+        content: String = "abandoned the signature. Nothing was signed, and it is safe to ask again.",
+        // A member's FAILURE or DECLINE is dated by their message; anything this device decided, now.
+        at: Instant = Clock.System.now(),
+    ) = failOnce(database, null, session, reason, culprit, content, null, at)
 
     /** Ends a local fault and queues its announcement in the same transaction. */
     private suspend fun failOut(
@@ -3054,7 +3064,7 @@ object FrostSigningManager {
         localChatRoom: LocalChatRoom,
         session: FrostSigningSession,
         reason: String,
-    ) = failOnce(database, localChatRoom, session, reason, session.userPublicKey, content = "abandoned the signature. Nothing was signed, and it is safe to ask again.", wireReason = reason)
+    ) = failOnce(database, localChatRoom, session, reason, session.userPublicKey, content = "abandoned the signature. Nothing was signed, and it is safe to ask again.", wireReason = reason, at = Clock.System.now())
 
     private suspend fun failOnce(
         database: GizaDatabase,
@@ -3064,6 +3074,7 @@ object FrostSigningManager {
         culprit: HexKey,
         content: String,
         wireReason: String?,
+        at: Instant,
     ) {
         val current = database.frostSigningSessionDao().getSessionById(session.id) ?: session
         if (current.stage == FrostSigningStage.FAILED || current.stage == FrostSigningStage.COMPLETE) return
@@ -3099,7 +3110,7 @@ object FrostSigningManager {
                     )
                     afterFailurePersistForTest?.invoke()
                 }
-                announce(database, committed, ChatMessage.TYPE_FROST_FAILED, content, culprit)
+                announce(database, committed, ChatMessage.TYPE_FROST_FAILED, content, culprit, at)
             },
         )
         if (failed != null) database.scrubFreedPages()
@@ -4037,7 +4048,8 @@ object FrostSigningManager {
             database = database,
             session = session,
             member = session.userPublicKey,
-            reason = reason
+            reason = reason,
+            at = Clock.System.now(),
         )
     }
 
@@ -4076,7 +4088,8 @@ object FrostSigningManager {
             session = session,
             messageType = ChatMessage.TYPE_FROST_RESENT,
             content = "asked $who $what to take another look.",
-            actor = session.coordinatorPublicKey
+            actor = session.coordinatorPublicKey,
+            at = Clock.System.now(),
         )
     }
 
@@ -4091,7 +4104,9 @@ object FrostSigningManager {
                 if (session.subject == FrostSigningSubject.TRANSACTION) "asked the group to spend from its wallet"
                 else "asked the group to sign " + (if (count > 1) "$count events" else "something") + " with its shared key"
             ) + ". It takes ${session.threshold} of ${session.participantCount} members to do it.",
-            actor = session.coordinatorPublicKey
+            actor = session.coordinatorPublicKey,
+            // The proposal's time: a received session is created at it, held back from the future.
+            at = session.createdAt,
         )
     }
 
@@ -4120,7 +4135,8 @@ object FrostSigningManager {
                 if (session.subject == FrostSigningSubject.TRANSACTION) "Your approval is needed to spend from the group's wallet. "
                 else "Your approval is needed to sign " + (if (count > 1) "$count events " else "") + "with the group's shared key. "
             ) + "Nothing has been published from this device yet.",
-            actor = session.userPublicKey
+            actor = session.userPublicKey,
+            at = Clock.System.now(),
         )
     }
 
@@ -4136,7 +4152,8 @@ object FrostSigningManager {
         database: GizaDatabase,
         session: FrostSigningSession,
         kind: Kind,
-        actor: HexKey
+        actor: HexKey,
+        at: Instant,
     ) {
         // A batch is still one line per member per step -- what changes is the
         // number in it. Every one of these lines describes work that covered the
@@ -4175,7 +4192,8 @@ object FrostSigningManager {
             session = session,
             messageType = messageType,
             content = content,
-            actor = actor
+            actor = actor,
+            at = at,
         )
     }
 
@@ -4198,7 +4216,10 @@ object FrostSigningManager {
         session: FrostSigningSession,
         messageType: String,
         content: String,
-        actor: HexKey
+        actor: HexKey,
+        // When it happened: the member's message for a step they took, this device's clock
+        // for what this device did or concluded (docs/message-timestamps.md, Phase 2).
+        at: Instant,
     ) {
         database.chatMessageDao().upsert(
             ChatMessage(
@@ -4210,7 +4231,8 @@ object FrostSigningManager {
                 chatRoomId = session.chatRoomId,
                 content = content,
                 messageType = messageType,
-                frostSigningSessionId = session.id
+                frostSigningSessionId = session.id,
+                createdAt = at,
             )
         )
     }
@@ -4253,7 +4275,7 @@ object FrostSigningManager {
             )
         )
 
-        if (!known) announceStep(database, session, kind, session.userPublicKey)
+        if (!known) announceStep(database, session, kind, session.userPublicKey, Clock.System.now())
     }
 
     /**
