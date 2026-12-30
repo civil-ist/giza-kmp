@@ -1168,6 +1168,9 @@ fun ChatTranscript(
                                                                 viewModel.retryAttachment(attachment)
                                                             },
                                                             transfersRun = viewModel.canSendFiles,
+                                                            voiceSpeed = viewModel.voiceSpeed,
+                                                            onVoiceSpeed = viewModel::cycleVoiceSpeed,
+                                                            onPlayed = viewModel::markPlayed,
                                                         )
                                                     }
 

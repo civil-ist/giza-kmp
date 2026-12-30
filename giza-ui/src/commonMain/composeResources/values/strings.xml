@@ -1736,4 +1736,5 @@
     <string name="speed_times">%1$s×</string>
     <string name="voice_message_preview">Voice message · %1$s</string>
     <string name="now_playing">Now playing</string>
+    <string name="stop_playback">Stop playing</string>
 </resources>

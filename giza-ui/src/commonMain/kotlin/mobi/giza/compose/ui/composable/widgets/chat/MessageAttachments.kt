@@ -62,6 +62,9 @@ import mobi.giza.compose.resources.file_waiting_for_sender
 import mobi.giza.compose.resources.save_file
 import mobi.giza.compose.resources.try_again
 import mobi.giza.compose.ui.composable.widgets.Decorative
+import mobi.giza.compose.database.model.isAudio
+import mobi.giza.compose.database.model.voiceNote
+import mobi.giza.compose.ui.audio.VoicePlayback
 import mobi.giza.compose.ui.composable.widgets.rememberNotifier
 import mobi.giza.compose.ui.theme.spacing
 import org.jetbrains.compose.resources.stringResource
@@ -85,6 +88,11 @@ internal fun MessageAttachments(
     modifier: Modifier = Modifier,
     /** Whether files are fetched in this build: with the feature off, nothing will fetch one. */
     transfersRun: Boolean = true,
+    /** How fast voice messages play, and what a tap on the speed does (docs/voice-messages.md, D6). */
+    voiceSpeed: Float = 1f,
+    onVoiceSpeed: () -> Unit = {},
+    /** A voice message was listened to on this device. */
+    onPlayed: (ChatAttachment) -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val notify = rememberNotifier(scope)
@@ -110,6 +118,9 @@ internal fun MessageAttachments(
                 progress = attachment.infoHash?.let { progress[it] },
                 read = read,
                 onRetry = { onRetry(attachment) },
+                voiceSpeed = voiceSpeed,
+                onVoiceSpeed = onVoiceSpeed,
+                onPlayed = onPlayed,
                 onSave = {
                     saving = attachment
                     saver.launch(
@@ -130,7 +141,15 @@ private fun AttachmentItem(
     read: suspend (ChatAttachment) -> ByteArray?,
     onRetry: () -> Unit,
     onSave: () -> Unit,
+    voiceSpeed: Float = 1f,
+    onVoiceSpeed: () -> Unit = {},
+    onPlayed: (ChatAttachment) -> Unit = {},
 ) {
+    // Audio plays in place where the platform can play it (docs/voice-messages.md, D6); a file that
+    // did not check out, or one this build will never fetch, is shown as any file is.
+    val player = VoicePlayback.player
+    val playable = player != null && attachment.isAudio && attachment.state != ChatAttachment.State.FAILED &&
+        (transfersRun || attachment.state == ChatAttachment.State.AVAILABLE)
     Surface(
         shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surfaceContainerHighest,
@@ -140,7 +159,21 @@ private fun AttachmentItem(
             modifier = Modifier.padding(MaterialTheme.spacing.compactPadding),
             verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.relatedGap),
         ) {
-            when (attachment.state) {
+            if (playable && player != null) {
+                VoiceNoteBubble(
+                    attachment = attachment,
+                    player = player,
+                    progress = progress,
+                    transfersRun = transfersRun,
+                    speed = voiceSpeed,
+                    read = read,
+                    onRetry = onRetry,
+                    onPlayed = onPlayed,
+                    onSpeed = onVoiceSpeed,
+                )
+                // An audio file someone chose to send can still be saved; a voice message is heard.
+                if (attachment.voiceNote == null && attachment.state == ChatAttachment.State.AVAILABLE) FileRow(attachment, onSave)
+            } else when (attachment.state) {
                 ChatAttachment.State.AVAILABLE -> {
                     if (attachment.mediaType.startsWith("image/")) ImagePreview(attachment, read)
                     FileRow(attachment, onSave)

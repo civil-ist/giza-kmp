@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 76,
-    "identityHash": "a86c86e1b40ef39a6d0b9fbdde3bf0ba",
+    "identityHash": "ba0f3958d65dcf6f6d3273e7f020bc2b",
     "entities": [
       {
         "tableName": "BroadcastNostrEventReceipt",
@@ -675,7 +675,7 @@
       },
       {
         "tableName": "ChatPreferences",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`userPublicKey` TEXT NOT NULL, `generateLinkPreviews` INTEGER NOT NULL, `linkPreviewNoticeAnswered` INTEGER NOT NULL, PRIMARY KEY(`userPublicKey`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`userPublicKey` TEXT NOT NULL, `generateLinkPreviews` INTEGER NOT NULL, `linkPreviewNoticeAnswered` INTEGER NOT NULL, `voicePlaybackSpeed` REAL NOT NULL DEFAULT 1.0, PRIMARY KEY(`userPublicKey`))",
         "fields": [
           {
             "fieldPath": "userPublicKey",
@@ -694,6 +694,13 @@
             "columnName": "linkPreviewNoticeAnswered",
             "affinity": "INTEGER",
             "notNull": true
+          },
+          {
+            "fieldPath": "voicePlaybackSpeed",
+            "columnName": "voicePlaybackSpeed",
+            "affinity": "REAL",
+            "notNull": true,
+            "defaultValue": "1.0"
           }
         ],
         "primaryKey": {
@@ -9489,7 +9496,7 @@
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'a86c86e1b40ef39a6d0b9fbdde3bf0ba')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'ba0f3958d65dcf6f6d3273e7f020bc2b')"
     ]
   }
 }

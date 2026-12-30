@@ -58,7 +58,7 @@ class VoicePlayer(
         }
 
     private sealed interface Command {
-        class Play(val key: String, val bytes: () -> ByteArray?, val fromMillis: Long?) : Command
+        class Play(val key: String, val bytes: suspend () -> ByteArray?, val fromMillis: Long?) : Command
         data object Pause : Command
         class Seek(val key: String, val millis: Long) : Command
         data object Stop : Command
@@ -89,7 +89,7 @@ class VoicePlayer(
      * Plays the file under [key], from [fromMillis] or from where it was left. [bytes] is read only
      * when the file is not already loaded.
      */
-    fun play(key: String, fromMillis: Long? = null, bytes: () -> ByteArray?) {
+    fun play(key: String, fromMillis: Long? = null, bytes: suspend () -> ByteArray?) {
         commands.trySend(Command.Play(key, bytes, fromMillis))
     }
 

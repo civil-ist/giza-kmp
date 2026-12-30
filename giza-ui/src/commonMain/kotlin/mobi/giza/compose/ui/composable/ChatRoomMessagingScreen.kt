@@ -75,6 +75,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -171,6 +172,8 @@ import mobi.giza.compose.ui.platform.rememberLocalNetworkPermission
 import mobi.giza.compose.ui.platform.rememberMicrophonePermission
 import mobi.giza.compose.ui.platform.audio.platformAudio
 import mobi.giza.compose.ui.audio.VoiceRecorder
+import mobi.giza.compose.ui.audio.VoicePlayback
+import mobi.giza.compose.ui.composable.widgets.chat.VoiceMiniPlayer
 import mobi.giza.compose.ui.composable.widgets.chat.DiscardVoiceDialog
 import mobi.giza.compose.ui.composable.widgets.chat.VoiceComposer
 import mobi.giza.compose.ui.composable.widgets.chat.VoiceDisclosureDialog
@@ -318,6 +321,26 @@ fun ChatRoomMessagingScreen(
                     chatMessageListViewModel.initiate()
                 }
 
+                // Voice messages (docs/voice-messages.md, D6): the saved speed, and when one ends,
+                // the next unplayed one someone sent plays. Leaving the chat stops what it played.
+                LaunchedEffect(chatMessageListViewModel) { chatMessageListViewModel.loadVoiceSpeed() }
+                LaunchedEffect(chatMessageListViewModel.voiceSpeed) { VoicePlayback.player?.speed = chatMessageListViewModel.voiceSpeed }
+                val voiceScope = rememberCoroutineScope()
+                DisposableEffect(chatMessageListViewModel) {
+                    val player = VoicePlayback.player
+                    player?.onFinished = { finishedKey ->
+                        voiceScope.launch {
+                            val next = chatMessageListViewModel.nextVoiceAfter(finishedKey) ?: return@launch
+                            player.speed = chatMessageListViewModel.voiceSpeed
+                            player.play(VoicePlayback.keyOf(next)) { chatMessageListViewModel.readAttachment(next) }
+                        }
+                    }
+                    onDispose {
+                        player?.onFinished = null
+                        if (player?.state?.value?.key != VoicePlayback.DRAFT_KEY) player?.stop()
+                    }
+                }
+
                 LaunchedEffect(chatMessageListViewModel) {
                     savedThreadRoot?.let(chatMessageListViewModel::openThread)
                     snapshotFlow { chatMessageListViewModel.activeThreadRootEventId }
@@ -431,6 +454,7 @@ fun ChatRoomMessagingScreen(
                                 }
                                 HorizontalDivider()
                             }
+                            VoiceMiniPlayer(Modifier.fillMaxWidth())
                             Column(
                                 modifier = Modifier
                                     .weight(1f)

@@ -127,7 +127,7 @@ class VoiceNoteMigrationJvmTest {
     }
 
     @Test
-    fun `migrates v75 to v76 - keeps an attachment - and stores a voice message`() = runBlocking {
+    fun `migrates v75 to v76 - keeps an attachment - stores a voice message and a playback speed`() = runBlocking {
         writeV75WithAttachment()
 
         val db = getRoomDatabase(Room.databaseBuilder<GizaDatabase>(name = file.absolutePath))
@@ -153,6 +153,12 @@ class VoiceNoteMigrationJvmTest {
             val stored = db.chatAttachmentDao().getByMessage("b".repeat(64)).single()
             assertEquals(voice, stored.voiceNote)
             assertEquals(Instant.fromEpochSeconds(1_800_000_000), stored.playedAt)
+
+            // ChatPreferences gains the playback speed, 1 until it is changed (D6).
+            assertEquals(1f, db.chatPreferencesDao().get(user)?.voicePlaybackSpeed ?: 1f)
+            db.chatPreferencesDao().setVoicePlaybackSpeed(user, 1.5f)
+            assertEquals(1.5f, db.chatPreferencesDao().get(user)?.voicePlaybackSpeed)
+            assertEquals(true, db.chatPreferencesDao().get(user)?.generateLinkPreviews)
         } finally {
             db.close()
         }

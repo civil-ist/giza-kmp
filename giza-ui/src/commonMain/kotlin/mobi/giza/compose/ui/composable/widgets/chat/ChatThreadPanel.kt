@@ -554,6 +554,9 @@ private fun ThreadMessageFiles(localChatMessage: LocalChatMessage, viewModel: Ch
             viewModel.retryAttachment(attachment)
         },
         transfersRun = viewModel.canSendFiles,
+        voiceSpeed = viewModel.voiceSpeed,
+        onVoiceSpeed = viewModel::cycleVoiceSpeed,
+        onPlayed = viewModel::markPlayed,
     )
 }
 

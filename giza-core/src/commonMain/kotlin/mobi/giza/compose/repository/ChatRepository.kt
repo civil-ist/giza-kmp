@@ -559,6 +559,11 @@ interface ChatRepository {
         threadRootEventId: HexKey? = null,
     ): HexKey = throw UnsupportedOperationException("this repository cannot send attachments")
 
+    /** How fast this identity plays voice messages (docs/voice-messages.md, D6); 1 by default. */
+    suspend fun voicePlaybackSpeed(userPublicKey: HexKey): Float = 1f
+
+    suspend fun setVoicePlaybackSpeed(userPublicKey: HexKey, speed: Float) = Unit
+
     /** As above, with the link preview made while it was written. docs/link-previews.md, Phase 5. */
     suspend fun sendChatMessage(
         text: String,

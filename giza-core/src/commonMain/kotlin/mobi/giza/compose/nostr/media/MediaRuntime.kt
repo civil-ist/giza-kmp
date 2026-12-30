@@ -56,6 +56,9 @@ interface AttachmentTransfers {
 
     /** What each running torrent is doing, by infohash: its peers, and how far a fetch has got. */
     suspend fun progress(): Map<String, TorrentProgress>
+
+    /** Records that this device played a voice message (docs/voice-messages.md, D6). Never sent. */
+    suspend fun markPlayed(attachment: ChatAttachment) = Unit
 }
 
 /**
@@ -188,6 +191,10 @@ class MediaRuntime(
 
     override suspend fun progress(): Map<String, TorrentProgress> =
         mutex.withLock { engine }?.status().orEmpty().associateBy { it.infoHashHex }
+
+    override suspend fun markPlayed(attachment: ChatAttachment) {
+        database.chatAttachmentDao().markPlayed(attachment.messageEventId, attachment.position, now())
+    }
 
     /** For the sweeper: stops a torrent if the engine is running it. */
     suspend fun stopTorrent(infoHashHex: String) {

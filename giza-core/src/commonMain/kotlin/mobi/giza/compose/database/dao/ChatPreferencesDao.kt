@@ -37,4 +37,13 @@ interface ChatPreferencesDao {
         """
     )
     suspend fun answerNotice(userPublicKey: HexKey, turnOff: Boolean)
+
+    @Query(
+        """
+        INSERT INTO ChatPreferences (userPublicKey, generateLinkPreviews, linkPreviewNoticeAnswered, voicePlaybackSpeed)
+        VALUES (:userPublicKey, 1, 0, :speed)
+        ON CONFLICT(userPublicKey) DO UPDATE SET voicePlaybackSpeed = :speed
+        """
+    )
+    suspend fun setVoicePlaybackSpeed(userPublicKey: HexKey, speed: Float)
 }

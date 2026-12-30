@@ -1245,6 +1245,13 @@ class DatabaseChatRepository(
      * written message is, with [extraTags] among its tags before its id is hashed. Returns that
      * id, which the attachments are recorded against.
      */
+    override suspend fun voicePlaybackSpeed(userPublicKey: HexKey): Float =
+        database.chatPreferencesDao().get(userPublicKey)?.voicePlaybackSpeed ?: 1f
+
+    override suspend fun setVoicePlaybackSpeed(userPublicKey: HexKey, speed: Float) {
+        database.chatPreferencesDao().setVoicePlaybackSpeed(userPublicKey, speed)
+    }
+
     override suspend fun sendAttachmentMessage(
         text: String,
         localChatRoom: LocalChatRoom,

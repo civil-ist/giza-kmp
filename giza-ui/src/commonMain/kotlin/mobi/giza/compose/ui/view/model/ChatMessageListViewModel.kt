@@ -1,6 +1,7 @@
 package mobi.giza.compose.ui.view.model
 
 import kotlinx.coroutines.flow.retryWhen
+import mobi.giza.compose.database.model.voiceNote
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
@@ -942,6 +943,49 @@ class ChatMessageListViewModel(
                 onDone(failure?.let { it.message ?: it::class.simpleName ?: "Unknown error" })
             }
         }
+    }
+
+    /** How fast voice messages play here: this identity's preference (docs/voice-messages.md, D6). */
+    var voiceSpeed: Float by mutableStateOf(1f)
+        private set
+
+    /** Reads the saved speed; the screen calls this once as it opens. */
+    fun loadVoiceSpeed() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val saved = runCatching { chatRepository.voicePlaybackSpeed(localChatRoom.chatRoom.userPublicKey) }.getOrDefault(1f)
+            withContext(Dispatchers.Main) { voiceSpeed = saved }
+        }
+    }
+
+    /** The next of the offered speeds, saved for every chat. */
+    fun cycleVoiceSpeed() {
+        val speeds = mobi.giza.compose.media.audio.TimeStretch.SPEEDS
+        val next = speeds[(speeds.indexOf(voiceSpeed) + 1).mod(speeds.size)]
+        voiceSpeed = next
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { chatRepository.setVoicePlaybackSpeed(localChatRoom.chatRoom.userPublicKey, next) }
+        }
+    }
+
+    /** Records that a voice message was played on this device; nobody else is told. */
+    fun markPlayed(attachment: mobi.giza.compose.database.model.ChatAttachment) {
+        if (attachment.isOwn || attachment.playedAt != null) return
+        val transfers = transfers ?: return
+        viewModelScope.launch(Dispatchers.IO) { runCatching { transfers.markPlayed(attachment) } }
+    }
+
+    /**
+     * The voice message to play when the one under [key] ends: the next in this chat, if it is
+     * someone else's, here, and not yet played (D6). Null otherwise, and playback stops.
+     */
+    fun nextVoiceAfter(key: String): mobi.giza.compose.database.model.ChatAttachment? {
+        val ordered = attachmentsByEventId.values.flatten().sortedWith(compareBy({ it.sentAt }, { it.messageEventId }, { it.position }))
+        val index = ordered.indexOfFirst { mobi.giza.compose.ui.audio.VoicePlayback.keyOf(it) == key }
+        if (index < 0) return null
+        val next = ordered.getOrNull(index + 1) ?: return null
+        val playable = next.voiceNote != null && !next.isOwn && next.playedAt == null &&
+            next.state == mobi.giza.compose.database.model.ChatAttachment.State.AVAILABLE
+        return next.takeIf { playable }
     }
 
     /** Asks again for a file no source had. */
