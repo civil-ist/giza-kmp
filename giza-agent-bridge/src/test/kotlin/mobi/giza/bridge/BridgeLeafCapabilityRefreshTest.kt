@@ -22,6 +22,7 @@ import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
 import com.vitorpamplona.quartz.nip01Core.relay.normalizer.RelayUrlNormalizer
+import com.vitorpamplona.quartz.nip01Core.signers.EventTemplate
 import com.vitorpamplona.quartz.nip01Core.signers.NostrSigner
 import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerInternal
 import com.vitorpamplona.quartz.nip59Giftwrap.rumors.RumorAssembler
@@ -30,6 +31,7 @@ import com.vitorpamplona.quartz.nip59Giftwrap.wraps.GiftWrapEvent
 import com.vitorpamplona.quartz.utils.TimeUtils
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 import kotlin.test.Test
@@ -40,6 +42,8 @@ import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import mobi.giza.compose.extensions.exporterSecret
 import mobi.giza.compose.extensions.parseEventQuietlyOrNull
@@ -56,6 +60,7 @@ class BridgeLeafCapabilityRefreshTest {
         val published = CopyOnWriteArrayList<Event>()
         var onPublish: (suspend (Event) -> BridgePublishOutcome)? = null
         var onReconnectSaved: (suspend () -> Unit)? = null
+        var onAwaitCatchUp: (suspend (String, Long) -> Boolean)? = null
 
         override fun connectedRelayCount(): Int = 1
         override suspend fun ensureRelays(relays: Collection<String>) = Unit
@@ -90,6 +95,9 @@ class BridgeLeafCapabilityRefreshTest {
                 onReconnectSaved = onReconnect
             }
         }
+
+        override suspend fun awaitSubscriptionCatchUp(subscriptionId: String, timeoutMs: Long): Boolean =
+            onAwaitCatchUp?.invoke(subscriptionId, timeoutMs) ?: true
 
         override suspend fun close() = Unit
     }
@@ -632,6 +640,277 @@ class BridgeLeafCapabilityRefreshTest {
             engine.stop()
         } finally {
             tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun convergenceWindowPersistsAcrossReloadAndClearsOnDelete() = runBlocking {
+        val tempDir = Files.createTempDirectory("bridge-convergence-window")
+        try {
+            val stateDir = tempDir.resolve("state")
+            val ownerKey = KeyPair()
+            val owner = ownerKey.pubKey.toHexKey()
+            val store = BridgeMlsStateStore(stateDir, ownerPubkey = owner)
+            val routingBytes = RandomInstance.bytes(32)
+            val routingId = routingBytes.toHexKey()
+            val realGroup = CurrentProfileGroupFactory.createGroup(
+                signer = NostrSignerInternal(ownerKey),
+                nostrGroupId = routingBytes,
+                relays = listOf(relayUrl),
+                profile = GroupProfileV1(name = "Window Test", description = ""),
+            )
+            val window = byteArrayOf(9, 8, 7, 6, 5)
+            // Returns false when group does not exist.
+            assertFalse(store.saveConvergenceWindow(routingId, window))
+            store.save(routingId, realGroup.saveState().encodeTls())
+            assertTrue(store.saveConvergenceWindow(routingId, window))
+
+            val reloaded = BridgeMlsStateStore(stateDir, ownerPubkey = owner)
+            assertTrue(window.contentEquals(assertNotNull(reloaded.loadConvergenceWindow(routingId))))
+
+            reloaded.delete(routingId)
+            assertNull(reloaded.loadConvergenceWindow(routingId))
+            val afterDelete = BridgeMlsStateStore(stateDir, ownerPubkey = owner)
+            assertNull(afterDelete.loadConvergenceWindow(routingId))
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun governedCompetingExemptLeafRefreshesConvergeDeterministicallyAcrossAllPeers() = runBlocking {
+        val tempDir = Files.createTempDirectory("bridge-gov-competing-refresh")
+        try {
+            val admin = NostrSignerInternal(KeyPair())
+            val keyA = KeyPair()
+            val keyB = KeyPair()
+            val keyC = KeyPair()
+            val roomId = KeyPair().pubKey.toHexKey()
+            val routingBytes = RandomInstance.bytes(32)
+            val desc = GovernanceMarker.describe(
+                MarmotRoomIdentity.describe("Test room.\n\nShared key path: m/9420/0/0", roomId),
+                minimumAdmins = 1,
+            )
+            val adminGroup = CurrentProfileGroupFactory.createGroup(
+                signer = admin,
+                nostrGroupId = routingBytes,
+                relays = listOf(relayUrl),
+                profile = GroupProfileV1(name = "Converge", description = desc),
+                supportedComponents = GIZA_ORDINARY_SUPPORTED_COMPONENTS,
+            )
+
+            val dirA = tempDir.resolve("a")
+            val dirB = tempDir.resolve("b")
+            val dirC = tempDir.resolve("c")
+            val kpA = seedStaleKeyPackage(dirA, keyA, createdAt = TimeUtils.now() - 60)
+            val kpB = seedStaleKeyPackage(dirB, keyB, createdAt = TimeUtils.now() - 60)
+            val bundleC = CurrentProfileGroupFactory.createKeyPackage(
+                signer = NostrSignerInternal(keyC),
+                supportedComponents = GIZA_ORDINARY_SUPPORTED_COMPONENTS,
+            )
+            val evC = NostrSignerInternal(keyC).sign(
+                KeyPackageEvent.buildCurrentProfileFrom(bundleC.keyPackage, KeyPackageUtils.generateRandomDTag(), "c", TimeUtils.now() - 60),
+            )
+            BridgeMlsStateStore(dirC, ownerPubkey = keyC.pubKey.toHexKey()).saveBundle(
+                StoredKeyPackageBundle(
+                    eventId = evC.id,
+                    dTag = evC.tags.first { it[0] == "d" }[1],
+                    keyPackageTlsHex = bundleC.keyPackage.toTlsBytes().toHexKey(),
+                    initPrivateKeyHex = bundleC.initPrivateKey.toHexKey(),
+                    encryptionPrivateKeyHex = bundleC.encryptionPrivateKey.toHexKey(),
+                    signaturePrivateKeyHex = bundleC.signaturePrivateKey.toHexKey(),
+                    createdAt = evC.createdAt,
+                    consumed = false,
+                    signedEventJson = evC.toJson(),
+                    ownerPubkey = keyC.pubKey.toHexKey().lowercase(),
+                ),
+            )
+
+            val addA = adminGroup.addMember(kpA.keyPackageTlsHex.hexToByteArray())
+            val addB = adminGroup.addMember(kpB.keyPackageTlsHex.hexToByteArray())
+            val addC = adminGroup.addMember(bundleC.keyPackage.toTlsBytes())
+            val wrapA = buildGiftWrappedWelcome(admin, keyA.pubKey.toHexKey(), addA.welcomeBytes!!, kpA.eventId)
+            val wrapB = buildGiftWrappedWelcome(admin, keyB.pubKey.toHexKey(), addB.welcomeBytes!!, kpB.eventId)
+            val wrapC = buildGiftWrappedWelcome(admin, keyC.pubKey.toHexKey(), addC.welcomeBytes!!, evC.id)
+
+            // Bring A and B to the exact same epoch as C before refreshing.
+            val tA = TestTransport()
+            val tB = TestTransport()
+            val tC = TestTransport()
+            fun mkEngine(name: String, key: KeyPair, dir: java.nio.file.Path, t: TestTransport) = BridgeProfileEngine(
+                config = BridgeProfileConfig(
+                    name = name,
+                    privateKeyHex = key.privKey!!.toHexKey(),
+                    relays = listOf(relayUrl),
+                    allowedUsersHex = setOf(admin.pubKey.lowercase()),
+                    allowedGroupsHex = setOf(roomId.lowercase()),
+                    requireMention = true,
+                    stateDir = dir,
+                ),
+                transport = t,
+                onInboundMessage = { true },
+            )
+            val eA = mkEngine("bot-a", keyA, dirA, tA)
+            val eB = mkEngine("bot-b", keyB, dirB, tB)
+            val eC = mkEngine("bot-c", keyC, dirC, tC)
+            eA.start(); eB.start(); eC.start()
+            assertNotNull(eA.handleGiftWrap(wrapA))
+            assertNotNull(eB.handleGiftWrap(wrapB))
+            assertNotNull(eC.handleGiftWrap(wrapC))
+            val routingId = eC.status().joinedRooms.single().routingId
+            val addBCommit = NostrSignerInternal(KeyPair()).sign(
+                GroupEvent.build(GroupEventEncryption.encrypt(addB.framedCommitBytes, addB.preCommitExporterSecret), routingId),
+            )
+            val addCCommit = NostrSignerInternal(KeyPair()).sign(
+                GroupEvent.build(GroupEventEncryption.encrypt(addC.framedCommitBytes, addC.preCommitExporterSecret), routingId),
+            )
+            assertIs<GroupEventResult.CommitProcessed>(eA.handleGroupEvent(addBCommit, authorized = true))
+            assertIs<GroupEventResult.CommitProcessed>(eA.handleGroupEvent(addCCommit, authorized = true))
+            assertIs<GroupEventResult.CommitProcessed>(eB.handleGroupEvent(addCCommit, authorized = true))
+            val epochE = eC.status().joinedRooms.single().epoch
+            assertEquals(epochE, eA.status().joinedRooms.single().epoch)
+            assertEquals(epochE, eB.status().joinedRooms.single().epoch)
+            tA.published.clear(); tB.published.clear(); tC.published.clear()
+
+            // A and B both emit competing exempt leaf refreshes from the exact same parent epoch E.
+            assertEquals(1, eA.refreshOwnLeafCapabilities())
+            assertEquals(1, eB.refreshOwnLeafCapabilities())
+            val evA = tA.published.filterIsInstance<GroupEvent>().single()
+            val evB = tB.published.filterIsInstance<GroupEvent>().single()
+            assertEquals(epochE + 1L, eA.status().joinedRooms.single().epoch)
+            assertEquals(epochE + 1L, eB.status().joinedRooms.single().epoch)
+
+            // Cross-deliver competing OwnCommitEvents (and opposite arrival order on C).
+            eA.handleGroupEvent(evB)
+            eB.handleGroupEvent(evA)
+            eC.handleGroupEvent(evB)
+            eC.handleGroupEvent(evA)
+
+            eA.settleConvergenceNowForTest(routingId)
+            eB.settleConvergenceNowForTest(routingId)
+            eC.settleConvergenceNowForTest(routingId)
+
+            val ctxA = eA.groupManager.getGroup(routingId)!!.saveState().groupContext.toTlsBytes()
+            val ctxB = eB.groupManager.getGroup(routingId)!!.saveState().groupContext.toTlsBytes()
+            val ctxC = eC.groupManager.getGroup(routingId)!!.saveState().groupContext.toTlsBytes()
+            assertTrue(ctxA.contentEquals(ctxB), "botA and botB must converge to identical GroupContext")
+            assertTrue(ctxB.contentEquals(ctxC), "botC must converge to identical GroupContext")
+            assertEquals(epochE + 1L, eC.status().joinedRooms.single().epoch)
+
+            // Whichever bot lost the tie-break still misses 0x800d and refreshes cleanly on E+1 -> E+2.
+            tA.published.clear(); tB.published.clear()
+            val refreshedAfter = eA.refreshOwnLeafCapabilities() + eB.refreshOwnLeafCapabilities()
+            assertEquals(1, refreshedAfter, "Exactly the tie-break loser should refresh again")
+            val followUp = (tA.published.filterIsInstance<GroupEvent>() + tB.published.filterIsInstance<GroupEvent>()).single()
+            eA.handleGroupEvent(followUp)
+            eB.handleGroupEvent(followUp)
+            eC.handleGroupEvent(followUp)
+            assertEquals(epochE + 2L, eA.status().joinedRooms.single().epoch)
+            assertEquals(epochE + 2L, eB.status().joinedRooms.single().epoch)
+            assertEquals(epochE + 2L, eC.status().joinedRooms.single().epoch)
+            assertTrue(eA.groupManager.ownLeafMissingComponents(routingId).isEmpty())
+            assertTrue(eB.groupManager.ownLeafMissingComponents(routingId).isEmpty())
+            eA.stop(); eB.stop(); eC.stop()
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun startupLeafRefreshAwaitsEoseCatchUpAndAppliesDeterministicStagger() = runBlocking {
+        val tempDir = Files.createTempDirectory("bridge-eose-stagger")
+        try {
+            val stateDir = tempDir.resolve("state")
+            val admin = NostrSignerInternal(KeyPair())
+            val agentKey = KeyPair()
+            val roomId = KeyPair().pubKey.toHexKey()
+            val transport = TestTransport()
+            val (engine, _) = joinRoomWithLegacyAgentLeaf(
+                stateDir, agentKey, admin, roomId, governed = true, transport = transport,
+            )
+            var catchUpCalls = 0
+            var catchUpCompleted = false
+            transport.onAwaitCatchUp = { subId, _ ->
+                assertEquals(engine.groupsSubscriptionId, subId)
+                catchUpCalls++
+                catchUpCompleted = true
+                true
+            }
+            transport.onPublish = {
+                assertTrue(catchUpCompleted, "Leaf refresh must not publish before EOSE catch-up completes")
+                BridgePublishOutcome(acceptedCount = 1)
+            }
+            engine.leafRefreshStaggerSlotMs = 1L
+            val stagger1 = engine.leafRefreshStaggerDelayMs()
+            val stagger2 = engine.leafRefreshStaggerDelayMs()
+            assertEquals(stagger1, stagger2, "Stagger delay must be deterministic for a pubkey")
+            assertTrue(stagger1 in 0L..7L)
+
+            assertEquals(1, engine.refreshOwnLeafCapabilities(awaitCatchUpAndStagger = true))
+            assertEquals(1, catchUpCalls)
+
+            // Already up-to-date profile skips catch-up wait entirely.
+            assertEquals(0, engine.refreshOwnLeafCapabilities(awaitCatchUpAndStagger = true))
+            assertEquals(1, catchUpCalls)
+            engine.stop()
+        } finally {
+            tempDir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun awaitSubscriptionCatchUpWaitsForAllRelaysAndDrainsDispatchedEvents() = runBlocking {
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default)
+        val transport = KtorBridgeNostrTransport(scope = scope)
+        try {
+            val authKey = KeyPair()
+            val authPub = authKey.pubKey.toHexKey().lowercase()
+            val relay1 = "wss://relay-one.example"
+            val relay2 = "wss://relay-two.example"
+            val subId = "groups-test"
+            val eventStarted = CompletableDeferred<Unit>()
+            val releaseEvent = CompletableDeferred<Unit>()
+            val eventFinished = AtomicBoolean(false)
+
+            transport.registerSubscriptionForTest(
+                subscriptionId = subId,
+                relays = listOf(relay1, relay2),
+                filters = listOf(BridgeSubscriptionFilter(kinds = listOf(1))),
+                authPubkey = authPub,
+            ) {
+                eventStarted.complete(Unit)
+                releaseEvent.await()
+                eventFinished.set(true)
+            }
+
+            val ev = NostrSignerInternal(authKey).sign(
+                EventTemplate<Event>(
+                    createdAt = TimeUtils.now(),
+                    kind = 1,
+                    tags = emptyArray(),
+                    content = "catch-up",
+                ),
+            )
+            assertTrue(transport.acceptIncomingEventForTest(relay1, authPub, subId, ev))
+            eventStarted.await()
+
+            // Only the first relay sends EOSE: catch-up must still time out waiting for relay2.
+            transport.acceptIncomingEoseForTest(relay1, authPub, subId)
+            assertFalse(transport.awaitSubscriptionCatchUp(subId, timeoutMs = 50L))
+
+            // Once relay2 also sends EOSE, catch-up still waits until the dispatched event drains.
+            transport.acceptIncomingEoseForTest(relay2, authPub, subId)
+            val awaitJob = async { transport.awaitSubscriptionCatchUp(subId, timeoutMs = 2_000L) }
+            kotlinx.coroutines.delay(50L)
+            assertFalse(awaitJob.isCompleted, "Catch-up must wait for in-flight dispatched event to drain")
+            assertFalse(eventFinished.get())
+
+            releaseEvent.complete(Unit)
+            assertTrue(awaitJob.await())
+            assertTrue(eventFinished.get())
+        } finally {
+            transport.close()
+            kotlinx.coroutines.Job.Key.let { scope.coroutineContext[it]?.cancel() }
         }
     }
 }

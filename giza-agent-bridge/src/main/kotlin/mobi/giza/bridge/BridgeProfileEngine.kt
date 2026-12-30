@@ -14,6 +14,7 @@ import com.vitorpamplona.marmot.mip00KeyPackages.KeyPackageRotationManager
 import com.vitorpamplona.marmot.mip00KeyPackages.KeyPackageUtils
 import com.vitorpamplona.marmot.mip00KeyPackages.buildCurrentProfileFrom
 import com.vitorpamplona.marmot.mip03GroupMessages.GroupEventEncryption
+import com.vitorpamplona.marmot.protocolCore.ConvergenceResolution
 import com.vitorpamplona.mls.codec.TlsReader
 import com.vitorpamplona.mls.framing.ContentType
 import com.vitorpamplona.mls.framing.MlsMessage
@@ -56,14 +57,19 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlin.io.encoding.Base64
 import kotlin.io.encoding.ExperimentalEncodingApi
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -86,6 +92,7 @@ import mobi.giza.compose.managers.roomName
 import mobi.giza.compose.managers.roomRelays
 import mobi.giza.compose.managers.routingId
 import mobi.giza.compose.nostr.frost.GovernanceCarrierEvent
+import mobi.giza.compose.nostr.frost.GovernanceEvents
 import mobi.giza.compose.nostr.frost.OwnCommitEvent
 
 @Serializable
@@ -239,11 +246,16 @@ class BridgeProfileEngine(
     internal var afterSendCommitBeforePublishForTest: (suspend () -> Unit)? = null
     internal var beforeLeafRefreshPublishForTest: (suspend (StoredPendingLeafRefresh) -> Unit)? = null
     internal var leafRefreshRetryDelayMs: Long = LEAF_REFRESH_RETRY_DELAY_MS
+    internal var leafRefreshCatchUpTimeoutMs: Long = DEFAULT_LEAF_REFRESH_CATCH_UP_TIMEOUT_MS
+    internal var leafRefreshStaggerSlotMs: Long = DEFAULT_LEAF_REFRESH_STAGGER_SLOT_MS
+    internal var convergenceSettlePollMsForTest: Long = CONVERGENCE_SETTLE_POLL_MS
 
     private val mutex = Mutex()
     private val inboundFlushMutex = Mutex()
     private val outboundFlushMutex = Mutex()
     private val leafRefreshMutex = Mutex()
+    private val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private var convergenceSettlerJob: Job? = null
     private val sideEffectLock = Any()
     private val activeSideEffects = LinkedHashSet<Job>()
     private val engineInstanceId: Long = ENGINE_INSTANCE_COUNTER.incrementAndGet()
@@ -414,11 +426,14 @@ class BridgeProfileEngine(
                     false
                 } else {
                     stopped = true
+                    convergenceSettlerJob?.cancel()
+                    convergenceSettlerJob = null
                     pendingOutboundPublishes.clear()
                     pendingFrostNotifications.clear()
                     true
                 }
             }
+            engineScope.cancel()
             if (!historyStoreClosed) {
                 try {
                     historyStore.close()
@@ -470,7 +485,7 @@ class BridgeProfileEngine(
             }
         }
         flushPendingPublishes()
-        refreshOwnLeafCapabilities()
+        refreshOwnLeafCapabilities(awaitCatchUpAndStagger = true)
         flushPendingInboundDeliveries()
     }
 
@@ -925,6 +940,9 @@ class BridgeProfileEngine(
         groupManager.activeGroupIds().forEach { routingId ->
             inbound.trackGroup(routingId)
         }
+        if (inbound.openConvergencePasses().isNotEmpty()) {
+            scheduleConvergenceSettlerLocked()
+        }
         restored = true
     }
 
@@ -1043,19 +1061,134 @@ class BridgeProfileEngine(
      * bumped sender ratchet before publishing, and settles via `installStateIfAt` / `offerOwnCommit`
      * on relay acceptance or fast echo without ever double-committing on the same epoch.
      */
-    suspend fun refreshOwnLeafCapabilities(): Int = withActiveSideEffectOrDefault(0) {
+    private suspend fun settleDueConvergenceLocked(): List<ConvergenceResolution> {
+        val resolutions = inbound.settleDueConvergence()
+        for (resolution in resolutions) {
+            groupManager.readGroup(resolution.groupId) { it.saveState().encodeTls() }
+                ?.let { stateStore.save(resolution.groupId, it) }
+        }
+        return resolutions
+    }
+
+    private fun scheduleConvergenceSettlerLocked() {
+        if (stopped) return
+        synchronized(sideEffectLock) {
+            if (stopped || convergenceSettlerJob?.isActive == true) return
+            convergenceSettlerJob = engineScope.launch {
+                try {
+                    while (!stopped) {
+                        delay(convergenceSettlePollMsForTest.coerceAtLeast(1L))
+                        val keepGoing = mutex.withLock {
+                            if (stopped) return@withLock false
+                            settleDueConvergenceLocked()
+                            inbound.openConvergencePasses().isNotEmpty()
+                        }
+                        if (!keepGoing) break
+                    }
+                } catch (_: CancellationException) {
+                    // Normal shutdown cancellation.
+                } finally {
+                    synchronized(sideEffectLock) {
+                        convergenceSettlerJob = null
+                    }
+                }
+            }
+        }
+    }
+
+    internal suspend fun settleConvergenceNowForTest(routingId: HexKey): ConvergenceResolution? =
+        mutex.withLock {
+            if (stopped) return@withLock null
+            ensureRestoredLocked()
+            val resolution = inbound.resolveConvergence(routingId.lowercase())
+            if (resolution != null) {
+                groupManager.readGroup(resolution.groupId) { it.saveState().encodeTls() }
+                    ?.let { stateStore.save(resolution.groupId, it) }
+            }
+            resolution
+        }
+
+    private suspend fun admitGovernedEnvelopeLocked(
+        routingId: HexKey,
+        roomId: HexKey,
+        currentGroup: MlsGroup,
+        envelope: Event,
+    ): Result<GroupEvent> {
+        val liveResult = GovernanceGate.admit(currentGroup, roomId, envelope)
+        if (liveResult.isSuccess) return liveResult
+
+        val targetEpoch = GovernanceEvents.epochOf(envelope)
+        if (targetEpoch != null && targetEpoch < currentGroup.epoch) {
+            val windowBytes = groupManager.loadConvergenceWindow(routingId)
+            val matchingStates = windowBytes?.let { retainedConvergenceStates(it) }
+                .orEmpty()
+                .filter { it.groupContext.epoch == targetEpoch }
+            val retainedResult = matchingStates.firstNotNullOfOrNull { state ->
+                val parentGroup = runCatching { MlsGroup.restore(state, MarmotGroupPolicy) }.getOrNull()
+                    ?: return@firstNotNullOfOrNull null
+                if (!GovernanceGate.isGoverned(parentGroup)) return@firstNotNullOfOrNull null
+                GovernanceGate.admit(parentGroup, roomId, envelope).takeIf { it.isSuccess }
+            }
+            if (retainedResult != null) return retainedResult
+        }
+        return liveResult
+    }
+
+    private fun retainedConvergenceStates(bytes: ByteArray): List<MlsGroupState> = runCatching {
+        val reader = TlsReader(bytes)
+        val version = reader.readUint8()
+        if (version !in 1..4) return@runCatching emptyList()
+        val stateCount = reader.readUint16()
+        List(stateCount) { MlsGroupState.decodeTls(reader.readOpaqueVarInt()) }
+    }.getOrDefault(emptyList())
+
+    internal fun leafRefreshStaggerDelayMs(pubkey: HexKey = pubkeyHex): Long {
+        val slot = (sha256Hex(pubkey.lowercase()).take(8).toLong(16) % LEAF_REFRESH_STAGGER_SLOTS)
+        return slot * leafRefreshStaggerSlotMs.coerceAtLeast(0L)
+    }
+
+    suspend fun refreshOwnLeafCapabilities(awaitCatchUpAndStagger: Boolean = false): Int = withActiveSideEffectOrDefault(0) {
         leafRefreshMutex.withLock {
+            if (awaitCatchUpAndStagger) {
+                val (needsRefresh, hasPendingRefresh) = mutex.withLock {
+                    if (stopped) return@withLock false to false
+                    ensureRestoredLocked()
+                    var pending = false
+                    var missing = false
+                    for (mapping in stateStore.allRooms()) {
+                        if (stateStore.pendingLeafRefresh(mapping.routingId) != null) {
+                            pending = true
+                        }
+                        val group = groupManager.getGroup(mapping.routingId) ?: continue
+                        val isMember = group.members().any {
+                            it.first == group.leafIndex &&
+                                group.memberIdentityHex(it.first)?.equals(pubkeyHex, ignoreCase = true) == true
+                        }
+                        if (!isMember) continue
+                        val gs = group.currentGroupState()
+                        if (!gs.isCurrentProfile || gs.isDisbanded) continue
+                        if (groupManager.ownLeafMissingComponents(mapping.routingId).isNotEmpty()) {
+                            missing = true
+                        }
+                    }
+                    (pending || missing) to pending
+                }
+                if (!needsRefresh) return@withLock 0
+                transport.awaitSubscriptionCatchUp(groupsSubscriptionId, leafRefreshCatchUpTimeoutMs)
+                if (!hasPendingRefresh) {
+                    val staggerMs = leafRefreshStaggerDelayMs()
+                    if (staggerMs > 0L) {
+                        delay(staggerMs)
+                    }
+                }
+            }
             var totalRefreshed = 0
             for (pass in 0 until MAX_LEAF_REFRESH_PASSES) {
                 if (stopped) break
                 val planned = mutex.withLock {
                     if (stopped) return@withLock emptyList()
                     ensureRestoredLocked()
-                    val resolutions = inbound.settleDueConvergence()
-                    for (resolution in resolutions) {
-                        groupManager.readGroup(resolution.groupId) { it.saveState().encodeTls() }
-                            ?.let { stateStore.save(resolution.groupId, it) }
-                    }
+                    settleDueConvergenceLocked()
                     val batch = mutableListOf<PlannedLeafRefreshPublish>()
                     for (mapping in stateStore.allRooms()) {
                         if (stopped) break
@@ -1374,7 +1507,7 @@ class BridgeProfileEngine(
             signer = signer,
             onReconnect = {
                 flushPendingPublishes()
-                refreshOwnLeafCapabilities()
+                refreshOwnLeafCapabilities(awaitCatchUpAndStagger = true)
             },
         ) { event ->
             handleRelayEvent(event)
@@ -1639,6 +1772,7 @@ class BridgeProfileEngine(
         val routingId = groupEvent.groupId()?.lowercase() ?: return null
         val mapping = stateStore.roomByRoutingId(routingId) ?: return null
         val group = groupManager.getGroup(routingId) ?: return null
+        settleDueConvergenceLocked()
 
         val pendingRefresh = stateStore.pendingLeafRefresh(routingId)
         if (pendingRefresh != null &&
@@ -1660,6 +1794,12 @@ class BridgeProfileEngine(
         }
 
         val result = RetainedEpochAppGuard.processGroupEventVerified(groupManager, inbound, groupEvent)
+        if (result is GroupEventResult.CommitProcessed ||
+            result is GroupEventResult.CommitPending ||
+            inbound.openConvergencePasses().isNotEmpty()
+        ) {
+            scheduleConvergenceSettlerLocked()
+        }
         if (result is GroupEventResult.ApplicationMessage) {
             val encoded = groupManager.readGroup(result.groupId) { it.saveState().encodeTls() }
             if (encoded != null) stateStore.save(result.groupId, encoded)
@@ -1679,7 +1819,7 @@ class BridgeProfileEngine(
             when (innerEvent.kind) {
                 GovernanceCarrierEvent.KIND -> {
                     val statement = GovernanceCarrierEvent.statementOf(innerEvent) ?: return result
-                    val admitted = GovernanceGate.admit(currentGroup, mapping.roomId, statement)
+                    val admitted = admitGovernedEnvelopeLocked(routingId, mapping.roomId, currentGroup, statement)
                     admitted.fold(
                         onSuccess = { innerCommit ->
                             logger.i("Admitted governed commit ${innerCommit.id.take(8)}… in room ${mapping.roomId.take(8)}…")
@@ -1692,7 +1832,7 @@ class BridgeProfileEngine(
                 }
 
                 OwnCommitEvent.KIND -> {
-                    val admitted = GovernanceGate.admit(currentGroup, mapping.roomId, innerEvent)
+                    val admitted = admitGovernedEnvelopeLocked(routingId, mapping.roomId, currentGroup, innerEvent)
                     admitted.fold(
                         onSuccess = { innerCommit ->
                             logger.i("Admitted exempt own-commit ${innerCommit.id.take(8)}… in room ${mapping.roomId.take(8)}…")
@@ -2579,6 +2719,10 @@ class BridgeProfileEngine(
         private const val OUTBOX_COMMIT_BATCH_SIZE = 32
         private const val MAX_LEAF_REFRESH_PASSES = 3
         private const val LEAF_REFRESH_RETRY_DELAY_MS = 1_100L
+        private const val DEFAULT_LEAF_REFRESH_CATCH_UP_TIMEOUT_MS = 5_000L
+        private const val DEFAULT_LEAF_REFRESH_STAGGER_SLOT_MS = 1_500L
+        private const val LEAF_REFRESH_STAGGER_SLOTS = 8
+        private const val CONVERGENCE_SETTLE_POLL_MS = 1_100L
 
         internal fun hasRequiredOrdinaryComponents(keyPackageTlsHex: String): Boolean = runCatching {
             val kp = KeyPackageUtils.decodeKeyPackage(keyPackageTlsHex.hexToByteArray())

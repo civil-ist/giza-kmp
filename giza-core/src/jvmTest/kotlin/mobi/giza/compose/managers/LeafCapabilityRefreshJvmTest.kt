@@ -554,4 +554,138 @@ class LeafCapabilityRefreshJvmTest {
         db.marmotEngine.awaitDrained()
         assertFalse(db.marmotEngine.isLeafCapabilityRefreshPumpActiveForTest())
     }
+
+    @Test
+    fun governedCompetingOwnCommitsConvergeDeterministicallyInAppRegardlessOfArrivalOrder() = runBlocking {
+        val db2: GizaDatabase = getRoomDatabase(Room.inMemoryDatabaseBuilder<GizaDatabase>())
+        val scope2 = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val user1 = KeyPair()
+            val user1Hex = user1.pubKey.toHexKey()
+            val user2 = KeyPair()
+            val user2Hex = user2.pubKey.toHexKey()
+            val peer1 = MarmotStandIn()
+            val peer2Key = KeyPair()
+            val peer2Signer = NostrSignerInternal(peer2Key)
+
+            MarmotStandIn.seedProfile(db, user1Hex, "App1")
+            MarmotStandIn.seedProfile(db, peer1.hex, "Peer1")
+            MarmotStandIn.seedProfile(db2, user2Hex, "App2")
+            MarmotStandIn.seedProfile(db2, peer1.hex, "Peer1")
+
+            val roomId = KeyPair().pubKey.toHexKey()
+            val desc = GovernanceMarker.describe(
+                MarmotRoomIdentity.describe(SharedKeyDerivation.describe("Converge."), roomId),
+                minimumAdmins = 1,
+            )
+            val routingId = peer1.createGroup("Converge", desc)
+
+            // Add peer2, user1 (app1), and user2 (app2) into the governed room.
+            val kp2 = CurrentProfileGroupFactory.createKeyPackage(signer = peer2Signer)
+            val addPeer2 = peer1.commitLocally(routingId) { peer1.manager.addMember(routingId, kp2.keyPackage.toTlsBytes()) }
+            val peer2Group = MlsGroup.processWelcome(assertNotNull(addPeer2.welcomeBytes), kp2, MarmotGroupPolicy)
+
+            val (kp1Ev, _) = seedLegacyBundle(user1)
+            val addU1 = peer1.commitLocally(routingId) {
+                peer1.manager.addMember(routingId, KeyPackageUtils.decodeKeyPackage(Base64.decode(kp1Ev.content)).toTlsBytes())
+            }
+            peer2Group.processFramedCommit(addU1.framedCommitBytes)
+
+            val kpU2Bundle = CurrentProfileGroupFactory.createKeyPackage(signer = NostrSignerInternal(user2))
+            val kpU2Ev = NostrSignerInternal(user2).sign(
+                KeyPackageEvent.buildCurrentProfileFrom(kpU2Bundle.keyPackage, KeyPackageUtils.generateRandomDTag(), "u2", TimeUtils.now() - 60),
+            )
+            db2.marmotKeyPackageBundleDao().upsert(
+                MarmotKeyPackageBundle(
+                    id = kpU2Ev.id,
+                    publicKey = user2Hex,
+                    tlsEncodedMarmotKeyPackage = kpU2Bundle.keyPackage.toTlsBytes(),
+                    ncryptsecInitPrivateKey = kpU2Bundle.initPrivateKey.toHex(),
+                    ncryptsecEncryptionPrivateKey = kpU2Bundle.encryptionPrivateKey.toHex(),
+                    ncryptsecSignaturePrivateKey = kpU2Bundle.signaturePrivateKey.toHex(),
+                    profile = MarmotProfile.CURRENT.wireName,
+                    dTag = kpU2Ev.tags.first { it[0] == "d" }[1],
+                    createdAt = Instant.fromEpochSeconds(kpU2Ev.createdAt),
+                ),
+            )
+            val addU2 = peer1.commitLocally(routingId) {
+                peer1.manager.addMember(routingId, kpU2Bundle.keyPackage.toTlsBytes())
+            }
+            peer2Group.processFramedCommit(addU2.framedCommitBytes)
+
+            suspend fun sendWelcome(targetDb: GizaDatabase, targetUser: KeyPair, welcomeBytes: ByteArray, kpId: String) {
+                val sync = NostrSignerSync(peer1.keyPair)
+                val tpl = WelcomeEvent.build(Base64.encode(welcomeBytes), kpId, Relays.DefaultDMRelayList, routingId)
+                val rumor = RumorAssembler.assembleRumor<WelcomeEvent>(pubKey = peer1.hex, ev = tpl)
+                val seal = sync.signNormal<SealEvent>(
+                    rumor.createdAt, SealEvent.KIND, emptyArray(),
+                    sync.nip44Encrypt(rumor.toJson(), targetUser.pubKey.toHexKey()),
+                )
+                MarmotStandIn.storeInApp(targetDb, targetUser, GiftWrapEvent.create(seal, targetUser.pubKey.toHexKey()))
+            }
+            sendWelcome(db, user1, assertNotNull(addU1.welcomeBytes), kp1Ev.id)
+            sendWelcome(db2, user2, assertNotNull(addU2.welcomeBytes), kpU2Ev.id)
+
+            // Bring app1 up to app2's exact epoch E.
+            val addU2CommitEv = NostrSignerInternal(KeyPair()).sign(
+                GroupEvent.build(GroupEventEncryption.encrypt(addU2.framedCommitBytes, addU2.preCommitExporterSecret), routingId),
+            )
+            assertNotNull(db.marmotEngine.groupFor(routingId))
+            assertNotNull(db2.marmotEngine.groupFor(routingId))
+            assertIs<GroupEventResult.CommitProcessed>(db.marmotEngine.inbound.processGroupEvent(addU2CommitEv))
+
+            val epochE = db.marmotEngine.groupFor(routingId)!!.epoch
+            assertEquals(epochE, db2.marmotEngine.groupFor(routingId)!!.epoch)
+
+            // Build two competing exempt OwnCommitEvents from the exact same parent epoch E.
+            suspend fun wrapOwnCommit(sender: MlsGroup, senderSigner: NostrSignerInternal): GroupEvent {
+                val prior = MlsGroup.restore(sender.saveState(), MarmotGroupPolicy)
+                val priorExporter = prior.exporterSecret()
+                val commitRes = sender.commit()
+                val inner = NostrSignerInternal(KeyPair()).sign(
+                    GroupEvent.build(GroupEventEncryption.encrypt(commitRes.framedCommitBytes, commitRes.preCommitExporterSecret), routingId),
+                )
+                val app = MarmotAppEvent.build(
+                    pubKey = senderSigner.pubKey,
+                    kind = OwnCommitEvent.KIND,
+                    content = inner.toJson(),
+                    createdAt = TimeUtils.now(),
+                    tags = OwnCommitEvent.assembleTags(roomId, epochE),
+                )
+                val encrypted = prior.encrypt(app.encodeToPayload())
+                return NostrSignerInternal(KeyPair()).sign(
+                    GroupEvent.build(GroupEventEncryption.encrypt(encrypted, priorExporter), routingId),
+                )
+            }
+            val ev1 = wrapOwnCommit(assertNotNull(peer1.manager.getGroup(routingId)), NostrSignerInternal(peer1.keyPair))
+            val ev2 = wrapOwnCommit(peer2Group, peer2Signer)
+
+            // Deliver in opposite orders: (ev1, ev2) to app1 and (ev2, ev1) to app2.
+            MarmotStandIn.storeInApp(db, user1, ev1)
+            MarmotStandIn.storeInApp(db, user1, ev2)
+            MarmotStandIn.storeInApp(db2, user2, ev2)
+            MarmotStandIn.storeInApp(db2, user2, ev1)
+
+            db.marmotEngine.resolveConvergenceNow(routingId)
+            db2.marmotEngine.resolveConvergenceNow(routingId)
+
+            val ctx1 = assertNotNull(db.marmotEngine.groupFor(routingId)).saveState().groupContext.toTlsBytes()
+            val ctx2 = assertNotNull(db2.marmotEngine.groupFor(routingId)).saveState().groupContext.toTlsBytes()
+            assertTrue(ctx1.contentEquals(ctx2), "Both apps must converge to identical GroupContext regardless of arrival order")
+            assertEquals(epochE + 1L, db.marmotEngine.groupFor(routingId)!!.epoch)
+            assertEquals(epochE + 1L, db2.marmotEngine.groupFor(routingId)!!.epoch)
+            assertTrue(
+                db.chatMessageDao().getChatMessagesByChatRoomId(roomId).none { it.chatMessage.messageType == mobi.giza.compose.database.model.ChatMessage.TYPE_CHANGE_NOT_APPLIED },
+                "app1 must not emit TYPE_CHANGE_NOT_APPLIED for valid retained-parent competing OwnCommitEvent",
+            )
+            assertTrue(
+                db2.chatMessageDao().getChatMessagesByChatRoomId(roomId).none { it.chatMessage.messageType == mobi.giza.compose.database.model.ChatMessage.TYPE_CHANGE_NOT_APPLIED },
+                "app2 must not emit TYPE_CHANGE_NOT_APPLIED for valid retained-parent competing OwnCommitEvent",
+            )
+        } finally {
+            runBlocking { db2.marmotEngine.awaitDrained() }
+            scope2.cancel()
+            db2.close()
+        }
+    }
 }
