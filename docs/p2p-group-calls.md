@@ -318,7 +318,7 @@ Tests run in `jvmTest` on `runTest` or an injected clock, never with real waitin
 - `MembershipFence` is wired into `NostrCallSignalSender` and `CallManager`. A removal closes that
   person's leg.
 - `CallPreferences` gets `ringForGroupCalls`, in the next Room version (an auto-migration, as v73
-  was; v78 as built). The muted-room and preference rule "shown quietly" (G6) is exposed as `CallState.Incoming.quiet`.
+  was; v79 as built). The muted-room and preference rule "shown quietly" (G6) is exposed as `CallState.Incoming.quiet`.
 - **Tests (adversarial):** a stranger offering a group call with real members in its `p` tags; a
   removed member offering; a removed member's candidates mid-call; an offer naming more than
   `MAX_MESH − 1` people; a stranger answering with a copied call id; an offer that matches two
@@ -409,10 +409,10 @@ One commit per phase, on `claude/p2p-calls-group-chats-b0be55`.
 |---|---|---|---|
 | 1 | `d4c4cc3e` | `CallManager` holds a `Call` with a `Leg` per peer; the engine is disposed once, at the end. `CallState` gains `participants`, `roomId`, `group`; `CallRecord` gains `joined` | every S/R/B case unchanged, plus one dispose per call |
 | 2 | `b1a3d348` | Group start, mesh, invite, partial disconnects, glare in a room, the `room` hint (`CallRooms.hintOf`), ICE restart, the bitrate cap. Engines report every reconnect and drops, and gain `createIceRestartOffer`, `setMaxBitrate`, `audioLevel` | `GroupCallManagerJvmTest` (G1–G9, G4–G7), three- and four-person `CallPipelineJvmTest`, three real libwebrtc engines meshing in `WebRtcJavaLoopbackJvmTest` |
-| 3 | `95ad047f` | `CallTargets` (the button's option, an offer's room); the receiver's room, cap and rate checks; `MembershipFence` announces changes and fences group wraps; Room v78 (`ringForGroupCalls`, `groupNoticeSeen`) | `CallTargetsJvmTest`, `CallSignalReceiverJvmTest`, `CallMembershipJvmTest`, `GroupCallPreferenceMigrationJvmTest` |
+| 3 | `95ad047f` | `CallTargets` (the button's option, an offer's room); the receiver's room, cap and rate checks; `MembershipFence` announces changes and fences group wraps; Room v79 (`ringForGroupCalls`, `groupNoticeSeen`) | `CallTargetsJvmTest`, `CallSignalReceiverJvmTest`, `CallMembershipJvmTest`, `GroupCallPreferenceMigrationJvmTest` |
 | 4 | `acf16c6f` | `CallTitle` and `CallTitles`; Android's notification and Telecom take a group's name; quiet calls neither ring nor take the screen; desktop beeps only when ringing; iOS keeps a quiet call off CallKit | `CallTitlesJvmTest` |
 | 5 | `561c40f3` | `CallButton` from `CallTargets`, `GroupCallPicker`, the participant list and grid with the speaking ring, `AddPersonSheet`, the group notice, *Ring for group calls*, group call lines under the group's retention | `CallLinesJvmTest`; the screens compiled and the M3 audit passes, no UI test |
-| 7 | `76d152de` | Kind 30436 `CallPresence`, `CallPresenceAnnouncer`, `CallPresenceStore`, `CallManager.joinCall`, the room's *Call in progress* banner | `CallPresenceJvmTest`, a late joiner in `CallPipelineJvmTest`, joining in `GroupCallManagerJvmTest` |
+| 7 | `76d152de` | Kind 30437 `CallPresence` (first built as 30436, which the Bluetooth mesh took first), `CallPresenceAnnouncer`, `CallPresenceStore`, `CallManager.joinCall`, the room's *Call in progress* banner | `CallPresenceJvmTest`, a late joiner in `CallPipelineJvmTest`, joining in `GroupCallManagerJvmTest` |
 
 **Where it departs from the plan.**
 

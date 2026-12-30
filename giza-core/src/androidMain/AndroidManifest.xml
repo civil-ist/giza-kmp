@@ -3,7 +3,8 @@
      Phase 4). They used to be in composeApp's manifest; a host adopting the library gets them
      without copying them. The app keeps what is its own: the application, the activity, the camera
      and biometric permissions its screens ask for, and its backup rules. -->
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
     <!-- To connect with relays -->
     <uses-permission android:name="android.permission.INTERNET"/>
     <!-- To observe active network LinkProperties for RFC 6052 NAT64 prefix SSRF protection -->
@@ -30,6 +31,18 @@
     <uses-permission android:name="android.permission.MANAGE_OWN_CALLS"/>
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT"/>
     <uses-permission android:name="android.permission.VIBRATE"/>
+    <!-- Nearby messaging over the Bluetooth mesh (docs/bluetooth-mesh.md, D11), asked for only when
+         the person turns it on. Scanning never derives a location; before API 31 Android insists on
+         location for any BLE scan. Stay connected adds connectedDevice to its foreground types only
+         once a Bluetooth permission is granted, or startForeground would throw. -->
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" tools:targetApi="s"/>
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" tools:targetApi="s"/>
+    <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" tools:targetApi="s"/>
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30"/>
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30"/>
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="30"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE"/>
+    <uses-feature android:name="android.hardware.bluetooth_le" android:required="false"/>
     <!-- A host's daily reminders (GizaExtensions.reminders) are alarms, which a reboot forgets;
          this sets them again. Inexact, so no SCHEDULE_EXACT_ALARM. -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
@@ -65,7 +78,7 @@
         <service
             android:name="mobi.giza.android.background.StayConnectedService"
             android:exported="false"
-            android:foregroundServiceType="specialUse">
+            android:foregroundServiceType="specialUse|connectedDevice">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Holds the connections to the user's Nostr relays open so that end-to-end encrypted messages arrive while the app is closed, at the user's request." />

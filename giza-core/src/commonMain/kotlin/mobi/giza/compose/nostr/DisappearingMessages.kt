@@ -125,7 +125,10 @@ object DisappearingMessages {
                 mobi.giza.compose.managers.DeviceGroupSignedStateBridge.ALL_KINDS +
                 mobi.giza.compose.managers.DeviceCeremonyLeadership.CUSTODY_SYNC_KIND +
                 GroupEvent.KIND +
-                DeliveryReceipt.KIND
+                DeliveryReceipt.KIND +
+                // Never published, never wrapped: it travels inside a mesh Noise session and carries
+                // its own expiration (docs/bluetooth-mesh.md, D4). Classified so nobody wonders.
+                mobi.giza.compose.mesh.identity.MeshBinding.KIND
             ).toSet()
 
     sealed interface ExpiryClass {

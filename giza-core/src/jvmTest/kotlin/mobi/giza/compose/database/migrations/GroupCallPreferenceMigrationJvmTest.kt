@@ -26,7 +26,7 @@ import kotlinx.coroutines.flow.first
 import kotlin.test.assertNotNull
 
 /**
- * Verifies AutoMigration(77 -> 78) adds `CallPreferences.ringForGroupCalls` on an existing v77
+ * Verifies AutoMigration(78 -> 79) adds `CallPreferences.ringForGroupCalls` on an existing v78
  * database, on for a row already there, and keeps what that row said. docs/p2p-group-calls.md, G6.
  */
 class GroupCallPreferenceMigrationJvmTest {
@@ -51,17 +51,17 @@ class GroupCallPreferenceMigrationJvmTest {
     private val user = "f".repeat(64)
     private val roomId = "c".repeat(64)
 
-    private fun writeV77() {
+    private fun writeV78() {
         BundledSQLiteDriver().open(file.absolutePath).use { connection ->
-            entities(77).forEach { entity ->
+            entities(78).forEach { entity ->
                 val table = entity["tableName"]!!.jsonPrimitive.content
                 connection.execSQL(entity["createSql"]!!.jsonPrimitive.content.replace("\${TABLE_NAME}", table))
                 entity["indices"]?.jsonArray.orEmpty().forEach { index ->
                     connection.execSQL(index.jsonObject["createSql"]!!.jsonPrimitive.content.replace("\${TABLE_NAME}", table))
                 }
             }
-            schema(77)["setupQueries"]!!.jsonArray.forEach { connection.execSQL(it.jsonPrimitive.content) }
-            connection.execSQL("PRAGMA user_version = 77")
+            schema(78)["setupQueries"]!!.jsonArray.forEach { connection.execSQL(it.jsonPrimitive.content) }
+            connection.execSQL("PRAGMA user_version = 78")
 
             insert(connection, "NostrEvent", mapOf("id" to "e".repeat(64), "pubKey" to user, "tags" to "[]"))
             insert(connection, "Profile", mapOf("publicKey" to user, "nostrEventId" to "e".repeat(64)))
@@ -71,7 +71,7 @@ class GroupCallPreferenceMigrationJvmTest {
     }
 
     private fun insert(connection: SQLiteConnection, table: String, values: Map<String, Any?>) {
-        val entity = entities(77).single { it["tableName"]!!.jsonPrimitive.content == table }
+        val entity = entities(78).single { it["tableName"]!!.jsonPrimitive.content == table }
         val filled = LinkedHashMap<String, Any?>()
         entity["fields"]!!.jsonArray.map { it.jsonObject }.forEach { field ->
             val column = field["columnName"]!!.jsonPrimitive.content
@@ -106,8 +106,8 @@ class GroupCallPreferenceMigrationJvmTest {
     }
 
     @Test
-    fun `migrating v77 to v78 turns group ringing on and the notice unseen for a row already there, and keeps the rest`(): Unit = runBlocking {
-        writeV77()
+    fun `migrating v78 to v79 turns group ringing on and the notice unseen for a row already there, and keeps the rest`(): Unit = runBlocking {
+        writeV78()
 
         val database = getRoomDatabase(Room.databaseBuilder<GizaDatabase>(name = file.absolutePath))
         try {

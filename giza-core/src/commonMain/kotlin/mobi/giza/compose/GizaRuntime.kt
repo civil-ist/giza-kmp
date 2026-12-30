@@ -1,5 +1,7 @@
 package mobi.giza.compose
 
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.take
 import com.vitorpamplona.marmot.client.MarmotManager
 import com.vitorpamplona.marmot.features.deviceGroup.MarmotDeviceGroupConfig
 import mobi.giza.compose.managers.DeviceGroupMarmotPublisher
@@ -556,6 +558,40 @@ class GizaRuntime(
         auxDatabaseManager.auxDatabase.chatRoomDao().findChatRoomById(roomId)?.chatRoom?.title
 
     /** [calls], running for whichever identity is active, and this platform ringing for them. Beside [files]. */
+    /**
+     * Nearby messaging over the Bluetooth mesh (docs/bluetooth-mesh.md). Touching it starts it; it
+     * stays inert on a platform with no radio and while the active identity has it off.
+     */
+    val mesh: mobi.giza.compose.mesh.MeshRuntime by lazy {
+        mobi.giza.compose.mesh.MeshRuntime(
+            database = auxDatabaseManager.auxDatabase,
+            repository = nostrRepository,
+            activeIdentity = activeIdentity,
+            radioFactory = { mobi.giza.compose.mesh.engine.platformMeshRadio(gizaGlobal.platformContext) },
+            keyStore = object : mobi.giza.compose.mesh.MeshKeyStateStore {
+                override fun load(profile: String) = mobi.giza.compose.mesh.identity.MeshIdentityStore.load(phoenixGlobal, profile)
+                override fun save(profile: String, state: mobi.giza.compose.mesh.identity.MeshKeyState) =
+                    mobi.giza.compose.mesh.identity.MeshIdentityStore.write(phoenixGlobal, profile, state)
+            },
+            scope = ioScope,
+            publish = { event, relays ->
+                // A nearby contact's event, on the relays its sender named (docs/bluetooth-mesh.md, D10).
+                kotlinx.coroutines.withTimeoutOrNull(mobi.giza.compose.network.relays.RelayPool.PUBLISH_TIMEOUT.toLong()) {
+                    synchronization.relaysSocketManager.publishEvent(event, relays)
+                        .take(relays.size)
+                        .firstOrNull { it.error == null && (it.result as? mobi.giza.compose.network.sockets.NostrIncomingMessage.OkMessage)?.success == true }
+                } != null
+            },
+            bitchatRelays = mobi.giza.compose.mesh.bitchat.SocketBitchatRelays(synchronization.relaysSocketManager),
+            dmRelays = { mobi.giza.compose.nostr.Relays.DefaultDMRelayList.map { it.url } },
+            retentionSeconds = { mobi.giza.compose.database.repository.DisappearingSettingsStore(auxDatabaseManager.auxDatabase).defaultFor(it) },
+        )
+    }
+
+    val meshSettings: mobi.giza.compose.mesh.MeshSettingsStore by lazy {
+        mobi.giza.compose.mesh.MeshSettingsStore(auxDatabaseManager.auxDatabase)
+    }
+
     val calling: Job by lazy {
         ioScope.launch {
             // Apart, so a ringer that fails never takes calls down with it.

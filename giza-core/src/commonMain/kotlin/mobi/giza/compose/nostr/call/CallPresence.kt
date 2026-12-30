@@ -13,8 +13,8 @@ import com.vitorpamplona.quartz.nip01Core.core.Kind
  * stored, written message to everyone. Other clients never see it as anything.
  */
 object CallPresence {
-    /** The first free kind after the device group's block, in the library's band (docs/kind-registry.md). */
-    const val KIND: Kind = 30436
+    /** The first free kind after the mesh binding, in the library's band (docs/kind-registry.md). */
+    const val KIND: Kind = 30437
 
     const val STATUS_TAG = "status"
     const val JOINED = "joined"
