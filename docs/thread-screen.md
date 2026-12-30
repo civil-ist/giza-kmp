@@ -251,7 +251,7 @@ null, so every existing caller is unchanged. `GizaNavHost` passes it to the scre
 `initialThreadRootEventId`, and the home screen hands it to the detail pane the same way. A saved
 flag stops it opening the thread twice. An unknown root reads
 `thread_not_found` ("That thread isn't here"). The notification tap was left out: a
-`NotificationTap` carries only a room id, and adding the root means changing each platform's
+`NotificationTap.Room` carries only a room id, and adding the root means changing each platform's
 notifier, which is more than small. `ChatThreadRouteJvmTest` covers both cases.
 
 ## Checking
