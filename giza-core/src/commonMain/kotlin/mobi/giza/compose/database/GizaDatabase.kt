@@ -440,6 +440,9 @@ internal class LinkPreviewDispatchRegistry {
         KeyShareGeneration::class,
         KeyShareMember::class,
         LegacyImportRecord::class,
+        mobi.giza.compose.database.model.MeshHandoff::class,
+        mobi.giza.compose.database.model.MeshPreferences::class,
+        mobi.giza.compose.database.model.NostrEventArrival::class,
         ShareRefreshConfirmation::class,
         ShareRefreshMessage::class,
         ShareRefreshSession::class,
@@ -483,7 +486,7 @@ internal class LinkPreviewDispatchRegistry {
         UnsignedNostrEvent::class,
         Zap::class
     ],
-    version = 74,
+    version = 75,
     autoMigrations = [
         // v2 only adds the DkgSession/DkgParticipantMessage tables, so Room can
         // generate the migration itself — nothing existing changes shape.
@@ -873,6 +876,10 @@ internal class LinkPreviewDispatchRegistry {
         // v74 adds `LegacyImportRecord`, the import of an adopting host's old database, written by
         // that import's own transaction (docs/giza-library.md, D11). A new table only.
         AutoMigration(from = 73, to = 74),
+        // v75 adds the Bluetooth mesh's three tables: `MeshHandoff`, what is owed to whom over the
+        // mesh; `NostrEventArrival`, what came in over it; and `MeshPreferences`, no row reading as
+        // off (docs/bluetooth-mesh.md, Phase 4). New tables only.
+        AutoMigration(from = 74, to = 75),
     ]
 )
 @OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
@@ -1202,6 +1209,12 @@ abstract class GizaDatabase: RoomDatabase() {
 
     abstract fun chatMessageDao(): ChatMessageDao
     abstract fun chatPreferencesDao(): mobi.giza.compose.database.dao.ChatPreferencesDao
+
+    abstract fun meshHandoffDao(): mobi.giza.compose.database.dao.MeshHandoffDao
+
+    abstract fun meshPreferencesDao(): mobi.giza.compose.database.dao.MeshPreferencesDao
+
+    abstract fun nostrEventArrivalDao(): mobi.giza.compose.database.dao.NostrEventArrivalDao
     abstract fun callPreferencesDao(): mobi.giza.compose.database.dao.CallPreferencesDao
 
     abstract fun chatMessageBroadcastNostrEventRequestRelationDao(): ChatMessageBroadcastNostrEventRequestRelationDao

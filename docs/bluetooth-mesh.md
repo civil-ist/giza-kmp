@@ -715,6 +715,46 @@ produces a binding from anything but a 30435.
   - A commit is never handed off.
   - The rate limit holds against a flooding peer.
 
+**Built.**
+
+- **Schema 75** (`AutoMigration(74, 75)`, new tables only): `MeshHandoff`, `NostrEventArrival` and
+  `MeshPreferences`, with their DAOs.
+- **Outbound.** `MeshHandoffPlanner` decides and both choke points file it in their transaction.
+  `persistAndBroadcastGiftWrap` owes the wrap to its recipient, never the self-copy. The Marmot path
+  owes the 445 to each recipient, inside the user-message branch, so a commit or protocol round
+  never is.
+- **Inbound.** `MeshInboundPolicy` is pure. `NostrDao` recognises a `mesh:<peer>` source,
+  `MeshSource`. It writes a `NostrEventArrival` instead of a `NostrEventRelay` row, and writes it
+  even when the event was already held. `DatabaseNostrRepository.saveMeshNostrEvent` takes the
+  live path at level 1, so a mesh arrival starts no follow-up relay syncs.
+  `isMeshSendAuthorized` is the link-preview gate.
+- **`MeshCarrier`.** It sends owed rows to bound peers, once per two minutes per row. It saves and
+  acks only what is held, within 60 events a minute per peer. It accepts an ack only from a peer
+  bound to the npub the row was owed to, then confirms that recipient through the existing
+  `ChatMessageRecipientDao.confirm`, with `confirmedByKind` 30435. `DeliveryStatus` is unchanged:
+  a confirmed recipient already reads as delivered.
+- **`MeshRuntime`.** It holds the radio, engine, presence and carrier behind one lock, with a tick
+  loop and a day boundary. It runs only while the active identity's `MeshPreferences.enabled` is
+  on.
+- **`platformMeshRadio`.** It is null on every platform until Phases 5 and 6, so the runtime reports
+  `Unavailable`. It is started from `GizaRuntime.mesh`, `StayConnectedService` and the nav host.
+
+`MeshCarrierJvmTest` covers alice to bob end to end over two in-memory databases: the handoff
+written, the event stored at bob as a mesh arrival and on no relay, the ack, alice's recipient
+confirmed, and the later relay copy dropped as a duplicate. It also covers resend pacing, acks
+from a stranger and from a wrong bound peer, a wrap for someone else, and the policy's refusals.
+
+Differences from the plan, and what is not done yet:
+
+- **Reactions are not handed off.** Only lines a person wrote are, which is the user-message
+  branch.
+- **Group tags use the current epoch only.** `MeshRuntime` does not yet read retained exporter
+  secrets.
+- **Remote signers are not pre-signed for.** A binding is signed for the day when the signer is
+  reachable; the seven-day pre-signing is not built.
+- **A mesh arrival does not fetch the sender's profile,** because level 1 starts no syncs. A
+  contact's is normally already known.
+
 ### Phase 5: Android radio
 
 `giza-core/src/androidMain/…/mesh/AndroidMeshRadio`:

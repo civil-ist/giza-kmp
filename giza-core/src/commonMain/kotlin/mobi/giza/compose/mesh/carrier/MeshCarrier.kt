@@ -1,0 +1,171 @@
+package mobi.giza.compose.mesh.carrier
+
+import co.touchlab.kermit.Logger
+import com.vitorpamplona.quartz.marmot.mip03GroupMessages.GroupEvent
+import com.vitorpamplona.quartz.nip01Core.core.Event
+import com.vitorpamplona.quartz.nip01Core.core.HexKey
+import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
+import com.vitorpamplona.quartz.nip01Core.core.toHexKey
+import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
+import com.vitorpamplona.quartz.nip59Giftwrap.wraps.GiftWrapEvent
+import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.model.MeshHandoff
+import mobi.giza.compose.database.model.NostrEvent
+import mobi.giza.compose.database.repository.DatabaseNostrRepository
+import mobi.giza.compose.mesh.identity.MeshBinding
+import mobi.giza.compose.mesh.identity.MeshPeerDirectory
+import mobi.giza.compose.mesh.wire.MeshId
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Instant
+
+/**
+ * What may come in over the mesh (D7), decided apart from the database so it can be tested: a carried
+ * event is accepted from any linked Giza peer only when it parses and verifies, is a gift wrap to the
+ * active identity or a group event for one of its groups, fits the cap, and has not expired.
+ */
+object MeshInboundPolicy {
+    sealed interface Verdict {
+        class Accepted(val event: NostrEvent) : Verdict
+
+        data class Refused(val reason: String) : Verdict
+    }
+
+    suspend fun judge(json: String, activePublicKey: HexKey, nowSeconds: Long, isOurGroup: suspend (HexKey) -> Boolean): Verdict {
+        if (json.encodeToByteArray().size > GizaPayload.MAX_EVENT_JSON_BYTES) return Verdict.Refused("oversized")
+        val event = runCatching { Event.fromJson(json) }.getOrNull() ?: return Verdict.Refused("not an event")
+        val expiration = event.tags.firstOrNull { it.size >= 2 && it[0] == "expiration" }?.get(1)?.toLongOrNull()
+        if (expiration != null && expiration <= nowSeconds) return Verdict.Refused("expired")
+        when (event.kind) {
+            GiftWrapEvent.KIND -> {
+                val to = event.tags.filter { it.size >= 2 && it[0] == "p" }.map { it[1].lowercase() }
+                if (to != listOf(activePublicKey.lowercase())) return Verdict.Refused("not addressed to us")
+            }
+            GroupEvent.KIND -> {
+                val group = event.tags.firstOrNull { it.size >= 2 && it[0] == "h" }?.get(1) ?: return Verdict.Refused("no group")
+                if (!isOurGroup(group)) return Verdict.Refused("not our group")
+            }
+            else -> return Verdict.Refused("kind not carried")
+        }
+        // Verifies id and signature; null for a forgery.
+        val verified = NostrEvent.fromEvent(event) ?: return Verdict.Refused("does not verify")
+        return Verdict.Accepted(verified)
+    }
+}
+
+/** What the carrier needs from the runtime: a Noise send to a peer, under the engine's lock. */
+fun interface MeshSender {
+    suspend fun sendPrivate(peerId: MeshId, plaintext: ByteArray): Boolean
+}
+
+/**
+ * Carries Giza's events over the mesh (D5–D8): sends what [MeshHandoff] rows owe to a bound peer,
+ * saves what arrives through the same path a relay's events take, answers with a stored-ack once it
+ * is held, and turns an ack from the addressee's device into delivered.
+ */
+class MeshCarrier(
+    private val database: GizaDatabase,
+    private val repository: DatabaseNostrRepository,
+    private val directory: MeshPeerDirectory,
+    private val sender: MeshSender,
+    private val activeKeyPair: () -> KeyPair?,
+    private val now: () -> Instant,
+) {
+    private val logger = Logger.withTag("MeshCarrier")
+    private val inboundWindows = HashMap<MeshId, ArrayDeque<Long>>()
+
+    /**
+     * Sends what is owed to [npub] to each of [peers]. A row handed to a session is sent again only
+     * after [RESEND_AFTER], so a relink retries without a busy link repeating itself.
+     */
+    suspend fun deliverOwed(npub: HexKey, peers: Set<MeshId>) {
+        if (peers.isEmpty()) return
+        val at = now()
+        for (handoff in database.meshHandoffDao().owedTo(npub, at)) {
+            val lastTry = handoff.lastAttemptAt
+            if (handoff.state == MeshHandoff.SENT && lastTry != null && at - lastTry < RESEND_AFTER) continue
+            if (!repository.isMeshSendAuthorized(handoff.nostrEventId)) continue
+            val event = database.nostrEventDao().getNostrEventById(handoff.nostrEventId) ?: continue
+            val plaintext = GizaPayload.CarriedEvent(event.toEvent().toJson()).toPlaintext()
+            var sent = false
+            for (peer in peers) sent = sender.sendPrivate(peer, plaintext) || sent
+            if (sent) database.meshHandoffDao().markSent(handoff.nostrEventId, npub, at)
+        }
+    }
+
+    /** Sends what is owed to everyone the directory can reach right now. */
+    suspend fun deliverAllOwed() {
+        val nowSeconds = now().epochSeconds
+        for ((npub, _) in directory.byNpub.value) deliverOwed(npub, directory.peersOf(npub, nowSeconds))
+    }
+
+    suspend fun onPayload(peerId: MeshId, payload: GizaPayload) {
+        when (payload) {
+            is GizaPayload.CarriedEvent -> onCarriedEvent(peerId, payload.json)
+            is GizaPayload.StoredAck -> onStoredAck(peerId, payload.eventId.toHexKey())
+            else -> Unit
+        }
+    }
+
+    private suspend fun onCarriedEvent(peerId: MeshId, json: String) {
+        val keyPair = activeKeyPair() ?: return
+        if (!withinBudget(peerId)) return
+        val me = keyPair.pubKey.toHexKey()
+        val verdict = MeshInboundPolicy.judge(json, me, now().epochSeconds) { isOurGroup(it, me) }
+        val event = when (verdict) {
+            is MeshInboundPolicy.Verdict.Accepted -> verdict.event
+            is MeshInboundPolicy.Verdict.Refused -> {
+                logger.d { "Refused a carried event from $peerId: ${verdict.reason}" }
+                return
+            }
+        }
+        if (repository.saveMeshNostrEvent(event, peerId, keyPair)) {
+            sender.sendPrivate(peerId, GizaPayload.StoredAck(event.id.hexToByteArray()).toPlaintext())
+        }
+    }
+
+    /**
+     * An ack counts only from a peer bound to the npub the event was owed to: anyone else could claim
+     * to have stored anything. It then confirms that recipient, as any other evidence does (D8).
+     */
+    private suspend fun onStoredAck(peerId: MeshId, eventId: HexKey) {
+        val at = now()
+        val npub = directory.npubOf(peerId, at.epochSeconds) ?: return
+        val handoff = database.meshHandoffDao().get(eventId, npub) ?: return
+        if (database.meshHandoffDao().markDelivered(eventId, npub, peerId.hex, at) == 0) return
+        handoff.chatMessageId?.let { chatMessageId ->
+            database.chatMessageRecipientDao().confirm(chatMessageId, npub, at, eventId, ACK_EVIDENCE_KIND)
+        }
+    }
+
+    private suspend fun isOurGroup(routingId: HexKey, me: HexKey): Boolean {
+        val chatRoomId = database.marmotRoutingDao().chatRoomIdFor(routingId)
+        val room = database.chatRoomDao().getChatRoomByIdIncludingDeleted(chatRoomId) ?: return false
+        return room.mlsGroupState != null && room.leftGroupAt == null && room.deletedAt == null &&
+            room.userPublicKey.equals(me, ignoreCase = true)
+    }
+
+    private fun withinBudget(peerId: MeshId): Boolean {
+        val nowMs = now().toEpochMilliseconds()
+        val window = inboundWindows.getOrPut(peerId) { ArrayDeque() }
+        while (window.isNotEmpty() && nowMs - window.first() > 60_000) window.removeFirst()
+        if (window.size >= INBOUND_EVENTS_PER_MINUTE) return false
+        window.addLast(nowMs)
+        return true
+    }
+
+    /** Housekeeping: what can no longer be delivered goes. */
+    suspend fun sweep() {
+        database.meshHandoffDao().deleteExpired(now())
+    }
+
+    companion object {
+        val RESEND_AFTER = 2.minutes
+        const val INBOUND_EVENTS_PER_MINUTE = 60
+
+        /**
+         * The `confirmedByKind` a mesh stored-ack writes: the kind of the binding that named the
+         * peer whose device acknowledged it. The message info sheet words it.
+         */
+        const val ACK_EVIDENCE_KIND: Int = MeshBinding.KIND
+    }
+}

@@ -944,6 +944,38 @@ class DatabaseNostrRepository(
         LinkPreviewSettingsStore(database).recordRevokedBroadcastEventInTx(nostrEventId)
     }
 
+    /**
+     * Whether an event may leave over the Bluetooth mesh (docs/bluetooth-mesh.md, D6): the same
+     * link-preview gate a relay publish passes, so a preview sealed before its author opted out does
+     * not go by Bluetooth either. Delivery receipts never get handoffs, so their gate has nothing to do.
+     */
+    suspend fun isMeshSendAuthorized(nostrEventId: HexKey): Boolean {
+        if (LinkPreviewSettingsStore(database).isBroadcastEventRevoked(nostrEventId)) return false
+        val sender = previewSenderForBroadcastEvent(nostrEventId) ?: return true
+        return isLinkPreviewBroadcastAuthorized(sender, nostrEventId, requestId = 0L)
+    }
+
+    /**
+     * Saves an event carried over the mesh from [peerId] through the live path, as a relay's would be
+     * (D7). Level 1, so it starts no follow-up relay syncs. True when the event is now held here, or
+     * was held and deleted, which is what lets the caller answer with a stored-ack (D6).
+     */
+    suspend fun saveMeshNostrEvent(
+        nostrEvent: NostrEvent,
+        peerId: mobi.giza.compose.mesh.wire.MeshId,
+        activeKeyPair: KeyPair,
+    ): Boolean {
+        saveNostrEvent(
+            nostrEvent = nostrEvent,
+            relayURL = mobi.giza.compose.mesh.carrier.MeshSource.relayUrlFor(peerId),
+            synchronizationRelayURLs = emptyList(),
+            level = 1,
+            activeKeyPair = activeKeyPair,
+        )
+        return database.nostrEventDao().getNostrEventById(nostrEvent.id) != null ||
+            database.disappearingDao().isTombstoned(nostrEvent.id)
+    }
+
     override suspend fun registerLinkPreviewPublish(nostrEventId: HexKey, job: Job, requestId: Long): Boolean {
         if (LinkPreviewSettingsStore(database).isBroadcastEventRevoked(nostrEventId)) return false
         val sender = previewSenderForBroadcastEvent(nostrEventId) ?: return true

@@ -467,6 +467,25 @@ class GizaRuntime(
             ?: publicKey.take(8)
 
     /** [calls], running for whichever identity is active, and this platform ringing for them. Beside [files]. */
+    /**
+     * Nearby messaging over the Bluetooth mesh (docs/bluetooth-mesh.md). Touching it starts it; it
+     * stays inert on a platform with no radio and while the active identity has it off.
+     */
+    val mesh: mobi.giza.compose.mesh.MeshRuntime by lazy {
+        mobi.giza.compose.mesh.MeshRuntime(
+            database = auxDatabaseManager.auxDatabase,
+            repository = nostrRepository,
+            activeIdentity = activeIdentity,
+            radioFactory = { mobi.giza.compose.mesh.engine.platformMeshRadio(gizaGlobal.platformContext) },
+            keyStore = object : mobi.giza.compose.mesh.MeshKeyStateStore {
+                override fun load() = mobi.giza.compose.mesh.identity.MeshIdentityStore.load(phoenixGlobal)
+                override fun save(state: mobi.giza.compose.mesh.identity.MeshKeyState) =
+                    mobi.giza.compose.mesh.identity.MeshIdentityStore.write(phoenixGlobal, state)
+            },
+            scope = ioScope,
+        )
+    }
+
     val calling: Job by lazy {
         ioScope.launch {
             // Apart, so a ringer that fails never takes calls down with it.

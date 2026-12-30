@@ -58,6 +58,7 @@ class StayConnectedService : Service() {
             runtime.disappearing
             runtime.files
             runtime.calling
+            runtime.mesh
             if (runtime.activeIdentity.value == null) {
                 DefaultIdentity.load(runtime.phoenixGlobal)?.let { identity ->
                     if (runtime.compareAndTransitionActiveIdentity(null, identity)) {

@@ -213,6 +213,19 @@ abstract class NostrNip17Dao(
                     )
                 )
             }
+            // The same wrap, owed to the recipient over the Bluetooth mesh too, in this transaction
+            // (docs/bluetooth-mesh.md, D6). The relay rows below are untouched.
+            database.meshHandoffDao().insertAll(
+                mobi.giza.compose.mesh.carrier.MeshHandoffPlanner.plan(
+                    nostrEventId = nostrEvent.id,
+                    recipients = listOf(recipient),
+                    senderPublicKey = it.senderPublicKey,
+                    chatMessageId = it.id,
+                    isUserMessage = it.isUserMessage,
+                    tags = giftWrapEvent.tags,
+                    nowSeconds = kotlin.time.Clock.System.now().epochSeconds,
+                )
+            )
         }
 
         // Broadcast to union(DefaultDMRelayList, verified recipient kind:10050).

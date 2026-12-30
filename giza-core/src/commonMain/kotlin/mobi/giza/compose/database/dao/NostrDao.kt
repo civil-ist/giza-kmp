@@ -502,6 +502,17 @@ abstract class NostrDao(
         signer = signer,
     )
 
+    private suspend fun recordMeshArrival(nostrEventId: String, peerId: String) {
+        database.nostrEventArrivalDao().insert(
+            mobi.giza.compose.database.model.NostrEventArrival(
+                nostrEventId = nostrEventId,
+                transport = mobi.giza.compose.database.model.NostrEventArrival.MESH,
+                peerId = peerId,
+                arrivedAt = kotlin.time.Clock.System.now(),
+            )
+        )
+    }
+
     private suspend fun storeNostrEventInternal(
         nostrEvent: NostrEvent,
         relayURL: String,
@@ -530,6 +541,7 @@ abstract class NostrDao(
         }
 
         val storedNostrEvent = database.nostrEventDao().getNostrEventById(nostrEvent.id)
+        val meshPeer = mobi.giza.compose.mesh.carrier.MeshSource.peerOf(relayURL)
 
         if (storedNostrEvent == null) {
             // Add new nostr event
@@ -553,16 +565,24 @@ abstract class NostrDao(
                 // Setup the sync here...
             } else {
                 // TODO: Check if event got indexed...
+                // Already here from a relay: the mesh copy is still worth recording, so the line can
+                // say it came over Bluetooth too (docs/bluetooth-mesh.md, D7).
+                meshPeer?.let { recordMeshArrival(nostrEvent.id, it) }
                 return StoreNostrEventOutcome()
             }
         }
 
-        database.nostrEventRelayDao().upsert(
-            NostrEventRelay(
-                relayURL = relayURL,
-                nostrEventId = nostrEvent.id
+        if (meshPeer != null) {
+            // Not a relay row: sync reads those as the relays an event is on, and the mesh is none.
+            recordMeshArrival(nostrEvent.id, meshPeer)
+        } else {
+            database.nostrEventRelayDao().upsert(
+                NostrEventRelay(
+                    relayURL = relayURL,
+                    nostrEventId = nostrEvent.id
+                )
             )
-        )
+        }
 
         // Index nostrEvent
         logger.i("Index Nostr Event: ${nostrEvent.id}")
