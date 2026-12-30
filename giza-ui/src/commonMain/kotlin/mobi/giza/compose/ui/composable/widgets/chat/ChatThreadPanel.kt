@@ -322,11 +322,20 @@ private fun ChatThreadContent(
     val notify = rememberNotifier(coroutineScope)
     val dismissKeyboard = rememberDismissKeyboard()
 
+    // Opened at its newest reply, not animated there from the root: the animation composed and
+    // laid out every reply on the way down, each time a thread opened (docs/android-performance.md,
+    // Phase 3.3). A reply that arrives while the thread is open still glides into view.
+    var openedAtNewest by remember(rootEventId) { mutableStateOf(false) }
     LaunchedEffect(rootEventId, thread.replies.size, collapsedReplies.size) {
         if (collapsedReplies.isNotEmpty()) {
             // Item 0 is the root message + divider, replies start at index 1,
             // and index collapsedReplies.size + 1 is the bottom spacer.
-            listState.animateScrollToItem(collapsedReplies.size + 1)
+            if (openedAtNewest) {
+                listState.animateScrollToItem(collapsedReplies.size + 1)
+            } else {
+                listState.scrollToItem(collapsedReplies.size + 1)
+                openedAtNewest = true
+            }
         }
     }
 
@@ -396,6 +405,12 @@ private fun ChatThreadContent(
                 items(
                     items = collapsedReplies,
                     key = { it.stableKey },
+                    contentType = {
+                        when (it) {
+                            is AgentNotices.TranscriptDisplayEntry.AgentNoticeRun -> "agentNoticeRun"
+                            is AgentNotices.TranscriptDisplayEntry.Single -> it.message.chatMessage.messageType
+                        }
+                    },
                 ) { entry ->
                     when (entry) {
                         is AgentNotices.TranscriptDisplayEntry.AgentNoticeRun -> {

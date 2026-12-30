@@ -213,7 +213,8 @@ import mobi.giza.compose.managers.MarmotGroupName
  * at its foot.
  *
  * This was `ChatMessageListViewModel.RenderMessages`, 380 lines of layout inside a 1,100
- * line view model, which is where the only two `BoxWithConstraints` in the app ended up.
+ * line view model, which is where the only two `BoxWithConstraints` in the app ended up (the
+ * one per row is now one per list).
  * It moves here for the pane work: a transcript that has to render at 400dp as a whole
  * screen and at 900dp as the detail half of a two-pane layout is a layout decision, and
  * layout decisions that live in a view model cannot be composed twice or previewed once.
@@ -533,7 +534,11 @@ fun ChatTranscript(
                                 .collect { nearOldest -> if (nearOldest) viewModel.loadOlderMessages() }
                         }
 
-                        Box(modifier = Modifier.fillMaxWidth()) {
+                        // The list's width, read once here rather than by a `BoxWithConstraints` --
+                        // a subcomposition -- in every row (docs/android-performance.md, Phase 3.1).
+                        // A row is the list's width less the list's padding on both sides.
+                        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                        val rowWidth = maxWidth - MaterialTheme.spacing.space50 * 2
                         LazyColumn(
                             state = listState,
                             modifier = Modifier.fillMaxWidth().padding(MaterialTheme.spacing.space50),
@@ -611,7 +616,16 @@ fun ChatTranscript(
                             }
                             itemsIndexed(
                                 items = collapsedMainEntries,
-                                key = { _, it -> it.stableKey }
+                                key = { _, it -> it.stableKey },
+                                // A run of agent notices and a line are different layouts, and a
+                                // line's kind decides which card it draws: slots are reused within a
+                                // kind (docs/android-performance.md, Phase 3.1).
+                                contentType = { _, it ->
+                                    when (it) {
+                                        is AgentNotices.TranscriptDisplayEntry.AgentNoticeRun -> "agentNoticeRun"
+                                        is AgentNotices.TranscriptDisplayEntry.Single -> it.message.chatMessage.messageType
+                                    }
+                                },
                             ) { entryIndex, entry ->
                                 if (entry is AgentNotices.TranscriptDisplayEntry.AgentNoticeRun) {
                                     val expanded = expandedNoticeRuns[entry.stableKey] == true
@@ -906,10 +920,10 @@ fun ChatTranscript(
                                     return@itemsIndexed
                                 }
 
-                                BoxWithConstraints(
+                                Box(
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    val screenWidth = maxWidth
+                                    val screenWidth = rowWidth
                                     val rowInteractionSource = remember { MutableInteractionSource() }
                                     val isRowHovered by rowInteractionSource.collectIsHoveredAsState()
 

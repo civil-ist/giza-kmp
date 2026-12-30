@@ -274,6 +274,15 @@ re-running during an MLS sync.
      hash.
    - `observePendingPromotion` moves onto the new `MarmotInnerEvent(chatRoomId, kind)` index.
 
+**Deferred, now that 2.1 bounds each read to a window:**
+- 2.2: thread by SQL. It works today because a root in the window has its newer replies with it.
+- 2.3: the slim row and preview images.
+- 2.4: splitting invalidation, and the emission-count test.
+- 2.6: the stored rumor id. Payload volume is small on the devices measured.
+
+Each re-read is now about 80 rows with their relations rather than a room's whole history. Do
+these if the Phase 0 traces still show the transcript query after Phase 1.
+
 **Exit:** opening the largest room costs the same as opening a 20-message room, and a burst of
 relay acknowledgements produces no main-thread work in an open room.
 
@@ -296,6 +305,21 @@ relay acknowledgements produces no main-thread work in an open room.
    - Cache decrypted attachment bytes by id.
    - Build the markdown `AnnotatedString` once per content and colour scheme.
    - Open a thread already at its last reply (initial scroll index) rather than animating there.
+
+**Done (first cut):**
+- Timestamp formats are built once, not per call (`extensions/Instant.kt`).
+- The transcript and thread lists carry `contentType`.
+- The transcript reads its width once per list rather than through a `BoxWithConstraints` per row.
+- `giza-ui/compose-stability.conf` declares the engine's immutable models stable.
+- Link-preview images decode on `Dispatchers.Default`.
+- A thread opens at its newest reply instead of animating there.
+
+Not yet done:
+- the row model, with mentions, preview and title computed once and per-row unread counts on the
+  chat list
+- hoisting list-wide state out of rows
+- composing a row's menu only when it is open
+- caching attachment bytes
 
 **Exit:** p99 frame time under 50 ms while scrolling the largest room, on the benchmark build.
 

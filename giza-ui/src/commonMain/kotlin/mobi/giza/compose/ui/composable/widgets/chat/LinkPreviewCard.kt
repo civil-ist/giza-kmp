@@ -1,5 +1,7 @@
 package mobi.giza.compose.ui.composable.widgets.chat
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -28,6 +30,7 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -79,9 +82,13 @@ internal fun LinkPreviewCard(
     onDismiss: (() -> Unit)? = null,
 ) {
     val host = remember(url) { LinkPreviews.displayHost(url).orEmpty() }
-    val bitmap: ImageBitmap? = remember(image) {
-        image?.let { runCatching { it.bytes.decodeToImageBitmap() }.getOrNull() }
+    // Decoded off the main thread: this ran in composition, for every preview a transcript drew
+    // (docs/android-performance.md, Phase 3.3). The card draws without its picture for the frame
+    // or two the decode takes.
+    val decoded = produceState<ImageBitmap?>(null, image) {
+        value = image?.let { withContext(Dispatchers.Default) { runCatching { it.bytes.decodeToImageBitmap() }.getOrNull() } }
     }
+    val bitmap: ImageBitmap? = decoded.value
     val wide = image != null && bitmap != null &&
         image.width >= WIDE_MIN_WIDTH_PX && image.width >= image.height * WIDE_MIN_ASPECT
     val date = remember(publishedAt) { publishedAt?.let { Instant.fromEpochSeconds(it).toFormattedDateString() } }
