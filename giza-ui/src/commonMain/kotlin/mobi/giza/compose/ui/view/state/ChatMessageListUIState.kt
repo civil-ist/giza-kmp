@@ -23,6 +23,11 @@ sealed interface ChatMessageListUIState {
         val answeredRequests: Set<Long> = ChatMessage.answeredRequests(chatMessageList.map { it.chatMessage }),
         /** Signing requests a later line settled. */
         val settledRequests: Set<Long> = ChatMessage.settledRequests(chatMessageList.map { it.chatMessage }),
+        /**
+         * Whether there are older lines than these: [chatMessageList] is a window of the newest
+         * lines (docs/android-performance.md, Phase 2.1), and reading back past its end widens it.
+         */
+        val canLoadOlder: Boolean = false,
     ): ChatMessageListUIState
 
     data object Error: ChatMessageListUIState

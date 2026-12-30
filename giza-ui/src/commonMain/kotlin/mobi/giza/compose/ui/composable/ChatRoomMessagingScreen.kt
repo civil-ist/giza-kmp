@@ -351,13 +351,20 @@ fun ChatRoomMessagingScreen(
                 // here -- pruned, or not synced yet -- leaves the room showing and says so.
                 val threadNotFound = stringResource(Res.string.thread_not_found)
                 val threadNotice = rememberNotifier(rememberCoroutineScope())
-                LaunchedEffect(loadedState != null) {
+                // The transcript holds a window of the newest lines (docs/android-performance.md,
+                // Phase 2.1): a root older than it is looked for again in the whole history before
+                // the room says it is not there.
+                LaunchedEffect(loadedState) {
                     val loaded = loadedState ?: return@LaunchedEffect
                     val root = initialThreadRootEventId
                     if (initialThreadOpened || root == null) return@LaunchedEffect
-                    initialThreadOpened = true
                     chatMessageListViewModel.openThread(root)
-                    if (chatMessageListViewModel.resolveActiveThread(loaded.partitioned) == null) {
+                    if (chatMessageListViewModel.resolveActiveThread(loaded.partitioned) != null) {
+                        initialThreadOpened = true
+                    } else if (loaded.canLoadOlder) {
+                        chatMessageListViewModel.loadWholeTranscript()
+                    } else {
+                        initialThreadOpened = true
                         chatMessageListViewModel.closeThread()
                         threadNotice(threadNotFound)
                     }

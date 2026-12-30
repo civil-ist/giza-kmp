@@ -210,6 +210,7 @@ class ChatPaneSelectionJvmTest {
 
         override suspend fun observeChatMessageListByChatRoomId(
             chatRoomId: String,
+            limit: Int,
         ): Flow<List<LocalChatMessage>> = flow {
             listening += chatRoomId
             emit(

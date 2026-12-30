@@ -45,9 +45,39 @@ private const val TRANSCRIPT =
 
 @Dao
 abstract class ChatMessageDao {
+    /**
+     * The room's newest [limit] lines, in the transcript's order, as they change. A screen shows a
+     * window of the newest lines and widens it as the reader scrolls back, so each change re-reads
+     * (and re-reads the relations of) a window rather than the whole history
+     * (docs/android-performance.md, Phase 2.1). The `(chatRoomId, createdAt, id)` index hands the
+     * rows over already in order, so the limit stops the scan.
+     */
     @Transaction
-    @Query(TRANSCRIPT)
-    abstract fun observeChatMessagesByChatRoomId(chatRoomId: String): Flow<List<mobi.giza.compose.database.model.intermdiate.LocalChatMessage>>
+    @Query("$TRANSCRIPT LIMIT :limit")
+    abstract fun observeChatMessagesByChatRoomId(
+        chatRoomId: String,
+        limit: Int,
+    ): Flow<List<mobi.giza.compose.database.model.intermdiate.LocalChatMessage>>
+
+    /** One line of [chatRoomId] by its row, with what a transcript row reads beside it. */
+    @Transaction
+    @Query("SELECT * FROM ChatMessage WHERE chatRoomId = :chatRoomId AND id = :id")
+    abstract suspend fun getLocalChatMessageInRoom(
+        chatRoomId: String,
+        id: Long,
+    ): mobi.giza.compose.database.model.intermdiate.LocalChatMessage?
+
+    /** The earliest line of [chatRoomId] carried by any of [eventIds] (an inner event or a payload). */
+    @Transaction
+    @Query(
+        "SELECT * FROM ChatMessage WHERE chatRoomId = :chatRoomId " +
+            "AND (marmotInnerEventId IN (:eventIds) OR giftWrapPayloadId IN (:eventIds)) " +
+            "ORDER BY createdAt ASC, id ASC LIMIT 1"
+    )
+    abstract suspend fun getLocalChatMessageInRoomByEventIds(
+        chatRoomId: String,
+        eventIds: List<String>,
+    ): mobi.giza.compose.database.model.intermdiate.LocalChatMessage?
 
     @Transaction
     @Query(TRANSCRIPT)

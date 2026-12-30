@@ -1,5 +1,7 @@
 package mobi.giza.compose.ui.composable.widgets.chat
 
+import kotlinx.coroutines.flow.distinctUntilChanged
+import androidx.compose.runtime.snapshotFlow
 import mobi.giza.compose.ui.platform.appName
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import mobi.giza.compose.ui.platform.rememberLocalNetworkPermission
@@ -516,6 +518,21 @@ fun ChatTranscript(
                             nowEpochSec = Clock.System.now().epochSeconds
                         }
 
+                        // Reading back toward the oldest line in the window widens it by a page
+                        // (docs/android-performance.md, Phase 2.1). The layout is reversed, so the
+                        // oldest line is the last item.
+                        val canLoadOlder = chatRoomDetailMessageListUIState.canLoadOlder
+                        LaunchedEffect(listState, canLoadOlder) {
+                            if (!canLoadOlder) return@LaunchedEffect
+                            snapshotFlow {
+                                val info = listState.layoutInfo
+                                val last = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+                                info.totalItemsCount > 0 && last >= info.totalItemsCount - LOAD_OLDER_WITHIN
+                            }
+                                .distinctUntilChanged()
+                                .collect { nearOldest -> if (nearOldest) viewModel.loadOlderMessages() }
+                        }
+
                         Box(modifier = Modifier.fillMaxWidth()) {
                         LazyColumn(
                             state = listState,
@@ -965,6 +982,7 @@ fun ChatTranscript(
                                             localChatMessage.chatMessage,
                                             chatRoomDetailMessageListUIState.chatMessageList,
                                             viewModel.nip17RumorToPayloadId,
+                                            viewModel.quotedOutsideWindow,
                                         ) {
                                             viewModel.resolveQuotedMessage(
                                                 message = localChatMessage.chatMessage,
@@ -2110,3 +2128,6 @@ internal fun ChatMessageBody(
         }
     }
 }
+
+/** How close to the window's oldest line a reader gets before the next page is read. */
+private const val LOAD_OLDER_WITHIN = 15

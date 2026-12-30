@@ -282,7 +282,18 @@ interface ChatRepository {
 
     suspend fun getChatMessageListByChatRoomId(chatRoomId: String): List<LocalChatMessage>
 
-    suspend fun observeChatMessageListByChatRoomId(chatRoomId: String): Flow<List<LocalChatMessage>>
+    /**
+     * The newest [limit] lines of [chatRoomId], newest first, as they change: the window a
+     * transcript shows, widened as its reader scrolls back (docs/android-performance.md, Phase 2.1).
+     * [Int.MAX_VALUE] is the whole history.
+     */
+    suspend fun observeChatMessageListByChatRoomId(chatRoomId: String, limit: Int): Flow<List<LocalChatMessage>>
+
+    /**
+     * A line a reply quotes that is older than the transcript's window: by its row when the reply
+     * names one, else by the event the reply names. Null where nothing stores lines.
+     */
+    suspend fun findQuotedMessage(chatRoomId: String, rowId: Long?, eventIds: List<HexKey>): LocalChatMessage? = null
 
     /** Live `kind:7` reactions stored for [chatRoomId], oldest first. */
     fun observeChatReactionsByChatRoomId(chatRoomId: String): Flow<List<ChatReaction>> =
@@ -833,7 +844,7 @@ interface ChatRepository {
                 return emptyList()
             }
 
-            override suspend fun observeChatMessageListByChatRoomId(chatRoomId: String): Flow<List<LocalChatMessage>> {
+            override suspend fun observeChatMessageListByChatRoomId(chatRoomId: String, limit: Int): Flow<List<LocalChatMessage>> {
                 return flow {
                 }
             }

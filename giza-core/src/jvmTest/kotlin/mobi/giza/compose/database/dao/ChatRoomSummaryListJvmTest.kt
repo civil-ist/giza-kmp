@@ -98,4 +98,17 @@ class ChatRoomSummaryListJvmTest {
         val group = database.chatRoomDao().getChatRoomSummaryListByUserPublicKey(user).single { it.chatRoom.id == groupId }
         assertFailsWith<IllegalStateException> { group.chatRoom.toMlsGroup() }
     }
+
+    @Test
+    fun `a transcript window is the newest lines, and a line older than it is found on its own`(): Unit = runBlocking {
+        seed()
+        val window = database.chatMessageDao().observeChatMessagesByChatRoomId(groupId, 1).first()
+        assertEquals(listOf("line at 10"), window.map { it.chatMessage.content }, "the newest line only")
+
+        val older = database.chatMessageDao().observeChatMessagesByChatRoomId(groupId, Int.MAX_VALUE).first().last()
+        assertEquals("line at 5", older.chatMessage.content)
+        assertEquals(older.chatMessage, database.chatMessageDao().getLocalChatMessageInRoom(groupId, older.chatMessage.id)?.chatMessage)
+        assertNull(database.chatMessageDao().getLocalChatMessageInRoom(directId, older.chatMessage.id), "not from another room")
+        assertNull(database.chatMessageDao().getLocalChatMessageInRoomByEventIds(groupId, listOf("f".repeat(64))))
+    }
 }

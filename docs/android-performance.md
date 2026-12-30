@@ -229,6 +229,13 @@ re-running during an MLS sync.
    - Implement it with `room-paging` if it fits KMP and `reverseLayout`; otherwise as a hand-made
      window flow.
    - Search, jump-to-reply and opening an old thread root then load around a target.
+   - **Done.** `observeChatMessagesByChatRoomId(chatRoomId, limit)` reads the newest `limit` lines
+     on the new index. The view model starts at 80 (`TRANSCRIPT_PAGE`) and widens by a page when the
+     reader comes within 15 items of the oldest. `Loaded.canLoadOlder` says when there is more.
+   - A search, and a route to a thread whose root is older than the window, read the whole history.
+   - A reply quoting a line older than the window looks that line up on its own
+     (`findQuotedMessage`) instead of saying it is unavailable. Jumping to such a line needs the
+     reader to scroll back to it first.
 2. **Query the thread.** Run `WHERE threadRootEventId = ?` plus the root, on the existing index,
    instead of partitioning the room in Kotlin. The thread screen stops depending on the room
    transcript being loaded.

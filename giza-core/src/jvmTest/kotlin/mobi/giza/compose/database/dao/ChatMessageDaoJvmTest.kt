@@ -255,7 +255,7 @@ class ChatMessageDaoJvmTest {
         // from the snapshot the same screen loads with.
         assertEquals(
             listOf("third", "second", "first"),
-            db.chatMessageDao().observeChatMessagesByChatRoomId(roomOne).first()
+            db.chatMessageDao().observeChatMessagesByChatRoomId(roomOne, Int.MAX_VALUE).first()
                 .map { it.chatMessage.content }
         )
     }

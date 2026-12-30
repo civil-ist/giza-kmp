@@ -561,8 +561,14 @@ class DatabaseChatRepository(
         return database.chatMessageDao().getChatMessagesByChatRoomId(chatRoomId)
     }
 
-    override suspend fun observeChatMessageListByChatRoomId(chatRoomId: String): Flow<List<LocalChatMessage>> {
-        return database.chatMessageDao().observeChatMessagesByChatRoomId(chatRoomId)
+    override suspend fun findQuotedMessage(chatRoomId: String, rowId: Long?, eventIds: List<HexKey>): LocalChatMessage? {
+        rowId?.let { id -> database.chatMessageDao().getLocalChatMessageInRoom(chatRoomId, id)?.let { return it } }
+        if (eventIds.isEmpty()) return null
+        return database.chatMessageDao().getLocalChatMessageInRoomByEventIds(chatRoomId, eventIds.map { it.lowercase() })
+    }
+
+    override suspend fun observeChatMessageListByChatRoomId(chatRoomId: String, limit: Int): Flow<List<LocalChatMessage>> {
+        return database.chatMessageDao().observeChatMessagesByChatRoomId(chatRoomId, limit)
     }
 
     override fun observeChatPreferences(userPublicKey: HexKey): Flow<mobi.giza.compose.database.model.ChatPreferences> =

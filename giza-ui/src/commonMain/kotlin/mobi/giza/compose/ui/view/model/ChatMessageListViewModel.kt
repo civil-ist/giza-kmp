@@ -1,5 +1,7 @@
 package mobi.giza.compose.ui.view.model
 
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.flowOn
@@ -338,6 +340,8 @@ class ChatMessageListViewModel(
     }
 
     fun openSearch() {
+        // A search looks through every line, not the window (docs/android-performance.md, 2.1).
+        loadWholeTranscript()
         isSearchOpen = true
         openMessageActionsFor = null
     }
@@ -362,14 +366,36 @@ class ChatMessageListViewModel(
         message.replyToMessageId?.let { rowId ->
             allMessages.firstOrNull { it.chatMessage.id == rowId }?.let { return it }
         }
-        val targetEventId = ChatReplies.normalizeEventIdOrNull(message.replyToEventId) ?: return null
-        val aliasPayloadId = nip17RumorToPayloadId[targetEventId]
-        return allMessages.firstOrNull { candidate ->
-            val innerId = ChatReplies.normalizeEventIdOrNull(candidate.chatMessage.marmotInnerEventId)
-            val payloadId = ChatReplies.normalizeEventIdOrNull(candidate.chatMessage.giftWrapPayloadId)
-            innerId == targetEventId ||
-                payloadId == targetEventId ||
-                (aliasPayloadId != null && payloadId == aliasPayloadId)
+        val targetEventId = ChatReplies.normalizeEventIdOrNull(message.replyToEventId)
+        val aliasPayloadId = targetEventId?.let { nip17RumorToPayloadId[it] }
+        val inWindow = targetEventId?.let {
+            allMessages.firstOrNull { candidate ->
+                val innerId = ChatReplies.normalizeEventIdOrNull(candidate.chatMessage.marmotInnerEventId)
+                val payloadId = ChatReplies.normalizeEventIdOrNull(candidate.chatMessage.giftWrapPayloadId)
+                innerId == targetEventId ||
+                    payloadId == targetEventId ||
+                    (aliasPayloadId != null && payloadId == aliasPayloadId)
+            }
+        }
+        if (inWindow != null) return inWindow
+        // Older than the window: read it on its own, once, and draw it when it arrives.
+        quotedOutsideWindow[message.id]?.let { return it }
+        if (message.replyToMessageId != null || targetEventId != null) lookUpQuoted(message, targetEventId, aliasPayloadId)
+        return null
+    }
+
+    private fun lookUpQuoted(message: ChatMessage, targetEventId: HexKey?, aliasPayloadId: HexKey?) {
+        val loaded = chatMessageListUIState as? ChatMessageListUIState.Loaded ?: return
+        if (!loaded.canLoadOlder || !quoteLookups.add(message.id)) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val found = runCatching {
+                chatRepository.findQuotedMessage(
+                    chatRoomId = localChatRoom.chatRoom.id,
+                    rowId = message.replyToMessageId,
+                    eventIds = listOfNotNull(targetEventId, aliasPayloadId),
+                )
+            }.onFailure { if (it is CancellationException) throw it }.getOrNull() ?: return@launch
+            quotedOutsideWindow = quotedOutsideWindow + (message.id to found)
         }
     }
 
@@ -469,6 +495,33 @@ class ChatMessageListViewModel(
     private var initiated: Boolean = false
     private var participantsObserver: Job? = null
     private var feedObserver: Job? = null
+
+    /**
+     * How many of the newest lines the transcript holds. It starts at a screenful or two and grows
+     * by a page as the reader nears the oldest one, so opening a room with years in it reads a page,
+     * and so does every change while it is open (docs/android-performance.md, Phase 2.1).
+     */
+    private val transcriptLimit = kotlinx.coroutines.flow.MutableStateFlow(TRANSCRIPT_PAGE)
+
+    /** Widens the window by a page, when there is more to read. */
+    fun loadOlderMessages() {
+        val loaded = chatMessageListUIState as? ChatMessageListUIState.Loaded ?: return
+        if (!loaded.canLoadOlder) return
+        transcriptLimit.update { current -> maxOf(current, loaded.chatMessageList.size + TRANSCRIPT_PAGE) }
+    }
+
+    /**
+     * Reads the whole history: for what has to see every line -- a search, a thread or a route to
+     * one whose root is older than the window.
+     */
+    fun loadWholeTranscript() {
+        transcriptLimit.value = Int.MAX_VALUE
+    }
+
+    /** Lines quoted by a line in the window but older than it, read on their own: by quoting line. */
+    var quotedOutsideWindow: Map<Long, LocalChatMessage> by mutableStateOf(emptyMap())
+        private set
+    private val quoteLookups = mutableSetOf<Long>()
     private var reactionsObserver: Job? = null
     private var nip17AliasesObserver: Job? = null
     private var proposalsObserver: Job? = null
@@ -829,18 +882,26 @@ class ChatMessageListViewModel(
         }
     }
 
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     fun observeChatRoomFeed() {
         if (feedObserver != null) return
         logger.d("observeChatRoomFeed")
         feedObserver = viewModelScope.launch(Dispatchers.IO) {
-            chatRepository.observeChatMessageListByChatRoomId(
-                localChatRoom.chatRoom.id
-            ).distinctUntilChanged()
+            transcriptLimit.flatMapLatest { limit ->
+                chatRepository.observeChatMessageListByChatRoomId(localChatRoom.chatRoom.id, limit)
+                    .distinctUntilChanged()
+                    .map { chatMessages -> limit to chatMessages }
+            }
                 // Built off the main thread with everything the transcript derives from it, so
                 // composition reads the partition and the decisions instead of working them out
                 // (docs/android-performance.md, Phase 2.5). Conflated: a burst of writes builds
                 // the newest list, not every one in between.
-                .map { chatMessages -> ChatMessageListUIState.Loaded(chatMessageList = chatMessages) }
+                .map { (limit, chatMessages) ->
+                    ChatMessageListUIState.Loaded(
+                        chatMessageList = chatMessages,
+                        canLoadOlder = limit != Int.MAX_VALUE && chatMessages.size >= limit,
+                    )
+                }
                 .flowOn(Dispatchers.Default)
                 .conflate()
                 .collect { loaded ->
@@ -1043,6 +1104,9 @@ class ChatMessageListViewModel(
     }
 
     companion object {
+        /** A transcript's window grows by this many lines (docs/android-performance.md, Phase 2.1). */
+        const val TRANSCRIPT_PAGE = 80
+
         const val TAG = "ChatMessageListViewModel"
 
         /** Why a file cannot go to one member: a reason, as a send's failure is. */
