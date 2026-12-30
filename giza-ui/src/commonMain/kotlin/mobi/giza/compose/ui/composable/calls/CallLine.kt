@@ -116,4 +116,3 @@ private fun groupTextOf(line: CallLines.Line): String {
         },
     )
 }
-
