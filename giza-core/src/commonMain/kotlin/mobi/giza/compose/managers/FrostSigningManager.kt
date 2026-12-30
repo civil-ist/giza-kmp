@@ -58,6 +58,7 @@ import mobi.giza.compose.database.model.types.FrostSigningStage
 import mobi.giza.compose.database.model.types.FrostSigningSubject
 import mobi.giza.compose.database.model.types.ShareGenerationState
 import mobi.giza.compose.extensions.toHex
+import mobi.giza.compose.nostr.chronicle.ChronicleEvent
 import mobi.giza.compose.nostr.dkg.DkgRitualEvents
 import mobi.giza.compose.nostr.frost.FrostSigningEvents
 import mobi.giza.compose.nostr.inbox.InboxAnnouncement
@@ -236,6 +237,29 @@ object FrostSigningManager {
      * events, which does.
      */
     const val MAX_BATCH_SIZE: Int = 64
+
+    /**
+     * The most a proposal may weigh, measured as it travels: JSON-escaped, as an
+     * inner event's `content` (ChronicleEvent.escapedByteSize).
+     *
+     * [MAX_BATCH_SIZE] counts events, not bytes. Sixty-four relay lists are a few
+     * KiB and sixty-four chapters of a document a few hundred, and a proposal too
+     * big for the group event that carries it used to go out anyway and stall with
+     * nothing said (Mantra, dbc794061). The chronicle page's bound, for the
+     * chronicle's reason: a conformant Marmot decoder refuses an app payload over
+     * 64 KiB, and the proposal rides inside one with the envelope around it.
+     */
+    const val MAX_PROPOSAL_BYTES: Int = ChronicleEvent.MAX_PAGE_BYTES
+
+    /**
+     * The most a proposal may weigh on arrival, measured as [MAX_PROPOSAL_BYTES]
+     * is. Looser than what this device sends, on purpose: it is the bound a Marmot
+     * decoder already holds a whole payload to (`MarmotJson.MAX_INPUT_BYTES`), so a
+     * proposal from an older build that decoded is not refused here and split the
+     * group; and it bounds a proposal that came by gift wrap, which no such decoder
+     * saw.
+     */
+    const val MAX_ARRIVING_PROPOSAL_BYTES: Int = 64 * 1024
 
     /**
      * The reason a device gives for declining a session at a generation of the
@@ -446,6 +470,11 @@ object FrostSigningManager {
         require(unsignedEvents.size <= MAX_BATCH_SIZE) {
             "A signing session will sign at most $MAX_BATCH_SIZE events, not ${unsignedEvents.size}"
         }
+        val proposalContent = FrostSigningEvents.encodeProposal(unsignedEvents)
+        val proposalBytes = ChronicleEvent.escapedByteSize(proposalContent)
+        require(proposalBytes <= MAX_PROPOSAL_BYTES) {
+            "A signing proposal carries at most $MAX_PROPOSAL_BYTES bytes, not $proposalBytes"
+        }
         // What every signer would decline, refused before anybody is asked.
         StoredSecretRefusal.of(database, ceremony, unsignedEvents, localChatRoom.chatRoom.id)?.let { throw IllegalStateException(it) }
         // And what no reader would show (docs/group-nostr-profile-and-posts.md, D5): proposing is
@@ -489,7 +518,7 @@ object FrostSigningManager {
             localChatRoom = localChatRoom,
             session = session,
             kind = FrostSigningEvents.PROPOSAL,
-            content = FrostSigningEvents.encodeProposal(unsignedEvents),
+            content = proposalContent,
             includeKey = true,
             extraTags = proposalTags,
             at = proposedAt,
@@ -756,6 +785,16 @@ object FrostSigningManager {
         nostrPrivateKey: ByteArray?,
         onRecorded: (FrostSigningSession) -> Unit,
     ): FrostSigningSession? {
+        // Before anything reads it, a session this device already holds included: a re-proposal is
+        // decoded to be compared, and how much this device holds and hashes is the thing bounded.
+        val arrivingBytes = ChronicleEvent.escapedByteSize(innerEvent.content)
+        if (arrivingBytes > MAX_ARRIVING_PROPOSAL_BYTES) {
+            logger.w(
+                "Signing proposal $sessionId carries $arrivingBytes bytes, " +
+                    "more than the $MAX_ARRIVING_PROPOSAL_BYTES this device will take; dropping"
+            )
+            return null
+        }
         database.frostSigningSessionDao().getSessionById(sessionId)?.let { existing ->
             if (existing.chatRoomId != localChatRoom.chatRoom.id) {
                 logger.w("Signing proposal $sessionId arrived in room ${localChatRoom.chatRoom.id} but belongs to room ${existing.chatRoomId}; dropping")

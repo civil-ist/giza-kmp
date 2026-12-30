@@ -777,6 +777,28 @@ class FrostSigningResendJvmTest {
         assertEquals(1, queued(FrostSigningEvents.NONCE).size)
     }
 
+    /**
+     * The arrival byte cap holds for a session this device already has, not only
+     * a new one: a re-proposal is decoded to be compared, and a room member can
+     * send one under any session id they have seen. Over the cap it is dropped
+     * before anything reads it, so the nudge it carries does nothing either --
+     * the republish below is what a re-proposal that got through would cause.
+     */
+    @Test
+    fun `a resent proposal over the byte cap is dropped for a session already held`() = runBlocking {
+        openDevice(bob)
+        val session = proposalArrivedAt(bob)
+
+        FrostSigningManager.approve(database = db, localChatRoom = room, sessionId = session.id)
+        assertEquals(1, queued(FrostSigningEvents.NONCE).size)
+
+        val oversized = "w".repeat(FrostSigningManager.MAX_ARRIVING_PROPOSAL_BYTES + 1)
+        receive(session.id, FrostSigningEvents.PROPOSAL, alice, oversized, silent = listOf(bob))
+
+        assertEquals(1, queued(FrostSigningEvents.NONCE).size, "an oversized re-proposal must not advance the session")
+        assertEquals(listOf(unsignedEvent().id), db.frostSigningSessionDao().getItems(session.id).map { it.eventId })
+    }
+
     @Test
     fun `a resent proposal for a session already held changes nothing about it`() = runBlocking {
         openDevice(bob)

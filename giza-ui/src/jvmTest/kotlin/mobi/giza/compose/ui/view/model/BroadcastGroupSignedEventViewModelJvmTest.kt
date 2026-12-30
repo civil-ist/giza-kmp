@@ -28,6 +28,10 @@ import mobi.giza.compose.nostr.Relays
 import mobi.giza.compose.repository.ChatRepository
 import mobi.giza.compose.ui.view.model.BroadcastGroupSignedEventViewModel.RelayOutcome
 import mobi.giza.compose.ui.view.state.BroadcastGroupSignedEventUIState
+import mobi.giza.compose.extension.GizaExtensions
+import mobi.giza.compose.extension.HostKind
+import mobi.giza.compose.ui.composable.GroupSignedWorkFixtures
+import kotlinx.coroutines.test.runTest
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -191,6 +195,155 @@ class BroadcastGroupSignedEventViewModelJvmTest {
     @Test
     fun `the group's relay lists can be broadcast`() {
         assertTrue(GroupRelaySet.KINDS.all { it in BroadcastGroupSignedEventViewModel.BROADCASTABLE_KINDS })
+    }
+
+    // -- a host's own kinds ------------------------------------------------------
+
+    private val hostKind = 31888
+
+    /** A group that signed one event of the host's kind, which names [three] as where it belongs. */
+    private fun repositoryWith(event: GroupSignedEvent, lists: List<GroupRelayList> = nothingAgreed()) =
+        object : ChatRepository by ChatRepository.NO_OP_CHAT_REPOSITORY {
+            override suspend fun getChatRoomByIdentifier(id: String) =
+                GroupSignedWorkFixtures.localChatRoom("state")
+
+            override suspend fun groupSignedEvent(chatRoomId: String, id: String) = event.takeIf { it.id == id }
+
+            override suspend fun groupSignedEvents(chatRoomId: String, kind: Int) =
+                listOf(event).filter { it.kind == kind }
+
+            override suspend fun groupRelayLists(chatRoomId: String) = lists
+        }
+
+    private fun hostViewModel(
+        repository: ChatRepository,
+        extensions: GizaExtensions,
+        transport: EventPublishTransport = FakeTransport(emptyMap()),
+    ) = BroadcastGroupSignedEventViewModel(
+        chatRoomId = chatRoomId,
+        signedEventId = "b".repeat(64),
+        activeUserPublicKey = "a".repeat(64),
+        relayHint = null,
+        initialBroadcastGroupSignedEventUIState = BroadcastGroupSignedEventUIState.Loading,
+        chatRepository = repository,
+        publishTransport = transport,
+        extensions = extensions,
+    )
+
+    /** Curare's schemas name the relays their entries live on; the host reads them off what the group signed. */
+    private val curatedLists = GizaExtensions(
+        kinds = listOf(
+            HostKind(
+                kind = hostKind,
+                broadcast = { _, room -> room.signedEvents(hostKind).map { "wss://relay.three.example" } + "not a relay" },
+            ),
+        ),
+    )
+
+    @Test
+    fun `a host's kind it says publicly is sent from here, to its relays as well as the group's`() = runTest {
+        val event = signedEvent(kind = hostKind)
+
+        val state = hostViewModel(repositoryWith(event), curatedLists).load()
+
+        val loaded = state as BroadcastGroupSignedEventUIState.Loaded
+        assertEquals(listOf(three), loaded.hostRelays, "the host's relay, and nothing for a URL that is not one")
+        assertEquals(
+            Relays.eventPublishRelaySet.toList() + three,
+            BroadcastGroupSignedEventViewModel.defaultRelaysFor(loaded.relayLists, hostKind, loaded.hostRelays),
+        )
+    }
+
+    @Test
+    fun `a host's kind it does not mark as public is refused, as any other kind is`() = runTest {
+        val event = signedEvent(kind = hostKind)
+        val claimedOnly = GizaExtensions(kinds = listOf(HostKind(kind = hostKind)))
+
+        assertTrue(hostViewModel(repositoryWith(event), claimedOnly).load() is BroadcastGroupSignedEventUIState.Error)
+        assertTrue(hostViewModel(repositoryWith(event), GizaExtensions.NONE).load() is BroadcastGroupSignedEventUIState.Error)
+    }
+
+    @Test
+    fun `a host's kind it says publicly goes on the wire, to the host's relay`() {
+        val event = signedEvent(kind = hostKind)
+        val transport = FakeTransport(mapOf("three" to ok(three)))
+        val viewModel = hostViewModel(repositoryWith(event), curatedLists, transport)
+        val loaded = runBlocking { viewModel.load() } as BroadcastGroupSignedEventUIState.Loaded
+        viewModel.relays.clear()
+        viewModel.seedRelays(loaded.relayLists, hostKind, loaded.hostRelays)
+
+        val job = viewModel.broadcast(event, onNoRelays = {})
+        runBlocking { withTimeout(5_000) { job!!.join() } }
+
+        assertEquals(hostKind, transport.sent?.kind)
+        assertTrue(RelayDTO(url = three.url, read = false, write = true) in transport.askedRelays)
+        assertEquals(RelayOutcome.Accepted, viewModel.outcomes[three])
+    }
+
+    @Test
+    fun `a host that cannot say where its kind goes is an error, not a crash`() = runTest {
+        val event = signedEvent(kind = hostKind)
+        val throwing = GizaExtensions(
+            kinds = listOf(HostKind(kind = hostKind, broadcast = { _, _ -> error("the host's schema did not parse") })),
+        )
+
+        assertTrue(hostViewModel(repositoryWith(event), throwing).load() is BroadcastGroupSignedEventUIState.Error)
+    }
+
+    @Test
+    fun `signed events the host cannot read are an error, not a crash`() = runTest {
+        val event = signedEvent(kind = hostKind)
+        val unreadable = object : ChatRepository by repositoryWith(event) {
+            override suspend fun groupSignedEvents(chatRoomId: String, kind: Int): List<GroupSignedEvent> =
+                error("disk I/O error")
+        }
+
+        assertTrue(hostViewModel(unreadable, curatedLists).load() is BroadcastGroupSignedEventUIState.Error)
+    }
+
+    @Test
+    fun `whatever the load did not see coming is shown as an error`() {
+        val broken = object : ChatRepository by ChatRepository.NO_OP_CHAT_REPOSITORY {
+            override suspend fun getChatRoomByIdentifier(id: String) = error("database closed")
+        }
+        val viewModel = hostViewModel(broken, GizaExtensions.NONE)
+
+        runBlocking { withTimeout(5_000) { viewModel.initiateBroadcastGroupSignedEvent().join() } }
+
+        assertTrue(viewModel.broadcastGroupSignedEventUIState is BroadcastGroupSignedEventUIState.Error)
+    }
+
+    @Test
+    fun `an event of a kind not said publicly is never sent, whoever asks`() {
+        val transport = FakeTransport(mapOf("one" to ok(one)))
+        // As for a preview or a loaded state handed straight in: load() never ran.
+        val viewModel = hostViewModel(repositoryWith(signedEvent(kind = hostKind)), GizaExtensions.NONE, transport)
+        assertTrue(viewModel.addRelay(one.url))
+
+        assertNull(viewModel.broadcast(signedEvent(kind = hostKind), onNoRelays = {}))
+        assertNull(transport.sent)
+        assertTrue(viewModel.outcomes.isEmpty())
+        assertNull(viewModel.lastBroadcast)
+        assertFalse(viewModel.isActionPending.value)
+
+        val settled = runBlocking {
+            BroadcastGroupSignedEventViewModel.sendToRelays(transport, signedEvent(kind = hostKind), listOf(one, two), GizaExtensions.NONE)
+        }
+        assertNull(transport.sent, "the transport is never asked")
+        assertEquals(
+            mapOf(
+                one to RelayOutcome.Failed(BroadcastGroupSignedEventViewModel.NOT_PUBLIC),
+                two to RelayOutcome.Failed(BroadcastGroupSignedEventViewModel.NOT_PUBLIC),
+            ),
+            settled,
+        )
+    }
+
+    @Test
+    fun `a host's relay the group blocked is dropped all the same`() {
+        val lists = agreed(GroupRelaySet.General to listOf(GroupRelay(one)), GroupRelaySet.Blocked to listOf(GroupRelay(three)))
+
+        assertEquals(listOf(one), BroadcastGroupSignedEventViewModel.defaultRelaysFor(lists, hostKind, listOf(three)))
     }
 
     @Test
