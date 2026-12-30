@@ -442,6 +442,12 @@ internal class LinkPreviewDispatchRegistry {
         KeyShareGeneration::class,
         KeyShareMember::class,
         LegacyImportRecord::class,
+        mobi.giza.compose.database.model.MeshBroadcast::class,
+        mobi.giza.compose.database.model.MeshConversation::class,
+        mobi.giza.compose.database.model.MeshConversationMessage::class,
+        mobi.giza.compose.database.model.MeshHandoff::class,
+        mobi.giza.compose.database.model.MeshPreferences::class,
+        mobi.giza.compose.database.model.NostrEventArrival::class,
         ShareRefreshConfirmation::class,
         ShareRefreshMessage::class,
         ShareRefreshSession::class,
@@ -485,7 +491,7 @@ internal class LinkPreviewDispatchRegistry {
         UnsignedNostrEvent::class,
         Zap::class
     ],
-    version = 77,
+    version = 78,
     autoMigrations = [
         // v2 only adds the DkgSession/DkgParticipantMessage tables, so Room can
         // generate the migration itself — nothing existing changes shape.
@@ -887,6 +893,12 @@ internal class LinkPreviewDispatchRegistry {
         // row (docs/two-profiles-in-one-group.md, D3). Room cannot change a primary key, and
         // the children's new column is filled from their parent, so it is manual: see
         // MIGRATION_76_77.
+        // v78 adds the Bluetooth mesh's tables (docs/bluetooth-mesh.md). For Giza's own events:
+        // `MeshHandoff`, what is owed to whom over the mesh; `NostrEventArrival`, what came in over
+        // it; and `MeshPreferences`, no row reading as off (Phase 4). For bitchat users, kept apart
+        // from Giza's rooms so that nothing folds them together: `MeshConversation`,
+        // `MeshConversationMessage` and `MeshBroadcast` (Phase 8, D14, D15). New tables only.
+        AutoMigration(from = 77, to = 78),
     ]
 )
 @OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
@@ -1216,6 +1228,14 @@ abstract class GizaDatabase: RoomDatabase() {
 
     abstract fun chatMessageDao(): ChatMessageDao
     abstract fun chatPreferencesDao(): mobi.giza.compose.database.dao.ChatPreferencesDao
+
+    abstract fun meshHandoffDao(): mobi.giza.compose.database.dao.MeshHandoffDao
+
+    abstract fun meshConversationDao(): mobi.giza.compose.database.dao.MeshConversationDao
+
+    abstract fun meshPreferencesDao(): mobi.giza.compose.database.dao.MeshPreferencesDao
+
+    abstract fun nostrEventArrivalDao(): mobi.giza.compose.database.dao.NostrEventArrivalDao
     abstract fun callPreferencesDao(): mobi.giza.compose.database.dao.CallPreferencesDao
 
     abstract fun chatMessageBroadcastNostrEventRequestRelationDao(): ChatMessageBroadcastNostrEventRequestRelationDao

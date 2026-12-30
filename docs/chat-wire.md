@@ -27,6 +27,18 @@ A standalone NIP-17 chat/file rumor uses the local `GiftWrapPayload` and its wra
 payload's computed rumor id and the wrap id are distinct values, so code must not treat the NIP-59
 outer wrap id as the rumor id.
 
+### Conversations with bitchat users
+
+The third envelope, and not a `ChatMessage` at all ([bluetooth-mesh.md](./bluetooth-mesh.md), D14).
+A bitchat private message is Noise payload `0x01` with the legacy TLVs (`0x00` id, `0x01` content,
+each at most 255 bytes); longer text goes as `id`, `id#2` …. It is stored as a
+`MeshConversationMessage` under a `MeshConversation` keyed by the peer's fingerprint, the SHA-256
+of their Noise static key, with bitchat's id in `messageId`. Between mutual favourites out of range
+the same plaintext rides NIP-17 from the device's nearby key: a kind 14 rumor whose content is
+`bitchat1:` and an unsigned `0x11` packet. The nearby key is never a profile, so none of this
+touches `GiftWrapPayload` or `ChatRoom`, and no query over Giza's rooms can return it. The public
+channel's signed `0x02` posts are `MeshBroadcast` rows, kept a day.
+
 `ChatMessage.id` is the local auto-generated row id in either model. It is not a protocol event id.
 `replyToMessageId` can point at that local row, while `replyToEventId` holds the canonical 64-hex
 protocol target. `DeliveryEvidence` and `getOwnMessagesByProtocolIds` search the two protocol-id

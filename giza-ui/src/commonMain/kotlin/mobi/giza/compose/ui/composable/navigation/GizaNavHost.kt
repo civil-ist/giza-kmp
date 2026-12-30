@@ -306,6 +306,7 @@ fun GizaNavHost(
     remember(runtime) { runtime.reminders }
     remember(runtime) { runtime.files }
     remember(runtime) { runtime.calling }
+    remember(runtime) { runtime.mesh }
 
     // TODO: Produce a synchronization UI element...
 
@@ -1032,6 +1033,7 @@ fun GizaNavHost(
                     nostrRepository = databaseNostrRepository,
                     supportsDeviceGroups = activeIdentityState?.supportsDeviceGroups == true,
                     pendingDeviceLinks = pendingDeviceLinks,
+                    nearbyAvailable = runtime.mesh.status.collectAsState().value != mobi.giza.compose.mesh.MeshStatus.Unavailable,
                     hostProfileActions = ui.profileActions,
                     onNavigateToHostRoute = { navController.navigate(it) },
                     onNavigateBack = {
@@ -1125,6 +1127,50 @@ fun GizaNavHost(
                     activeUserPublicKey = route.activeUserPublicKey,
                     store = remember(runtime) { DeliveryReceiptSettingsStore(runtime.auxDatabaseManager.auxDatabase) },
                     onNavigateBack = { navController.popBackStack() },
+                )
+            }
+            composable<mobi.giza.compose.ui.composable.navigation.routes.NearbySettingsRoute> { backStackEntry ->
+                val route = backStackEntry.toRoute<mobi.giza.compose.ui.composable.navigation.routes.NearbySettingsRoute>()
+                val identity by runtime.activeIdentity.collectAsState()
+                mobi.giza.compose.ui.composable.nearby.NearbySettingsScreen(
+                    activeUserPublicKey = route.activeUserPublicKey,
+                    store = runtime.meshSettings,
+                    status = runtime.mesh.status,
+                    remoteSigner = identity?.let { !it.hasLocalSecret } ?: false,
+                    onNavigateBack = { navController.popBackStack() },
+                    onOpenPeople = { navController.navigate(mobi.giza.compose.ui.composable.navigation.routes.NearbyPeopleRoute(route.activeUserPublicKey)) },
+                    persistenceScope = runtime.ioScope,
+                )
+            }
+            composable<mobi.giza.compose.ui.composable.navigation.routes.NearbyPeopleRoute> { backStackEntry ->
+                val route = backStackEntry.toRoute<mobi.giza.compose.ui.composable.navigation.routes.NearbyPeopleRoute>()
+                mobi.giza.compose.ui.composable.nearby.NearbyPeopleScreen(
+                    activeUserPublicKey = route.activeUserPublicKey,
+                    mesh = runtime.mesh,
+                    onOpenConversation = { fingerprint ->
+                        navController.navigate(mobi.giza.compose.ui.composable.navigation.routes.BitchatConversationRoute(route.activeUserPublicKey, fingerprint))
+                    },
+                    onOpenPublicRoom = { navController.navigate(mobi.giza.compose.ui.composable.navigation.routes.NearbyRoomRoute(route.activeUserPublicKey)) },
+                    onNavigateBack = { navController.popBackStack() },
+                )
+            }
+            composable<mobi.giza.compose.ui.composable.navigation.routes.BitchatConversationRoute> { backStackEntry ->
+                val route = backStackEntry.toRoute<mobi.giza.compose.ui.composable.navigation.routes.BitchatConversationRoute>()
+                mobi.giza.compose.ui.composable.nearby.BitchatConversationScreen(
+                    activeUserPublicKey = route.activeUserPublicKey,
+                    fingerprint = route.fingerprint,
+                    mesh = runtime.mesh,
+                    onNavigateBack = { navController.popBackStack() },
+                    persistenceScope = runtime.ioScope,
+                )
+            }
+            composable<mobi.giza.compose.ui.composable.navigation.routes.NearbyRoomRoute> { backStackEntry ->
+                val route = backStackEntry.toRoute<mobi.giza.compose.ui.composable.navigation.routes.NearbyRoomRoute>()
+                mobi.giza.compose.ui.composable.nearby.NearbyRoomScreen(
+                    activeUserPublicKey = route.activeUserPublicKey,
+                    mesh = runtime.mesh,
+                    onNavigateBack = { navController.popBackStack() },
+                    persistenceScope = runtime.ioScope,
                 )
             }
             composable<CallSettingsRoute> { backStackEntry ->

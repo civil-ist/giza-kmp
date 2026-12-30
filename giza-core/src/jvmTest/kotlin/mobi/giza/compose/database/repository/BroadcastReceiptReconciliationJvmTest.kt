@@ -722,6 +722,107 @@ class BroadcastReceiptReconciliationJvmTest {
     }
 
     @Test
+    fun `a mesh copy of a rejected commit is not a relay echo, and recovers nothing`() = runBlocking {
+        val chatRepository = DatabaseChatRepository(database, CoroutineScope(Dispatchers.Default))
+        val alice = KeyPair()
+        val alicePub = alice.pubKey.toHexKey()
+        val mlsRoomId = SharedKeyDerivation.marmotGroupId("02" + KeyPair().pubKey.toHexKey())
+
+        suspend fun seedMemberProfile(pub: String) {
+            val evId = pub.take(32).padEnd(64, 'e')
+            database.nostrEventDao().upsert(
+                NostrEvent(id = evId, pubKey = pub, kind = 0, tags = emptyArray(), content = "{}", sig = "0".repeat(128))
+            )
+            database.profileDao().upsert(Profile(publicKey = pub, userName = pub.take(8), nostrEventId = evId))
+        }
+        suspend fun makePeerPackage(peer: KeyPair): MarmotKeyPackage {
+            val pub = peer.pubKey.toHexKey()
+            seedMemberProfile(pub)
+            val kp = CurrentProfileGroupFactory.createKeyPackage(NostrSignerInternal(peer)).keyPackage
+            return MarmotKeyPackage(
+                id = pub,
+                publicKey = pub,
+                tlsEncodedMarmotKeyPackage = kp.toTlsBytes(),
+                profile = MarmotProfile.CURRENT.wireName,
+            )
+        }
+
+        seedMemberProfile(alicePub)
+        val created = MarmotGroupCreation.create(
+            database = database,
+            chatRepository = chatRepository,
+            groupId = mlsRoomId,
+            name = "mesh-room",
+            purpose = "Test M9 recovery",
+            adminPublicKeys = setOf(alicePub),
+            minimumAdmins = null,
+            userPublicKey = alicePub,
+            keyPair = alice,
+            profile = MarmotProfile.CURRENT,
+        )
+        assertIs<MarmotGroupCreation.Outcome.Created>(created)
+
+        // Founding Add installs immediately (epoch 0 -> 1).
+        val bob = KeyPair()
+        chatRepository.inviteMember(database.chatRoomDao().findChatRoomById(mlsRoomId)!!, bob.pubKey.toHexKey(), makePeerPackage(bob))
+        val routingId = database.marmotRoutingDao().activeRoutingIdFor(mlsRoomId)
+        assertEquals(1L, database.chatRoomDao().findChatRoomById(mlsRoomId)!!.chatRoom.toMlsGroup()!!.epoch)
+
+        // Invite Charlie into the established room (epoch 1 -> 2 pending obligation).
+        val charlie = KeyPair()
+        chatRepository.inviteMember(database.chatRoomDao().findChatRoomById(mlsRoomId)!!, charlie.pubKey.toHexKey(), makePeerPackage(charlie))
+        assertEquals(1L, database.chatRoomDao().findChatRoomById(mlsRoomId)!!.chatRoom.toMlsGroup()!!.epoch)
+
+        val commitEvent = database.nostrEventDao()
+            .getMLSGroupEvents(since = Instant.fromEpochSeconds(0), limit = 20)
+            .filter { it.kind == GroupEvent.KIND }
+            .single { ev ->
+                database.marmotCommitResultDao().getMarmotCommitRequestById(ev.id)?.peerKeyPackageEventId == charlie.pubKey.toHexKey()
+            }
+        val requests = database.broadcastNostrEventRequestDao().getBroadcastNostrEventRequestsByNostrEventId(commitEvent.id)
+        assertTrue(requests.isNotEmpty())
+
+        // Every relay in scope rejects the commit: active obligation is discarded and room stays at epoch 1,
+        // while an encrypted recovery snapshot is retained on MarmotCommitResult.
+        requests.forEach { req ->
+            repository.broadcastProcessed(req, BroadcastStatus.REJECTED, reason = "blocked: transient policy")
+        }
+        assertEquals(0, database.marmotPublishObligationDao().getAll().size)
+        assertTrue(database.marmotEngine.gate.canPrepareLocalCommit(routingId))
+        assertEquals(1L, database.chatRoomDao().findChatRoomById(mlsRoomId)!!.chatRoom.toMlsGroup()!!.epoch)
+        val retainedBeforeEcho = assertNotNull(
+            database.marmotCommitResultDao().getMarmotCommitRequestById(commitEvent.id)?.rejectedObligationBytes,
+            "Rejected commit must retain encrypted obligation snapshot for exact-echo recovery",
+        )
+        assertTrue(retainedBeforeEcho.isNotEmpty())
+
+        // The same signed commit, carried back over the Bluetooth mesh: a peer's copy, not a relay
+        // accepting it, so the commit stays rejected and no receipt names the mesh.
+        val meshSource = mobi.giza.compose.mesh.carrier.MeshSource.relayUrlFor(
+            mobi.giza.compose.mesh.wire.MeshId.fit(byteArrayOf(0x42)),
+        )
+        repository.saveNostrEvent(
+            nostrEvent = commitEvent,
+            relayURL = meshSource,
+            synchronizationRelayURLs = emptyList(),
+            level = 1,
+            activeKeyPair = alice,
+        )
+        assertEquals(1L, database.chatRoomDao().findChatRoomById(mlsRoomId)!!.chatRoom.toMlsGroup()!!.epoch)
+        assertTrue(charlie.pubKey.toHexKey() !in database.marmotEngine.groupManager.getGroup(routingId)!!.currentMemberIdentities())
+        assertNotNull(
+            database.marmotCommitResultDao().getMarmotCommitRequestById(commitEvent.id)?.rejectedObligationBytes,
+            "the snapshot stays for a real relay echo",
+        )
+        assertNull(database.broadcastNostrEventReceiptDao().getAcceptedReceiptByEventAndRelay(commitEvent.id, meshSource))
+        assertEquals(
+            1,
+            database.giftWrapPayloadDao().getAllGiftWrapUnsigned().count { it.chatRoomId == mlsRoomId && it.kind == 444 },
+            "no Welcome for Charlie from a mesh copy",
+        )
+    }
+
+    @Test
     fun `M9 - crash during Welcome follow-through after recovery is resumable and superseded replacement commit B cannot be falsely marked published`(): Unit = runBlocking {
         val chatRepository = DatabaseChatRepository(database, CoroutineScope(Dispatchers.Default))
         val alice = KeyPair()
