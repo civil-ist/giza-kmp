@@ -63,6 +63,9 @@ import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.Job
@@ -938,6 +941,72 @@ class DatabaseNostrRepository(
 
     override suspend fun markLinkPreviewBroadcastRevoked(nostrEventId: HexKey) {
         LinkPreviewSettingsStore(database).recordRevokedBroadcastEventInTx(nostrEventId)
+    }
+
+    /**
+     * Whether an event may leave over the Bluetooth mesh (docs/bluetooth-mesh.md, D6): the same
+     * link-preview gate a relay publish passes, so a preview sealed before its author opted out does
+     * not go by Bluetooth either. Delivery receipts never get handoffs, so their gate has nothing to do.
+     */
+    suspend fun isMeshSendAuthorized(nostrEventId: HexKey): Boolean {
+        if (LinkPreviewSettingsStore(database).isBroadcastEventRevoked(nostrEventId)) return false
+        val sender = previewSenderForBroadcastEvent(nostrEventId) ?: return true
+        return isLinkPreviewBroadcastAuthorized(sender, nostrEventId, requestId = 0L)
+    }
+
+    /**
+     * Runs [send], the handing of [nostrEventId] to the mesh, under the guard a relay socket send
+     * takes, and says whether it ran. A check before the send is not enough: an opt-out could commit
+     * between the two. Here the opt-out waits for a send under way and no send starts once it has
+     * begun. [send] runs in a child, which is what the opt-out cancels, never the caller's loop.
+     */
+    suspend fun guardMeshSend(nostrEventId: HexKey, send: suspend () -> Unit): Boolean {
+        if (LinkPreviewSettingsStore(database).isBroadcastEventRevoked(nostrEventId)) return false
+        val sender = previewSenderForBroadcastEvent(nostrEventId)
+        if (sender == null) {
+            send()
+            return true
+        }
+        return try {
+            coroutineScope {
+                async {
+                    database.linkPreviewDispatchRegistry.guardSocketSend(
+                        eventId = nostrEventId,
+                        sender = sender,
+                        job = currentCoroutineContext().job,
+                        isEnabled = { isLinkPreviewBroadcastAuthorized(sender, nostrEventId, requestId = 0L) },
+                        send = send,
+                    )
+                }.await()
+            }
+            true
+        } catch (_: LinkPreviewRevokedException) {
+            false
+        } catch (c: CancellationException) {
+            currentCoroutineContext().ensureActive() // the caller's own cancellation goes on up
+            false
+        }
+    }
+
+    /**
+     * Saves an event carried over the mesh from [peerId] through the live path, as a relay's would be
+     * (D7). Level 1, so it starts no follow-up relay syncs. True when the event is now held here, or
+     * was held and deleted, which is what lets the caller answer with a stored-ack (D6).
+     */
+    suspend fun saveMeshNostrEvent(
+        nostrEvent: NostrEvent,
+        peerId: mobi.giza.compose.mesh.wire.MeshId,
+        activeKeyPair: KeyPair,
+    ): Boolean {
+        saveNostrEvent(
+            nostrEvent = nostrEvent,
+            relayURL = mobi.giza.compose.mesh.carrier.MeshSource.relayUrlFor(peerId),
+            synchronizationRelayURLs = emptyList(),
+            level = 1,
+            activeKeyPair = activeKeyPair,
+        )
+        return database.nostrEventDao().getNostrEventById(nostrEvent.id) != null ||
+            database.disappearingDao().isTombstoned(nostrEvent.id)
     }
 
     override suspend fun registerLinkPreviewPublish(nostrEventId: HexKey, job: Job, requestId: Long): Boolean {
@@ -1919,6 +1988,9 @@ class DatabaseNostrRepository(
         relayURL: String,
     ) {
         if (preExistingEvent == null) return
+        // A copy over the Bluetooth mesh is not a relay accepting anything: reconciling on it could
+        // confirm a commit, and run its follow-through, that no relay ever took (bluetooth-mesh.md, D1).
+        if (mobi.giza.compose.mesh.carrier.MeshSource.isMesh(relayURL)) return
         try {
             if (!matchesStoredEvent(preExistingEvent, nostrEvent)) {
                 logger.w("Ignoring mismatched relay echo during broadcast reconciliation: id=${nostrEvent.id.take(8)}… relay=$relayURL")
