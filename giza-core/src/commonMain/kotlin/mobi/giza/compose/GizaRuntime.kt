@@ -801,5 +801,8 @@ internal class IdentityTransitionCoordinator(
         onSlotPreparedForTest?.invoke()
         activeIdentity.value = identity
         _activeDeviceGroupRouter.value = if (owner != null) database.marmotEngine.deviceGroupRouter else null
+        if (identity != null && identity.canSign) {
+            database.marmotEngine.scheduleLeafCapabilityRefreshPump(identity.nostrPublicKey)
+        }
     }
 }
