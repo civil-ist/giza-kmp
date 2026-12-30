@@ -1,6 +1,8 @@
 package mobi.giza.android
 
 import android.app.Application
+import co.touchlab.kermit.Logger
+import co.touchlab.kermit.Severity
 import fr.acinq.phoenix.PhoenixGlobal
 import fr.acinq.phoenix.utils.PlatformContext
 import fr.acinq.phoenix.utils.preferences.GlobalPrefs
@@ -26,6 +28,11 @@ class GizaApplication: Application() {
 
     override fun onCreate() {
         super.onCreate()
+
+        // Outside a debug build, warnings and errors only. Every debug line otherwise builds its
+        // string and goes to logcat on whatever thread wrote it, the main one included
+        // (docs/android-performance.md, Phase 1.1).
+        if (!BuildConfig.DEBUG) Logger.setMinSeverity(Severity.Warn)
 
         // Nobody is looking until an activity says so. A process started for the background sync
         // has no activity at all, and the pass declines to run while the app is "visible".

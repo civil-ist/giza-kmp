@@ -221,7 +221,12 @@ android {
     }
     buildTypes {
         getByName("release") {
-            isMinifyEnabled = false
+            // R8 for its optimiser: Compose leans on it, and an unoptimised build was a large
+            // part of why the chat list, a room and a thread loaded slowly
+            // (docs/android-performance.md, Phase 1.1). Names are kept; see the rules file.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfigs.findByName("upload")?.let { signingConfig = it }
         }
         getByName("debug") {

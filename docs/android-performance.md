@@ -180,6 +180,13 @@ around `partitionTranscript` and `resolveDecisions`, `ReportDrawnWhen` on the ch
    - A baseline profile generated from the Phase 0 journeys and shipped through
      `profileinstaller`.
    - Kermit's minimum severity set to `Warn` outside debug.
+   - **Done:** R8 with names kept (`composeApp/proguard-rules.pro`), the native, protocol and
+     database-model packages kept whole, and Kermit at `Warn` outside debug. The R8 benchmark build
+     started on the phone in 1.3 s to its first frame and reached the landing screen with no
+     missing-class errors. Sign-in, MLS and calls are **not yet smoke-tested** under R8: do that
+     before the next release. An app-specific baseline profile needs a generator run over the
+     Phase 0 journeys on a phone with data. Until then the profiles the libraries ship are
+     installed by `profileinstaller`.
 2. **Indexes.** One schema bump, 74 → 75, adds every index listed above, as a Room `AutoMigration`
    with a migration test. Cheap to do, and it also speeds up ingestion, which holds the writer
    lock that stage A waits on.
