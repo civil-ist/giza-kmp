@@ -3,12 +3,14 @@ package mobi.giza.compose.calls
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip17Dm.messages.ChatMessageEvent
 import kotlin.time.Instant
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.model.ChatMessage
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.database.repository.DisappearingSettingsStore
+import mobi.giza.compose.managers.retentionSeconds
 import mobi.giza.compose.nostr.DisappearingMessages
 
 /**
@@ -28,6 +30,12 @@ object CallLines {
         val outgoing: Boolean,
         val reason: EndReason,
         val durationSeconds: Long? = null,
+        /** A group call's line (docs/p2p-group-calls.md, G8). Absent from lines written before. */
+        val group: Boolean = false,
+        /** Who placed a group call. */
+        val caller: HexKey? = null,
+        /** Who audio flowed with, in a group call. */
+        val joined: List<HexKey> = emptyList(),
     ) {
         /** Whether the call reached connected and audio flowed. */
         val connected: Boolean get() = durationSeconds != null
@@ -43,7 +51,15 @@ object CallLines {
     fun decode(content: String): Line? = runCatching { json.decodeFromString(Line.serializer(), content) }.getOrNull()
 
     /** The line for [record], as this device saw it. */
-    fun lineOf(record: CallRecord) = Line(record.callId, record.outgoing, record.reason, record.durationSeconds)
+    fun lineOf(record: CallRecord) = Line(
+        callId = record.callId,
+        outgoing = record.outgoing,
+        reason = record.reason,
+        durationSeconds = record.durationSeconds,
+        group = record.group,
+        caller = record.caller.takeIf { record.group },
+        joined = if (record.group) record.joined.sorted() else emptyList(),
+    )
 
     /** `m:ss`, or `h:mm:ss` past an hour. */
     fun formatDuration(seconds: Long): String {
@@ -57,6 +73,14 @@ object CallLines {
     /** The chat list's preview, in English as the rest of it is. */
     fun previewText(content: String): String {
         val line = decode(content) ?: return "Voice call"
+        if (line.group) {
+            return when {
+                line.connected -> "Group call, ${formatDuration(line.durationSeconds!!)}"
+                line.missed -> "Missed group call"
+                line.outgoing -> "Group call, not answered"
+                else -> "Group call, not joined"
+            }
+        }
         return when {
             line.connected -> "Voice call, ${formatDuration(line.durationSeconds!!)}"
             line.missed -> "Missed voice call"
@@ -95,24 +119,41 @@ object CallLines {
     }
 
     /**
-     * Writes [record]'s line into [me]'s one-to-one room with the other person. Nothing when there
-     * is no such room: a call is only placed from one or rung from someone with one (D1, D6).
-     * Returns the row's id, or null.
+     * Writes [record]'s line into [room], [me]'s conversation the call was in. Nothing when there
+     * is none: a call is only placed from one or rung in one (D1, D6). Returns the row's id, or null.
+     *
+     * It expires as a message written at the call's start would: under the NIP-17 room's
+     * disappearing policy, or in a Marmot group under the group's own retention ([groupRetention]),
+     * which every member's client applies to everything in the room (docs/p2p-group-calls.md, G8).
+     * A group whose state cannot be read gets the NIP-17 policy: a line that goes, rather than one
+     * that stays when the group meant it to go.
      */
-    suspend fun write(database: GizaDatabase, me: HexKey, room: String?, record: CallRecord): Long? {
+    suspend fun write(
+        database: GizaDatabase,
+        me: HexKey,
+        room: String?,
+        record: CallRecord,
+        groupRetention: suspend (LocalChatRoom) -> Result<Long?> = { groupRetentionOf(database, it) },
+    ): Long? {
         val chatRoomId = room ?: return null
-        val tags = DisappearingSettingsStore(database).stamp(
-            chatRoomId = chatRoomId,
-            userPublicKey = me,
-            kind = ChatMessageEvent.KIND,
-            createdAt = record.startedAt,
-            tags = emptyArray(),
-        )
-        val expiresAt = DisappearingMessages.expirationOf(tags, record.startedAt)?.let { Instant.fromEpochSeconds(it) }
+        val local = database.chatRoomDao().findChatRoomById(chatRoomId)
+        val retention = if (local?.chatRoom?.mlsGroupState != null) groupRetention(local) else null
+        val expiresAt = if (retention != null && retention.isSuccess) {
+            retention.getOrNull()?.takeIf { it > 0 }?.let { Instant.fromEpochSeconds(record.startedAt + it) }
+        } else {
+            val tags = DisappearingSettingsStore(database).stamp(
+                chatRoomId = chatRoomId,
+                userPublicKey = me,
+                kind = ChatMessageEvent.KIND,
+                createdAt = record.startedAt,
+                tags = emptyArray(),
+            )
+            DisappearingMessages.expirationOf(tags, record.startedAt)?.let { Instant.fromEpochSeconds(it) }
+        }
         val at = Instant.fromEpochSeconds(record.startedAt)
         return database.chatMessageDao().upsert(
             ChatMessage(
-                senderPublicKey = if (record.outgoing) me else record.peer,
+                senderPublicKey = if (record.outgoing) me else record.caller ?: record.peer,
                 isUserMessage = record.outgoing,
                 giftWrapPayloadId = null,
                 marmotGroupEventId = null,
@@ -125,5 +166,24 @@ object CallLines {
                 updatedAt = at,
             ),
         )
+    }
+
+    /** [room]'s Marmot group retention in seconds -- null for none -- or a failure when its state cannot be read. */
+    private suspend fun groupRetentionOf(database: GizaDatabase, room: LocalChatRoom): Result<Long?> = try {
+        // A cancelled read is not an unreadable state: falling back to the NIP-17 day would write
+        // the line with the wrong expiry, so cancellation goes on up.
+        val held = try {
+            database.marmotEngine.groupFor(room.routingId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
+        val group = held ?: room.chatRoom.toMlsGroup()
+        Result.success(requireNotNull(group) { "no group for ${room.chatRoom.id.take(8)}" }.retentionSeconds())
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        Result.failure(e)
     }
 }

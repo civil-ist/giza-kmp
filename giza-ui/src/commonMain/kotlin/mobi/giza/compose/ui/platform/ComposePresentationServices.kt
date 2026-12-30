@@ -12,7 +12,10 @@ import mobi.giza.compose.resources.call_channel
 import mobi.giza.compose.resources.call_decline
 import mobi.giza.compose.resources.call_hang_up
 import mobi.giza.compose.resources.call_incoming
+import mobi.giza.compose.resources.call_incoming_group
+import mobi.giza.compose.resources.call_join
 import mobi.giza.compose.resources.call_ongoing
+import mobi.giza.compose.resources.call_ongoing_group
 import mobi.giza.compose.resources.stay_connected_channel
 import mobi.giza.compose.resources.stay_connected_notification
 import mobi.giza.compose.resources.action_reply
@@ -73,5 +76,8 @@ object ComposePresentationServices : PresentationServices {
         answer = getString(Res.string.call_answer),
         decline = getString(Res.string.call_decline),
         hangUp = getString(Res.string.call_hang_up),
+        incomingGroup = getString(Res.string.call_incoming_group),
+        ongoingGroup = getString(Res.string.call_ongoing_group),
+        join = getString(Res.string.call_join),
     )
 }

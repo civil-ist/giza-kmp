@@ -56,6 +56,7 @@ import mobi.giza.compose.notifications.HostReminderSync
 import mobi.giza.compose.notifications.ReminderScheduler
 import mobi.giza.compose.notifications.platformReminderScheduler
 import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.model.title
 import mobi.giza.compose.database.repository.DatabaseChatRepository
 import mobi.giza.compose.database.repository.DatabaseConfederationRepository
 import mobi.giza.compose.database.repository.DatabaseDkgRepository
@@ -443,8 +444,8 @@ class GizaRuntime(
 
     /**
      * Voice calls, for the identity running (docs/p2p-voice-calls.md, Phase 4): NIP-AC signalling
-     * over each peer's DM relays, this platform's libwebrtc, and rings only for someone the user
-     * has a direct-message room with (D1).
+     * over each peer's DM relays, this platform's libwebrtc, and rings only in a conversation the
+     * user has with the caller -- one to one, or a group (D1; docs/p2p-group-calls.md, G4-G6).
      */
     val calls: mobi.giza.compose.calls.CallRuntime by lazy {
         mobi.giza.compose.calls.CallRuntime(
@@ -456,10 +457,13 @@ class GizaRuntime(
                 )
             },
             scope = ioScope,
-            // Someone with a one-to-one room, unless this identity's settings say nobody (D1).
-            mayRing = { me, caller ->
-                mobi.giza.compose.calls.CallSettings.ringsAtAll(callSettings.get(me)) &&
-                    mobi.giza.compose.calls.CallLines.roomOf(auxDatabaseManager.auxDatabase, me, caller) != null
+            // The conversation an offer rings in -- the one-to-one room with the caller, or a group
+            // whose people it names -- unless this identity's settings say nobody (D1; G4-G6).
+            roomOf = { me, offer ->
+                mobi.giza.compose.calls.CallSettings.ringing(
+                    callSettings.get(me),
+                    mobi.giza.compose.calls.CallTargets.roomFor(auxDatabaseManager.auxDatabase, me, offer),
+                )
             },
             // STUN, the default unless set, and TURN if the person set one (D4).
             iceServers = { me -> mobi.giza.compose.calls.CallSettings.iceServersOf(callSettings.get(me)) },
@@ -468,7 +472,7 @@ class GizaRuntime(
                 mobi.giza.compose.calls.CallLines.write(
                     database = auxDatabaseManager.auxDatabase,
                     me = me,
-                    room = mobi.giza.compose.calls.CallLines.roomOf(auxDatabaseManager.auxDatabase, me, record.peer),
+                    room = record.roomId ?: mobi.giza.compose.calls.CallLines.roomOf(auxDatabaseManager.auxDatabase, me, record.peer),
                     record = record,
                 )
             },
@@ -476,6 +480,11 @@ class GizaRuntime(
                 auxDatabaseManager.auxDatabase.chatMessageDao()
                     .hasAnyOfType(mobi.giza.compose.database.model.ChatMessage.TYPE_VOICE_CALL)
             },
+            // Everyone in a group call sees the address, once per identity (docs/p2p-group-calls.md, G9).
+            groupNoticeSeen = { me -> callSettings.get(me).groupNoticeSeen },
+            markGroupNoticeSeen = { me -> callSettings.setGroupNoticeSeen(me) },
+            // Who is in a Marmot group's call, said to the group (docs/p2p-group-calls.md, Phase 7).
+            announce = { me, roomId, notice -> announceCallPresence(me, roomId, notice) },
         )
     }
 
@@ -489,6 +498,64 @@ class GizaRuntime(
         auxDatabaseManager.auxDatabase.profileDao().getProfileByPublicKeys(listOf(publicKey))
             .firstOrNull()?.humanReadableNameOrPubkey()
             ?: publicKey.take(8)
+
+    /**
+     * How a call is named where it rings and runs: the person, or a group's name -- drawn as the
+     * room draws it -- with who is calling (docs/p2p-group-calls.md, Phase 4).
+     */
+    suspend fun callTitle(call: mobi.giza.compose.calls.CallState.Active): mobi.giza.compose.calls.CallTitle =
+        mobi.giza.compose.calls.CallTitles.of(call, roomTitle = ::roomTitle, nameOf = ::callerName)
+
+    /**
+     * Queues [notice] into [roomId] as an application message, for the notary to send, when the
+     * room is a Marmot group this identity is still in; anywhere else it goes nowhere, since in a
+     * NIP-17 room it would be a written message to everyone (docs/p2p-group-calls.md, Phase 7).
+     */
+    private suspend fun announceCallPresence(me: String, roomId: String, notice: mobi.giza.compose.nostr.call.CallPresence.Notice) {
+        val database = auxDatabaseManager.auxDatabase
+        val room = database.chatRoomDao().findChatRoomById(roomId) ?: return
+        if (room.chatRoom.mlsGroupState == null || room.chatRoom.leftGroupAt != null) return
+        if (!room.chatRoom.userPublicKey.equals(me, ignoreCase = true)) return
+        val tags = mobi.giza.compose.nostr.call.CallPresence.tagsFor(notice)
+        val kind = mobi.giza.compose.nostr.call.CallPresence.KIND
+        var createdAt = kotlin.time.Clock.System.now().epochSeconds
+        repeat(4) {
+            val id = com.vitorpamplona.quartz.nip01Core.crypto.EventHasher.hashId(me, createdAt, kind, tags, "")
+            if (database.marmotInnerEventDao().getById(id) == null) {
+                database.marmotInnerEventDao().upsert(
+                    mobi.giza.compose.database.model.MarmotInnerEvent(
+                        id = id,
+                        publicKey = me,
+                        marmotGroupEventId = null,
+                        tags = tags,
+                        content = "",
+                        chatRoomId = roomId,
+                        kind = kind,
+                        createdAt = kotlin.time.Instant.fromEpochSeconds(createdAt),
+                    ),
+                )
+                return
+            }
+            createdAt += 1
+        }
+    }
+
+    /**
+     * Who of [roomId] may be rung into its group call, with their names: its members but the
+     * active identity (docs/p2p-group-calls.md, G1, inviting).
+     */
+    suspend fun callInvitees(roomId: String): List<Pair<String, String>> {
+        val room = auxDatabaseManager.auxDatabase.chatRoomDao().findChatRoomById(roomId) ?: return emptyList()
+        val members = mobi.giza.compose.calls.CallTargets.membersOf(room) ?: return emptyList()
+        return room.accountParticipants
+            .map { it.participant.participantPublicKey.lowercase() to it }
+            .filter { (key, _) -> key in members }
+            .map { (key, participant) -> key to (participant.profile?.humanReadableNameOrPubkey() ?: key.take(8)) }
+    }
+
+    /** A conversation's name as the chat list draws it, or null for one with none. */
+    suspend fun roomTitle(roomId: String): String? =
+        auxDatabaseManager.auxDatabase.chatRoomDao().findChatRoomById(roomId)?.chatRoom?.title
 
     /** [calls], running for whichever identity is active, and this platform ringing for them. Beside [files]. */
     /**
@@ -533,7 +600,7 @@ class GizaRuntime(
                 launch {
                     try {
                         mobi.giza.compose.calls.platformCallRinger(gizaGlobal.platformContext)
-                            .follow(calls, nameOf = ::callerName, strings = { presentation.callStrings() })
+                            .follow(calls, titleOf = ::callTitle, strings = { presentation.callStrings() })
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Throwable) {

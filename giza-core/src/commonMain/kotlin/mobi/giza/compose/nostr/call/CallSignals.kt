@@ -56,6 +56,16 @@ object CallSignals {
     const val CALL_ID_TAG = "call-id"
     const val CALL_TYPE_TAG = "call-type"
 
+    /**
+     * The tag Giza adds to a group call's events to say which conversation it is
+     * (docs/p2p-group-calls.md, G4): a hash of the room's id, never the id. NIP-AC readers ignore it.
+     */
+    const val ROOM_TAG = "room"
+
+    private val ROOM_HINT = Regex("^[0-9a-f]{64}$")
+
+    fun isValidRoomHint(hint: String): Boolean = ROOM_HINT.matches(hint)
+
     /** NIP-AC's content for an automatic reject while another call is under way. */
     const val BUSY = "busy"
 
@@ -86,6 +96,8 @@ data class CallSignal(
     val callType: CallType?,
     val content: String,
     val createdAt: Long,
+    /** The conversation the sender says the call is in, as [mobi.giza.compose.calls.CallRooms.hintOf] makes it, or null. */
+    val roomHint: String? = null,
 ) {
     enum class Type(val kind: Kind) {
         OFFER(CallOfferEvent.KIND),

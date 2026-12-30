@@ -31,7 +31,7 @@ class CallRuntimeJvmTest {
             engineFactory = { engine },
             publisher = { WrapPublisher { _, _ -> true } },
             scope = backgroundScope,
-            mayRing = { _, caller -> caller == friend.pubKey },
+            roomOf = { _, offer -> if (offer.sender == friend.pubKey) CallRoom("room-1", setOf(me.pubKey, friend.pubKey), group = false) else null },
             now = now,
         )
     }

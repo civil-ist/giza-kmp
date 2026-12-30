@@ -14,6 +14,7 @@ import dev.onvoid.webrtc.RTCPeerConnection
 import dev.onvoid.webrtc.RTCPeerConnectionState
 import dev.onvoid.webrtc.RTCSdpType
 import dev.onvoid.webrtc.RTCSessionDescription
+import dev.onvoid.webrtc.RTCStatsType
 import dev.onvoid.webrtc.SetSessionDescriptionObserver
 import dev.onvoid.webrtc.media.audio.AudioDeviceModuleBase
 import dev.onvoid.webrtc.media.audio.AudioOptions
@@ -127,7 +128,6 @@ class WebRtcJavaCallMediaEngine(
     }
 
     private class Observer(private val listener: RtcPeerListener) : PeerConnectionObserver {
-        private var reported = false
 
         override fun onIceCandidate(candidate: RTCIceCandidate) {
             listener.onIceCandidate(CallSignals.IceCandidate(candidate.sdp, candidate.sdpMid, candidate.sdpMLineIndex))
@@ -135,11 +135,9 @@ class WebRtcJavaCallMediaEngine(
 
         override fun onConnectionChange(state: RTCPeerConnectionState) {
             when (state) {
-                RTCPeerConnectionState.CONNECTED -> if (!reported) {
-                    reported = true
-                    listener.onConnected()
-                }
+                RTCPeerConnectionState.CONNECTED -> listener.onConnected()
                 RTCPeerConnectionState.FAILED -> listener.onFailed()
+                RTCPeerConnectionState.DISCONNECTED -> listener.onDisconnected()
                 else -> Unit
             }
         }
@@ -169,6 +167,29 @@ private class WebRtcJavaPeer(private val connection: RTCPeerConnection, private 
 
     override suspend fun addIceCandidate(candidate: CallSignals.IceCandidate) {
         connection.addIceCandidate(RTCIceCandidate(candidate.sdpMid, candidate.sdpMLineIndex, candidate.candidate))
+    }
+
+    override suspend fun createIceRestartOffer(): String {
+        val offer = suspendCancellableCoroutine { cont ->
+            connection.createOffer(RTCOfferOptions().apply { iceRestart = true }, cont.descriptionObserver())
+        }
+        setLocal(offer)
+        return offer.sdp
+    }
+
+    override fun setMaxBitrate(bitsPerSecond: Int?) {
+        connection.senders.forEach { sender ->
+            val parameters = sender.parameters
+            parameters.encodings?.forEach { it.maxBitrate = bitsPerSecond }
+            sender.parameters = parameters
+        }
+    }
+
+    override suspend fun audioLevel(): Double? = suspendCancellableCoroutine { cont ->
+        connection.getStats { report ->
+            val inbound = report.stats.values.firstOrNull { it.type == RTCStatsType.INBOUND_RTP && it.attributes["kind"] == "audio" }
+            if (cont.isActive) cont.resume((inbound?.attributes?.get("audioLevel") as? Number)?.toDouble())
+        }
     }
 
     override fun close() {

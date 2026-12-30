@@ -201,6 +201,41 @@ class CallSignalWrapsJvmTest {
         assertNull(CallSignalWraps.open(CallSignalWraps.wrap(twoTypes, carol.pubKey, createdAt), carol))
     }
 
+    // ---- docs/p2p-group-calls.md, G4: the room hint ----------------------------------------------
+
+    @Test
+    fun `a group offer's room hint round-trips (G4)`() = runBlocking {
+        val hint = mobi.giza.compose.calls.CallRooms.hintOf("room-1")
+        val event = CallSignalWraps.sign(
+            alice, CallSignal.Type.OFFER, listOf(bob.pubKey, carol.pubKey), callId, sdp, createdAt, CallType.VOICE, roomHint = hint,
+        )
+        val opened = assertNotNull(CallSignalWraps.open(CallSignalWraps.wrap(event, bob.pubKey, createdAt), bob))
+        assertEquals(hint, opened.roomHint)
+        assertTrue(opened.isGroup)
+        assertEquals(64, hint.length)
+        assertNotEquals(hint, mobi.giza.compose.calls.CallRooms.hintOf("room-2"))
+    }
+
+    @Test
+    fun `an event with two room hints is ambiguous and dropped, and one that is not a hash is no hint (G4)`() = runBlocking {
+        val hint = mobi.giza.compose.calls.CallRooms.hintOf("room-1")
+        val two = alice.sign<Event>(
+            createdAt,
+            CallOfferEvent.KIND,
+            arrayOf(arrayOf("p", bob.pubKey), arrayOf("call-id", callId), arrayOf("call-type", "voice"), arrayOf("room", hint), arrayOf("room", hint)),
+            sdp,
+        )
+        assertNull(CallSignalWraps.open(CallSignalWraps.wrap(two, bob.pubKey, createdAt), bob))
+
+        val notAHash = alice.sign<Event>(
+            createdAt,
+            CallOfferEvent.KIND,
+            arrayOf(arrayOf("p", bob.pubKey), arrayOf("call-id", callId), arrayOf("call-type", "voice"), arrayOf("room", "room-1")),
+            sdp,
+        )
+        assertNull(assertNotNull(CallSignalWraps.open(CallSignalWraps.wrap(notAHash, bob.pubKey, createdAt), bob)).roomHint)
+    }
+
     @Test
     fun `a file's peer signal is not a call, and a call is not a file's peer signal`() = runBlocking {
         val fileSignal = PeerSignal(PeerSignal.Type.OFFER, "d54c6fd2d929b4b17310323aec5d2c149dfc4b6e", "11".repeat(20), "22".repeat(20), "v=0\r\n")

@@ -47,7 +47,7 @@ class DisappearingMessagesTest {
             mobi.giza.compose.nostr.storedsecret.StoredSecretEvents.MESSAGES +
             setOf(mobi.giza.compose.nostr.media.PeerSignals.KIND) +
             mobi.giza.compose.nostr.call.CallSignals.KINDS +
-            setOf(mobi.giza.compose.mesh.identity.MeshBinding.KIND)
+            setOf(mobi.giza.compose.mesh.identity.MeshBinding.KIND, mobi.giza.compose.nostr.call.CallPresence.KIND)
 
     @Test
     fun `every kind the app sends is classified on purpose`() {

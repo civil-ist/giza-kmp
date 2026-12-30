@@ -52,6 +52,9 @@ class FakeRtcPeer(
     var remoteAnswer: String? = null
     val added = mutableListOf<CallSignals.IceCandidate>()
     var closed = false
+    var restarts = 0
+    var sendCap: Int? = null
+    var level: Double? = null
 
     private val hasRemote get() = remoteOffer != null || remoteAnswer != null
 
@@ -75,6 +78,17 @@ class FakeRtcPeer(
         candidateGate?.await()
         added += candidate
     }
+
+    override suspend fun createIceRestartOffer(): String {
+        restarts++
+        return "restart-$index"
+    }
+
+    override fun setMaxBitrate(bitsPerSecond: Int?) {
+        sendCap = bitsPerSecond
+    }
+
+    override suspend fun audioLevel(): Double? = level
 
     override fun close() {
         closed = true

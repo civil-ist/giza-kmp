@@ -17,7 +17,9 @@ import kotlinx.coroutines.runBlocking
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
 import mobi.giza.compose.database.model.ChatMessage
+import mobi.giza.compose.database.model.ChatRoom
 import mobi.giza.compose.database.model.NostrEvent
+import mobi.giza.compose.database.model.Participant
 import mobi.giza.compose.database.model.Profile
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.managers.DisappearingMessageSweeper
@@ -142,5 +144,80 @@ class CallLinesJvmTest {
         assertEquals("0:07", CallLines.formatDuration(7))
         assertEquals("12:00", CallLines.formatDuration(720))
         assertEquals("1:02:03", CallLines.formatDuration(3723))
+    }
+
+    // ---- docs/p2p-group-calls.md, G8: a group call's line ------------------------------------
+
+    private val bob = KeyPair().pubKey.toHexKey()
+
+    private fun groupRecord(outgoing: Boolean, reason: EndReason, duration: Long? = null, room: String) = CallRecord(
+        callId = "660e8400-e29b-41d4-a716-446655440000",
+        peer = alice,
+        callType = CallType.VOICE,
+        outgoing = outgoing,
+        startedAt = startedAt,
+        durationSeconds = duration,
+        reason = reason,
+        roomId = room,
+        group = true,
+        caller = if (outgoing) user else alice,
+        joined = if (duration != null) setOf(bob, alice) else emptySet(),
+    )
+
+    @Test
+    fun `a group call's line names its caller and who joined, and a line from before still reads`() {
+        val line = CallLines.lineOf(groupRecord(outgoing = false, reason = EndReason.PEER_HANGUP, duration = 600, room = "r"))
+        assertTrue(line.group)
+        assertEquals(alice, line.caller)
+        assertEquals(listOf(alice, bob).sorted(), line.joined)
+        assertEquals("Group call, 10:00", CallLines.previewText(CallLines.encode(line)))
+        assertEquals(
+            CallLines.Line("550e8400-e29b-41d4-a716-446655440000", true, EndReason.HANGUP, 5),
+            CallLines.decode("""{"callId":"550e8400-e29b-41d4-a716-446655440000","outgoing":true,"reason":"HANGUP","durationSeconds":5}"""),
+        )
+        val missed = CallLines.lineOf(groupRecord(outgoing = false, reason = EndReason.TIMEOUT, room = "r"))
+        assertEquals("Missed group call", CallLines.previewText(CallLines.encode(missed)))
+        assertEquals("Group call, not answered", CallLines.previewText(CallLines.encode(CallLines.lineOf(groupRecord(outgoing = true, reason = EndReason.TIMEOUT, room = "r")))))
+    }
+
+    @Test
+    fun `a group call rung in a NIP-17 group is the caller's line there, expiring under the room's policy`() = runBlocking {
+        seedProfile(user)
+        seedProfile(alice)
+        seedProfile(bob)
+        val room = assertNotNull(db.nostrNip17Dao().createNip17ChatRoom(user, listOf(alice, bob)))
+        CallLines.write(db, user, room.chatRoom.id, groupRecord(outgoing = false, reason = EndReason.PEER_HANGUP, duration = 30, room = room.chatRoom.id))
+        val line = lineIn(room)
+        assertEquals(alice, line.senderPublicKey)
+        assertFalse(line.isUserMessage)
+        assertEquals(Instant.fromEpochSeconds(startedAt + DAY), line.expiresAt)
+        assertNull(line.giftWrapPayloadId, "never sent")
+    }
+
+    @Test
+    fun `in a Marmot group a call's line follows the group's retention, not the NIP-17 day (G8)`() = runBlocking {
+        seedProfile(user)
+        seedProfile(alice)
+        suspend fun group(id: String): String {
+            db.chatRoomDao().upsert(ChatRoom(id = id, userPublicKey = user, subject = "Team", description = null, mlsGroupState = "00"))
+            db.participantDao().upsert(listOf(user, alice).map { Participant(participantPublicKey = it, chatRoomId = id, relayHint = null) })
+            return id
+        }
+        suspend fun lineOf(id: String) = db.chatMessageDao().getChatMessagesByChatRoomId(id).map { it.chatMessage }.single { it.messageType == ChatMessage.TYPE_VOICE_CALL }
+
+        val fiveMinutes = group("d".repeat(64))
+        CallLines.write(db, user, fiveMinutes, groupRecord(outgoing = true, reason = EndReason.HANGUP, duration = 30, room = fiveMinutes)) { Result.success(300L) }
+        val line = lineOf(fiveMinutes)
+        assertEquals(Instant.fromEpochSeconds(startedAt + 300), line.expiresAt, "the group's five minutes")
+        assertNull(line.marmotGroupEventId, "never sent to the group")
+        assertNull(line.marmotInnerEventId, "so never a message anyone is asked to receipt")
+
+        val keeps = group("e".repeat(64))
+        CallLines.write(db, user, keeps, groupRecord(outgoing = true, reason = EndReason.HANGUP, duration = 30, room = keeps)) { Result.success(null) }
+        assertNull(lineOf(keeps).expiresAt, "a group that sets no retention keeps its lines, as it keeps its messages")
+
+        val unreadable = group("f".repeat(64))
+        CallLines.write(db, user, unreadable, groupRecord(outgoing = true, reason = EndReason.HANGUP, duration = 30, room = unreadable))
+        assertEquals(Instant.fromEpochSeconds(startedAt + DAY), lineOf(unreadable).expiresAt, "state that cannot be read: the NIP-17 day, the side that forgets")
     }
 }

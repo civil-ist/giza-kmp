@@ -9,6 +9,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -16,8 +17,12 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import mobi.giza.compose.identity.Identity
+import mobi.giza.compose.nostr.call.CallPresence
+import mobi.giza.compose.nostr.call.CallSignal
 import mobi.giza.compose.nostr.call.CallSignalInbox
 import mobi.giza.compose.nostr.call.CallSignalReceiver
+import mobi.giza.compose.nostr.media.MembershipChange
+import mobi.giza.compose.nostr.media.MembershipFence
 import mobi.giza.compose.nostr.media.WrapPublisher
 
 /** What the screens ask of calls. docs/p2p-voice-calls.md, D8. */
@@ -29,6 +34,21 @@ interface Calls {
     val held: StateFlow<Boolean>
 
     suspend fun startCall(peer: HexKey): Boolean
+
+    /** Calls one person or a group's invitees (docs/p2p-group-calls.md, G2). */
+    suspend fun startCall(target: CallTarget): Boolean
+
+    /** Rings a member of the room into the group call under way (G1, inviting). */
+    suspend fun invite(peer: HexKey): Boolean
+
+    /**
+     * Joins the group call going on in a room, that [ongoing]'s people said they are in
+     * (docs/p2p-group-calls.md, Phase 7). [roomMembers] is everyone in the room.
+     */
+    suspend fun joinCall(ongoing: CallPresenceStore.Ongoing, roomMembers: Set<HexKey>): Boolean
+
+    /** How loud each connected person is now, from 0 to 1, for the speaking ring (G7). */
+    suspend fun audioLevels(): Map<HexKey, Double>
     suspend fun accept()
     suspend fun reject()
     suspend fun hangup()
@@ -38,6 +58,12 @@ interface Calls {
 
     /** Whether this device has a call in its history: the network-address notice comes before the first (D4). */
     suspend fun hasCalledBefore(): Boolean
+
+    /** Whether the person was told everyone in a group call sees their address (docs/p2p-group-calls.md, G9). */
+    suspend fun hasSeenGroupNotice(): Boolean
+
+    /** Records that they were. */
+    suspend fun seeGroupNotice()
 }
 
 /**
@@ -45,21 +71,27 @@ interface Calls {
  *
  * [run] follows the active identity, as `MediaRuntime` does for files: for one that can sign, on a
  * platform with an engine, it starts a [CallManager] whose signalling goes to each peer's DM
- * relays, and drains [CallSignalInbox] into it. An offer rings only when [mayRing] says so -- by
- * default, someone the user has a chat with, unless their settings say nobody (D1) -- and each
- * call takes its ICE servers from [iceServers] as it starts, so a changed setting applies to the
- * next call (D4). A change of identity hangs up and starts again,
- * so one profile never answers a call to another.
+ * relays, and drains [CallSignalInbox] into it. An offer for a new call rings only in the room
+ * [roomOf] finds for it -- the one-to-one conversation with the caller, or a group whose people the
+ * offer names, unless the user's settings say nobody (D1; docs/p2p-group-calls.md, G4-G6) -- and
+ * each call takes its ICE servers from [iceServers] as it starts, so a changed setting applies to
+ * the next call (D4). Someone removed from a group leaves its call as the commit lands, through
+ * [membership] (G5). A change of identity hangs up and starts again, so one profile never answers
+ * a call to another.
  */
 class CallRuntime(
     private val engineFactory: () -> CallMediaEngine?,
     private val publisher: () -> WrapPublisher,
     private val scope: CoroutineScope,
-    private val mayRing: suspend (me: HexKey, caller: HexKey) -> Boolean,
+    private val roomOf: suspend (me: HexKey, offer: CallSignal) -> CallRoom?,
     private val iceServers: suspend (me: HexKey) -> List<IceServer> = { IceServer.DEFAULT_STUN },
     private val onFinished: suspend (me: HexKey, record: CallRecord) -> Unit = { _, _ -> },
     private val history: suspend () -> Boolean = { false },
+    private val groupNoticeSeen: suspend (me: HexKey) -> Boolean = { false },
+    private val markGroupNoticeSeen: suspend (me: HexKey) -> Unit = {},
+    private val announce: suspend (me: HexKey, roomId: String, notice: CallPresence.Notice) -> Unit = { _, _, _ -> },
     private val now: () -> Long = { Clock.System.now().epochSeconds },
+    private val membership: Flow<MembershipChange> = MembershipFence.shared.changes,
 ) : Calls {
     private val logger = Logger.withTag("CallRuntime")
 
@@ -77,6 +109,9 @@ class CallRuntime(
 
     @kotlin.concurrent.Volatile
     private var manager: CallManager? = null
+
+    @kotlin.concurrent.Volatile
+    private var running: HexKey? = null
 
     /** Runs for as long as the process does, following [activeIdentity]. */
     suspend fun run(activeIdentity: StateFlow<Identity?>) {
@@ -113,14 +148,26 @@ class CallRuntime(
         val receiver = CallSignalReceiver(
             signer = signer,
             now = now,
-            mayRing = { caller -> mayRing(me, caller) },
+            roomOf = { offer -> roomOf(me, offer) },
             deliver = started::onSignal,
+            isOngoing = started::isOngoing,
         )
         try {
             manager = started
+            running = me
             _available.value = true
             coroutineScope {
                 launch { CallSignalInbox.forwardTo(receiver) }
+                // A Marmot group hears who is in its call, so a member not rung can join (Phase 7).
+                launch { CallPresenceAnnouncer { roomId, notice -> announce(me, roomId, notice) }.follow(started.state) }
+                launch {
+                    membership.collect { change ->
+                        when (change) {
+                            is MembershipChange.Leaving -> started.onMembersLeft(change.chatRoomId, change.keys)
+                            is MembershipChange.Members -> started.onMembersChanged(change.chatRoomId, change.keys)
+                        }
+                    }
+                }
                 launch { started.muted.collect { _muted.value = it } }
                 launch { started.held.collect { _held.value = it } }
                 started.state.collect { _state.value = it }
@@ -132,6 +179,7 @@ class CallRuntime(
         } finally {
             withContext(NonCancellable) {
                 manager = null
+                running = null
                 _available.value = false
                 runCatching { started.hangup() }
                 _state.value = CallState.Idle
@@ -142,6 +190,15 @@ class CallRuntime(
     }
 
     override suspend fun startCall(peer: HexKey): Boolean = manager?.startCall(peer, CallType.VOICE) ?: false
+
+    override suspend fun startCall(target: CallTarget): Boolean = manager?.startCall(target, CallType.VOICE) ?: false
+
+    override suspend fun invite(peer: HexKey): Boolean = manager?.invite(peer) ?: false
+
+    override suspend fun joinCall(ongoing: CallPresenceStore.Ongoing, roomMembers: Set<HexKey>): Boolean =
+        manager?.joinCall(ongoing.callId, ongoing.roomId, ongoing.present, roomMembers) ?: false
+
+    override suspend fun audioLevels(): Map<HexKey, Double> = manager?.audioLevels() ?: emptyMap()
 
     override suspend fun accept() {
         manager?.accept()
@@ -168,4 +225,10 @@ class CallRuntime(
     }
 
     override suspend fun hasCalledBefore(): Boolean = history()
+
+    override suspend fun hasSeenGroupNotice(): Boolean = running?.let { groupNoticeSeen(it) } ?: false
+
+    override suspend fun seeGroupNotice() {
+        running?.let { markGroupNoticeSeen(it) }
+    }
 }
