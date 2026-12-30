@@ -17,4 +17,14 @@ object MeshGattProfile {
 
     /** A GATT operation that has not completed by then never will: the queue moves on (Sonar's recovery). */
     const val STUCK_OPERATION_MS: Long = 10_000
+
+    /**
+     * Frames one link may hold waiting to be written: about 32 KB of 256-byte frames, a few seconds
+     * of a healthy link. Past it the oldest go, since a mesh is lossy anyway and a stuck peer must not
+     * grow the heap.
+     */
+    const val MAX_QUEUED_FRAMES: Int = 128
+
+    /** How long before scanning or advertising is tried again after the platform refused to start it. */
+    const val RETRY_START_MS: Long = 30_000
 }

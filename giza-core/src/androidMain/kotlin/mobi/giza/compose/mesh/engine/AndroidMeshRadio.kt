@@ -2,6 +2,7 @@ package mobi.giza.compose.mesh.engine
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothGattCallback
@@ -19,7 +20,10 @@ import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Handler
@@ -45,6 +49,11 @@ import java.util.UUID
  * main looper, and every queue lives there, so nothing here needs a lock.
  *
  * It does nothing without the runtime Bluetooth permissions; the screens ask for them (Phase 7).
+ * Bluetooth turned off stops it and turned back on starts it again, while the runtime wants it.
+ *
+ * A callback names a [BluetoothGatt]: one from a connection this radio has already replaced or
+ * dropped is closed and otherwise ignored, so a late callback cannot untrack, or complete a write on,
+ * the connection that replaced it.
  */
 @SuppressLint("MissingPermission") // every entry point checks hasPermissions() first
 class AndroidMeshRadio(private val context: Context) : MeshRadio {
@@ -62,6 +71,10 @@ class AndroidMeshRadio(private val context: Context) : MeshRadio {
     private var serverCharacteristic: BluetoothGattCharacteristic? = null
     private var started = false
 
+    /** The runtime asked for the radio, whether or not Bluetooth is on right now. */
+    private var wanted = false
+    private var stateReceiver: BroadcastReceiver? = null
+
     /** A connection frames can flow over, in either role, with its own operation queue. */
     private inner class Link(val handle: String, val device: BluetoothDevice, val gatt: BluetoothGatt?) {
         val queue = ArrayDeque<ByteArray>()
@@ -72,6 +85,19 @@ class AndroidMeshRadio(private val context: Context) : MeshRadio {
             busy = false
             pump()
         }
+
+        /** A link that cannot keep up drops its oldest frames rather than growing without end. */
+        fun enqueue(bytes: ByteArray) {
+            if (queue.size >= MeshGattProfile.MAX_QUEUED_FRAMES) {
+                queue.removeFirst()
+                if (!overflowLogged) logger.w { "$handle cannot keep up; dropping its oldest frames" }
+                overflowLogged = true
+            }
+            queue.addLast(bytes)
+            pump()
+        }
+
+        private var overflowLogged = false
 
         fun pump() {
             if (busy) return
@@ -102,9 +128,18 @@ class AndroidMeshRadio(private val context: Context) : MeshRadio {
         }
     }
 
-    override fun start() = main.post { startOnMain() }.let { }
+    override fun start() = main.post {
+        wanted = true
+        watchBluetoothState()
+        startOnMain()
+    }.let { }
 
-    override fun stop() = main.post { stopOnMain() }.let { }
+    override fun stop() = main.post {
+        wanted = false
+        stateReceiver?.let { runCatching { context.unregisterReceiver(it) } }
+        stateReceiver = null
+        stopOnMain()
+    }.let { }
 
     override fun execute(command: RadioCommand) {
         main.post {
@@ -112,7 +147,7 @@ class AndroidMeshRadio(private val context: Context) : MeshRadio {
                 is RadioCommand.Dial -> dial(command.device)
                 is RadioCommand.Disconnect -> disconnect(command.link)
                 is RadioCommand.Write -> {
-                    val enqueue = Runnable { links[command.link]?.let { it.queue.addLast(command.bytes); it.pump() } }
+                    val enqueue = Runnable { links[command.link]?.enqueue(command.bytes) }
                     if (command.afterMs > 0) main.postDelayed(enqueue, command.afterMs) else enqueue.run()
                 }
             }
@@ -129,9 +164,31 @@ class AndroidMeshRadio(private val context: Context) : MeshRadio {
             return
         }
         started = true
-        openServer()
-        advertise()
+        openServer() // advertising starts once the service is added
         scan()
+    }
+
+    private fun watchBluetoothState() {
+        if (stateReceiver != null) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                when (intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)) {
+                    BluetoothAdapter.STATE_ON -> main.post { if (wanted) startOnMain() }
+                    BluetoothAdapter.STATE_TURNING_OFF, BluetoothAdapter.STATE_OFF -> main.post { stopOnMain() }
+                }
+            }
+        }
+        val filter = IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED)
+        runCatching {
+            // A system broadcast, which a receiver that is not exported still gets.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                context.registerReceiver(receiver, filter)
+            }
+        }
+            .onSuccess { stateReceiver = receiver }
+            .onFailure { logger.w(it) { "cannot watch the Bluetooth state" } }
     }
 
     private fun stopOnMain() {
@@ -140,6 +197,8 @@ class AndroidMeshRadio(private val context: Context) : MeshRadio {
         runCatching { manager?.adapter?.bluetoothLeScanner?.stopScan(scanCallback) }
         runCatching { manager?.adapter?.bluetoothLeAdvertiser?.stopAdvertising(advertiseCallback) }
         links.values.forEach { link -> link.gatt?.let { runCatching { it.disconnect(); it.close() } } ?: runCatching { server?.cancelConnection(link.device) } }
+        // The engine is told, so a radio stopped by Bluetooth going off does not leave it holding links.
+        links.keys.forEach { _events.tryEmit(RadioEvent.LinkDown(it)) }
         links.clear()
         dialing.values.forEach { runCatching { it.close() } }
         dialing.clear()
@@ -197,7 +256,8 @@ class AndroidMeshRadio(private val context: Context) : MeshRadio {
         }
 
         override fun onScanFailed(errorCode: Int) {
-            logger.w { "scan failed: $errorCode" }
+            logger.w { "scan failed: $errorCode; trying again shortly" }
+            main.postDelayed({ if (started) scan() }, MeshGattProfile.RETRY_START_MS)
         }
     }
 
@@ -211,24 +271,40 @@ class AndroidMeshRadio(private val context: Context) : MeshRadio {
         dialing[address] = gatt
     }
 
+    /** Whether [gatt] is the connection this radio is dialing, or holds a link over, for its address. */
+    private fun isCurrent(gatt: BluetoothGatt): Boolean {
+        val address = gatt.device.address
+        return dialing[address] === gatt || links["c:$address"]?.gatt === gatt
+    }
+
     private val clientCallback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) = main.post {
             val address = gatt.device.address
+            val handle = "c:$address"
             when {
+                !isCurrent(gatt) -> runCatching { gatt.close() } // a connection since replaced or dropped
                 newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS ->
                     if (!gatt.requestMtu(MeshGattProfile.REQUESTED_MTU)) gatt.discoverServices()
                 else -> {
-                    val handle = "c:$address"
-                    if (dialing.remove(address) != null && links[handle] == null) _events.tryEmit(RadioEvent.DialFailed(address))
-                    if (links.remove(handle) != null) _events.tryEmit(RadioEvent.LinkDown(handle))
+                    if (dialing[address] === gatt) {
+                        dialing.remove(address)
+                        _events.tryEmit(RadioEvent.DialFailed(address))
+                    }
+                    if (links[handle]?.gatt === gatt) {
+                        links.remove(handle)
+                        _events.tryEmit(RadioEvent.LinkDown(handle))
+                    }
                     runCatching { gatt.close() }
                 }
             }
         }.let { }
 
-        override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) = main.post { gatt.discoverServices() }.let { }
+        override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) = main.post {
+            if (isCurrent(gatt)) gatt.discoverServices()
+        }.let { }
 
         override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) = main.post {
+            if (!isCurrent(gatt)) return@post
             val characteristic = gatt.getService(serviceUuid)?.getCharacteristic(characteristicUuid)
             if (status != BluetoothGatt.GATT_SUCCESS || characteristic == null) {
                 runCatching { gatt.disconnect() }
@@ -241,29 +317,39 @@ class AndroidMeshRadio(private val context: Context) : MeshRadio {
         }.let { }
 
         override fun onDescriptorWrite(gatt: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) = main.post {
-            if (descriptor.uuid == cccUuid) linkUpAsCentral(gatt, descriptor.characteristic)
+            if (!isCurrent(gatt) || descriptor.uuid != cccUuid) return@post
+            // Without notifications only our writes flow, which still carries announces both ways
+            // once the peer writes back; some peers notify without being asked, as onServicesDiscovered allows.
+            if (status != BluetoothGatt.GATT_SUCCESS) logger.w { "subscribing to ${gatt.device.address} failed: $status" }
+            linkUpAsCentral(gatt, descriptor.characteristic)
         }.let { }
 
         override fun onCharacteristicWrite(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) = main.post {
-            links["c:${gatt.device.address}"]?.completed()
+            links["c:${gatt.device.address}"]?.takeIf { it.gatt === gatt }?.completed()
         }.let { }
 
         @Deprecated("API < 33")
         override fun onCharacteristicChanged(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
             @Suppress("DEPRECATION")
             val value = characteristic.value ?: return
-            received("c:${gatt.device.address}", value)
+            receivedAsCentral(gatt, value)
         }
 
         override fun onCharacteristicChanged(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, value: ByteArray) {
-            received("c:${gatt.device.address}", value)
+            receivedAsCentral(gatt, value)
         }
+    }
+
+    /** Off the main looper: the link is checked there, then the frame goes to the engine. */
+    private fun receivedAsCentral(gatt: BluetoothGatt, value: ByteArray) {
+        val copy = value.copyOf()
+        main.post { if (links["c:${gatt.device.address}"]?.gatt === gatt) received("c:${gatt.device.address}", copy) }
     }
 
     private fun linkUpAsCentral(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
         val address = gatt.device.address
         val handle = "c:$address"
-        if (links.containsKey(handle)) return
+        if (links.containsKey(handle) || dialing[address] !== gatt) return
         dialing.remove(address)
         links[handle] = Link(handle, gatt.device, gatt).also { it.characteristic = characteristic }
         _events.tryEmit(RadioEvent.LinkUp(handle, address))
@@ -299,11 +385,23 @@ class AndroidMeshRadio(private val context: Context) : MeshRadio {
 
     private val advertiseCallback = object : AdvertiseCallback() {
         override fun onStartFailure(errorCode: Int) {
-            logger.w { "advertising failed: $errorCode" }
+            logger.w { "advertising failed: $errorCode; trying again shortly" }
+            main.postDelayed({ if (started) advertise() }, MeshGattProfile.RETRY_START_MS)
         }
     }
 
     private val serverCallback = object : BluetoothGattServerCallback() {
+        /** Advertise only once the service is there to connect to. */
+        override fun onServiceAdded(status: Int, service: BluetoothGattService) = main.post {
+            if (!started) return@post
+            if (status == BluetoothGatt.GATT_SUCCESS) advertise() else logger.w { "adding the GATT service failed: $status" }
+        }.let { }
+
+        /** Nothing is served by reading; answered empty so a peer that reads is not left waiting. */
+        override fun onCharacteristicReadRequest(device: BluetoothDevice, requestId: Int, offset: Int, characteristic: BluetoothGattCharacteristic) {
+            main.post { server?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, ByteArray(0)) }
+        }
+
         override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) = main.post {
             if (newState != BluetoothProfile.STATE_CONNECTED) {
                 val handle = "s:${device.address}"
@@ -371,7 +469,8 @@ class AndroidMeshRadio(private val context: Context) : MeshRadio {
 
     private fun disconnect(handle: String) {
         val link = links.remove(handle) ?: return
-        if (link.gatt != null) runCatching { link.gatt.disconnect() } else runCatching { server?.cancelConnection(link.device) }
+        // Closed as well: a disconnected client that is never closed keeps one of the few GATT slots.
+        if (link.gatt != null) runCatching { link.gatt.disconnect(); link.gatt.close() } else runCatching { server?.cancelConnection(link.device) }
         _events.tryEmit(RadioEvent.LinkDown(handle))
     }
 }
