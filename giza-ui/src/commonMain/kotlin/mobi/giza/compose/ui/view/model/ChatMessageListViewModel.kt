@@ -904,6 +904,46 @@ class ChatMessageListViewModel(
         }
     }
 
+    /**
+     * Sends a voice message recorded in the composer (docs/voice-messages.md, D4). It goes as a
+     * file does, with no caption: the text field was empty for the microphone to show. [onDone]
+     * gets null once it is queued, or the reason it could not be sent.
+     */
+    fun sendVoice(
+        recorded: mobi.giza.compose.media.audio.RecordedVoice,
+        threadRootEventId: HexKey? = null,
+        onDone: (String?) -> Unit,
+    ) {
+        val transfers = transfers ?: return onDone(null)
+        if (isSendingFile) return onDone(VOICE_ALREADY_SENDING)
+        if (threadRootEventId == null && directMessageRecipient != null) return onDone(FILES_ARE_NOT_PRIVATE)
+        val replyTarget = if (threadRootEventId == null) replyingToMessage else null
+        val replyTo = mobi.giza.compose.nostr.media.AttachmentReply(
+            eventId = replyTarget?.let { ChatReactions.targetEventIdFor(it.chatMessage) },
+            messageId = replyTarget?.chatMessage?.id,
+            threadRootEventId = threadRootEventId?.let { ChatThreads.normalizeEventIdOrNull(it) },
+        ).takeIf { it.eventId != null || it.threadRootEventId != null }
+        val file = mobi.giza.compose.nostr.media.OutgoingFile(
+            bytes = recorded.bytes,
+            filename = mobi.giza.compose.nostr.media.voice.VoiceNoteMeta.FILENAME,
+            mediaType = mobi.giza.compose.nostr.media.voice.VoiceNoteMeta.MEDIA_TYPE,
+            voice = recorded.meta,
+        )
+        isSendingFile = true
+        viewModelScope.launch(Dispatchers.IO) {
+            val failure = runCatching { transfers.send(localChatRoom, file, "", replyTo) }
+                .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it else logger.w(throwable = it) { "Could not send a voice message" } }
+                .exceptionOrNull()
+            withContext(Dispatchers.Main) {
+                isSendingFile = false
+                if (failure == null && replyTarget != null && replyingToMessage?.chatMessage?.id == replyTarget.chatMessage.id) {
+                    replyingToMessage = null
+                }
+                onDone(failure?.let { it.message ?: it::class.simpleName ?: "Unknown error" })
+            }
+        }
+    }
+
     /** Asks again for a file no source had. */
     fun retryAttachment(attachment: mobi.giza.compose.database.model.ChatAttachment) {
         val transfers = transfers ?: return
@@ -1193,6 +1233,9 @@ class ChatMessageListViewModel(
 
         /** Why a file cannot go to one member: a reason, as a send's failure is. */
         const val FILES_ARE_NOT_PRIVATE = "a file cannot be sent privately to one member yet"
+
+        /** Why a voice message waits: the file before it is still going. */
+        const val VOICE_ALREADY_SENDING = "another file is still being sent"
 
         /** How often the screen asks the engine how its transfers are going. */
         private const val TRANSFER_POLL_MILLIS = 2_000L
