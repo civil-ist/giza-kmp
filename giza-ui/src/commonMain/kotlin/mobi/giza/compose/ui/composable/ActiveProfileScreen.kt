@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -51,6 +52,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import mobi.giza.compose.ui.extension.supportingTextFor
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -401,7 +404,24 @@ fun ActiveProfileScreen(
                                                 modifier = Modifier.width(MaterialTheme.spacing.space125)
                                             )
 
-                                            Text(action.label())
+                                            val supportingText = remember(action, activeUserPublicKey) {
+                                                action.supportingTextFor(activeUserPublicKey)
+                                            }.collectAsState(null).value
+                                            if (supportingText.isNullOrBlank()) {
+                                                Text(action.label())
+                                            } else {
+                                                Column {
+                                                    Text(action.label())
+                                                    Text(
+                                                        text = supportingText,
+                                                        modifier = Modifier.testTag("host_profile_action_${action.key}_supporting"),
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }

@@ -178,6 +178,8 @@ public final class mobi/giza/compose/GizaRuntime {
 	public final fun getNotifier ()Lmobi/giza/compose/notifications/PlatformNotifier;
 	public final fun getPhoenixGlobal ()Lfr/acinq/phoenix/PhoenixGlobal;
 	public final fun getPresentation ()Lmobi/giza/compose/PresentationServices;
+	public final fun getReminderScheduler ()Lmobi/giza/compose/notifications/ReminderScheduler;
+	public final fun getReminders ()Lkotlinx/coroutines/Job;
 	public final fun getRemoteSignerPool ()Lmobi/giza/compose/identity/remote/RemoteSignerPool;
 	public final fun getSearchRepository ()Lmobi/giza/compose/database/repository/DatabaseSearchRepository;
 	public final fun getSeedAccess ()Lmobi/giza/compose/identity/SeedAccess;
@@ -7754,11 +7756,12 @@ public final class mobi/giza/compose/exceptions/SigningRejectedException : mobi/
 public final class mobi/giza/compose/extension/GizaExtensions {
 	public static final field Companion Lmobi/giza/compose/extension/GizaExtensions$Companion;
 	public fun <init> ()V
-	public fun <init> (Ljava/util/List;Lmobi/giza/compose/extension/HostLifecycleHooks;)V
-	public synthetic fun <init> (Ljava/util/List;Lmobi/giza/compose/extension/HostLifecycleHooks;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (Ljava/util/List;Lmobi/giza/compose/extension/HostLifecycleHooks;Lmobi/giza/compose/extension/HostReminders;)V
+	public synthetic fun <init> (Ljava/util/List;Lmobi/giza/compose/extension/HostLifecycleHooks;Lmobi/giza/compose/extension/HostReminders;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun claims (I)Z
 	public final fun getKinds ()Ljava/util/Map;
 	public final fun getLifecycle ()Lmobi/giza/compose/extension/HostLifecycleHooks;
+	public final fun getReminders ()Lmobi/giza/compose/extension/HostReminders;
 	public final fun isLocalOnly (I)Z
 	public final fun refuseLocalOnly (ILjava/lang/String;)V
 }
@@ -7829,12 +7832,67 @@ public final class mobi/giza/compose/extension/HostLifecycleHooks$DefaultImpls {
 	public static fun wipeData (Lmobi/giza/compose/extension/HostLifecycleHooks;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 }
 
+public final class mobi/giza/compose/extension/HostReminder {
+	public static final field Companion Lmobi/giza/compose/extension/HostReminder$Companion;
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Lkotlinx/datetime/LocalTime;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Lkotlinx/datetime/LocalTime;
+	public final fun component4 ()Ljava/lang/String;
+	public final fun component5 ()Ljava/lang/String;
+	public final fun component6 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Lkotlinx/datetime/LocalTime;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Lmobi/giza/compose/extension/HostReminder;
+	public static synthetic fun copy$default (Lmobi/giza/compose/extension/HostReminder;Ljava/lang/String;Ljava/lang/String;Lkotlinx/datetime/LocalTime;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Lmobi/giza/compose/extension/HostReminder;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getKey ()Ljava/lang/String;
+	public final fun getRouteKey ()Ljava/lang/String;
+	public final fun getText ()Ljava/lang/String;
+	public final fun getTime ()Lkotlinx/datetime/LocalTime;
+	public final fun getTitle ()Ljava/lang/String;
+	public final fun getUserPublicKey ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/extension/HostReminder$Companion {
+}
+
+public abstract interface class mobi/giza/compose/extension/HostReminders {
+	public static final field CHANNEL_ID Ljava/lang/String;
+	public static final field Companion Lmobi/giza/compose/extension/HostReminders$Companion;
+	public static final field MAX I
+	public abstract fun channel (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun declared ()Lkotlinx/coroutines/flow/Flow;
+}
+
+public final class mobi/giza/compose/extension/HostReminders$Companion {
+	public static final field CHANNEL_ID Ljava/lang/String;
+	public static final field MAX I
+}
+
+public final class mobi/giza/compose/extension/HostRemindersKt {
+	public static final fun nextOccurrence (Lkotlinx/datetime/LocalTime;Lkotlin/time/Instant;Lkotlinx/datetime/TimeZone;)Lkotlin/time/Instant;
+}
+
 public abstract interface class mobi/giza/compose/extension/ProposalCheck {
 	public abstract fun refusal (Lcom/vitorpamplona/quartz/nip01Core/core/Event;)Ljava/lang/String;
 }
 
 public abstract interface class mobi/giza/compose/extension/ProposalDescription {
 	public abstract fun summary (Lcom/vitorpamplona/quartz/nip01Core/core/Event;)Lmobi/giza/compose/text/ProposedEvent$Summary;
+}
+
+public final class mobi/giza/compose/extension/ReminderChannelNames {
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;)Lmobi/giza/compose/extension/ReminderChannelNames;
+	public static synthetic fun copy$default (Lmobi/giza/compose/extension/ReminderChannelNames;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Lmobi/giza/compose/extension/ReminderChannelNames;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getDescription ()Ljava/lang/String;
+	public final fun getName ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
 }
 
 public final class mobi/giza/compose/extensions/CredentialsKt {
@@ -16873,6 +16931,17 @@ public final class mobi/giza/compose/notifications/AndroidNotifier$Companion {
 	public final fun canPost (Landroid/content/Context;)Z
 }
 
+public final class mobi/giza/compose/notifications/AndroidReminderScheduler : mobi/giza/compose/notifications/ReminderScheduler {
+	public fun <init> (Landroid/content/Context;I)V
+	public fun replaceAll (Lmobi/giza/compose/extension/ReminderChannelNames;Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
+public final class mobi/giza/compose/notifications/HostReminderSync {
+	public synthetic fun <init> (Lmobi/giza/compose/extension/HostReminders;Lmobi/giza/compose/notifications/ReminderScheduler;JJILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public synthetic fun <init> (Lmobi/giza/compose/extension/HostReminders;Lmobi/giza/compose/notifications/ReminderScheduler;JJLkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun run (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
 public final class mobi/giza/compose/notifications/NotificationActionReceiver : android/content/BroadcastReceiver {
 	public fun <init> ()V
 	public fun onReceive (Landroid/content/Context;Landroid/content/Intent;)V
@@ -17070,26 +17139,46 @@ public final class mobi/giza/compose/notifications/NotificationStrings {
 	public fun toString ()Ljava/lang/String;
 }
 
-public final class mobi/giza/compose/notifications/NotificationTap {
+public abstract interface class mobi/giza/compose/notifications/NotificationTap {
+	public abstract fun getUserPublicKey ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/notifications/NotificationTap$HostRoute : mobi/giza/compose/notifications/NotificationTap {
 	public fun <init> (Ljava/lang/String;Ljava/lang/String;)V
 	public final fun component1 ()Ljava/lang/String;
 	public final fun component2 ()Ljava/lang/String;
-	public final fun copy (Ljava/lang/String;Ljava/lang/String;)Lmobi/giza/compose/notifications/NotificationTap;
-	public static synthetic fun copy$default (Lmobi/giza/compose/notifications/NotificationTap;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Lmobi/giza/compose/notifications/NotificationTap;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;)Lmobi/giza/compose/notifications/NotificationTap$HostRoute;
+	public static synthetic fun copy$default (Lmobi/giza/compose/notifications/NotificationTap$HostRoute;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Lmobi/giza/compose/notifications/NotificationTap$HostRoute;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getRouteKey ()Ljava/lang/String;
+	public fun getUserPublicKey ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/notifications/NotificationTap$Room : mobi/giza/compose/notifications/NotificationTap {
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;)Lmobi/giza/compose/notifications/NotificationTap$Room;
+	public static synthetic fun copy$default (Lmobi/giza/compose/notifications/NotificationTap$Room;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Lmobi/giza/compose/notifications/NotificationTap$Room;
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getChatRoomId ()Ljava/lang/String;
-	public final fun getUserPublicKey ()Ljava/lang/String;
+	public fun getUserPublicKey ()Ljava/lang/String;
 	public fun hashCode ()I
 	public fun toString ()Ljava/lang/String;
 }
 
 public final class mobi/giza/compose/notifications/NotificationTaps {
 	public static final field EXTRA_CHAT_ROOM_ID Ljava/lang/String;
+	public static final field EXTRA_HOST_ROUTE Ljava/lang/String;
 	public static final field EXTRA_USER_PUBLIC_KEY Ljava/lang/String;
 	public static final field INSTANCE Lmobi/giza/compose/notifications/NotificationTaps;
 	public final fun consumed (Lmobi/giza/compose/notifications/NotificationTap;)V
 	public final fun getPending ()Lkotlinx/coroutines/flow/StateFlow;
 	public final fun opened (Ljava/lang/String;Ljava/lang/String;)V
+	public final fun openedFrom (Lkotlin/jvm/functions/Function1;)Z
+	public final fun openedHostRoute (Ljava/lang/String;Ljava/lang/String;)V
 }
 
 public abstract interface class mobi/giza/compose/notifications/PlatformNotifier {
@@ -17107,6 +17196,24 @@ public final class mobi/giza/compose/notifications/PlatformNotifier$DefaultImpls
 
 public final class mobi/giza/compose/notifications/PlatformNotifier_androidKt {
 	public static final fun platformNotifier (Lmobi/giza/compose/PlatformContext;)Lmobi/giza/compose/notifications/PlatformNotifier;
+}
+
+public final class mobi/giza/compose/notifications/ReminderAlarmReceiver : android/content/BroadcastReceiver {
+	public fun <init> ()V
+	public fun onReceive (Landroid/content/Context;Landroid/content/Intent;)V
+}
+
+public final class mobi/giza/compose/notifications/ReminderRestoreReceiver : android/content/BroadcastReceiver {
+	public fun <init> ()V
+	public fun onReceive (Landroid/content/Context;Landroid/content/Intent;)V
+}
+
+public abstract interface class mobi/giza/compose/notifications/ReminderScheduler {
+	public abstract fun replaceAll (Lmobi/giza/compose/extension/ReminderChannelNames;Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
+public final class mobi/giza/compose/notifications/ReminderScheduler_androidKt {
+	public static final fun platformReminderScheduler (Lmobi/giza/compose/PlatformContext;)Lmobi/giza/compose/notifications/ReminderScheduler;
 }
 
 public final class mobi/giza/compose/notifications/RoomNotification {

@@ -30,6 +30,9 @@
     <uses-permission android:name="android.permission.MANAGE_OWN_CALLS"/>
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT"/>
     <uses-permission android:name="android.permission.VIBRATE"/>
+    <!-- A host's daily reminders (GizaExtensions.reminders) are alarms, which a reboot forgets;
+         this sets them again. Inexact, so no SCHEDULE_EXACT_ALARM. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
     <!-- Android 11+ package visibility for NIP-55 external signers such as Amber. -->
     <queries>
         <intent>
@@ -42,6 +45,22 @@
         <receiver
             android:name="mobi.giza.compose.notifications.NotificationActionReceiver"
             android:exported="false" />
+
+        <receiver
+            android:name="mobi.giza.compose.notifications.ReminderAlarmReceiver"
+            android:exported="false" />
+
+        <!-- Exported for the system's protected broadcasts only; it ignores any other action. -->
+        <receiver
+            android:name="mobi.giza.compose.notifications.ReminderRestoreReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+            </intent-filter>
+        </receiver>
 
         <service
             android:name="mobi.giza.android.background.StayConnectedService"
