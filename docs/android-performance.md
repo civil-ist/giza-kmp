@@ -28,6 +28,31 @@ of this database on desktop. The time goes into three things:
 All of this is several times slower in a debuggable build, and the release build is not much
 better: it is unminified and has no baseline profile.
 
+### After Phases 0–4, on the same phone and data (debug build, 2026-12-30)
+
+| Measure | Before | After |
+|---|---|---|
+| Cold start, to the first frame | 3.3 s | 2.3–2.7 s (4 runs) |
+| Cold start, to the first usable screen | about 6.0 s | 5.2–5.4 s (3 runs) |
+| Chat list, after "Skip for now" | not measured | about 1.35 s |
+| Agent room (6,583 rows), tap to messages | not measured; loaded every row | about 2.0–2.3 s, reading 1,021 rows |
+| A thread (7 replies), tap to replies | not measured; animated down from its root | about 1.2 s, opened at the newest reply |
+| Scrolling back through the agent room | not measured | p50 10 ms, p90 19 ms, p99 113 ms, worst 150 ms |
+| Opening the room, frames | single frames of 1.9 s and 2.25 s over a session | worst 600 ms (p99), on the debug build |
+
+The room and thread had no "before" timing that can be taken now: the database is at schema 75,
+and the build before it cannot open it.
+
+What remains:
+- **The startup gates** (spinner, "Loading preferences…", "Opening profile…") still take about 3 s
+  between the first frame and the first screen (Phase 4.3).
+- **Threads are the bulk of the agent room.** Twenty channel lines carry a thousand replies, which
+  is what 2.2 removes from the channel's read.
+- **Opening a room still has frames of 350–600 ms** in the debug build. Measure on the benchmark
+  build before going further.
+- **The debug build logs every incoming relay frame** at debug level, which adds overhead during
+  sync in debug only.
+
 ## Causes
 
 ### Startup, before the chat list can load
