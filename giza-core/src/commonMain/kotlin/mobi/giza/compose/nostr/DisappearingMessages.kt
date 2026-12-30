@@ -117,7 +117,10 @@ object DisappearingMessages {
                 MarmotDeviceGroupKinds.ALL +
                 mobi.giza.compose.managers.DeviceGroupSignedStateBridge.ALL_KINDS +
                 GroupEvent.KIND +
-                DeliveryReceipt.KIND
+                DeliveryReceipt.KIND +
+                // Never published, never wrapped: it travels inside a mesh Noise session and carries
+                // its own expiration (docs/bluetooth-mesh.md, D4). Classified so nobody wonders.
+                mobi.giza.compose.mesh.identity.MeshBinding.KIND
             ).toSet()
 
     sealed interface ExpiryClass {

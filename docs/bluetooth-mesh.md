@@ -143,13 +143,15 @@ was rejected because a gift wrap's outer `p` tag and a kind 445's `h` tag would 
 by radio. Anyone nearby could log *"npub X is receiving messages here, now"* or *"group G has a
 member in this room"*. That is a location leak relays never had.
 
-The TLV holds:
+The body is TLVs, each with a one-byte type and a two-byte big-endian length. Unknown TLVs are
+skipped; an unknown subtype or a duplicate field drops the payload:
 
 | TLV | value |
 |---|---|
 | `0x01` | subtype: `0x01` event, `0x02` stored-ack, `0x03` tags (D4), `0x04` binding (D4) |
-| `0x02` | the event JSON (two-byte length), at most 64 KiB |
+| `0x02` | event JSON: a carried event (at most 60 KiB, inside the two-byte length) or a binding (at most 4 KiB) |
 | `0x03` | the event id being acknowledged (32 bytes) |
+| `0x04` | presence tags, a whole number of 8-byte tags, at most 256 |
 
 Giza sends `0x47` only to a peer that has proven it is Giza (D4). A stock client never receives
 one. Even so, Phase 0 check 2 found that both stock clients log an unknown Noise type and drop it
@@ -263,7 +265,7 @@ A carried event is accepted from any linked Giza peer only if all of these hold:
 - it parses and verifies;
 - it is kind 1059 with a `p` tag naming the active identity, or kind 445 whose `h` tag is a
   group the identity is in;
-- it is at most 64 KiB;
+- it is at most 60 KiB;
 - it has not expired;
 - the link is within its rate budget.
 
@@ -663,6 +665,30 @@ originated.
   - a group tag from a removed member's old epoch;
   - a non-Giza peer that is never sent `0x47`;
   - a `0x53` claiming a contact's npub, which never produces a binding.
+
+**Built** in `mesh/identity/`, `mesh/carrier/` and `mesh/wire/SonarAnnounce.kt`:
+
+- `PresenceTags` and `PresenceTagger`: contact tags keyed by the NIP-44 conversation key, and
+  group tags over every exporter secret held. Matching tries yesterday, today and tomorrow.
+- `MeshBinding` (30435): signed through any `NostrSigner`, verified against the session's key, the
+  matched npubs, its expiry, an eight-day ceiling and ten minutes of clock skew.
+- `MeshKeyRotation`: daily rotation, a week ahead, rotate now, and stable for D14.
+- `MeshIdentityStore` (`mesh-identity.dat`): `HostKeySeedStore`'s envelope.
+- `MeshPeerDirectory`.
+- `GizaPayload`: the `0x47` codec. Its TLV lengths are two bytes, so a carried event is capped at
+  60 KiB rather than D7's 64.
+- `SonarAnnounce`: Giza's form is 40 bytes.
+- `MeshPresence`: the orchestration. It opens sessions only to marked peers, and sends tags on
+  every new session. It sends our binding only to a peer we matched, and binds only after their
+  tags matched. It forgets a peer on loss and on a new session.
+
+`MeshPresenceJvmTest` runs the whole exchange on the simulator: contacts, groupmates, a stranger
+who gets tags but never a binding, an unmarked phone that opens a session and gets nothing, and
+a matched peer replaying another device's binding. `KindRegistry`, `DisappearingMessages` (a
+day's protocol floor), its test and `kind-registry.md` know 30435.
+
+The `0x53` claim test is left for Phase 7, where *anyone nearby* is wired: until then nothing
+produces a binding from anything but a 30435.
 
 ### Phase 4: carrying events
 
