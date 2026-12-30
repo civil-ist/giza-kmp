@@ -52,9 +52,14 @@ private object AndroidAudio : PlatformAudio {
                 continue
             }
             // Music pauses while a voice message is recorded; a call taking the audio stops it (D4).
+            // Refused focus means something else, a call say, holds the audio: record nothing.
             val focus = context?.let { AudioFocus(it, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE, onInterrupted) }
-            focus?.request()
-            return AndroidCapture(record, rate, focus)
+            if (focus != null && !focus.request()) {
+                Logger.withTag("PlatformAudio").w("Audio focus refused; not recording")
+                record.release()
+                return null
+            }
+            return AndroidCapture(record, rate, focus, onInterrupted)
         }
         return null
     }
@@ -79,16 +84,27 @@ private object AndroidAudio : PlatformAudio {
             .setBufferSizeInBytes(maxOf(minimum, rate / 10 * 2))
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
-        track.play()
         val focus = context?.let { AudioFocus(it, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT, onInterrupted) }
-        focus?.request()
+        if (focus != null && !focus.request()) {
+            track.release()
+            throw IllegalStateException("audio focus refused")
+        }
+        track.play()
         AndroidSink(track, rate, focus, context?.let { BecomingNoisy(it, onInterrupted) })
     }.onFailure { Logger.withTag("PlatformAudio").w("No audio output: ${it.message}") }.getOrNull()
 }
 
-private class AndroidCapture(private val record: AudioRecord, override val sampleRate: Int, private val focus: AudioFocus?) : AudioCapture {
+private class AndroidCapture(
+    private val record: AudioRecord,
+    override val sampleRate: Int,
+    private val focus: AudioFocus?,
+    private val onInterrupted: () -> Unit,
+) : AudioCapture {
     @Volatile private var running = false
     private var thread: Thread? = null
+
+    /** Held while [start]'s callback runs, so [stop] returns only once it can run no more. */
+    private val delivering = Any()
     private val effects = listOfNotNull(
         if (NoiseSuppressor.isAvailable()) runCatching { NoiseSuppressor.create(record.audioSessionId)?.apply { enabled = true } }.getOrNull() else null,
         if (AutomaticGainControl.isAvailable()) runCatching { AutomaticGainControl.create(record.audioSessionId)?.apply { enabled = true } }.getOrNull() else null,
@@ -102,13 +118,16 @@ private class AndroidCapture(private val record: AudioRecord, override val sampl
             val buffer = ShortArray(sampleRate / 50)
             while (running) {
                 val read = record.read(buffer, 0, buffer.size)
-                if (read > 0) onPcm(buffer, read) else if (read < 0) break
+                if (read < 0) break
+                if (read > 0) synchronized(delivering) { if (running) onPcm(buffer, read) }
             }
+            // The microphone failed under a recording nobody stopped: stop where it is (D4).
+            if (running) onInterrupted()
         }, "voice-capture").apply { start() }
     }
 
     override fun stop() {
-        running = false
+        synchronized(delivering) { running = false }
         runCatching { record.stop() }
         thread?.join(1_000)
         thread = null
@@ -174,8 +193,13 @@ private class AudioFocus(context: Context, gain: Int, private val onLost: () -> 
         }
         .build()
 
-    fun request() {
-        runCatching { manager.requestAudioFocus(request) }
+    /** False when another app or a call holds the audio and will not let it go. */
+    fun request(): Boolean = try {
+        manager.requestAudioFocus(request) != AudioManager.AUDIOFOCUS_REQUEST_FAILED
+    } catch (e: Exception) {
+        // No focus to be had is not something else holding it: go ahead, and say so.
+        Logger.withTag("PlatformAudio").w("Audio focus could not be requested: ${e.message}")
+        true
     }
 
     fun abandon() {

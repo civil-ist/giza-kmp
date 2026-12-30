@@ -36,7 +36,26 @@ class OggOpusJvmTest {
         val writer = OggOpusWriter(preSkip = 0, packetsPerPage = 2)
         packets.forEach { writer.add(it, 960) }
         val stream = OggOpusReader.read(writer.finish())
+        assertEquals(packets.size, stream.packets.size)
         packets.zip(stream.packets).forEach { (sent, read) -> assertContentEquals(sent, read) }
+    }
+
+    @Test
+    fun `a file cut at a page boundary is refused - every page before it passes its CRC`() {
+        val file = OggOpusWriter(preSkip = 312, packetsPerPage = 10).apply { repeat(60) { add(byteArrayOf(it.toByte(), 9), 960) } }.finish()
+        val lastPage = file.lastPageStart()
+        assertTrue(lastPage > 0)
+        assertFailsWith<OggOpusReader.Malformed> { OggOpusReader.read(file.copyOf(lastPage)) }
+    }
+
+    @Test
+    fun `a page of empty packets is refused rather than held`() {
+        val good = OggOpusWriter(preSkip = 312, serial = 5).apply { add(byteArrayOf(1), 960) }.finish()
+        val headers = good.copyOf(good.lastPageStart())
+        // A page of 255 zero-length segments, CRC and all: 255 packets for 282 bytes.
+        val empty = OggOpus.page(OggOpus.FLAG_EOS, 960, 5, 2, List(255) { 0 }, ByteArray(0))
+        assertEquals(OggOpus.HEADER_SIZE + 255, empty.size)
+        assertFailsWith<OggOpusReader.Malformed> { OggOpusReader.read(headers + empty) }
     }
 
     @Test
@@ -82,5 +101,13 @@ class OggOpusJvmTest {
         // only agreeing with itself.
         assertEquals(0x00000000, OggOpus.crc(ByteArray(0)))
         assertEquals(0x89A1897F.toInt(), OggOpus.crc("123456789".encodeToByteArray()))
+    }
+
+    /** Where the last `OggS` begins: the stream's final page. */
+    private fun ByteArray.lastPageStart(): Int {
+        for (at in size - 4 downTo 0) {
+            if (this[at] == 'O'.code.toByte() && this[at + 1] == 'g'.code.toByte() && this[at + 2] == 'g'.code.toByte() && this[at + 3] == 'S'.code.toByte()) return at
+        }
+        return -1
     }
 }

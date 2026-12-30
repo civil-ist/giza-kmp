@@ -381,7 +381,7 @@ Six commits on this branch, one a phase, each with its tests.
 | 1 | `VoiceNoteMeta`, `OggOpusWriter`/`OggOpusReader`, `Waveform` (`giza-core`) | `VoiceNoteMetaJvmTest` (pins marmot-kmp accepting the extra fields), `OggOpusJvmTest` (CRC check value, fuzzing) |
 | 2 | schema 78; `OutgoingFile.voice` through `AttachmentSender`, `AttachmentRecords`, `AttachmentRekeyer` | `AttachmentSenderJvmTest`, `AttachmentEpochRaceJvmTest` (a re-keyed voice message keeps its fields), `VoiceNoteMigrationJvmTest` |
 | 3 | `OpusCodec` interfaces, `OpusPacket`, `VoiceRecording`, `OpusPcmSource`, `TimeStretch` (core); `PlatformAudio` with Concentus, `AudioRecord`/`AudioTrack`, Java Sound; `VoicePlayer`, `VoicePlayback` (ui) | `OpusPacketJvmTest`; `VoiceAudioJvmTest`: real Opus at 48 and 16 kHz decodes to its exact length and pitch, 2x halves the time at the same pitch, seeks land, the player plays to the end |
-| 4 | `VoiceRecorder.reduce`, `VoiceRecordingSession`, `VoiceComposer` (mic button, lock, bar, draft, dialogs), `sendVoice` | `VoiceRecorderJvmTest`: every gesture from every state |
+| 4 | `VoiceRecorder.reduce`, `VoiceRecordingSession`, `VoiceComposer` (mic button, lock, bar, draft, dialogs), `sendVoice` | `VoiceRecorderJvmTest`: each state's gestures that change it; `VoiceComposerJvmTest`: a refused send comes back as a draft |
 | 5 | `VoiceNoteBubble`, `VoiceWaveform`, `VoiceMiniPlayer`, speed, `markPlayed`, the next-message rule | migration test covers the speed column |
 | 6 | chat-list and notification previews, quoted replies, Android audio focus and noisy headphones, calls, `NSMicrophoneUsageDescription` | `ChatRoomLastMessagePreviewTest`, `NotificationContentJvmTest` |
 
@@ -407,9 +407,20 @@ Where it departs from the plan:
 - **The mini player is the chat's**, and leaving the chat stops playback.
 - **D5's extra line on the draft bar** was not built; the disclosure before the first voice message
   says files may not arrive while the sender is offline.
+- **Only Ogg Opus plays in place.** Other audio, an MP3 or another client's M4A voice message,
+  is a file to save (`ChatAttachment.isOggOpus`). A file that is not what it claims fails in the
+  bubble and nowhere else: the reader refuses empty packets, more than 180,000 packets, a stream
+  with no end page and a granule past what the packets hold; a packet Concentus rejects is
+  `Malformed`; and the playback loop catches everything but cancellation.
+- **A refused send comes back as the draft**, even when it comes back during the next recording:
+  it waits until the composer is idle. A draft does not survive the composer leaving (a rotation,
+  another chat), which is Phase 7's.
+- **Source-compatible, not binary-compatible.** `OutgoingFile`, `AttachmentCrypto.imetaTag`,
+  `NotificationContent.build` and `lastChatMessagePreviewText` gained defaulted parameters, so the
+  ABI dumps drop their old JVM signatures. A host compiled against an earlier build recompiles;
+  civil.ist builds from source in CI.
 - **iOS has no audio yet.** `platformAudio` is null there, so the microphone is not offered and a
   voice message shows as a file to save. The usage string is in `Info.plist` for calls.
 
 Still open: Phase 0's checks 1 to 5 (MDK, Amethyst, iOS Opus, Concentus on a slow phone, the cap and
 bitrate), Phase 7, and every device run in Phase 8.
-

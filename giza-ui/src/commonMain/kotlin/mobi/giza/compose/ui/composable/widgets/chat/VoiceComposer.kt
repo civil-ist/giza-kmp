@@ -147,12 +147,22 @@ internal class VoiceComposer(
     private var watching: Job? = null
     private var hint: Job? = null
 
+    /**
+     * A recording that came back unsent while the composer was busy with another: it becomes the
+     * draft as soon as the composer is idle again, rather than being lost. One send is in flight
+     * at a time, since a recording waits as a draft while a file is going ([isBusy]).
+     */
+    private var returned: RecordedVoice? = null
+
     /** How long what there is to send runs: the recording so far, or the draft. */
     val elapsedMillis: Long get() = draft?.durationMillis ?: progress.elapsedMillis
 
     fun dispatch(event: Event) {
         val transition = VoiceRecorder.reduce(state, event, elapsedMillis)
         var next = transition.state
+        // Sent only once the state is committed: a send that fails at once calls back into a
+        // composer that already knows the recording left, and can bring it back as a draft.
+        var toSend: RecordedVoice? = null
         when (transition.effect) {
             Effect.None -> Unit
             Effect.Start -> {
@@ -184,7 +194,7 @@ internal class VoiceComposer(
                         draft = recorded
                         next = State.Draft
                     }
-                    else -> sendOrKeep(recorded)
+                    else -> toSend = recorded
                 }
             }
             Effect.StopToDraft -> {
@@ -210,7 +220,7 @@ internal class VoiceComposer(
                         draft = recorded
                         next = State.Draft
                     } else {
-                        sendOrKeep(recorded)
+                        toSend = recorded
                     }
                 }
             }
@@ -221,19 +231,28 @@ internal class VoiceComposer(
         }
         if (transition.effect != Effect.None || next != state) onFeedback(transition.effect)
         state = next
+        toSend?.let(::sendOrKeep)
+        restoreReturned()
     }
 
     private fun sendOrKeep(recorded: RecordedVoice) {
         send(recorded) { reason ->
             if (reason != null) {
-                // Not sent: it comes back as a draft, to try again or delete.
-                if (state == State.Idle) {
-                    draft = recorded
-                    state = State.Draft
-                }
+                // Not sent: it comes back as a draft, to try again or delete; after whatever the
+                // composer is doing now, if it is doing anything.
+                returned = recorded
+                restoreReturned()
                 onProblem(Problem.NotSent(reason))
             }
         }
+    }
+
+    private fun restoreReturned() {
+        val recording = returned ?: return
+        if (state != State.Idle || draft != null) return
+        returned = null
+        draft = recording
+        state = State.Draft
     }
 
     fun showHint() {
@@ -278,6 +297,7 @@ internal class VoiceComposer(
         cancelSession()
         stopDraftPlayback()
         draft = null
+        returned = null
         state = State.Idle
     }
 

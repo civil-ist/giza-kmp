@@ -43,14 +43,21 @@ class VoiceRecordingSession(private val audio: PlatformAudio) {
         capture = opened
         recording = started
         _progress.value = Progress()
-        opened.start { pcm, count ->
-            try {
-                started.write(pcm, count)
-                _progress.value = _progress.value.copy(elapsedMillis = started.elapsedMillis, level = started.level, full = started.isFull)
-            } catch (e: Throwable) {
-                Logger.withTag("VoiceRecording").w("Encoding failed: ${e.message}")
-                _progress.value = _progress.value.copy(failed = true)
+        try {
+            opened.start { pcm, count ->
+                try {
+                    started.write(pcm, count)
+                    _progress.value = _progress.value.copy(elapsedMillis = started.elapsedMillis, level = started.level, full = started.isFull)
+                } catch (e: Throwable) {
+                    Logger.withTag("VoiceRecording").w("Encoding failed: ${e.message}")
+                    _progress.value = _progress.value.copy(failed = true)
+                }
             }
+        } catch (e: Exception) {
+            // A microphone another app holds can open and then refuse to start.
+            Logger.withTag("VoiceRecording").w("The microphone would not start: ${e.message}")
+            close()
+            return false
         }
         return true
     }

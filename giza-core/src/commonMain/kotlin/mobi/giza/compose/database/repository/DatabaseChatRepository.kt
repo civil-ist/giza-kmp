@@ -1255,12 +1255,6 @@ class DatabaseChatRepository(
         )
     }
 
-    /**
-     * A message carrying files: `imeta` tags on a kind-9 message in a Marmot room, a kind-15 file
-     * message in a NIP-17 room (docs/p2p-media-webtorrent.md, Phase 5). Queued exactly as a
-     * written message is, with [extraTags] among its tags before its id is hashed. Returns that
-     * id, which the attachments are recorded against.
-     */
     override suspend fun voicePlaybackSpeed(userPublicKey: HexKey): Float =
         database.chatPreferencesDao().get(userPublicKey)?.voicePlaybackSpeed ?: 1f
 
@@ -1268,6 +1262,12 @@ class DatabaseChatRepository(
         database.chatPreferencesDao().setVoicePlaybackSpeed(userPublicKey, speed)
     }
 
+    /**
+     * A message carrying files: `imeta` tags on a kind-9 message in a Marmot room, a kind-15 file
+     * message in a NIP-17 room (docs/p2p-media-webtorrent.md, Phase 5). Queued exactly as a
+     * written message is, with [extraTags] among its tags before its id is hashed. Returns that
+     * id, which the attachments are recorded against.
+     */
     override suspend fun sendAttachmentMessage(
         text: String,
         localChatRoom: LocalChatRoom,

@@ -62,6 +62,9 @@ class VoicePlayer(
         data object Pause : Command
         class Seek(val key: String, val millis: Long) : Command
         data object Stop : Command
+
+        /** The playback loop for [loop] failed; it is released here, where everything else is. */
+        class Failed(val loop: Job) : Command
     }
 
     private val commands = Channel<Command>(Channel.UNLIMITED)
@@ -146,6 +149,13 @@ class VoicePlayer(
                 release()
                 _state.value = State()
             }
+            is Command.Failed -> {
+                // A later command may already have moved on from the loop that failed.
+                if (loop !== command.loop) return
+                loop = null
+                release()
+                _state.update { it.copy(playing = false, failed = true) }
+            }
         }
     }
 
@@ -154,22 +164,38 @@ class VoicePlayer(
         val output = sink ?: audio.openSink(onInterrupted = { pause() })?.also { sink = it } ?: throw IllegalStateException("no audio output")
         _state.update { it.copy(playing = true, failed = false) }
         loop = scope.launch(io) {
-            var stretch: TimeStretch? = null
-            while (isActive) {
-                val chunk = opened.read() ?: break
-                val wanted = speed
-                if (stretch?.speed != wanted) {
-                    stretch?.flush()?.let { if (it.isNotEmpty()) output.write(it) }
-                    stretch = TimeStretch(OggOpus.GRANULE_RATE, wanted)
+            try {
+                var stretch: TimeStretch? = null
+                var published = -1L
+                while (isActive) {
+                    val chunk = opened.read() ?: break
+                    val wanted = speed
+                    if (stretch?.speed != wanted) {
+                        stretch?.flush()?.let { if (it.isNotEmpty()) output.write(it) }
+                        stretch = TimeStretch(OggOpus.GRANULE_RATE, wanted)
+                    }
+                    val stretched = stretch.process(chunk)
+                    if (stretched.isNotEmpty()) output.write(stretched)
+                    // A packet is 20 ms; the bubble needs to move a tenth as often as that.
+                    val position = opened.position * 1000 / OggOpus.GRANULE_RATE
+                    if (published < 0 || position - published >= POSITION_STEP_MILLIS) {
+                        published = position
+                        _state.update { it.copy(positionMillis = position) }
+                    }
                 }
-                val stretched = stretch.process(chunk)
-                if (stretched.isNotEmpty()) output.write(stretched)
-                _state.update { it.copy(positionMillis = opened.position * 1000 / OggOpus.GRANULE_RATE) }
-            }
-            if (isActive) {
-                stretch?.flush()?.let { if (it.isNotEmpty()) output.write(it) }
-                _state.update { it.copy(playing = false, positionMillis = it.durationMillis) }
-                onFinished?.invoke(key)
+                if (isActive) {
+                    stretch?.flush()?.let { if (it.isNotEmpty()) output.write(it) }
+                    _state.update { it.copy(playing = false, positionMillis = it.durationMillis) }
+                    onFinished?.invoke(key)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                // A packet the decoder refuses, or an output that went away. The scope is the
+                // app's, so nothing may escape it (docs/voice-messages.md, D6).
+                Logger.withTag("VoicePlayer").w("Playback failed: ${e.message}")
+                _state.update { it.copy(playing = false, failed = true) }
+                coroutineContext[Job]?.let { commands.trySend(Command.Failed(it)) }
             }
         }
     }
@@ -184,5 +210,9 @@ class VoicePlayer(
         source = null
         sink?.close()
         sink = null
+    }
+
+    private companion object {
+        const val POSITION_STEP_MILLIS = 100L
     }
 }

@@ -23,7 +23,7 @@ private object DesktopAudio : PlatformAudio {
             val line = runCatching {
                 AudioSystem.getTargetDataLine(format(rate)).apply { open(format(rate), rate / 5 * 2) }
             }.getOrNull() ?: continue
-            return DesktopCapture(line, rate)
+            return DesktopCapture(line, rate, onInterrupted)
         }
         Logger.withTag("PlatformAudio").w("No microphone could be opened")
         return null
@@ -39,9 +39,16 @@ private object DesktopAudio : PlatformAudio {
     }.onFailure { Logger.withTag("PlatformAudio").w("No audio output: ${it.message}") }.getOrNull()
 }
 
-private class DesktopCapture(private val line: TargetDataLine, override val sampleRate: Int) : AudioCapture {
+private class DesktopCapture(
+    private val line: TargetDataLine,
+    override val sampleRate: Int,
+    private val onInterrupted: () -> Unit,
+) : AudioCapture {
     @Volatile private var running = false
     private var thread: Thread? = null
+
+    /** Held while [start]'s callback runs, so [stop] returns only once it can run no more. */
+    private val delivering = Any()
 
     override fun start(onPcm: (ShortArray, Int) -> Unit) {
         check(thread == null) { "already started" }
@@ -50,13 +57,23 @@ private class DesktopCapture(private val line: TargetDataLine, override val samp
         thread = Thread({
             val bytes = ByteArray(sampleRate / 50 * 2)
             val samples = ShortArray(bytes.size / 2)
+            var idle = 0
             while (running) {
-                val read = line.read(bytes, 0, bytes.size)
-                if (read <= 0) continue
+                val read = runCatching { line.read(bytes, 0, bytes.size) }.getOrDefault(-1)
+                if (read < 0 || !line.isOpen) break
+                if (read == 0) {
+                    // A line that blocks gives nothing only when it has stopped delivering.
+                    if (++idle >= MAX_IDLE_READS) break
+                    Thread.sleep(IDLE_PAUSE_MILLIS)
+                    continue
+                }
+                idle = 0
                 val count = read / 2
                 for (i in 0 until count) samples[i] = ((bytes[2 * i].toInt() and 0xff) or (bytes[2 * i + 1].toInt() shl 8)).toShort()
-                onPcm(samples, count)
+                synchronized(delivering) { if (running) onPcm(samples, count) }
             }
+            // The microphone went away under a recording nobody stopped: stop where it is (D4).
+            if (running) onInterrupted()
         }, "voice-capture").apply {
             isDaemon = true
             start()
@@ -64,7 +81,7 @@ private class DesktopCapture(private val line: TargetDataLine, override val samp
     }
 
     override fun stop() {
-        running = false
+        synchronized(delivering) { running = false }
         runCatching { line.stop() }
         thread?.join(1_000)
         thread = null
@@ -73,6 +90,12 @@ private class DesktopCapture(private val line: TargetDataLine, override val samp
     override fun close() {
         stop()
         line.close()
+    }
+
+    private companion object {
+        /** Half a second of a microphone giving nothing. */
+        const val MAX_IDLE_READS = 50
+        const val IDLE_PAUSE_MILLIS = 10L
     }
 }
 

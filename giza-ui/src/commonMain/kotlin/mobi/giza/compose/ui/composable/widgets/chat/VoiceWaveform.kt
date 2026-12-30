@@ -6,6 +6,8 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -42,15 +44,18 @@ internal fun VoiceWaveform(
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val bars = values.ifEmpty { List(48) { 0 } }
     var interactive = modifier.fillMaxWidth().height(MaterialTheme.spacing.space400)
+    // The caller makes a new lambda each time it recomposes, which playback does ten times a
+    // second; keyed on it, a drag would start over under the finger.
+    val seek by rememberUpdatedState(onSeek)
     if (onSeek != null) {
         fun fractionAt(x: Float, width: Int): Float {
             val fraction = (x / width.coerceAtLeast(1)).coerceIn(0f, 1f)
             return if (rtl) 1f - fraction else fraction
         }
         interactive = interactive
-            .pointerInput(onSeek, rtl) { detectTapGestures { onSeek(fractionAt(it.x, size.width)) } }
-            .pointerInput(onSeek, rtl) {
-                detectHorizontalDragGestures { change, _ -> onSeek(fractionAt(change.position.x, size.width)) }
+            .pointerInput(rtl) { detectTapGestures { seek?.invoke(fractionAt(it.x, size.width)) } }
+            .pointerInput(rtl) {
+                detectHorizontalDragGestures { change, _ -> seek?.invoke(fractionAt(change.position.x, size.width)) }
             }
             .semantics {
                 seekLabel?.let { contentDescription = it }

@@ -1209,7 +1209,10 @@ internal fun ChatMessageComposer(
             val microphone = rememberMicrophonePermission()
             val microphoneDenied = microphoneNotAllowedMessage()
             var showVoiceDisclosure by remember { mutableStateOf(false) }
-            var voiceDisclosureSeen by remember { mutableStateOf(false) }
+            // Per chat: the disclosure is about this chat's peers (D7).
+            var voiceDisclosureSeen by remember(viewModel) { mutableStateOf(false) }
+            // What the press that opened the disclosure would have done, run once it is answered.
+            var afterVoiceDisclosure by remember { mutableStateOf<(() -> Unit)?>(null) }
             var showDiscardVoice by remember { mutableStateOf(false) }
             var composerWidth by remember { mutableStateOf(0) }
             val voice: VoiceComposer? = if (viewModel.canSendFiles) {
@@ -1226,11 +1229,15 @@ internal fun ChatMessageComposer(
                 null
             }
             // The first time in a chat, what peer to peer costs; then the microphone's permission.
+            val askForMicrophone: (() -> Unit) -> Unit = { then ->
+                microphone.request { granted -> if (granted) then() else notifyFile(microphoneDenied) }
+            }
             val voiceGate: (() -> Unit) -> Unit = { then ->
                 if (!viewModel.hasSentAFileHere && !voiceDisclosureSeen) {
+                    afterVoiceDisclosure = then
                     showVoiceDisclosure = true
                 } else {
-                    microphone.request { granted -> if (granted) then() else notifyFile(microphoneDenied) }
+                    askForMicrophone(then)
                 }
             }
             val voiceBackState = rememberNavigationEventState(NavigationEventInfo.None)
@@ -1462,8 +1469,16 @@ internal fun ChatMessageComposer(
                     onContinue = {
                         showVoiceDisclosure = false
                         voiceDisclosureSeen = true
+                        // On to the microphone, then what was pressed: a click records hands-free;
+                        // a hold whose finger has lifted does nothing, and the next press records.
+                        val then = afterVoiceDisclosure ?: {}
+                        afterVoiceDisclosure = null
+                        askForMicrophone(then)
                     },
-                    onDismiss = { showVoiceDisclosure = false },
+                    onDismiss = {
+                        showVoiceDisclosure = false
+                        afterVoiceDisclosure = null
+                    },
                 )
             }
             if (showDiscardVoice && voice != null) {

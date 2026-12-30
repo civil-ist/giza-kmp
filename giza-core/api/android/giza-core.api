@@ -3244,7 +3244,7 @@ public final class mobi/giza/compose/database/model/ChatAttachment$State : java/
 
 public final class mobi/giza/compose/database/model/ChatAttachmentKt {
 	public static final fun getVoiceNote (Lmobi/giza/compose/database/model/ChatAttachment;)Lmobi/giza/compose/nostr/media/voice/VoiceNoteMeta;
-	public static final fun isAudio (Lmobi/giza/compose/database/model/ChatAttachment;)Z
+	public static final fun isOggOpus (Lmobi/giza/compose/database/model/ChatAttachment;)Z
 }
 
 public final class mobi/giza/compose/database/model/ChatLinkPreview {

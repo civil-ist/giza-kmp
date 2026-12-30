@@ -1,5 +1,7 @@
 package mobi.giza.compose.media.audio
 
+import kotlinx.coroutines.CancellationException
+
 /**
  * An Ogg Opus stream decoded a packet at a time to mono PCM at 48 kHz, with the pre-skip and the
  * end trimmed and a seek anywhere. docs/voice-messages.md, D3 and D6.
@@ -36,6 +38,9 @@ class OpusPcmSource(
             val samples = OpusPacket.samplesPerChannel(packet) ?: throw OggOpusReader.Malformed("packet $i is not Opus")
             starts[i + 1] = starts[i] + samples
         }
+        // The granule may trim the last packet but never run past what the packets hold: a larger
+        // one is a duration nobody can play, and a position that never arrives.
+        if (stream.finalGranule > starts.last()) throw OggOpusReader.Malformed("the stream claims more than its packets hold")
         seek(0)
     }
 
@@ -60,7 +65,15 @@ class OpusPcmSource(
         while (next < stream.packets.size) {
             val start = starts[next]
             if (start >= end) break
-            val decoded = downmix(requireNotNull(decoder).decode(stream.packets[next]))
+            // A packet can carry a valid table of contents over a body the decoder rejects; that
+            // is a malformed file, not a crash (docs/voice-messages.md, D3).
+            val decoded = try {
+                downmix(requireNotNull(decoder).decode(stream.packets[next]))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                throw OggOpusReader.Malformed("packet $next does not decode: ${e.message}")
+            }
             next++
             val from = (keepFrom - start).coerceIn(0, decoded.size.toLong()).toInt()
             val to = (end - start).coerceIn(0, decoded.size.toLong()).toInt()

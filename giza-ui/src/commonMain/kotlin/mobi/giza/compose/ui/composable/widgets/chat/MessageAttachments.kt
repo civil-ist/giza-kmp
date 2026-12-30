@@ -62,7 +62,7 @@ import mobi.giza.compose.resources.file_waiting_for_sender
 import mobi.giza.compose.resources.save_file
 import mobi.giza.compose.resources.try_again
 import mobi.giza.compose.ui.composable.widgets.Decorative
-import mobi.giza.compose.database.model.isAudio
+import mobi.giza.compose.database.model.isOggOpus
 import mobi.giza.compose.database.model.voiceNote
 import mobi.giza.compose.ui.audio.VoicePlayback
 import mobi.giza.compose.ui.platform.audio.rememberPlatformAudio
@@ -146,11 +146,12 @@ private fun AttachmentItem(
     onVoiceSpeed: () -> Unit = {},
     onPlayed: (ChatAttachment) -> Unit = {},
 ) {
-    // Audio plays in place where the platform can play it (docs/voice-messages.md, D6); a file that
-    // did not check out, or one this build will never fetch, is shown as any file is.
+    // Ogg Opus plays in place where the platform can play it (docs/voice-messages.md, D6); other
+    // audio, a file that did not check out, or one this build will never fetch, is shown as any
+    // file is.
     rememberPlatformAudio()
     val player = VoicePlayback.player
-    val playable = player != null && attachment.isAudio && attachment.state != ChatAttachment.State.FAILED &&
+    val playable = player != null && attachment.isOggOpus && attachment.state != ChatAttachment.State.FAILED &&
         (transfersRun || attachment.state == ChatAttachment.State.AVAILABLE)
     Surface(
         shape = MaterialTheme.shapes.medium,

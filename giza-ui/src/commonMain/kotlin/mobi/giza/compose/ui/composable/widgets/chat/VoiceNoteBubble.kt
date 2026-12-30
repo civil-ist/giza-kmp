@@ -97,9 +97,10 @@ internal fun VoiceNoteBubble(
     LaunchedEffect(key, available, sent) {
         if (!available || sent != null || decoded != null) return@LaunchedEffect
         val audio = platformAudio ?: return@LaunchedEffect
-        val bytes = read(attachment) ?: return@LaunchedEffect
         val worked = withContext(Dispatchers.Default) {
             runCatching {
+                // Read inside the catch: a file that cannot be read keeps the flat waveform.
+                val bytes = read(attachment) ?: return@runCatching null
                 OpusPcmSource(OggOpusReader.read(bytes), audio.codecs::decoder).use { source ->
                     VoicePlayback.DecodedAudio(
                         Waveform.fromPeaks(source.framePeaks(), VoiceNoteMeta.WAVEFORM_SLICES),

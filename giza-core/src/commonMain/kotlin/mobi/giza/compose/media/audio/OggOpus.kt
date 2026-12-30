@@ -226,11 +226,15 @@ object OggOpusReader {
             var offset = bodyStart
             for (i in 0 until segments) {
                 val length = bytes[lacingStart + i].toInt() and 0xff
-                val builder = partial ?: ByteBuilder().also { partial = it }
+                // No Opus packet is empty, and 255 of them in a page of 282 bytes would cost far
+                // more to hold than to send.
+                if (length == 0 && partial == null) throw Malformed("an empty packet")
+                val builder = partial ?: ByteBuilder(minOf(length + 1, 1024)).also { partial = it }
                 builder.add(bytes, offset, length)
                 offset += length
                 if (builder.size > MAX_PACKET_BYTES) throw Malformed("a packet is too large")
                 if (length < 255) {
+                    if (packets.size >= MAX_PACKETS + 2) throw Malformed("too many packets")
                     packets += builder.toByteArray()
                     partial = null
                 }
@@ -240,6 +244,8 @@ object OggOpusReader {
             at = end
         }
         if (partial != null) throw Malformed("the last packet was cut off")
+        // A file cut at a page boundary passes every CRC; only the last page's flag says it ends.
+        if (!sawEos) throw Malformed("the stream never ends")
         if (packets.size < 2) throw Malformed("no Opus headers")
 
         val head = packets[0]
@@ -252,15 +258,24 @@ object OggOpusReader {
         val inputSampleRate = head.getInt(12)
         if (!packets[1].startsWith(OggOpus.OPUS_TAGS)) throw Malformed("no OpusTags")
         if (lastGranule < 0) throw Malformed("no granule position")
+        // Bounded by the packets when they are decoded (OpusPcmSource); bounded here so the
+        // arithmetic over it cannot overflow.
+        if (lastGranule > MAX_GRANULE) throw Malformed("the stream claims more than a file can hold")
         return OggOpusStream(channels, preSkip, inputSampleRate, packets.drop(2), lastGranule)
     }
 
     /** RFC 6716 bounds a packet at 1275 bytes per frame and 120 ms; this is comfortably above. */
     private const val MAX_PACKET_BYTES = 255 * 64
+
+    /** An hour of 20 ms packets, four times the longest recording (D4); half an hour at 10 ms. */
+    internal const val MAX_PACKETS = 180_000
+
+    /** Every packet at Opus's longest, 120 ms: no honest granule is larger. */
+    private const val MAX_GRANULE = MAX_PACKETS * 5_760L
 }
 
-internal class ByteBuilder {
-    private var buffer = ByteArray(1024)
+internal class ByteBuilder(initialCapacity: Int = 1024) {
+    private var buffer = ByteArray(initialCapacity.coerceAtLeast(1))
     var size = 0
         private set
 

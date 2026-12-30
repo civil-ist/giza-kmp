@@ -6,8 +6,10 @@ import kotlin.math.abs
 import kotlin.math.sin
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -15,6 +17,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import mobi.giza.compose.media.audio.OggOpusReader
+import mobi.giza.compose.media.audio.OggOpusWriter
 import mobi.giza.compose.media.audio.OpusCodecs
 import mobi.giza.compose.media.audio.OpusPcmSource
 import mobi.giza.compose.media.audio.RecordedVoice
@@ -120,7 +123,7 @@ class VoiceAudioJvmTest {
         override fun close() = Unit
     }
 
-    private class FakeAudio(val sink: CollectingSink) : PlatformAudio {
+    private class FakeAudio(val sink: PcmSink) : PlatformAudio {
         override val codecs: OpusCodecs = ConcentusCodecs
         override fun openCapture(onInterrupted: () -> Unit): AudioCapture? = null
         override fun openSink(onInterrupted: () -> Unit): PcmSink = sink
@@ -164,6 +167,53 @@ class VoiceAudioJvmTest {
             assertTrue(withTimeout(10_000) { player.state.first { it.failed } }.failed)
         } finally {
             scope.cancel()
+        }
+    }
+
+    /** A scope like the app's, which records what would otherwise reach the thread's handler. */
+    private class WatchedScope {
+        val escaped = CopyOnWriteArrayList<Throwable>()
+        val scope = CoroutineScope(SupervisorJob() + CoroutineExceptionHandler { _, e -> escaped += e })
+    }
+
+    @Test
+    fun `a packet the decoder refuses fails the playback - nothing escapes the scope`() = runBlocking {
+        // A valid table of contents (two 2.5 ms frames) over a body Concentus calls corrupt: it
+        // passes the container and the packet's sample count, and fails only when decoded.
+        val file = OggOpusWriter(preSkip = 0).apply { repeat(10) { add(byteArrayOf(0x81.toByte(), 0x00), 240) } }.finish()
+        val source = OpusPcmSource(OggOpusReader.read(file), ConcentusCodecs::decoder)
+        assertFailsWith<OggOpusReader.Malformed> { source.read() }
+
+        val watched = WatchedScope()
+        try {
+            val player = VoicePlayer(FakeAudio(CollectingSink()), watched.scope)
+            player.play("corrupt") { file }
+            val state = withTimeout(10_000) { player.state.first { it.failed } }
+            assertEquals(false, state.playing)
+            assertEquals(emptyList(), watched.escaped.toList())
+        } finally {
+            watched.scope.cancel()
+        }
+    }
+
+    @Test
+    fun `an output that fails mid-file fails the playback - nothing escapes the scope`() = runBlocking {
+        val voice = record(tone(1.0, 48_000), 48_000)
+        val failing = object : PcmSink {
+            override val sampleRate = 48_000
+            override fun write(pcm: ShortArray, count: Int) = throw IllegalStateException("the output went away")
+            override fun flush() = Unit
+            override fun close() = Unit
+        }
+        val watched = WatchedScope()
+        try {
+            val player = VoicePlayer(FakeAudio(failing), watched.scope)
+            player.play("a") { voice.bytes }
+            val state = withTimeout(10_000) { player.state.first { it.failed } }
+            assertEquals(false, state.playing)
+            assertEquals(emptyList(), watched.escaped.toList())
+        } finally {
+            watched.scope.cancel()
         }
     }
 }

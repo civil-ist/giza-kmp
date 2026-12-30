@@ -137,5 +137,11 @@ data class ChatAttachment(
 val ChatAttachment.voiceNote: mobi.giza.compose.nostr.media.voice.VoiceNoteMeta?
     get() = mobi.giza.compose.nostr.media.voice.VoiceNoteMeta.parse(durationSeconds?.toString(), waveform)
 
-/** Whether a player can play it: any file whose media type is audio. */
-val ChatAttachment.isAudio: Boolean get() = mediaType.startsWith("audio/")
+/**
+ * Whether the voice player can play it: Ogg Opus, which is all it decodes (docs/voice-messages.md,
+ * D3). Other audio, an MP3 or a voice message another client recorded as M4A, is a file to save.
+ */
+val ChatAttachment.isOggOpus: Boolean
+    get() = mediaType.substringBefore(';').trim().lowercase() in OGG_OPUS_MEDIA_TYPES
+
+private val OGG_OPUS_MEDIA_TYPES = setOf("audio/ogg", "audio/opus")
