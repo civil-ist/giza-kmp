@@ -51,8 +51,8 @@ interface MeshConversationDao {
     )
     suspend fun message(userPublicKey: HexKey, fingerprint: String, messageId: String, isMine: Boolean): MeshConversationMessage?
 
-    @Query("UPDATE MeshConversationMessage SET content = content || :more WHERE id = :id")
-    suspend fun append(id: Long, more: String)
+    @Query("UPDATE MeshConversationMessage SET content = :content, parts = :parts WHERE id = :id")
+    suspend fun setParts(id: Long, content: String, parts: String)
 
     @Query(
         "SELECT * FROM MeshConversationMessage WHERE userPublicKey = :userPublicKey AND fingerprint = :fingerprint " +

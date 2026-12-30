@@ -2,6 +2,8 @@ package mobi.giza.compose.mesh.bitchat
 
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import mobi.giza.compose.database.model.MeshConversation
 import mobi.giza.compose.database.model.MeshConversationMessage
 import mobi.giza.compose.mesh.wire.MeshId
@@ -41,6 +43,9 @@ fun interface BitchatNostrLink {
  * 1. a live Noise session means the mesh;
  * 2. otherwise a mutual favourite means NIP-17 from the nearby key;
  * 3. otherwise the outbox, until one of those becomes true or a day passes.
+ *
+ * Sending runs under one lock, so a line is picked and sent by one caller at a time: a NIP-17 send
+ * still waiting on a relay when a session comes up must not be sent over the mesh as well.
  */
 class BitchatChat(
     private val conversations: BitchatConversations,
@@ -61,7 +66,8 @@ class BitchatChat(
     /** What became of a line the person wrote. */
     enum class Sent { MESH, NOSTR, QUEUED, OUTBOX_FULL }
 
-    private val postsBySender = HashMap<MeshId, ArrayDeque<Long>>()
+    private val postsBySender = LinkedHashMap<MeshId, ArrayDeque<Long>>()
+    private val delivery = Mutex()
 
     // ── Inbound ──
 
@@ -75,7 +81,7 @@ class BitchatChat(
             NoisePayloadType.PRIVATE_MESSAGE -> {
                 val message = decodeOrNull(body) ?: return
                 val inbound = conversations.receive(userPublicKey, peer, message, MeshConversationMessage.TRANSPORT_MESH, Instant.fromEpochMilliseconds(sentAtMs))
-                if (inbound is BitchatConversations.Inbound.Message) mesh.send(peerId, BitchatReceipts.delivered(message.messageId))
+                if (inbound.acknowledged) mesh.send(peerId, BitchatReceipts.delivered(message.messageId))
                 if (inbound is BitchatConversations.Inbound.Favourite) flush(peer.fingerprint)
             }
             NoisePayloadType.DELIVERED, NoisePayloadType.READ_RECEIPT -> {
@@ -86,15 +92,15 @@ class BitchatChat(
     }
 
     /**
-     * A rumor the nearby key received (D14). Filed only when its author is a favourite of ours whose
-     * own verified `[FAVORITED]` named that key, and only when it is a `bitchat1:` embedding;
-     * everything else is dropped, so a stranger can never open a conversation, or a Giza room,
-     * through the nearby key. Returns whether it was filed.
+     * A rumor the nearby key received (D14). Filed only from a mutual favourite: one of ours whose own
+     * verified `[FAVORITED]` named that key and who has not since unfavourited us. Only a `bitchat1:`
+     * embedding; everything else is dropped, so a stranger can never open a conversation, or a Giza
+     * room, through the nearby key. Returns whether it was filed.
      */
     suspend fun onNostrRumor(author: HexKey, content: String, createdAtSeconds: Long): Boolean {
         val embedded = BitchatNostrEmbedding.decode(content) ?: return false
         val conversation = conversations.byNostrKey(userPublicKey, author) ?: return false
-        if (!conversation.favouritedByMe) return false
+        if (!conversation.mutualFavourite) return false
         val peer = conversation.keys()
         when (embedded.type) {
             NoisePayloadType.PRIVATE_MESSAGE -> {
@@ -103,10 +109,8 @@ class BitchatChat(
                     userPublicKey, peer, message, MeshConversationMessage.TRANSPORT_NOSTR,
                     Instant.fromEpochSeconds(createdAtSeconds),
                 )
-                if (inbound is BitchatConversations.Inbound.Message) {
-                    sendOverNostr(conversation, BitchatReceipts.delivered(message.messageId))
-                }
-                return inbound !is BitchatConversations.Inbound.Ignored
+                if (inbound.acknowledged) sendOverNostr(conversation, BitchatReceipts.delivered(message.messageId))
+                return inbound is BitchatConversations.Inbound.Message
             }
             NoisePayloadType.DELIVERED, NoisePayloadType.READ_RECEIPT -> {
                 val id = BitchatReceipts.messageIdOf(embedded.body) ?: return false
@@ -128,24 +132,41 @@ class BitchatChat(
         while (recent.isNotEmpty() && now - recent.first() >= 60_000) recent.removeFirst()
         if (recent.size >= POSTS_PER_MINUTE) return false
         recent.addLast(now)
-        if (postsBySender.size > MAX_TRACKED_SENDERS) postsBySender.entries.removeAll { it.value.isEmpty() }
+        forgetIdleSenders(now)
         val fingerprint = senderNoisePublicKey?.let(BitchatPeerKeys::fingerprintOf)
         return conversations.receiveBroadcast(userPublicKey, senderPeerId, fingerprint, nickname, text, sentAtMs)
     }
 
+    /**
+     * Senders who posted in the last minute stay counted; the rest are forgotten once there are more
+     * than [MAX_TRACKED_SENDERS], and past that the oldest go, so fresh identities cannot grow it.
+     */
+    private fun forgetIdleSenders(now: Long) {
+        if (postsBySender.size <= MAX_TRACKED_SENDERS) return
+        postsBySender.entries.removeAll { it.value.isEmpty() || now - it.value.last() >= 60_000 }
+        val over = postsBySender.size - MAX_TRACKED_SENDERS
+        if (over > 0) postsBySender.keys.take(over).forEach(postsBySender::remove)
+    }
+
     // ── Outbound ──
 
-    /** A line to [fingerprint], on the one leg the rule picks. */
+    /** A line to [fingerprint], queued, then sent on the one leg the rule picks if one is open. */
     suspend fun send(fingerprint: String, text: String): Sent {
         val queued = conversations.queue(userPublicKey, fingerprint, text) ?: return Sent.OUTBOX_FULL
-        return deliver(fingerprint, queued) ?: Sent.QUEUED
+        flush(fingerprint)
+        val now = conversations.mine(userPublicKey, fingerprint, queued.messageId)
+        return when {
+            now == null || now.state == MeshConversationMessage.QUEUED -> Sent.QUEUED
+            now.transport == MeshConversationMessage.TRANSPORT_NOSTR -> Sent.NOSTR
+            else -> Sent.MESH
+        }
     }
 
     /** Sends what waits for [fingerprint] if a leg is open now, and a favourite notice not yet sent. */
-    suspend fun flush(fingerprint: String) {
-        val conversation = conversations.conversation(userPublicKey, fingerprint) ?: return
-        if (conversation.blocked) return
-        val peerId = BitchatPeerKeys.peerIdOf(fingerprint) ?: return
+    suspend fun flush(fingerprint: String) = delivery.withLock {
+        val conversation = conversations.conversation(userPublicKey, fingerprint) ?: return@withLock
+        if (conversation.blocked) return@withLock
+        val peerId = BitchatPeerKeys.peerIdOf(fingerprint) ?: return@withLock
         if (!mesh.hasSession(peerId) && mesh.inRange(peerId)) mesh.openSession(peerId)
         notifyFavourite(conversation)
         for (line in conversations.outbox(userPublicKey, fingerprint)) {
@@ -159,9 +180,9 @@ class BitchatChat(
 
     /** Favourites or unfavourites [fingerprint], and tells them on whichever leg is open. */
     suspend fun setFavourite(fingerprint: String, on: Boolean) {
-        val conversation = conversations.setFavourite(userPublicKey, fingerprint, on) ?: return
-        notifyFavourite(conversation)
-        if (on) flush(fingerprint)
+        conversations.setFavourite(userPublicKey, fingerprint, on) ?: return
+        // flush sends the notice, from the conversation as it reads under the lock.
+        flush(fingerprint)
     }
 
     /** Marks theirs read up to [upToId], and sends read receipts where a leg is open; none wait. */
@@ -249,6 +270,10 @@ class BitchatChat(
     }
 
     private fun MeshConversation.keys() = BitchatPeerKeys(noisePublicKey.hexToByteArray(), signingPublicKey?.hexToByteArray(), nickname)
+
+    /** A message filed now, or one already here whose sender may not have had our receipt. */
+    private val BitchatConversations.Inbound.acknowledged: Boolean
+        get() = this is BitchatConversations.Inbound.Message || this == BitchatConversations.Inbound.Duplicate
 
     companion object {
         /** Under bitchat's compression threshold, so a post goes uncompressed (D15). */

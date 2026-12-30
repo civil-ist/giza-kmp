@@ -4,6 +4,11 @@ import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
 import fr.acinq.bitcoin.Crypto
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.Json
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.model.MeshBroadcast
 import mobi.giza.compose.database.model.MeshConversation
@@ -38,6 +43,10 @@ class BitchatPeerKeys(noisePublicKey: ByteArray, signingPublicKey: ByteArray?, v
  * The bitchat conversations and the public channel, over [MeshConversationDao]
  * (docs/bluetooth-mesh.md, D14, D15): what arrives, what is queued, and what each line's state is.
  * No transport here: [BitchatChat] decides how a line travels. Nothing here touches Giza's rooms.
+ *
+ * Every write runs under one lock. Most of them read a row and write it back whole, so two at once
+ * could undo each other: a line queued while a block commits must not write the conversation back
+ * unblocked, and a message must not be filed after the block that should have stopped it.
  */
 class BitchatConversations(
     private val database: GizaDatabase,
@@ -46,6 +55,7 @@ class BitchatConversations(
     private val retentionSeconds: suspend (HexKey) -> Long = { 0 },
 ) {
     private val dao get() = database.meshConversationDao()
+    private val writes = Mutex()
 
     sealed interface Inbound {
         /** A line to show, new or grown by a later part. */
@@ -54,7 +64,10 @@ class BitchatConversations(
         /** Their favourite or unfavourite, applied to the conversation; no line. */
         class Favourite(val conversation: MeshConversation) : Inbound
 
-        /** Already here, blocked, or a favourite that did not verify. */
+        /** Already here: acknowledged again, since their copy of our receipt may have been lost. */
+        data object Duplicate : Inbound
+
+        /** Blocked, too large, or a favourite that did not verify. */
         data object Ignored : Inbound
     }
 
@@ -70,7 +83,9 @@ class BitchatConversations(
     fun observeBroadcasts(userPublicKey: HexKey): Flow<List<MeshBroadcast>> = dao.observeBroadcasts(userPublicKey)
 
     /** The conversation with [peer], made if this is the first time; its nickname and keys kept fresh. */
-    suspend fun ensure(userPublicKey: HexKey, peer: BitchatPeerKeys): MeshConversation {
+    suspend fun ensure(userPublicKey: HexKey, peer: BitchatPeerKeys): MeshConversation = writes.withLock { ensureLocked(userPublicKey, peer) }
+
+    private suspend fun ensureLocked(userPublicKey: HexKey, peer: BitchatPeerKeys): MeshConversation {
         val at = now()
         val existing = dao.get(userPublicKey, peer.fingerprint)
         val fresh = existing?.copy(
@@ -96,8 +111,9 @@ class BitchatConversations(
 
     /**
      * A private message from [peer] over [transport]. A favourite is verified against [peer]'s own
-     * Noise key, so a relayed or forwarded notice for someone else binds nothing. A later part of a
-     * split message (`id#2` …) grows the first part's line.
+     * Noise key, so a relayed or forwarded notice for someone else binds nothing. The parts of a split
+     * message (`id`, `id#2` …) are one line, filed by part number: each counts once, in order, and
+     * whichever comes first starts the line.
      */
     suspend fun receive(
         userPublicKey: HexKey,
@@ -105,25 +121,22 @@ class BitchatConversations(
         message: BitchatPrivateMessage,
         transport: String,
         sentAt: Instant,
-    ): Inbound {
-        if (isBlocked(userPublicKey, peer.fingerprint)) return Inbound.Ignored
-        val conversation = ensure(userPublicKey, peer)
+    ): Inbound = writes.withLock {
+        if (dao.get(userPublicKey, peer.fingerprint)?.blocked == true) return@withLock Inbound.Ignored
+        val conversation = ensureLocked(userPublicKey, peer)
         if (message.content.startsWith(FAVORITE_PREFIX) || BitchatFavorites.isUnfavorite(message.content)) {
-            return favourite(conversation, peer, message.content)
+            return@withLock favourite(conversation, peer, message.content)
         }
-        val part = PART.matchEntire(message.messageId)
-        if (part != null && (part.groupValues[2].toIntOrNull() ?: 0) >= 2) {
-            val first = dao.message(userPublicKey, peer.fingerprint, part.groupValues[1], isMine = false)
-            if (first != null) {
-                dao.append(first.id, message.content)
-                return Inbound.Message(conversation, first.copy(content = first.content + message.content), isNew = false)
-            }
-        }
+        val split = PART.matchEntire(message.messageId)?.let { m -> m.groupValues[2].toIntOrNull()?.takeIf { it >= 2 }?.let { m.groupValues[1] to it } }
+        val (baseId, number) = split ?: (message.messageId to 1)
+        val existing = dao.message(userPublicKey, peer.fingerprint, baseId, isMine = false)
+        if (existing != null) return@withLock addPart(conversation, existing, number, message.content)
         val at = now()
+        val parts = if (split != null) mapOf(number to message.content) else null
         val row = MeshConversationMessage(
             userPublicKey = userPublicKey,
             fingerprint = peer.fingerprint,
-            messageId = message.messageId,
+            messageId = baseId,
             isMine = false,
             content = message.content,
             state = MeshConversationMessage.RECEIVED,
@@ -131,12 +144,24 @@ class BitchatConversations(
             sentAt = sentAt,
             createdAt = at,
             expiresAt = expiryFor(userPublicKey, at),
+            parts = parts?.let(::encodeParts),
         )
         val id = dao.insertMessage(row)
-        if (id == -1L) return Inbound.Ignored
+        if (id == -1L) return@withLock Inbound.Duplicate
         val touched = conversation.copy(lastMessageAt = at, updatedAt = at)
         dao.upsert(touched)
-        return Inbound.Message(touched, row.copy(id = id), isNew = true)
+        Inbound.Message(touched, row.copy(id = id), isNew = true)
+    }
+
+    /** Part [number] of a line already here; a part it has is a duplicate, and past the caps it is refused. */
+    private suspend fun addPart(conversation: MeshConversation, line: MeshConversationMessage, number: Int, text: String): Inbound {
+        val parts = line.parts?.let(::decodeParts) ?: mapOf(1 to line.content)
+        if (number in parts) return Inbound.Duplicate
+        val grown = parts + (number to text)
+        val content = grown.toSortedMap().values.joinToString("")
+        if (grown.size > MAX_PARTS || content.length > MAX_ASSEMBLED_CHARS) return Inbound.Ignored
+        dao.setParts(line.id, content, encodeParts(grown))
+        return Inbound.Message(conversation, line.copy(content = content, parts = encodeParts(grown)), isNew = false)
     }
 
     private suspend fun favourite(conversation: MeshConversation, peer: BitchatPeerKeys, content: String): Inbound {
@@ -152,11 +177,11 @@ class BitchatConversations(
     }
 
     /** Their delivered or read receipt for one of ours; a part's receipt counts for the message. */
-    suspend fun receipt(userPublicKey: HexKey, fingerprint: String, messageId: String, read: Boolean): Boolean {
-        if (isBlocked(userPublicKey, fingerprint)) return false
+    suspend fun receipt(userPublicKey: HexKey, fingerprint: String, messageId: String, read: Boolean): Boolean = writes.withLock {
+        if (dao.get(userPublicKey, fingerprint)?.blocked == true) return@withLock false
         val id = PART.matchEntire(messageId)?.groupValues?.get(1) ?: messageId
         val state = if (read) MeshConversationMessage.READ else MeshConversationMessage.DELIVERED
-        return dao.advance(userPublicKey, fingerprint, id, state, rank(state), transport = null) > 0
+        dao.advance(userPublicKey, fingerprint, id, state, rank(state), transport = null) > 0
     }
 
     /**
@@ -164,10 +189,10 @@ class BitchatConversations(
      * peer (D14), so the screen can say so instead of dropping it.
      */
     @OptIn(ExperimentalUuidApi::class)
-    suspend fun queue(userPublicKey: HexKey, fingerprint: String, content: String): MeshConversationMessage? {
-        val conversation = dao.get(userPublicKey, fingerprint) ?: return null
-        if (conversation.blocked) return null
-        if (dao.countQueued(userPublicKey, fingerprint) >= OUTBOX_LIMIT) return null
+    suspend fun queue(userPublicKey: HexKey, fingerprint: String, content: String): MeshConversationMessage? = writes.withLock {
+        val conversation = dao.get(userPublicKey, fingerprint) ?: return@withLock null
+        if (conversation.blocked) return@withLock null
+        if (dao.countQueued(userPublicKey, fingerprint) >= OUTBOX_LIMIT) return@withLock null
         val at = now()
         val row = MeshConversationMessage(
             userPublicKey = userPublicKey,
@@ -182,10 +207,14 @@ class BitchatConversations(
         )
         val id = dao.insertMessage(row)
         dao.upsert(conversation.copy(lastMessageAt = at, updatedAt = at))
-        return row.copy(id = id)
+        row.copy(id = id)
     }
 
-    suspend fun sent(userPublicKey: HexKey, fingerprint: String, messageId: String, transport: String) {
+    /** One of ours, by its id, as it stands now. */
+    suspend fun mine(userPublicKey: HexKey, fingerprint: String, messageId: String): MeshConversationMessage? =
+        dao.message(userPublicKey, fingerprint, messageId, isMine = true)
+
+    suspend fun sent(userPublicKey: HexKey, fingerprint: String, messageId: String, transport: String) = writes.withLock {
         dao.advance(userPublicKey, fingerprint, messageId, MeshConversationMessage.SENT, rank(MeshConversationMessage.SENT), transport)
     }
 
@@ -201,8 +230,8 @@ class BitchatConversations(
     }
 
     /** Blocking also forgets their public posts; unblocking shows nothing that was missed. */
-    suspend fun setBlocked(userPublicKey: HexKey, peer: BitchatPeerKeys, on: Boolean) {
-        val conversation = ensure(userPublicKey, peer)
+    suspend fun setBlocked(userPublicKey: HexKey, peer: BitchatPeerKeys, on: Boolean) = writes.withLock {
+        val conversation = ensureLocked(userPublicKey, peer)
         dao.upsert(conversation.copy(blocked = on, updatedAt = now()))
         if (on) dao.deleteBroadcastsFrom(userPublicKey, peer.fingerprint)
     }
@@ -213,19 +242,19 @@ class BitchatConversations(
     }
 
     /** Theirs up to [upToId] that the person has now seen, marked read; returned for read receipts. */
-    suspend fun markRead(userPublicKey: HexKey, fingerprint: String, upToId: Long): List<MeshConversationMessage> {
+    suspend fun markRead(userPublicKey: HexKey, fingerprint: String, upToId: Long): List<MeshConversationMessage> = writes.withLock {
         dao.markRead(userPublicKey, fingerprint, upToId)
         val unread = dao.unreadTheirs(userPublicKey, fingerprint, upToId)
         if (unread.isNotEmpty()) dao.markTheirsRead(unread.map { it.id })
-        return unread
+        unread
     }
 
     // ── The public channel (D15) ──
 
     /** A verified post; false for a blocked sender or one already here. */
-    suspend fun receiveBroadcast(userPublicKey: HexKey, senderPeerId: MeshId, senderFingerprint: String?, nickname: String, content: String, sentAtMs: Long): Boolean {
-        if (senderFingerprint != null && isBlocked(userPublicKey, senderFingerprint)) return false
-        return dao.insertBroadcast(
+    suspend fun receiveBroadcast(userPublicKey: HexKey, senderPeerId: MeshId, senderFingerprint: String?, nickname: String, content: String, sentAtMs: Long): Boolean = writes.withLock {
+        if (senderFingerprint != null && dao.get(userPublicKey, senderFingerprint)?.blocked == true) return@withLock false
+        dao.insertBroadcast(
             MeshBroadcast(
                 userPublicKey = userPublicKey, senderPeerId = senderPeerId.hex, senderFingerprint = senderFingerprint,
                 nickname = nickname, content = content, isMine = false, sentAtMs = sentAtMs, receivedAt = now(),
@@ -233,7 +262,7 @@ class BitchatConversations(
         ) != -1L
     }
 
-    suspend fun recordPost(userPublicKey: HexKey, ourPeerId: MeshId, nickname: String, content: String, sentAtMs: Long) {
+    suspend fun recordPost(userPublicKey: HexKey, ourPeerId: MeshId, nickname: String, content: String, sentAtMs: Long) = writes.withLock {
         dao.insertBroadcast(
             MeshBroadcast(
                 userPublicKey = userPublicKey, senderPeerId = ourPeerId.hex, senderFingerprint = null,
@@ -243,7 +272,7 @@ class BitchatConversations(
     }
 
     /** Expired copies go, queued lines older than a day fail, and the public channel keeps a day. */
-    suspend fun sweep() {
+    suspend fun sweep() = writes.withLock {
         val at = now()
         dao.deleteExpiredMessages(at)
         dao.failQueuedBefore(at - OUTBOX_KEEPS)
@@ -251,11 +280,11 @@ class BitchatConversations(
         dao.trimBroadcasts(BROADCAST_CAP)
     }
 
-    private suspend fun update(userPublicKey: HexKey, fingerprint: String, change: (MeshConversation) -> MeshConversation): MeshConversation? {
-        val existing = dao.get(userPublicKey, fingerprint) ?: return null
+    private suspend fun update(userPublicKey: HexKey, fingerprint: String, change: (MeshConversation) -> MeshConversation): MeshConversation? = writes.withLock {
+        val existing = dao.get(userPublicKey, fingerprint) ?: return@withLock null
         val updated = change(existing)
         if (updated != existing) dao.upsert(updated.copy(updatedAt = now()))
-        return updated
+        updated
     }
 
     private suspend fun expiryFor(userPublicKey: HexKey, at: Instant): Instant? =
@@ -268,6 +297,16 @@ class BitchatConversations(
         const val BROADCAST_CAP: Int = 1_000
         private const val FAVORITE_PREFIX = "[FAVORITED]"
         private val PART = Regex("^(.+)#(\\d+)$")
+
+        /** bitchat splits at 255 bytes a part; this is a long letter, and far past anything it sends. */
+        const val MAX_PARTS: Int = 64
+        const val MAX_ASSEMBLED_CHARS: Int = 16_384
+        private val partsJson = Json
+        private val partsSerializer = MapSerializer(Int.serializer(), String.serializer())
+
+        internal fun encodeParts(parts: Map<Int, String>): String = partsJson.encodeToString(partsSerializer, parts)
+
+        internal fun decodeParts(json: String): Map<Int, String> = runCatching { partsJson.decodeFromString(partsSerializer, json) }.getOrDefault(emptyMap())
 
         internal fun rank(state: String): Int = when (state) {
             MeshConversationMessage.QUEUED, MeshConversationMessage.FAILED -> 0

@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 77,
-    "identityHash": "f549854da3e94d5f0e03edf67db43db2",
+    "identityHash": "6aaf15ee60a8f0b6f26cf7b415fa91db",
     "entities": [
       {
         "tableName": "BroadcastNostrEventReceipt",
@@ -5819,7 +5819,7 @@
       },
       {
         "tableName": "MeshConversationMessage",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `userPublicKey` TEXT NOT NULL, `fingerprint` TEXT NOT NULL, `messageId` TEXT NOT NULL, `isMine` INTEGER NOT NULL, `content` TEXT NOT NULL, `state` TEXT NOT NULL, `transport` TEXT, `sentAt` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL, `expiresAt` INTEGER, FOREIGN KEY(`userPublicKey`, `fingerprint`) REFERENCES `MeshConversation`(`userPublicKey`, `fingerprint`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `userPublicKey` TEXT NOT NULL, `fingerprint` TEXT NOT NULL, `messageId` TEXT NOT NULL, `isMine` INTEGER NOT NULL, `content` TEXT NOT NULL, `state` TEXT NOT NULL, `transport` TEXT, `sentAt` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL, `expiresAt` INTEGER, `parts` TEXT, FOREIGN KEY(`userPublicKey`, `fingerprint`) REFERENCES `MeshConversation`(`userPublicKey`, `fingerprint`) ON UPDATE NO ACTION ON DELETE CASCADE )",
         "fields": [
           {
             "fieldPath": "id",
@@ -5884,6 +5884,11 @@
             "fieldPath": "expiresAt",
             "columnName": "expiresAt",
             "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "parts",
+            "columnName": "parts",
+            "affinity": "TEXT"
           }
         ],
         "primaryKey": {
@@ -10065,7 +10070,7 @@
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'f549854da3e94d5f0e03edf67db43db2')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '6aaf15ee60a8f0b6f26cf7b415fa91db')"
     ]
   }
 }

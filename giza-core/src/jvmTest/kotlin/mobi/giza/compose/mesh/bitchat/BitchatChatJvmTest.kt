@@ -4,7 +4,13 @@ import androidx.room3.Room
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.StandardTestDispatcher
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
 import mobi.giza.compose.database.model.MeshConversationMessage
@@ -255,7 +261,10 @@ class BitchatChatJvmTest {
         chat.flushAll()
         assertEquals(listOf(NoisePayloadType.PRIVATE_MESSAGE), mesh.sentTypes(carol.peerId))
         assertEquals(MeshConversationMessage.SENT, lines(carol.fingerprint).single().state)
-        assertEquals(1, nostr.sent.size)
+        // Over NIP-17 went bob's line and our pending favourite notice to him; nothing to carol.
+        val lineTexts = nostr.sent.map { BitchatPrivateMessage.decode(BitchatNostrEmbedding.decode(it.second)!!.body).content }
+        assertEquals(listOf("over the internet"), lineTexts.filterNot { it.startsWith("[FAVORITED]") })
+        assertTrue(nostr.sent.all { it.first == bob.nearby.pubKey.toHexKey() })
     }
 
     @Test
@@ -290,6 +299,128 @@ class BitchatChatJvmTest {
         // Not a NIP-17 rumor of any other kind either.
         assertFalse(chat.onNostrRumor(bob.nearby.pubKey.toHexKey(), "plain text", now.epochSeconds))
         assertTrue(db.chatRoomDao().getChatRoomListByUserPublicKey(me).isEmpty())
+        // Once bob unfavourites us, his nearby key opens nothing either.
+        chat.onMeshPayload(bob.keys, NoisePayloadType.PRIVATE_MESSAGE, pm("U1", BitchatFavorites.unfavorited(bob.nearby.pubKey.toHexKey())), 0)
+        val later = BitchatNostrEmbedding.encode(bob.peerId, ours.peerId, now.toEpochMilliseconds(), BitchatPrivateMessage("S2", "after").toPlaintext())
+        assertFalse(chat.onNostrRumor(bob.nearby.pubKey.toHexKey(), later, now.epochSeconds))
+        assertEquals(listOf("hello"), lines(bob.fingerprint).map { it.content })
+    }
+
+    @Test
+    fun `split parts count once each, read in order however they come, and are acknowledged again when repeated`() = runBlocking<Unit> {
+        seedProfile()
+        val bob = Stock("bob")
+        // The third part first, then the second, then the first, then all three again, as a sender
+        // retrying from the first part would.
+        for (id in listOf("B#3", "B#2", "B", "B#3", "B#2", "B")) {
+            val text = when (id) { "B" -> "one "; "B#2" -> "two "; else -> "three" }
+            chat.onMeshPayload(bob.keys, NoisePayloadType.PRIVATE_MESSAGE, pm(id, text), now.toEpochMilliseconds())
+        }
+        val line = lines(bob.fingerprint).single()
+        assertEquals("one two three", line.content)
+        assertEquals("B", line.messageId)
+        // Every arrival is acknowledged, repeats included: our first receipt may be the one that was lost.
+        assertEquals(6, mesh.sentTypes(bob.peerId).count { it == NoisePayloadType.DELIVERED })
+    }
+
+    @Test
+    fun `parts past the cap are refused rather than growing a line without end`() = runBlocking<Unit> {
+        seedProfile()
+        val bob = Stock("bob")
+        chat.onMeshPayload(bob.keys, NoisePayloadType.PRIVATE_MESSAGE, pm("C", "x"), 0)
+        for (n in 2..BitchatConversations.MAX_PARTS + 10) {
+            chat.onMeshPayload(bob.keys, NoisePayloadType.PRIVATE_MESSAGE, pm("C#$n", "x"), 0)
+        }
+        assertEquals(BitchatConversations.MAX_PARTS, lines(bob.fingerprint).single().content.length)
+    }
+
+    @Test
+    fun `a block that lands while a line is being queued stays a block`() = runBlocking<Unit> {
+        seedProfile()
+        val bob = Stock("bob")
+        val inQueue = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        var gate = true
+        // The disappearing policy is read inside queue(), after the conversation row: a latch there
+        // holds queue() at the point where a stale row would later be written back.
+        val gated = BitchatConversations(db, { now }, { if (gate) { gate = false; inQueue.complete(Unit); release.await() }; 86_400 })
+        gated.ensure(me, bob.keys)
+        val queuing = async { gated.queue(me, bob.fingerprint, "before the block") }
+        inQueue.await()
+        val blocking = async { gated.setBlocked(me, bob.keys, true) }
+        yield()
+        release.complete(Unit)
+        queuing.await()
+        blocking.await()
+        assertTrue(assertNotNull(gated.conversation(me, bob.fingerprint)).blocked, "the queue wrote back an unblocked row")
+        assertNull(gated.queue(me, bob.fingerprint, "after the block"))
+    }
+
+    @Test
+    fun `a line on its way over NIP-17 is not also sent over a session that comes up meanwhile`() = runTest {
+        // On the test's scheduler, database included, so runCurrent() takes the flush as far as it
+        // can go: without the delivery lock that is all the way to a second send over the mesh.
+        val holder = mobi.giza.compose.database.crypto.DatabaseSecretCipherHolder(mobi.giza.compose.security.DatabaseSecretKeySource.EphemeralForTest)
+        val tdb = Room.inMemoryDatabaseBuilder<GizaDatabase>()
+            .setDriver(mobi.giza.compose.database.builder.SecureDeleteDriver(androidx.sqlite.driver.bundled.BundledSQLiteDriver()))
+            .addCallback(object : androidx.room3.RoomDatabase.Callback() {
+                override suspend fun onOpen(connection: androidx.sqlite.SQLiteConnection) = holder.onDatabaseOpen(connection)
+            })
+            .setQueryCoroutineContext(StandardTestDispatcher(testScheduler))
+            .build()
+            .also { it.attachSecretCipherHolder(holder) }
+        try {
+            val id = me.take(63) + "e"
+            tdb.nostrEventDao().upsert(NostrEvent(id = id, pubKey = me, kind = 0, tags = emptyArray(), content = "{}", sig = "0".repeat(128)))
+            tdb.profileDao().upsert(Profile(publicKey = me, userName = "me", nostrEventId = id))
+            val tconversations = BitchatConversations(tdb, { now }, { 0 })
+            val bob = Stock("bob")
+            tconversations.ensure(me, bob.keys)
+            val relayAnswers = CompletableDeferred<Unit>()
+            val lineSends = ArrayList<String>()
+            val slowNostr = BitchatNostrLink { _, content, _ ->
+                val body = BitchatPrivateMessage.decode(BitchatNostrEmbedding.decode(content)!!.body).content
+                if (!body.startsWith("[")) {
+                    relayAnswers.await()
+                    lineSends += body
+                }
+                true
+            }
+            val tmesh = FakeMesh()
+            val slowChat = BitchatChat(
+                tconversations, me, ours.peerId, ours.noise.publicKey, ours.signing.publicKey, "peer-abcde",
+                nearbySecret, tmesh, slowNostr, nowMs = { now.toEpochMilliseconds() },
+            )
+            slowChat.onMeshPayload(bob.keys, NoisePayloadType.PRIVATE_MESSAGE, pm("F1", bob.favourite()), 0)
+            tconversations.setFavourite(me, bob.fingerprint, true)
+            tmesh.sent.clear()
+
+            val sending = async { slowChat.send(bob.fingerprint, "one leg only") }
+            runCurrent() // as far as the relay, which has not answered
+            assertTrue(lineSends.isEmpty())
+            // bob comes into range and a session is established, which flushes, while the relay is slow.
+            tmesh.sessions += bob.peerId
+            val flushing = async { slowChat.flush(bob.fingerprint) }
+            runCurrent()
+            relayAnswers.complete(Unit)
+            assertEquals(BitchatChat.Sent.NOSTR, sending.await())
+            flushing.await()
+            assertEquals(listOf("one leg only"), lineSends)
+            assertTrue(tmesh.sentTypes(bob.peerId).none { it == NoisePayloadType.PRIVATE_MESSAGE }, "the same line went over the mesh as well")
+        } finally {
+            tdb.close()
+        }
+    }
+
+    @Test
+    fun `fresh identities posting cannot grow the per-sender count without end`() = runBlocking<Unit> {
+        seedProfile()
+        repeat(2_000) { i ->
+            val id = MeshId.fit(byteArrayOf((i shr 8).toByte(), i.toByte(), 7))
+            chat.onPublicPost(id, null, "spam$i", "post".encodeToByteArray(), now.toEpochMilliseconds())
+        }
+        val tracked = BitchatChat::class.java.getDeclaredField("postsBySender").apply { isAccessible = true }.get(chat) as Map<*, *>
+        assertTrue(tracked.size <= 513, "tracking ${tracked.size} senders")
     }
 
     @Test

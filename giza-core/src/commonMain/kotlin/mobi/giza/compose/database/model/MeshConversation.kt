@@ -93,6 +93,12 @@ data class MeshConversationMessage(
     val createdAt: Instant,
     /** The person's disappearing policy, on Giza's copy only: bitchat has no expiry (D14). */
     val expiresAt: Instant? = null,
+    /**
+     * Theirs, when it came split (`id`, `id#2` …): each part's text by its number, as JSON, so a part
+     * repeated is not added twice, parts out of order still read in order, and a later part that came
+     * first still has a line. [content] is always these joined. Null for a line that came whole.
+     */
+    val parts: String? = null,
 ) {
     companion object {
         const val QUEUED = "queued"
