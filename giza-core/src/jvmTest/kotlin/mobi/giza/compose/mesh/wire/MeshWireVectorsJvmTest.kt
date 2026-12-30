@@ -96,6 +96,7 @@ class MeshWireVectorsJvmTest {
                 "peer_state_tlv" -> checkPeerState(input, exp, ctx)
                 "noise_payload" -> checkNoisePayload(input, exp, name, ctx)
                 "fragment_payload" -> checkFragments(input, exp, ctx)
+                "private_message_tlv" -> checkPrivateMessage(input, exp, name, ctx)
                 in DEFERRED -> Unit
                 else -> fail("$ctx: unknown vector kind")
             }
@@ -209,6 +210,36 @@ class MeshWireVectorsJvmTest {
         assertEquals(exp["capabilities"]?.takeUnless { it is JsonNull }?.u64(), d.capabilities?.raw, ctx)
         assertEquals(optRoute(exp["direct_neighbors"]), d.directNeighbors, ctx)
         assertEquals(exp["bridge_geohash"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.content, d.bridgeGeohash, ctx)
+    }
+
+    private fun checkPrivateMessage(input: JsonObject, exp: JsonObject, name: String, ctx: String) {
+        val bytes = input["bytes"] ?: input["encoded"]
+        if (bytes != null) {
+            val decodes = exp.getValue("decodes").jsonPrimitive.boolean
+            if (name.contains("unknown_tlv")) {
+                // Deliberate, as Sonar: both stock decoders reject an unknown TLV; this one skips it,
+                // so a Sonar that takes Giza for Sonar can still be read (D14).
+                assertTrue(!decodes, ctx)
+                assertEquals("m1", mobi.giza.compose.mesh.bitchat.BitchatPrivateMessage.decode(hex(bytes)).messageId, ctx)
+                return
+            }
+            if (!decodes) {
+                assertFailsWith<MeshWireException>(ctx) { mobi.giza.compose.mesh.bitchat.BitchatPrivateMessage.decode(hex(bytes)) }
+                return
+            }
+            val d = mobi.giza.compose.mesh.bitchat.BitchatPrivateMessage.decode(hex(bytes))
+            assertEquals(exp.str("message_id"), d.messageId, ctx)
+            assertEquals(exp.str("content"), d.content, ctx)
+            return
+        }
+        val message = mobi.giza.compose.mesh.bitchat.BitchatPrivateMessage(input.str("message_id"), input.str("content"))
+        val expected = opt(exp["encoded"])
+        if (expected == null) {
+            assertFailsWith<MeshWireException>("$ctx: upstream refused") { message.encode() }
+            return
+        }
+        assertContentEquals(expected, message.encode(), ctx)
+        assertEquals(message, mobi.giza.compose.mesh.bitchat.BitchatPrivateMessage.decode(expected), ctx)
     }
 
     private fun checkNoisePayload(input: JsonObject, exp: JsonObject, name: String, ctx: String) {
@@ -356,7 +387,7 @@ class MeshWireVectorsJvmTest {
     }
 
     private companion object {
-        /** Codecs that later phases add (Phase 8: bitchat private messages and files). */
-        val DEFERRED = setOf("private_message_tlv", "file_packet_tlv")
+        /** Files over the mesh are listed under "Later" in docs/bluetooth-mesh.md. */
+        val DEFERRED = setOf("file_packet_tlv")
     }
 }

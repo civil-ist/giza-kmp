@@ -877,6 +877,36 @@ D14 and D15. It is two PRs: 8a is the engine and storage, 8b the screens.
     until check 10 is resolved.
   - Each new room kind gets loading, empty, error and loaded states.
 
+**Built so far: the 8a codecs**, in `mesh/bitchat/`, with no storage, runtime or screens yet:
+
+- `BitchatPrivateMessage`. The legacy encoding, refusing a field over 255 bytes as both clients
+  do. A tolerant decode reads Sonar's two-byte forms and reply parents, and skips unknown TLVs.
+  `splitForLegacy` follows Sonar's rule.
+- `BitchatReceipts`.
+- `BitchatFavorites`: `[FAVORITED]:npub:k:s:b`, signed with BIP-340 by the nearby key and
+  verified against the session's Noise key.
+- `BitchatNostrEmbedding`: the `bitchat1:` content.
+- `BitchatLegacyEnvelope`, which opens a stock client's `v2:` seal or wrap. The secret is the
+  33-byte compressed ECDH point, put through HKDF-SHA256 with an empty salt and info `nip44-v2`,
+  into XChaCha20-Poly1305; both liftings of an x-only sender key are tried.
+
+Tests:
+
+- `MeshWireVectorsJvmTest` now replays both clients' `private_message_tlv` vectors, with Sonar's one
+  deliberate divergence: an unknown TLV is skipped, not refused.
+- `BitchatMessagesJvmTest` covers splitting, Sonar's long fields, receipts, a favourite and its
+  forgeries, and the embedding.
+- The legacy envelope is tested only against its own sealer. No upstream vector exists for it, so
+  the device run with a stock client is what confirms it.
+
+**Still to build in Phase 8:**
+
+- **8a storage and runtime.** Schema 76; the third envelope (`ChatMessage.meshMessageId`, the
+  mesh `ChatRoom` type, `MeshConversation`, `MeshBroadcast`); the nearby key and its kind 1059
+  subscription; routing on ingest; one-leg transport choice; the bitchat outbox; and signed `0x02`
+  posts.
+- **8b screens.**
+
 ### Phase 9: a nearby contact's internet
 
 D10. The gateway preference, uplink of carried events to the right relays, the loop rules, and
