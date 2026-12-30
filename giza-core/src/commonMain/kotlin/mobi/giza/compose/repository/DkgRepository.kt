@@ -9,6 +9,7 @@ import mobi.giza.compose.database.model.GroupSignedEvent
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.database.model.intermdiate.LocalFrostSigningSession
 import mobi.giza.compose.database.model.types.DkgApprovalStep
+import mobi.giza.compose.managers.CeremonyLeadership
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
@@ -96,6 +97,23 @@ interface DkgRepository {
 
     /** What the ritual is waiting on this device's owner for, if anything. */
     suspend fun pendingApproval(session: DkgSession): DkgApprovalStep?
+
+    /** Whether this linked device leads ChillDKG ceremonies for [userPublicKey], or observes passively. */
+    suspend fun ceremonyLeadership(
+        userPublicKey: HexKey,
+        dkgSessionId: String? = null,
+    ): CeremonyLeadership = CeremonyLeadership.Leader(
+        leaderSlot = null,
+        leaderLabel = null,
+        isSingleDevice = true,
+        reason = CeremonyLeadership.Leader.Reason.SINGLE_DEVICE,
+    )
+
+    /** Whether this device may abandon [dkgSessionId] (leader, or surviving roster leader when pinned leader was unlinked). */
+    suspend fun canAbandonCeremony(
+        userPublicKey: HexKey,
+        dkgSessionId: String,
+    ): Boolean = ceremonyLeadership(userPublicKey, dkgSessionId).isLeader
 
     /** Agrees to one step, letting the ritual publish it and run on. */
     suspend fun approve(

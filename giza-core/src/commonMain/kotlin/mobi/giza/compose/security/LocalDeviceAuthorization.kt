@@ -4,6 +4,8 @@ enum class LocalAuthorizationAction {
     START_LINKING,
     APPROVE_LINK,
     REMOVE_DEVICE,
+    ALLOW_REMOTE_SIGNING,
+    CONFIRM_REMOTE_SIGNING,
 }
 
 sealed interface LocalAuthorizationResult {

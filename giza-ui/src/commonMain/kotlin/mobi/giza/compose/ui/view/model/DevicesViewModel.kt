@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
+import com.vitorpamplona.quartz.nip01Core.signers.SignerExceptions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
@@ -23,6 +24,7 @@ import mobi.giza.compose.GizaRuntime
 import mobi.giza.compose.getPlatform
 import mobi.giza.compose.identity.Identity
 import mobi.giza.compose.managers.DeviceGroupSnapshot
+import mobi.giza.compose.managers.DeviceUnlinkReason
 import mobi.giza.compose.security.DatabaseStateRollbackException
 import mobi.giza.compose.security.LocalAuthorizationAction
 import mobi.giza.compose.security.LocalAuthorizationRequest
@@ -196,7 +198,44 @@ class DevicesViewModel(
         authTitle: String,
         authSubtitle: String,
     ) {
-        viewModelScope.launch { removeDevice(slot, authorizer, authTitle, authSubtitle) }
+        launchRemoveDevice(slot, DeviceUnlinkReason.THIN_DEVICE, authorizer, authTitle, authSubtitle)
+    }
+
+    fun launchRemoveDevice(
+        slot: HexKey,
+        reason: DeviceUnlinkReason,
+        authorizer: LocalDeviceAuthorizer,
+        authTitle: String,
+        authSubtitle: String,
+    ) {
+        viewModelScope.launch { removeDevice(slot, reason, authorizer, authTitle, authSubtitle) }
+    }
+
+    fun launchSetAllowRemoteFrostApproval(
+        slot: HexKey,
+        allowed: Boolean,
+        authorizer: LocalDeviceAuthorizer,
+        authTitle: String,
+        authSubtitle: String,
+    ) {
+        viewModelScope.launch { setAllowRemoteFrostApproval(slot, allowed, authorizer, authTitle, authSubtitle) }
+    }
+
+    fun launchConfirmPendingRemoteFrostSigning(
+        requestId: HexKey,
+        authorizer: LocalDeviceAuthorizer,
+        authTitle: String,
+        authSubtitle: String,
+    ) {
+        viewModelScope.launch { confirmPendingRemoteFrostSigning(requestId, authorizer, authTitle, authSubtitle) }
+    }
+
+    fun launchRejectPendingRemoteFrostSigning(requestId: HexKey) {
+        viewModelScope.launch { rejectPendingRemoteFrostSigning(requestId) }
+    }
+
+    fun launchDismissShareRotationObligation(dkgSessionId: String) {
+        viewModelScope.launch { dismissShareRotationObligation(dkgSessionId) }
     }
 
     fun launchConfirmNewDeviceSas() {
@@ -290,6 +329,14 @@ class DevicesViewModel(
         authorizer: LocalDeviceAuthorizer,
         authTitle: String,
         authSubtitle: String,
+    ): Boolean = removeDevice(slot, DeviceUnlinkReason.THIN_DEVICE, authorizer, authTitle, authSubtitle)
+
+    suspend fun removeDevice(
+        slot: HexKey,
+        reason: DeviceUnlinkReason,
+        authorizer: LocalDeviceAuthorizer,
+        authTitle: String,
+        authSubtitle: String,
     ): Boolean = runSingleFlight(requiresOperationalProfile = true) { ops ->
         if (!requireAuthorization(LocalAuthorizationAction.REMOVE_DEVICE, authorizer, authTitle, authSubtitle)) {
             return@runSingleFlight false
@@ -302,7 +349,11 @@ class DevicesViewModel(
             feedback.value = DeviceActionFeedback.AUTH_CONTEXT_CHANGED
             return@runSingleFlight false
         }
-        val removed = ops.removeDevice(slot)
+        val removed = if (reason == DeviceUnlinkReason.THIN_DEVICE) {
+            ops.removeDevice(slot)
+        } else {
+            ops.removeDevice(slot, reason)
+        }
         if (removed) {
             selectedDeviceSlot.value = null
         } else {
@@ -310,6 +361,75 @@ class DevicesViewModel(
         }
         removed
     }
+
+    suspend fun setAllowRemoteFrostApproval(
+        slot: HexKey,
+        allowed: Boolean,
+        authorizer: LocalDeviceAuthorizer,
+        authTitle: String,
+        authSubtitle: String,
+    ): Boolean = runSingleFlight(requiresOperationalProfile = true) { ops ->
+        if (allowed) {
+            if (!requireAuthorization(LocalAuthorizationAction.ALLOW_REMOTE_SIGNING, authorizer, authTitle, authSubtitle)) {
+                return@runSingleFlight false
+            }
+            val currentOps = currentMatchingOperations() ?: run {
+                feedback.value = DeviceActionFeedback.AUTH_CONTEXT_CHANGED
+                return@runSingleFlight false
+            }
+            if (currentOps !== ops) {
+                feedback.value = DeviceActionFeedback.AUTH_CONTEXT_CHANGED
+                return@runSingleFlight false
+            }
+        }
+        val ok = ops.setAllowRemoteFrostApproval(slot, allowed)
+        if (!ok) {
+            feedback.value = DeviceActionFeedback.ACTION_FAILED
+        }
+        ok
+    }
+
+    suspend fun confirmPendingRemoteFrostSigning(
+        requestId: HexKey,
+        authorizer: LocalDeviceAuthorizer,
+        authTitle: String,
+        authSubtitle: String,
+    ): Boolean = runSingleFlight(requiresOperationalProfile = true) { ops ->
+        if (!requireAuthorization(LocalAuthorizationAction.CONFIRM_REMOTE_SIGNING, authorizer, authTitle, authSubtitle)) {
+            return@runSingleFlight false
+        }
+        val currentOps = currentMatchingOperations() ?: run {
+            feedback.value = DeviceActionFeedback.AUTH_CONTEXT_CHANGED
+            return@runSingleFlight false
+        }
+        if (currentOps !== ops) {
+            feedback.value = DeviceActionFeedback.AUTH_CONTEXT_CHANGED
+            return@runSingleFlight false
+        }
+        val ok = ops.confirmPendingRemoteFrostSigning(requestId)
+        if (!ok) {
+            feedback.value = DeviceActionFeedback.ACTION_FAILED
+        }
+        ok
+    }
+
+    suspend fun rejectPendingRemoteFrostSigning(requestId: HexKey): Boolean =
+        runSingleFlight(requiresOperationalProfile = true) { ops ->
+            val ok = ops.rejectPendingRemoteFrostSigning(requestId)
+            if (!ok) {
+                feedback.value = DeviceActionFeedback.ACTION_FAILED
+            }
+            ok
+        }
+
+    suspend fun dismissShareRotationObligation(dkgSessionId: String): Boolean =
+        runSingleFlight(requiresOperationalProfile = true) { ops ->
+            val ok = ops.dismissShareRotationObligation(dkgSessionId)
+            if (!ok) {
+                feedback.value = DeviceActionFeedback.ACTION_FAILED
+            }
+            ok
+        }
 
     suspend fun confirmNewDeviceSas(): Boolean = runSingleFlight(requiresOperationalProfile = true) { ops ->
         ops.confirmNewDevice()
@@ -443,14 +563,41 @@ class DevicesViewModel(
                 throw e
             } catch (e: DatabaseStateRollbackException) {
                 throw e
-            } catch (_: Throwable) {
-                feedback.value = DeviceActionFeedback.ACTION_FAILED
+            } catch (t: Throwable) {
+                feedback.value = classifyActionFailureFeedback(t)
                 false
             }
         } finally {
             actionInProgress.value = false
             actionMutex.unlock()
         }
+    }
+
+    private fun classifyActionFailureFeedback(throwable: Throwable): DeviceActionFeedback {
+        var current: Throwable? = throwable
+        var steps = 0
+        while (current != null && steps < 32) {
+            when (current) {
+                is SignerExceptions.TimedOutException -> return DeviceActionFeedback.SIGNER_TIMED_OUT
+                is SignerExceptions.ManuallyUnauthorizedException,
+                is SignerExceptions.AutomaticallyUnauthorizedException,
+                is SignerExceptions.RunningOnBackgroundWithoutAutomaticPermissionException,
+                is SignerExceptions.ReadOnlyException,
+                is SignerExceptions.UnauthorizedDecryptionException,
+                is SignerExceptions.UnsupportedMethodException,
+                -> return DeviceActionFeedback.SIGNER_REJECTED
+                is SignerExceptions.NothingToDecrypt -> return DeviceActionFeedback.ACTION_FAILED
+                is SignerExceptions.SignerNotFoundException,
+                is SignerExceptions.CouldNotPerformException,
+                is SignerExceptions,
+                -> return DeviceActionFeedback.SIGNER_UNAVAILABLE
+            }
+            val next = current.cause
+            if (next === current) break
+            current = next
+            steps++
+        }
+        return DeviceActionFeedback.ACTION_FAILED
     }
 
     private fun matchesProfile(identity: Identity?): Boolean =

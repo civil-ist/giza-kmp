@@ -311,6 +311,24 @@ class SubgroupManagerJvmTest {
         assertNotNull(SubgroupManager.record(db, parentRoomId, certificate().also { record(it) }))
     }
 
+    /**
+     * A group cannot be its own subgroup (giza-library.md Phase 9a; Mantra found the same gap). The
+     * certificate is otherwise sound -- signed by the room, its id derived from the key it names --
+     * so nothing but the loop can be what refuses it. Listed, it would put the group under itself in
+     * its own subgroups, and a key state carrying it would make the group its own parent.
+     */
+    @Test
+    fun `a group certifying itself as its own subgroup is refused`(): Unit = runBlocking {
+        seedRoom(parentRoomId)
+
+        val itself = certificate(subgroupMaterial = parentMaterial)
+        record(itself)
+
+        assertNull(SubgroupManager.record(db, parentRoomId, itself))
+        assertTrue(SubgroupManager.subgroupsOf(db, parentRoomId).isEmpty())
+        assertFalse(SubgroupBirthCertificateEvent.certifies(itself, parentRoomId, parentRoomId))
+    }
+
     @Test
     fun `record refuses a certificate that names no subgroup`(): Unit = runBlocking {
         seedRoom(parentRoomId)

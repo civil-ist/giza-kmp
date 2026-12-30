@@ -272,9 +272,13 @@ object ConfederationBridge {
         val publications = recipients.map { (group, announcedKey) ->
             val key = announcedKey!!
             val encrypted = signer.nip44Encrypt(rumorJson, key)
-            val seal = signer.sign<SealEvent>(
-                TimeUtils.randomWithTwoDays(), InboxSeal.KIND, emptyArray(),
-                encrypted,
+            val seal = DeviceGroupDelivery.signVerifiedSeal(
+                createdAt = TimeUtils.randomWithTwoDays(),
+                kind = InboxSeal.KIND,
+                tags = emptyArray(),
+                content = encrypted,
+                signer = signer,
+                expectedPubKey = userPublicKey,
             )
             val relays = relaysOf(database, group)
             val wrapCreatedAt = TimeUtils.randomWithTwoDays()

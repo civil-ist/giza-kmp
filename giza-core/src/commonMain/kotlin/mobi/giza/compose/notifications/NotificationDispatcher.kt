@@ -161,7 +161,7 @@ class NotificationDispatcher(
 
     /** Takes a room's notifications away once the room has been read past them. D8. */
     private suspend fun cancelWhatWasRead(userPublicKey: HexKey) {
-        database.chatRoomDao().observeChatRoomListByUserPublicKey(userPublicKey).collect { rooms ->
+        database.chatRoomDao().observeChatRoomSummaryListByUserPublicKey(userPublicKey).collect { rooms ->
             val byId = rooms.associateBy { it.chatRoom.id }
             val read = showingMutex.withLock {
                 showing.values.filter { notification ->

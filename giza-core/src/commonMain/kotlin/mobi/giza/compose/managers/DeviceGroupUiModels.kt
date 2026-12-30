@@ -64,6 +64,116 @@ enum class DeviceRosterStatus {
     MOVED,
 }
 
+/** Path chosen when unlinking a device (D4-C). */
+enum class DeviceUnlinkReason {
+    /** Thin device holding zero FROST shares: immediate unlink with no rotation prompt. */
+    THIN_DEVICE,
+
+    /** Share-holding device that was retired and safely wiped: calm optional rotation reminder. */
+    RETIRED_AND_WIPED,
+
+    /** Share-holding device lost, stolen, or compromised: urgent Share Refresh required. */
+    LOST_OR_COMPROMISED,
+}
+
+/** Urgency of a queued FROST Share Refresh obligation created when a custodian device was unlinked. */
+enum class FrostRotationUrgency {
+    /** Calm optional reminder (device was retired & wiped). */
+    RECOMMENDED_RETIRED,
+
+    /** Urgent required rotation (device was lost or compromised). */
+    URGENT_COMPROMISED,
+}
+
+/** One keyed room's FROST share custody summary across linked device slots. */
+data class FrostCustodyRoomSummary(
+    val dkgSessionId: String,
+    val chatRoomId: String,
+    val roomName: String,
+    val custodians: Set<HexKey>,
+    val generation: Int = 0,
+)
+
+/** One room flagged for FROST Share Refresh after unlinking a share-holding device. */
+data class FrostShareRotationObligation(
+    val dkgSessionId: String,
+    val chatRoomId: String,
+    val roomName: String,
+    val removedSlot: HexKey,
+    val removedDeviceLabel: String,
+    val urgency: FrostRotationUrgency,
+    val flaggedAt: Long,
+    val baseGeneration: Int = 0,
+)
+
+/** Decision carried by a `frost-remote-sign-v1` intent from a thin device to its custody anchor. */
+enum class RemoteFrostSigningDecision {
+    APPROVE,
+    DECLINE,
+}
+
+/** Lifecycle status of a remote FROST signing intent. */
+enum class RemoteFrostSigningStatus {
+    SENT_AWAITING_ANCHOR,
+    ANCHOR_OFFLINE,
+    AWAITING_ANCHOR_CONFIRMATION,
+    EXECUTED_APPROVED,
+    EXECUTED_DECLINED,
+    REJECTED_POLICY,
+    REJECTED_DIGEST_MISMATCH,
+    REJECTED_UNKNOWN_SESSION,
+    REJECTED_ALREADY_DECIDED,
+    REJECTED_EXPIRED,
+    REJECTED_REPLAY,
+    REJECTED_NOT_CUSTODIAN,
+    REJECTED_UNTRUSTED_SENDER,
+    REJECTED_BY_ANCHOR_USER,
+    EXPIRED,
+    ;
+
+    val isTerminal: Boolean
+        get() = when (this) {
+            SENT_AWAITING_ANCHOR,
+            ANCHOR_OFFLINE,
+            AWAITING_ANCHOR_CONFIRMATION -> false
+            else -> true
+        }
+}
+
+/** Outbound remote signing intent tracked on a linked thin device. */
+data class RemoteSigningRequestItem(
+    val requestId: HexKey,
+    val sessionId: String,
+    val chatRoomId: String,
+    val dkgSessionId: String,
+    val targetCustodianSlot: HexKey,
+    val targetDeviceLabel: String,
+    val decision: RemoteFrostSigningDecision,
+    val itemEventIdsDigest: HexKey,
+    val itemCount: Int,
+    val createdAt: Long,
+    val expiresAt: Long,
+    val status: RemoteFrostSigningStatus,
+    val statusDetail: String? = null,
+    val updatedAt: Long,
+)
+
+/** Validated inbound remote signing intent awaiting explicit local confirmation on the Custody Anchor. */
+data class PendingAnchorRemoteSigningItem(
+    val requestId: HexKey,
+    val senderSlot: HexKey,
+    val senderLabel: String,
+    val sessionId: String,
+    val chatRoomId: String,
+    val dkgSessionId: String,
+    val roomName: String,
+    val decision: RemoteFrostSigningDecision,
+    val itemEventIdsDigest: HexKey,
+    val itemCount: Int,
+    val receivedAt: Long,
+    val expiresAt: Long,
+)
+
 /** Roster entry mapped for the Devices UI. */
 data class LinkedDeviceItem(
     val slot: HexKey,
@@ -77,7 +187,12 @@ data class LinkedDeviceItem(
     val isThisDevice: Boolean,
     val canRemove: Boolean,
     val bringHistory: Boolean = true,
-)
+    val frostCustodyRooms: List<FrostCustodyRoomSummary> = emptyList(),
+    val allowRemoteFrostApproval: Boolean = false,
+) {
+    val holdsFrostShares: Boolean
+        get() = frostCustodyRooms.isNotEmpty()
+}
 
 /** Observable phase of this device acting as the new device being linked. */
 sealed interface NewDevicePairingPhase {
@@ -222,6 +337,10 @@ data class DeviceGroupSnapshot(
     val readError: DeviceGroupReadError? = null,
     val historyStatus: DeviceGroupHistoryStatus = DeviceGroupHistoryStatus(),
     val chatSyncSummary: DeviceChatSyncSummary = DeviceChatSyncSummary(),
+    val frostCustodyRooms: List<FrostCustodyRoomSummary> = emptyList(),
+    val pendingShareRotations: List<FrostShareRotationObligation> = emptyList(),
+    val pendingAnchorRemoteApprovals: List<PendingAnchorRemoteSigningItem> = emptyList(),
+    val outboundRemoteSigningRequests: List<RemoteSigningRequestItem> = emptyList(),
 ) {
     val pendingIncomingRequestCount: Int
         get() = incomingRequests.count { it.isLive }

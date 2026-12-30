@@ -61,11 +61,13 @@ class ChatViewModelInitiateIdempotencyJvmTest {
         val roomListSubscriptions = AtomicInteger(0)
 
         val countingChatRepo = object : ChatRepository by ChatRepository.NO_OP_CHAT_REPOSITORY {
-            override suspend fun observeChatMessageListByChatRoomId(chatRoomId: String): Flow<List<LocalChatMessage>> = flow {
+            override suspend fun observeChatMessageListByChatRoomId(chatRoomId: String, limit: Int): Flow<List<LocalChatMessage>> = flow {
                 messageFeedSubscriptions.incrementAndGet()
                 emit(emptyList())
                 delay(60_000)
             }
+
+            override suspend fun observeChatRoomSummaryListByPublicKey(publicKey: String): Flow<List<LocalChatRoom>> = observeChatRoomListByPublicKey(publicKey)
 
             override suspend fun observeChatRoomListByPublicKey(publicKey: String): Flow<List<LocalChatRoom>> = flow {
                 roomListSubscriptions.incrementAndGet()
@@ -116,6 +118,8 @@ class ChatViewModelInitiateIdempotencyJvmTest {
         val profileSubscriptions = AtomicInteger(0)
 
         val countingChatRepo = object : ChatRepository by ChatRepository.NO_OP_CHAT_REPOSITORY {
+            override suspend fun observeChatRoomSummaryListByPublicKey(publicKey: String): Flow<List<LocalChatRoom>> = observeChatRoomListByPublicKey(publicKey)
+
             override suspend fun observeChatRoomListByPublicKey(publicKey: String): Flow<List<LocalChatRoom>> = flow {
                 roomListSubscriptions.incrementAndGet()
                 emit(emptyList())
@@ -200,6 +204,8 @@ class ChatViewModelInitiateIdempotencyJvmTest {
         val queueNegAttempts = AtomicInteger(0)
         val queuedReqCount = AtomicInteger(0)
         val chatRepo = object : ChatRepository by ChatRepository.NO_OP_CHAT_REPOSITORY {
+            override suspend fun observeChatRoomSummaryListByPublicKey(publicKey: String): Flow<List<LocalChatRoom>> = observeChatRoomListByPublicKey(publicKey)
+
             override suspend fun observeChatRoomListByPublicKey(publicKey: String): Flow<List<LocalChatRoom>> = roomsFlow
             override fun observeUnreadCounts(publicKey: String): Flow<Map<String, RoomUnread>> = unreadFlow
         }

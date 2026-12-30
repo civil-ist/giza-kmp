@@ -181,6 +181,12 @@ object SubgroupBirthCertificateEvent {
     ): Boolean = runCatching {
         if (event.kind != KIND) return false
 
+        // A group is not its own subgroup. Its quorum can sign a certificate naming itself on both
+        // ends, and every other check below would pass; listed, it would sit under itself, and a key
+        // state carrying it would make the group its own parent (giza-library.md Phase 9a; Mantra
+        // found the same gap).
+        if (subgroupChatRoomId.equals(parentChatRoomId, ignoreCase = true)) return false
+
         if (!event.content.trim().equals(subgroupChatRoomId, ignoreCase = true)) return false
 
         val addressed = parseSubgroupChatRoomId(event.tags) ?: return false

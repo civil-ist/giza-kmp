@@ -11,6 +11,8 @@ import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.database.model.intermdiate.LocalParticipant
 import mobi.giza.compose.database.model.types.FrostSigningStage
 import mobi.giza.compose.managers.FrostSigningManager
+import mobi.giza.compose.managers.PendingAnchorRemoteSigningItem
+import mobi.giza.compose.managers.RemoteSigningRequestItem
 
 sealed interface FrostSigningUIState {
     data class Loaded(
@@ -73,6 +75,21 @@ sealed interface FrostSigningUIState {
 
         /** Structured Layer 1 / Layer 2 previews for NIP-34 repository state proposals, keyed by event id. */
         val nip34Previews: Map<HexKey, Nip34RepositoryState.Nip34SigningPreview> = emptyMap(),
+
+        /** Pending remote signing request targeting this Anchor device for this session, if any. */
+        val pendingAnchorRemoteRequest: PendingAnchorRemoteSigningItem? = null,
+
+        /**
+         * Label of the remote FROST custody anchor holding the share for this session when this
+         * linked thin device does not hold a local share. Null when signing locally or unlinked.
+         */
+        val remoteCustodianLabel: String? = null,
+
+        /** Latest outbound `frost-remote-sign-v1` request sent by this thin device for this session. */
+        val outboundRemoteSigningRequest: RemoteSigningRequestItem? = null,
+
+        /** Non-null inline feedback when a remote signing action fails or authorization is cancelled. */
+        val remoteActionFeedback: String? = null,
 
     ): FrostSigningUIState {
         /**

@@ -130,7 +130,7 @@ class GizaRuntime(
             var isEngineActive: () -> Boolean = { true }
             val stores = DeviceGroupStores(database, owner) { isEngineActive() }
             val signer = checkNotNull(identity.signer)
-            check(identity.supportsDeviceGroups) { "Device groups require a local signing identity" }
+            check(identity.supportsDeviceGroups) { "Device groups require a signing identity" }
             check(signer.pubKey == owner) { "Device-group signer and profile owner differ" }
             val platform = getPlatform()
             val engineScope = CoroutineScope(ioScope.coroutineContext + SupervisorJob(ioScope.coroutineContext[Job]))
@@ -162,7 +162,7 @@ class GizaRuntime(
                                 chatRepository.getDmRelaysForPublicKey(owner).map { it.url }
                                     .ifEmpty { Relays.DefaultDMRelayList.map { relay -> relay.url } }
                             },
-                            workStore = stores.work,
+                            workStore = stores.marmotWork,
                             outboxStore = stores.outbox,
                             client = host.clientTag,
                             platform = platform.devicePlatformLabel,
@@ -699,7 +699,7 @@ internal class IdentityTransitionCoordinator(
                 val active = activeIdentity.value
                 if (active != null && active.nostrPublicKey.equals(normalized, ignoreCase = true)) {
                     check(active.supportsDeviceGroups) {
-                        "Device groups require a local recovery-phrase or nsec identity"
+                        "Device groups require a signing identity"
                     }
                 }
             }

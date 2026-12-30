@@ -43,6 +43,8 @@ import mobi.giza.compose.resources.a_shared_key_needs_at_least_members
 import mobi.giza.compose.resources.couldn_t_load_this_group
 import mobi.giza.compose.resources.couldn_t_read_your_keys
 import mobi.giza.compose.resources.couldn_t_start_the_key_ceremony
+import mobi.giza.compose.resources.create_shared_key_handled_on_another_device
+import mobi.giza.compose.resources.create_shared_key_handled_on_device
 import mobi.giza.compose.resources.everyone_has_to_be_online_at_the_same_time
 import mobi.giza.compose.resources.how_many_members_will_it_take_to_sign
 import mobi.giza.compose.resources.of
@@ -181,6 +183,10 @@ fun CreateSharedKeyScreen(
                                 Res.string.a_shared_key_needs_at_least_members,
                                 ChillDkgRitualManager.MINIMUM_PARTICIPANTS
                             )
+                        CreateSharedKeyUIState.Refused.Reason.HANDLED_ON_OTHER_DEVICE ->
+                            uiState.leaderLabel?.takeIf { it.isNotBlank() }?.let {
+                                stringResource(Res.string.create_shared_key_handled_on_device, it)
+                            } ?: stringResource(Res.string.create_shared_key_handled_on_another_device)
                     },
                 )
 
