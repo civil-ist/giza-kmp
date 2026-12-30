@@ -1028,6 +1028,7 @@ fun GizaNavHost(
                     nostrRepository = databaseNostrRepository,
                     supportsDeviceGroups = activeIdentityState?.supportsDeviceGroups == true,
                     pendingDeviceLinks = pendingDeviceLinks,
+                    nearbyAvailable = runtime.mesh.status.collectAsState().value != mobi.giza.compose.mesh.MeshStatus.Unavailable,
                     hostProfileActions = ui.profileActions,
                     onNavigateToHostRoute = { navController.navigate(it) },
                     onNavigateBack = {
@@ -1121,6 +1122,18 @@ fun GizaNavHost(
                     activeUserPublicKey = route.activeUserPublicKey,
                     store = remember(runtime) { DeliveryReceiptSettingsStore(runtime.auxDatabaseManager.auxDatabase) },
                     onNavigateBack = { navController.popBackStack() },
+                )
+            }
+            composable<mobi.giza.compose.ui.composable.navigation.routes.NearbySettingsRoute> { backStackEntry ->
+                val route = backStackEntry.toRoute<mobi.giza.compose.ui.composable.navigation.routes.NearbySettingsRoute>()
+                val identity by runtime.activeIdentity.collectAsState()
+                mobi.giza.compose.ui.composable.nearby.NearbySettingsScreen(
+                    activeUserPublicKey = route.activeUserPublicKey,
+                    store = runtime.meshSettings,
+                    status = runtime.mesh.status,
+                    remoteSigner = identity?.let { !it.hasLocalSecret } ?: false,
+                    onNavigateBack = { navController.popBackStack() },
+                    persistenceScope = runtime.ioScope,
                 )
             }
             composable<CallSettingsRoute> { backStackEntry ->

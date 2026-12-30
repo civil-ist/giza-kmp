@@ -74,6 +74,8 @@ import com.vitorpamplona.quartz.nip01Core.metadata.MetadataEvent
 import mobi.giza.compose.ui.composable.widgets.LocalCanSign
 import mobi.giza.compose.ui.theme.spacing
 import mobi.giza.compose.resources.Res
+import mobi.giza.compose.resources.nearby_settings
+import androidx.compose.material.icons.filled.Bluetooth
 import mobi.giza.compose.resources.call_settings
 import mobi.giza.compose.resources.notifications
 import androidx.compose.material.icons.filled.Notifications
@@ -129,6 +131,8 @@ fun ActiveProfileScreen(
     // an identity to sign out of (previews, tests), in which case the button keeps its
     // pending route for every kind.
     signOut: SignOutDependencies? = null,
+    /** Whether this platform has a Bluetooth radio for nearby messaging (docs/bluetooth-mesh.md, D9). */
+    nearbyAvailable: Boolean = false,
 ) {
 
     // Whether this identity can sign, which decides which rows below exist.
@@ -426,6 +430,31 @@ fun ActiveProfileScreen(
                                     )
 
                                     Text(stringResource(Res.string.notifications))
+                                }
+                            }
+
+                            // Nearby messaging over Bluetooth (docs/bluetooth-mesh.md, Phase 7):
+                            // absent where the platform has no radio.
+                            if (nearbyAvailable) item {
+                                TextButton(
+                                    onClick = {
+                                        onNavigateToRoute.invoke(
+                                            mobi.giza.compose.ui.composable.navigation.routes.NearbySettingsRoute(
+                                                activeUserPublicKey = activeUserPublicKey,
+                                            )
+                                        )
+                                    }
+                                ) {
+                                    Icon(
+                                        androidx.compose.material.icons.Icons.Default.Bluetooth,
+                                        contentDescription = Decorative
+                                    )
+
+                                    Spacer(
+                                        modifier = Modifier.width(MaterialTheme.spacing.space125)
+                                    )
+
+                                    Text(stringResource(Res.string.nearby_settings))
                                 }
                             }
 

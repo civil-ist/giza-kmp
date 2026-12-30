@@ -486,6 +486,10 @@ class GizaRuntime(
         )
     }
 
+    val meshSettings: mobi.giza.compose.mesh.MeshSettingsStore by lazy {
+        mobi.giza.compose.mesh.MeshSettingsStore(auxDatabaseManager.auxDatabase)
+    }
+
     val calling: Job by lazy {
         ioScope.launch {
             // Apart, so a ringer that fails never takes calls down with it.

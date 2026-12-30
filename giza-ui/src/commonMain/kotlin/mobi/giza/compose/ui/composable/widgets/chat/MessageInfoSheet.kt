@@ -31,6 +31,7 @@ import mobi.giza.compose.resources.message_sent
 import mobi.giza.compose.resources.recipient_cited_it
 import mobi.giza.compose.resources.recipient_reacted
 import mobi.giza.compose.resources.recipient_sent_receipt
+import mobi.giza.compose.resources.recipient_received_nearby
 import mobi.giza.compose.resources.recipient_replied
 import mobi.giza.compose.resources.relay_accepted
 import mobi.giza.compose.resources.relay_no_answer
@@ -159,6 +160,7 @@ private fun legText(leg: DeliveryStatus.Leg, confirmedByKind: Int?): String = wh
         7 -> stringResource(Res.string.recipient_reacted)
         9, 14, 15 -> stringResource(Res.string.recipient_replied)
         DeliveryReceipt.KIND -> stringResource(Res.string.recipient_sent_receipt)
+        mobi.giza.compose.mesh.carrier.MeshCarrier.ACK_EVIDENCE_KIND -> stringResource(Res.string.recipient_received_nearby)
         else -> stringResource(Res.string.recipient_cited_it)
     }
 }

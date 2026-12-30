@@ -60,6 +60,8 @@ data class MeshKeyState(
     val stable: Boolean = false,
     val keys: List<StoredMeshKey> = emptyList(),
     val bindings: Map<Long, String> = emptyMap(),
+    /** Whether the current key has been in a public `0x53` (D13): turning that off rotates it. */
+    val announcedPublicly: Boolean = false,
 ) {
     override fun toString(): String = "MeshKeyState(nickname=$nickname, stable=$stable, keys=${keys.map { it.day }})"
 }
@@ -96,7 +98,7 @@ object MeshKeyRotation {
     /** A fresh key now: on the person's request, and when "anyone nearby" is turned off (D13). */
     fun rotateNow(state: MeshKeyState, nowSeconds: Long): MeshKeyState {
         val today = PresenceTags.utcDay(nowSeconds)
-        return state.copy(keys = listOf(StoredMeshKey.generate(today)), bindings = emptyMap())
+        return state.copy(keys = listOf(StoredMeshKey.generate(today)), bindings = emptyMap(), announcedPublicly = false)
     }
 
     /** Making the identity stable keeps today's key; making it rotate again starts a fresh one. */

@@ -133,12 +133,16 @@ class MeshRuntime(
             val nowSeconds = clock().epochSeconds
             val loaded = keyStore.load() ?: MeshKeyState(nickname = MeshKeyRotation.randomNickname())
             val withMode = MeshKeyRotation.withStable(loaded, prefs.bitchatChat, nowSeconds)
-            val (state, key) = MeshKeyRotation.current(withMode, nowSeconds)
+            val public = prefs.visibility == MeshPreferences.VISIBLE_TO_ANYONE
+            // A key that was in a public 0x53 is never used again once that is turned off (D13).
+            val unlinked = if (!public && withMode.announcedPublicly) MeshKeyRotation.rotateNow(withMode, nowSeconds) else withMode
+            val (current, key) = MeshKeyRotation.current(unlinked, nowSeconds)
+            val state = current.copy(announcedPublicly = current.announcedPublicly || public)
             val nickname = prefs.nearbyName?.takeIf { prefs.bitchatChat } ?: state.nickname
             val meshIdentity = key.toIdentity(nickname)
             val binding = ensureBinding(identity, state, key.day, meshIdentity.noise.publicKey, nowSeconds)
             keyStore.save(binding.first)
-            runDay(radio, identity, meshIdentity, binding.second, nextDayStart(nowSeconds))
+            runDay(radio, identity, meshIdentity, binding.second, nextDayStart(nowSeconds), public)
             if (prefs.bitchatChat) return // a stable identity has no day to turn; only a change restarts it
         }
     }
@@ -157,7 +161,20 @@ class MeshRuntime(
         return state.copy(bindings = state.bindings + (day to event.toJson())) to event
     }
 
-    private suspend fun runDay(radio: MeshRadio, identity: Identity, meshIdentity: MeshIdentity, binding: Event?, dayEndsAt: Long) {
+    private suspend fun runDay(
+        radio: MeshRadio,
+        identity: Identity,
+        meshIdentity: MeshIdentity,
+        binding: Event?,
+        dayEndsAt: Long,
+        announcePublicly: Boolean,
+    ) {
+        // Sonar's 0x53 with only version, npub and no capability Giza lacks: 40 bytes, never compressed (D13).
+        val sonarAnnounce = if (announcePublicly) {
+            mobi.giza.compose.mesh.wire.SonarAnnounce(identity.nostrPublicKey.hexToByteArray(), capabilities = 0).encode()
+        } else {
+            null
+        }
         val lock = Mutex()
         val engine = MeshEngine(meshIdentity, config, wallClockMs = { clock().toEpochMilliseconds() })
         val carrierWork = Channel<suspend () -> Unit>(Channel.UNLIMITED)
@@ -221,7 +238,10 @@ class MeshRuntime(
             }
             while (clock().epochSeconds < dayEndsAt) {
                 delay(config.tickMs)
-                lock.withLock { dispatch(engine.onTick(monotonicMs())) }
+                lock.withLock {
+                    dispatch(engine.onTick(monotonicMs()))
+                    sonarAnnounce?.let { dispatch(engine.broadcastSigned(mobi.giza.compose.mesh.wire.MessageType.SONAR_ANNOUNCE, it)) }
+                }
                 directory.expire(clock().epochSeconds)
                 refreshCandidates(identity).let { (c, g) -> tagger = PresenceTagger(c, g); groups = g }
                 carrierWork.trySend {

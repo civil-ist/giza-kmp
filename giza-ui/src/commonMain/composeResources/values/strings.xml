@@ -1698,4 +1698,25 @@
     <string name="read_only_signing_device_badge">Read-only on this device</string>
     <string name="read_only_signing_device_title">No signing key on this device</string>
     <string name="read_only_signing_device_body">This device can view the group's verified signed details, but does not hold a live signing share (for example, it is held on another linked device or by other signers).</string>
+    <!-- Nearby messaging over the Bluetooth mesh (docs/bluetooth-mesh.md, Phase 7). -->
+    <string name="nearby_settings">Nearby</string>
+    <string name="nearby_enabled">Send and receive messages nearby over Bluetooth</string>
+    <string name="nearby_enabled_supporting">Messages to people you talk with also travel phone to phone, with no internet, through up to seven other phones. They still go to relays as well.</string>
+    <string name="nearby_permission_denied">Messages nearby need permission to use Bluetooth</string>
+    <string name="nearby_who">Who can find you</string>
+    <string name="nearby_who_contacts">People you talk with</string>
+    <string name="nearby_who_contacts_supporting">Only someone you already have a conversation or a group with can tell it is you</string>
+    <string name="nearby_who_anyone">Anyone nearby</string>
+    <string name="nearby_who_anyone_supporting">Your public key is broadcast, so anyone in range, Sonar users included, can see that you are here</string>
+    <string name="nearby_who_anyone_confirm_title">Let anyone nearby see who you are?</string>
+    <string name="nearby_who_anyone_confirm_text">Anyone in Bluetooth range can record that your public key was here, and when. Turning this off later gives your phone a new nearby identity.</string>
+    <string name="nearby_who_anyone_confirm">Let anyone see</string>
+    <string name="nearby_remote_signer_note">This profile signs with a remote signer, so only people in your groups can find it nearby, not your one-to-one contacts</string>
+    <string name="nearby_contacts_in_range">People you talk with nearby: %1$d</string>
+    <string name="nearby_phones_in_range">Phones in range: %1$d</string>
+    <string name="nearby_battery_note">Looking for nearby phones uses some battery. With Battery Saver on, it looks less often.</string>
+    <string name="nearby_could_not_save">Couldn't save the nearby setting</string>
+    <string name="travelled_over_bluetooth">Travelled over Bluetooth</string>
+    <string name="recipient_received_nearby">Received it over Bluetooth</string>
+    <string name="nearby_room_subtitle">Nearby</string>
 </resources>

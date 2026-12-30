@@ -71,6 +71,25 @@ data class LocalChatMessage(
     )
     val marmotLinkPreview: mobi.giza.compose.database.model.ChatLinkPreview? = null,
 
+    /** Arrivals of this line's event over the Bluetooth mesh (docs/bluetooth-mesh.md, D7). */
+    @Relation(
+        parentColumns = ["id"],
+        entityColumns = ["nostrEventId"],
+        associateBy = Junction(
+            value = mobi.giza.compose.database.model.ChatMessageNostrEventRelation::class,
+            parentColumns = ["chatMessageId"],
+            entityColumns = ["nostrEventId"],
+        )
+    )
+    val meshArrivals: List<mobi.giza.compose.database.model.NostrEventArrival> = emptyList(),
+
+    /** What this line owes, or owed, its recipients over the mesh (D6). */
+    @Relation(
+        parentColumns = ["id"],
+        entityColumns = ["chatMessageId"]
+    )
+    val meshHandoffs: List<mobi.giza.compose.database.model.MeshHandoff> = emptyList(),
+
     /** A link preview carried in a NIP-17 rumor. */
     @Relation(
         parentColumns = ["giftWrapPayloadId"],
@@ -78,6 +97,11 @@ data class LocalChatMessage(
     )
     val giftWrapLinkPreview: mobi.giza.compose.database.model.ChatLinkPreview? = null,
 ) {
+    /** It came in over the mesh, or a recipient's device acknowledged it over the mesh (D8). */
+    val travelledOverMesh: Boolean
+        get() = meshArrivals.isNotEmpty() ||
+            meshHandoffs.any { it.state == mobi.giza.compose.database.model.MeshHandoff.DELIVERED }
+
     /** The preview to draw under this line, from whichever rumor it came in. */
     val linkPreview: mobi.giza.compose.database.model.ChatLinkPreview?
         get() = marmotLinkPreview ?: giftWrapLinkPreview

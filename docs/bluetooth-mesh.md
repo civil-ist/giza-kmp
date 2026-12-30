@@ -816,6 +816,30 @@ and the Info.plist keys and background modes from D11.
 - **Checks.** `m3Audit` and the brand audit pass, and the strings go into `StringCatalogueJvmTest`
   where they use escapes.
 
+**Built:**
+
+- **The settings screen.** `NearbySettingsScreen` is a pushed screen with a back button. It has:
+  - the switch, which asks for Bluetooth permission (`rememberBluetoothPermission`: Android's three
+    runtime permissions, or location before API 31) before saving;
+  - the live counts from `MeshRuntime.status`;
+  - *Who can find you*, where *anyone nearby* asks before it is chosen;
+  - the remote-signer note and the battery note.
+
+  It is reached from the profile screen only where `MeshRuntime.status` is not `Unavailable`, so
+  it is absent on the desktop and, until Phase 6, on iOS. `MeshSettingsStore` writes
+  `MeshPreferences`.
+- **D13 is wired.** With *anyone nearby* on, `MeshRuntime` broadcasts a signed 40-byte `0x53` each
+  tick. `MeshKeyState.announcedPublicly` marks the key, and turning it off rotates the key before
+  the mesh restarts.
+- **The bubble.** `LocalChatMessage` gains `meshArrivals` and `meshHandoffs`, and
+  `travelledOverMesh`. The transcript draws `TravelledNearbyIcon` beside the time, with a real
+  description.
+- **Message info.** `MessageInfoSheet` words a confirmation by kind 30435 as *Received it over
+  Bluetooth*.
+
+Not done: the room's *Nearby* subtitle. The messaging top bar would need the directory threaded
+through it.
+
 ### Phase 8: conversations with bitchat users, and the public channel
 
 D14 and D15. It is two PRs: 8a is the engine and storage, 8b the screens.
