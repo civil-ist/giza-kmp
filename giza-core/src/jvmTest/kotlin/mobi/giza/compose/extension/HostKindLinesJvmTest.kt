@@ -146,6 +146,31 @@ class HostKindLinesJvmTest {
     }
 
     @Test
+    fun `a host whose words throw is said in the library's, not a crash`() {
+        val throwing = GizaExtensions(
+            kinds = listOf(HostKind(kind = schemaKind, describe = { error("the host's schema did not parse") })),
+        )
+        val event = signedBy(room, schemaKind, "Films")
+
+        assertEquals(
+            ProposedEvent.summarize(event, extensions = GizaExtensions.NONE),
+            ProposedEvent.summarize(event, extensions = throwing),
+        )
+        val walletKind = RetiredKinds.WALLET.first()
+        val throwingWallet = GizaExtensions(kinds = listOf(HostKind(kind = walletKind, describe = { error("bad") })))
+        assertEquals(ProposedEvent.WALLET, ProposedEvent.summarize(signedBy(room, walletKind, ""), extensions = throwingWallet))
+    }
+
+    @Test
+    fun `a host whose line throws is read as one with no line, not a failed filing`(): Unit = runBlocking {
+        val throwing = GizaExtensions(
+            kinds = listOf(HostKind(kind = schemaKind, line = { _, _ -> error("the host's schema did not parse") })),
+        )
+
+        assertEquals("unsupported", apply(signedBy(room, schemaKind, "Films"), throwing)?.messageType)
+    }
+
+    @Test
     fun `a host that has no line for one says nothing`(): Unit = runBlocking {
         assertNull(apply(signedBy(room, schemaKind, ""), lists))
     }

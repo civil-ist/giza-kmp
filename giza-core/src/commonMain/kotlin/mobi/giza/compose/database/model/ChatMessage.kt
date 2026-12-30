@@ -32,6 +32,7 @@ import com.vitorpamplona.quartz.nip65RelayList.AdvertisedRelayListEvent
 import com.vitorpamplona.quartz.nipC7Chats.ChatEvent
 import kotlin.time.Clock
 import kotlin.time.Instant
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.extension.GizaExtensions
@@ -1553,6 +1554,10 @@ data class ChatMessage(
             // not the group signing anything, and goes on to the library's arms as it did before
             // the host claimed the kind -- a member's wallet event is still refused as one, and a
             // kind the library has no arm for is still unsupported.
+            //
+            // A host whose line throws is treated as one with no line, for the same arms: this runs
+            // inside the transaction that files the group's event, and an exception out of here
+            // would undo the filing and fail again on every retry, for one line's sake.
             extensions.kinds[event.kind]?.line?.takeIf {
                 GroupSignedEvent.fromEvent(event, chatRoomId = groupId).verifies()
             }?.let { hostLine ->
@@ -1562,7 +1567,17 @@ data class ChatMessage(
                     override suspend fun signedEvents(kind: Kind): List<GroupSignedEvent> =
                         database.groupSignedEventDao().getByChatRoomIdAndKind(groupId, kind)
                 }
-                val content = hostLine.line(event, room) ?: return null
+                // Wrapped, so a host's null (no line) is told apart from its failure (no answer).
+                val answer = try {
+                    Result.success(hostLine.line(event, room))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    logger.e("The host couldn't say a line for ${event.id} of kind ${event.kind}", e)
+                    null
+                }
+                if (answer == null) return@let
+                val content = answer.getOrNull() ?: return null
                 return ChatMessage(
                     giftWrapPayloadId = null,
                     messageType = TYPE_GROUP_HOST_SIGNED,

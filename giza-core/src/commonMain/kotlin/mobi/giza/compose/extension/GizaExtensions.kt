@@ -62,7 +62,8 @@ fun interface ProposalDescription {
     /**
      * What [event] is, as [ProposedEvent.Summary]'s label, and which one, as its detail. Both are
      * cleaned of control and bidi characters and cut to length before they are shown, as the
-     * library's own summaries are, so the event's content can be passed through as it is.
+     * library's own summaries are, so the event's content can be passed through as it is. One
+     * that throws is shown as the library would show the event without it.
      */
     fun summary(event: Event): ProposedEvent.Summary
 }

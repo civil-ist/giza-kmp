@@ -1,7 +1,9 @@
 package mobi.giza.compose.text
 
 import com.vitorpamplona.marmot.appComponents.EncryptedMediaPolicyV2
+import co.touchlab.kermit.Logger
 import com.vitorpamplona.quartz.nip01Core.core.Event
+import kotlinx.coroutines.CancellationException
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.crypto.sha2.sha256
 import mobi.giza.compose.nostr.media.GroupMediaPolicy
@@ -129,15 +131,7 @@ object ProposedEvent {
         // bands but a retired wallet kind it signs itself, and that one it describes better than
         // the library's refusal does (docs/giza-library.md, Phase 8).
         extensions: GizaExtensions = HostExtensions.current,
-    ): Summary = extensions.kinds[event.kind]?.describe?.summary(event)?.let { hostSummary ->
-        // Cleaned and bounded as the library's own branches are: a host's words are often the
-        // event's content passed through, and a row or the signing screen's header must not carry
-        // a control or bidi character or a page of text because a host forgot to cut it.
-        Summary(
-            label = safeExternal(hostSummary.label, 96) ?: "Event of kind ${event.kind}",
-            detail = safeExternal(hostSummary.detail, 240).orEmpty(),
-        )
-    } ?: when (event.kind) {
+    ): Summary = hostSummary(event, extensions) ?: when (event.kind) {
         // The one thing a group signs that is about the group rather than about
         // its work, and the only one a member sees before the room has done
         // anything. Shown as the path and the ceremony rather than as the key:
@@ -410,6 +404,34 @@ object ProposedEvent {
             detail = safeExternal(event.content, 240).orEmpty(),
         )
     }
+
+    /**
+     * A host's words for [event] (`HostKind.describe`), or null for the library's own.
+     *
+     * Cleaned and bounded as the library's own branches are: a host's words are often the event's
+     * content passed through, and a row or the signing screen's header must not carry a control or
+     * bidi character or a page of text because a host forgot to cut it. And asked behind a
+     * boundary: this runs during composition, on the signing screen, in the room's list of
+     * proposals and on the broadcast screen, and a host's parser that throws on content it did not
+     * expect is the library's summary instead, not a crash of the host's app.
+     */
+    private fun hostSummary(event: Event, extensions: GizaExtensions): Summary? {
+        val describe = extensions.kinds[event.kind]?.describe ?: return null
+        val hostSummary = try {
+            describe.summary(event)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            logger.e("The host couldn't describe ${event.id} of kind ${event.kind}", e)
+            return null
+        }
+        return Summary(
+            label = safeExternal(hostSummary.label, 96) ?: "Event of kind ${event.kind}",
+            detail = safeExternal(hostSummary.detail, 240).orEmpty(),
+        )
+    }
+
+    private val logger = Logger.withTag("ProposedEvent")
 
     private fun safeExternal(value: String?, maxChars: Int): String? =
         BunkerSanitizer.cleanOpt(value, maxChars)
