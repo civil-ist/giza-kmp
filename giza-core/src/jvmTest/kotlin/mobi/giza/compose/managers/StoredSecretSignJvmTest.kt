@@ -44,7 +44,7 @@ class StoredSecretSignJvmTest {
         return dealt
     }
 
-    private suspend fun dealtKey(device: StoredSecretNetwork.Device, id: String) = device.db.dkgSessionDao().getSessionById(id)!!
+    private suspend fun dealtKey(device: StoredSecretNetwork.Device, id: String) = device.db.dkgSessionDao().getSessionById(id, device.publicKey)!!
 
     @Test
     fun `the holders sign a post as the stored npub, and it is filed as that key's`() = runBlocking<Unit> {
@@ -74,7 +74,7 @@ class StoredSecretSignJvmTest {
         val (_, bob, _, dave) = network.devices
         FrostSigningManager.proposeSigning(bob.db, bob.room, bob.publicKey, kind = 1, tags = arrayOf(), content = "Quiet", key = dealtKey(bob, secret.id))
         network.pump(between = listOf(bob, dave))
-        assertTrue(dave.db.frostSigningSessionDao().getSessionsForChatRoom(network.roomId).isEmpty())
+        assertTrue(dave.db.frostSigningSessionDao().getSessionsForChatRoom(network.roomId, dave.publicKey).isEmpty())
     }
 
     @Test
@@ -112,7 +112,7 @@ class StoredSecretSignJvmTest {
             Event(forged.id, forged.publicKey, forged.createdAt.epochSeconds, forged.kind, forged.tags, forged.content, ""),
             carol.publicKey, carol.privateKey,
         )
-        val session = assertNotNull(carol.db.frostSigningSessionDao().getSessionById(FrostSigningEvents.parseSessionId(forged.tags)!!))
+        val session = assertNotNull(carol.db.frostSigningSessionDao().getSessionById(FrostSigningEvents.parseSessionId(forged.tags)!!, carol.publicKey))
         assertNotNull(session.signDeclinedAt, "declined on arrival")
     }
 }

@@ -96,7 +96,7 @@ class StoredSecretNetwork(
             )
         )
         holders.forEachIndexed { i, member ->
-            db.dkgSessionDao().upsert(DkgParticipantMessage(sessionId = ceremonyId, participantPublicKey = member, kind = DkgRitualEvents.HOST_KEY, payload = hostKeys[i]))
+            db.dkgSessionDao().upsert(DkgParticipantMessage(sessionId = ceremonyId, userPublicKey = publicKey, participantPublicKey = member, kind = DkgRitualEvents.HOST_KEY, payload = hostKeys[i]))
         }
         return Device(index, db, LocalChatRoom(chatRoom = chatRoom)).also { devices += it }
     }
@@ -148,10 +148,10 @@ class StoredSecretNetwork(
             asked = false
             for (device in between) {
                 val dao = device.db.frostSigningSessionDao()
-                dao.getSessionsForChatRoom(roomId)
-                    .filter { FrostSigningManager.isAwaitingApproval(it, dao.getItems(it.id)) }
+                dao.getSessionsForChatRoom(roomId, device.publicKey)
+                    .filter { FrostSigningManager.isAwaitingApproval(it, dao.getItems(it.id, device.publicKey)) }
                     .forEach { session ->
-                        FrostSigningManager.approve(device.db, device.room, session.id)
+                        FrostSigningManager.approve(device.db, device.room, session.id, device.publicKey)
                         asked = true
                     }
             }

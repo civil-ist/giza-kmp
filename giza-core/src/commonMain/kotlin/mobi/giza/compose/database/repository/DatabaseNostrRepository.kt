@@ -1470,7 +1470,7 @@ class DatabaseNostrRepository(
             .filter { it.commitEventId == marmotCommitResult.id }
             .forEach { proposal ->
                 runCatching {
-                    FrostSigningManager.broadcastCompletedSignatureIfMissing(
+                    FrostSigningManager.broadcastCompletedSignaturesIfMissing(
                         database = database,
                         sessionId = proposal.frostSigningSessionId,
                     )

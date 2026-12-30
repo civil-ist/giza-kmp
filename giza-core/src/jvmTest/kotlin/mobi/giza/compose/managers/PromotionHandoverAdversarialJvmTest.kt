@@ -72,6 +72,7 @@ class PromotionHandoverAdversarialJvmTest {
         db.keyShareDao().upsert(
             KeyShareGeneration(
                 dkgSessionId = keyId,
+                userPublicKey = me,
                 generation = 1,
                 secretShare = null,
                 publicShares = material.publicShares.joinToString(",") { it.value.toHex() },
@@ -83,6 +84,7 @@ class PromotionHandoverAdversarialJvmTest {
             memberKeys.mapIndexed { id, keys ->
                 KeyShareMember(
                     dkgSessionId = keyId,
+                    userPublicKey = me,
                     generation = 1,
                     participantId = id,
                     memberPublicKey = keys.pubKey.toHexKey(),
@@ -91,7 +93,7 @@ class PromotionHandoverAdversarialJvmTest {
                 )
             }
         )
-        establishedRoster = db.keyShareDao().getMembers(keyId, 1)
+        establishedRoster = db.keyShareDao().getMembers(keyId, me, 1)
     }
 
     @AfterTest
@@ -101,6 +103,7 @@ class PromotionHandoverAdversarialJvmTest {
 
     private fun honestRoster(): List<KeyShareMember> = establishedRoster + KeyShareMember(
         dkgSessionId = keyId,
+        userPublicKey = me,
         generation = 1,
         participantId = 3,
         memberPublicKey = me,
@@ -188,7 +191,7 @@ class PromotionHandoverAdversarialJvmTest {
 
         PromotionManager.takeHandover(db, room, me, myKeys.privKey!!, incoming)
 
-        val stored = db.keyShareDao().getMembers(keyId, 1)
+        val stored = db.keyShareDao().getMembers(keyId, me, 1)
         assertEquals(establishedRoster, stored.filter { it.participantId < 3 })
         val added = assertNotNull(stored.singleOrNull { it.participantId == 3 })
         assertEquals(me, added.memberPublicKey)
@@ -196,9 +199,9 @@ class PromotionHandoverAdversarialJvmTest {
         assertEquals(ShareStanding.STALE, added.standing)
         assertEquals(
             extendedTable.joinToString(",") { it.value.toHex() },
-            db.keyShareDao().getGeneration(keyId, 1)?.publicShares,
+            db.keyShareDao().getGeneration(keyId, me, 1)?.publicShares,
         )
-        assertEquals(1, db.shareRepairDao().getSessionsForKey(keyId).size)
+        assertEquals(1, db.shareRepairDao().getSessionsForKey(keyId, me).size)
         assertTrue(PromotionManager.handoversToMe(db, me).isEmpty())
     }
 
@@ -212,30 +215,30 @@ class PromotionHandoverAdversarialJvmTest {
 
         PromotionManager.takeHandover(db, room, me, myKeys.privKey!!, forged)
 
-        assertEquals(establishedRoster, db.keyShareDao().getMembers(keyId, 1))
+        assertEquals(establishedRoster, db.keyShareDao().getMembers(keyId, me, 1))
         assertEquals(
             material.publicShares.joinToString(",") { it.value.toHex() },
-            db.keyShareDao().getGeneration(keyId, 1)?.publicShares,
+            db.keyShareDao().getGeneration(keyId, me, 1)?.publicShares,
         )
-        assertTrue(db.shareRepairDao().getSessionsForKey(keyId).isEmpty())
+        assertTrue(db.shareRepairDao().getSessionsForKey(keyId, me).isEmpty())
 
         val authentic = handover('c', admin, honestRoster())
         deliver(authentic)
         val retry = PromotionManager.handoversToMe(db, me).single { it.id == authentic.id }
         PromotionManager.takeHandover(db, room, me, myKeys.privKey!!, retry)
 
-        val added = assertNotNull(db.keyShareDao().getMembers(keyId, 1).singleOrNull { it.participantId == 3 })
+        val added = assertNotNull(db.keyShareDao().getMembers(keyId, me, 1).singleOrNull { it.participantId == 3 })
         assertEquals(me, added.memberPublicKey)
         assertEquals(myHost, added.hostPublicKey)
         assertEquals(ShareStanding.STALE, added.standing)
-        assertEquals(1, db.shareRepairDao().getSessionsForKey(keyId).size)
+        assertEquals(1, db.shareRepairDao().getSessionsForKey(keyId, me).size)
     }
 
     @Test
     fun `a non-admin sender is ignored and a later current-admin handover succeeds`() = runBlocking {
         deliver(handover('d', nonAdmin, honestRoster()))
         assertTrue(PromotionManager.handoversToMe(db, me).isEmpty())
-        assertEquals(establishedRoster, db.keyShareDao().getMembers(keyId, 1))
+        assertEquals(establishedRoster, db.keyShareDao().getMembers(keyId, me, 1))
 
         val authentic = handover('e', admin, honestRoster())
         deliver(authentic)
@@ -244,9 +247,9 @@ class PromotionHandoverAdversarialJvmTest {
 
         PromotionManager.takeHandover(db, room, me, myKeys.privKey!!, pending.single())
 
-        assertEquals(establishedRoster, db.keyShareDao().getMembers(keyId, 1).filter { it.participantId < 3 })
-        assertNotNull(db.keyShareDao().getMembers(keyId, 1).singleOrNull { it.participantId == 3 })
-        assertEquals(1, db.shareRepairDao().getSessionsForKey(keyId).size)
+        assertEquals(establishedRoster, db.keyShareDao().getMembers(keyId, me, 1).filter { it.participantId < 3 })
+        assertNotNull(db.keyShareDao().getMembers(keyId, me, 1).singleOrNull { it.participantId == 3 })
+        assertEquals(1, db.shareRepairDao().getSessionsForKey(keyId, me).size)
         assertTrue(PromotionManager.handoversToMe(db, me).isEmpty())
     }
 
@@ -265,10 +268,10 @@ class PromotionHandoverAdversarialJvmTest {
                 bindings = listOf(GroupKeyStateEvent.MemberBinding(3, me, myHost)),
             )
             PromotionManager.takeHandover(freshDb, freshRoom, me, myKeys.privKey!!, missingEstablishedBindings)
-            assertNull(freshDb.dkgSessionDao().getSessionById(keyId))
-            assertNull(freshDb.keyShareDao().getGeneration(keyId, 1))
-            assertTrue(freshDb.keyShareDao().getMembers(keyId, 1).isEmpty())
-            assertTrue(freshDb.shareRepairDao().getSessionsForKey(keyId).isEmpty())
+            assertNull(freshDb.dkgSessionDao().getSessionById(keyId, me))
+            assertNull(freshDb.keyShareDao().getGeneration(keyId, me, 1))
+            assertTrue(freshDb.keyShareDao().getMembers(keyId, me, 1).isEmpty())
+            assertTrue(freshDb.shareRepairDao().getSessionsForKey(keyId, me).isEmpty())
 
             // 2. Complete signed bindings present, but handover JSON tampers established member -> fail closed, zero writes.
             val tamperedRoster = honestRoster().map { entry ->
@@ -285,10 +288,10 @@ class PromotionHandoverAdversarialJvmTest {
                 myKeys.privKey!!,
                 handover('g', admin, tamperedRoster, bindings = completeBindings()),
             )
-            assertNull(freshDb.dkgSessionDao().getSessionById(keyId))
-            assertNull(freshDb.keyShareDao().getGeneration(keyId, 1))
-            assertTrue(freshDb.keyShareDao().getMembers(keyId, 1).isEmpty())
-            assertTrue(freshDb.shareRepairDao().getSessionsForKey(keyId).isEmpty())
+            assertNull(freshDb.dkgSessionDao().getSessionById(keyId, me))
+            assertNull(freshDb.keyShareDao().getGeneration(keyId, me, 1))
+            assertTrue(freshDb.keyShareDao().getMembers(keyId, me, 1).isEmpty())
+            assertTrue(freshDb.shareRepairDao().getSessionsForKey(keyId, me).isEmpty())
 
             // 3. Subsequent authentic handover with matching complete signed roster heals and succeeds.
             val authentic = handover('h', admin, honestRoster(), bindings = completeBindings())
@@ -296,8 +299,8 @@ class PromotionHandoverAdversarialJvmTest {
             val pending = PromotionManager.handoversToMe(freshDb, me)
             assertEquals(listOf(authentic.id), pending.map { it.id })
             PromotionManager.takeHandover(freshDb, freshRoom, me, myKeys.privKey!!, pending.single())
-            assertEquals(4, freshDb.keyShareDao().getMembers(keyId, 1).size)
-            assertEquals(1, freshDb.shareRepairDao().getSessionsForKey(keyId).size)
+            assertEquals(4, freshDb.keyShareDao().getMembers(keyId, me, 1).size)
+            assertEquals(1, freshDb.shareRepairDao().getSessionsForKey(keyId, me).size)
         } finally {
             freshDb.close()
         }
@@ -321,7 +324,7 @@ class PromotionHandoverAdversarialJvmTest {
         deliver(nonAdminHandover)
         assertTrue(PromotionManager.handoversToMe(db, me).isEmpty())
         PromotionManager.takeHandover(db, room, me, myKeys.privKey!!, nonAdminHandover)
-        assertTrue(db.shareRepairDao().getSessionsForKey(keyId).isEmpty())
+        assertTrue(db.shareRepairDao().getSessionsForKey(keyId, me).isEmpty())
 
         // 2. Historical OFFER from an ex-admin after demotion/removal does not authorize handover.
         val exAdminKeys = KeyPair()
@@ -342,7 +345,7 @@ class PromotionHandoverAdversarialJvmTest {
         deliver(demotedHandover)
         assertTrue(PromotionManager.handoversToMe(db, me).isEmpty())
         PromotionManager.takeHandover(db, room, me, myKeys.privKey!!, demotedHandover)
-        assertTrue(db.shareRepairDao().getSessionsForKey(keyId).isEmpty())
+        assertTrue(db.shareRepairDao().getSessionsForKey(keyId, me).isEmpty())
     }
 
     @Test
@@ -361,7 +364,7 @@ class PromotionHandoverAdversarialJvmTest {
                 myKeys.privKey!!,
                 handover('m', admin, falseRetiredRoster, retiredIds = emptyList()),
             )
-            assertNull(freshDb.dkgSessionDao().getSessionById(keyId))
+            assertNull(freshDb.dkgSessionDao().getSessionById(keyId, me))
 
             // Retired id marked STALE (not RETIRED) -> reject.
             val staleForRetiredRoster = honestRoster().map { entry ->
@@ -374,7 +377,7 @@ class PromotionHandoverAdversarialJvmTest {
                 myKeys.privKey!!,
                 handover('n', admin, staleForRetiredRoster, retiredIds = listOf(1)),
             )
-            assertNull(freshDb.dkgSessionDao().getSessionById(keyId))
+            assertNull(freshDb.dkgSessionDao().getSessionById(keyId, me))
 
             // Genuine withheld non-retired established participant is STALE while threshold (2) remains LIVE -> fresh device accepts handover.
             val withheldRoster = honestRoster().map { entry ->
@@ -384,10 +387,10 @@ class PromotionHandoverAdversarialJvmTest {
             freshDb.marmotInnerEventDao().upsert(valid)
             assertEquals(listOf(valid.id), PromotionManager.handoversToMe(freshDb, me).map { it.id })
             PromotionManager.takeHandover(freshDb, freshRoom, me, myKeys.privKey!!, valid)
-            assertNotNull(freshDb.dkgSessionDao().getSessionById(keyId))
-            assertEquals(ShareStanding.STALE, freshDb.keyShareDao().getMembers(keyId, 1).single { it.participantId == 1 }.standing)
-            assertEquals(ShareStanding.LIVE, freshDb.keyShareDao().getMembers(keyId, 1).single { it.participantId == 2 }.standing)
-            assertEquals(1, freshDb.shareRepairDao().getSessionsForKey(keyId).size)
+            assertNotNull(freshDb.dkgSessionDao().getSessionById(keyId, me))
+            assertEquals(ShareStanding.STALE, freshDb.keyShareDao().getMembers(keyId, me, 1).single { it.participantId == 1 }.standing)
+            assertEquals(ShareStanding.LIVE, freshDb.keyShareDao().getMembers(keyId, me, 1).single { it.participantId == 2 }.standing)
+            assertEquals(1, freshDb.shareRepairDao().getSessionsForKey(keyId, me).size)
         } finally {
             freshDb.close()
         }
@@ -408,8 +411,8 @@ class PromotionHandoverAdversarialJvmTest {
 
             assertTrue(PromotionManager.handoversToMe(ungroupedDb, me).isEmpty())
             PromotionManager.takeHandover(ungroupedDb, ungroupedRoom, me, myKeys.privKey!!, incoming)
-            assertNull(ungroupedDb.dkgSessionDao().getSessionById(keyId))
-            assertTrue(ungroupedDb.shareRepairDao().getSessionsForKey(keyId).isEmpty())
+            assertNull(ungroupedDb.dkgSessionDao().getSessionById(keyId, me))
+            assertTrue(ungroupedDb.shareRepairDao().getSessionsForKey(keyId, me).isEmpty())
         } finally {
             ungroupedDb.close()
         }

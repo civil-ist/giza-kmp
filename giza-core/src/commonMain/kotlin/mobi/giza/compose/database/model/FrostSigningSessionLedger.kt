@@ -1,7 +1,6 @@
 package mobi.giza.compose.database.model
 
 import androidx.room3.Entity
-import androidx.room3.PrimaryKey
 
 /**
  * Per-session authenticated state ledger whose canonical SHA-256 table digest is bound into
@@ -17,9 +16,13 @@ import androidx.room3.PrimaryKey
  *    session closed (`DatabaseSecretDecryptionException`) without bricking healthy sibling
  *    sessions in the same room during live recovery/resumption.
  */
-@Entity
+@Entity(primaryKeys = ["sessionId", "userPublicKey"])
 data class FrostSigningSessionLedger(
-    @PrimaryKey
     val sessionId: String,
+    /**
+     * The [FrostSigningSession] row's owner. Not in the state digest, which stays over
+     * (`sessionId`, `stateAuthMac`): each MAC already covers its row's owner.
+     */
+    val userPublicKey: String,
     val stateAuthMac: String,
 )

@@ -485,7 +485,7 @@ internal class LinkPreviewDispatchRegistry {
         UnsignedNostrEvent::class,
         Zap::class
     ],
-    version = 76,
+    version = 77,
     autoMigrations = [
         // v2 only adds the DkgSession/DkgParticipantMessage tables, so Room can
         // generate the migration itself — nothing existing changes shape.
@@ -882,6 +882,11 @@ internal class LinkPreviewDispatchRegistry {
         // onto `GroupKeyStateParent`, so a key state can name every parent it was signed with
         // (docs/giza-library.md, 9a). It copies before it drops, which no AutoMigration can
         // express, and drops `ChatRoom.parentChatRoomId`, a cache of one parent of several.
+        // v77 keys the ceremonies and sessions by (id, userPublicKey), and their children by
+        // the owner too, so two profiles on one phone are two participants rather than one
+        // row (docs/two-profiles-in-one-group.md, D3). Room cannot change a primary key, and
+        // the children's new column is filled from their parent, so it is manual: see
+        // MIGRATION_76_77.
     ]
 )
 @OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)

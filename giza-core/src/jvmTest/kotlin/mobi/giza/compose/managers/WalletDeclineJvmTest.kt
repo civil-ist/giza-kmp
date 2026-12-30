@@ -122,7 +122,7 @@ class WalletDeclineJvmTest {
         )
         members.forEachIndexed { i, member ->
             db.dkgSessionDao().upsert(
-                DkgParticipantMessage(sessionId = ceremonyId, participantPublicKey = member, kind = DkgRitualEvents.HOST_KEY, payload = hostKeys[i])
+                DkgParticipantMessage(sessionId = ceremonyId, userPublicKey = owner, participantPublicKey = member, kind = DkgRitualEvents.HOST_KEY, payload = hostKeys[i])
             )
         }
 
@@ -169,11 +169,11 @@ class WalletDeclineJvmTest {
     }
 
     private suspend fun assertDeclinedAsWallet(sessionId: String) {
-        val session = db.frostSigningSessionDao().getSessionById(sessionId)
+        val session = db.frostSigningSessionDao().getSessionById(sessionId, bob)
         assertNotNull(session, "declined, not dropped: the session is filed so the decline can go out")
         assertNotNull(session.signDeclinedAt)
         assertNull(session.signApprovedAt)
-        assertFalse(FrostSigningManager.isAwaitingApproval(session, db.frostSigningSessionDao().getItems(sessionId)), "and nobody is asked")
+        assertFalse(FrostSigningManager.isAwaitingApproval(session, db.frostSigningSessionDao().getItems(sessionId, bob)), "and nobody is asked")
 
         val declines = queued(FrostSigningEvents.DECLINE)
         assertEquals(1, declines.size, "the decline is published, so the group counts it")
@@ -199,7 +199,7 @@ class WalletDeclineJvmTest {
     fun `a retired kind a host claims is not declined, and waits like any other proposal`() = runBlocking {
         withExtensions(GizaExtensions(listOf(HostKind(30331)))) {
             val sessionId = proposalReachesBob(30331)
-            val session = assertNotNull(db.frostSigningSessionDao().getSessionById(sessionId))
+            val session = assertNotNull(db.frostSigningSessionDao().getSessionById(sessionId, bob))
             assertNull(session.signDeclinedAt, "a host with a wallet of its own signs its wallet's kinds")
             assertEquals(emptyList(), queued(FrostSigningEvents.DECLINE))
         }
@@ -210,7 +210,7 @@ class WalletDeclineJvmTest {
         val reason = "This device signs only entries its schema allows"
         withExtensions(GizaExtensions(listOf(HostKind(31888, check = { reason })))) {
             val sessionId = proposalReachesBob(31888)
-            val session = assertNotNull(db.frostSigningSessionDao().getSessionById(sessionId))
+            val session = assertNotNull(db.frostSigningSessionDao().getSessionById(sessionId, bob))
             assertNotNull(session.signDeclinedAt)
             assertEquals(listOf(reason), queued(FrostSigningEvents.DECLINE).map { it.content })
         }
@@ -219,7 +219,7 @@ class WalletDeclineJvmTest {
     @Test
     fun `a kind nobody claims is signed as before, wallets apart`() = runBlocking {
         val sessionId = proposalReachesBob(31888)
-        val session = assertNotNull(db.frostSigningSessionDao().getSessionById(sessionId))
+        val session = assertNotNull(db.frostSigningSessionDao().getSessionById(sessionId, bob))
         assertNull(session.signDeclinedAt, "the library declines wallets, not kinds it does not know")
     }
 
@@ -271,7 +271,7 @@ class WalletDeclineJvmTest {
             userPublicKey = bob
         )
 
-        assertEquals(FrostSigningSubject.TRANSACTION, db.frostSigningSessionDao().getSessionById("t".repeat(64))?.subject)
+        assertEquals(FrostSigningSubject.TRANSACTION, db.frostSigningSessionDao().getSessionById("t".repeat(64), bob)?.subject)
         assertDeclinedAsWallet("t".repeat(64))
     }
 
@@ -295,10 +295,10 @@ class WalletDeclineJvmTest {
     fun `an ordinary event is still put to the member`() = runBlocking {
         val sessionId = proposalReachesBob(kind = 1, content = "Something for the group to say")
 
-        val session = db.frostSigningSessionDao().getSessionById(sessionId)
+        val session = db.frostSigningSessionDao().getSessionById(sessionId, bob)
         assertNotNull(session)
         assertNull(session.signDeclinedAt)
-        assertTrue(FrostSigningManager.isAwaitingApproval(session, db.frostSigningSessionDao().getItems(sessionId)))
+        assertTrue(FrostSigningManager.isAwaitingApproval(session, db.frostSigningSessionDao().getItems(sessionId, bob)))
         assertEquals(emptyList(), queued(FrostSigningEvents.DECLINE))
     }
 
@@ -319,10 +319,10 @@ class WalletDeclineJvmTest {
         )
         db.frostSigningSessionDao().upsert(session)
         db.frostSigningSessionDao().upsertItems(
-            listOf(FrostSigningItem(sessionId = session.id, itemIndex = 0, unsignedEventJson = "{}", eventId = "e".repeat(64), nonceRandom = "f".repeat(64)))
+            listOf(FrostSigningItem(sessionId = session.id, userPublicKey = bob, itemIndex = 0, unsignedEventJson = "{}", eventId = "e".repeat(64), nonceRandom = "f".repeat(64)))
         )
 
-        FrostSigningManager.approve(db, room, session.id)
+        FrostSigningManager.approve(db, room, session.id, bob)
 
         assertDeclinedAsWallet(session.id)
     }

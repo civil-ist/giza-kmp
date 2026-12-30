@@ -68,6 +68,7 @@ class ProposalStateTest {
         signature: String? = null,
     ) = FrostSigningItem(
         sessionId = sessionId,
+        userPublicKey = bob,
         itemIndex = itemIndex,
         eventId = eventId,
         unsignedEventJson = """{"id":"$eventId"}""",

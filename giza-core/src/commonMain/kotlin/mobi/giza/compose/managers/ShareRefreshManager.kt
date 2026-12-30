@@ -235,7 +235,7 @@ object ShareRefreshManager {
      * Phase 4). [without] is a member to withhold for good, as after a removal.
      */
     suspend fun preview(database: GizaDatabase, localChatRoom: LocalChatRoom, userPublicKey: HexKey, without: HexKey? = null): Preview? {
-        val key = FrostSigningManager.completedKey(database, localChatRoom.chatRoom.id) ?: return null
+        val key = FrostSigningManager.completedKey(database, localChatRoom.chatRoom.id, userPublicKey) ?: return null
         if (!isKeysRoom(database, localChatRoom, key)) return null
         val shares = ShareGenerations.active(database, key)
         val withheld = without?.let { member ->
@@ -326,7 +326,7 @@ object ShareRefreshManager {
             database, localChatRoom, session, ShareRefreshEvents.PROPOSAL, "",
             ShareRefreshEvents.assembleTags(session.id, key.id, shares.generation, recipients, allWithheld)
         )
-        advance(database, localChatRoom, session.id, nostrPrivateKey)
+        advance(database, localChatRoom, session.id, session.userPublicKey, nostrPrivateKey)
         return session
     }
 
@@ -335,8 +335,8 @@ object ShareRefreshManager {
      * key under, or null when they hold none -- the question a removal asks
      * before offering to rotate without them (docs/frost-share-refresh.md, Phase 9).
      */
-    suspend fun liveIdOf(database: GizaDatabase, localChatRoom: LocalChatRoom, memberPublicKey: HexKey): Int? {
-        val key = FrostSigningManager.completedKey(database, localChatRoom.chatRoom.id) ?: return null
+    suspend fun liveIdOf(database: GizaDatabase, localChatRoom: LocalChatRoom, userPublicKey: HexKey, memberPublicKey: HexKey): Int? {
+        val key = FrostSigningManager.completedKey(database, localChatRoom.chatRoom.id, userPublicKey) ?: return null
         if (!isKeysRoom(database, localChatRoom, key)) return null
         return ShareGenerations.active(database, key).signerIds[memberPublicKey]
     }
@@ -358,7 +358,7 @@ object ShareRefreshManager {
         nostrPrivateKey: ByteArray,
         memberPublicKey: HexKey,
     ): ShareRefreshSession {
-        val key = FrostSigningManager.completedKey(database, localChatRoom.chatRoom.id)
+        val key = FrostSigningManager.completedKey(database, localChatRoom.chatRoom.id, userPublicKey)
             ?: throw IllegalStateException("This group has no shared key this device can rotate")
         val id = ShareGenerations.active(database, key).signerIds[memberPublicKey]
             ?: throw IllegalStateException("They hold no share of the group's key")
@@ -421,12 +421,12 @@ object ShareRefreshManager {
             .map { it.memberPublicKey }
             .toSet()
         val dao = database.frostSigningSessionDao()
-        suspend fun movesShares(sessionId: String): Boolean = dao.getItems(sessionId).any { item ->
+        suspend fun movesShares(sessionId: String): Boolean = dao.getItems(sessionId, key.userPublicKey).any { item ->
             val statement = Event.fromJsonOrNull(item.unsignedEventJson)?.let(GovernanceStatementEvent::parse) ?: return@any false
             statement.change.admins != null || statement.change.removes.any { it in holders }
         }
 
-        dao.getOpenSessionsForKey(key.id)
+        dao.getOpenSessionsForKey(key.id, key.userPublicKey)
             .filter { it.chatRoomId == localChatRoom.chatRoom.id && it.signDeclinedAt == null }
             .firstOrNull { movesShares(it.id) }
             ?.let { return RotationHold.AdminChangeInFlight(it.id) }
@@ -460,7 +460,7 @@ object ShareRefreshManager {
         val bindings = GroupKeyStateEvent.MemberBinding.decodeAll(state.memberBindings)
         if (bindings.isEmpty()) return null
         val admins = RoomAdmins.of(database, localChatRoom.chatRoom.id)?.admins
-        val repairs = database.shareRepairDao().getSessionsForKey(key.id)
+        val repairs = database.shareRepairDao().getSessionsForKey(key.id, key.userPublicKey)
         return bindings.firstOrNull { binding ->
             val entry = active.roster.firstOrNull { it.participantId == binding.participantId } ?: return@firstOrNull false
             entry.standing == ShareStanding.STALE &&
@@ -489,7 +489,7 @@ object ShareRefreshManager {
         }
         // The refresh that produced the generation, named on the state as the
         // coordinator would have named it.
-        val refreshId = database.shareRefreshDao().getSessionsForKey(key.id)
+        val refreshId = database.shareRefreshDao().getSessionsForKey(key.id, key.userPublicKey)
             .firstOrNull { it.stage == ShareRefreshStage.COMPLETE && it.baseGeneration + 1 == hold.generation }
             ?.id
         return GroupKeyStateManager.proposeGeneration(database, localChatRoom, userPublicKey, key, refreshId)
@@ -504,10 +504,10 @@ object ShareRefreshManager {
      */
     private suspend fun openKeyStateSession(database: GizaDatabase, key: DkgSession): FrostSigningSession? {
         val dao = database.frostSigningSessionDao()
-        return dao.getOpenSessionsForKey(key.id)
+        return dao.getOpenSessionsForKey(key.id, key.userPublicKey)
             .filter { it.signDeclinedAt == null }
             .firstOrNull { session ->
-                dao.getItems(session.id).singleOrNull()
+                dao.getItems(session.id, session.userPublicKey).singleOrNull()
                     ?.let { Event.fromJsonOrNull(it.unsignedEventJson) }
                     ?.kind == GroupKeyStateEvent.KIND
             }
@@ -515,7 +515,7 @@ object ShareRefreshManager {
 
     /** A refresh of [key] still running on this device, if there is one. One at a time per key. */
     private suspend fun running(database: GizaDatabase, key: DkgSession): ShareRefreshSession? =
-        database.shareRefreshDao().getSessionsForKey(key.id).firstOrNull {
+        database.shareRefreshDao().getSessionsForKey(key.id, key.userPublicKey).firstOrNull {
             it.stage != ShareRefreshStage.COMPLETE && it.stage != ShareRefreshStage.FAILED
         }
 
@@ -542,7 +542,7 @@ object ShareRefreshManager {
                 logger.w("Refresh ${session.id} is in ${session.chatRoomId}, which is gone; not resuming it")
                 return@forEach
             }
-            advance(database, localChatRoom, session.id, nostrPrivateKey)
+            advance(database, localChatRoom, session.id, session.userPublicKey, nostrPrivateKey)
         }
         // Restart-safe sweep for deferred passive ShareRefresh proposals whose prerequisite DKG or
         // earlier ShareRefresh completed before a crash or replay failure.
@@ -572,13 +572,13 @@ object ShareRefreshManager {
         val session = if (innerEvent.kind == ShareRefreshEvents.PROPOSAL) {
             acceptProposal(database, localChatRoom, innerEvent, sessionId, userPublicKey)
         } else {
-            database.shareRefreshDao().getSessionById(sessionId)
+            database.shareRefreshDao().getSessionById(sessionId, userPublicKey)
         } ?: return
 
         if (session.stage == ShareRefreshStage.FAILED) return
         if (!record(database, session, innerEvent)) return
 
-        advance(database, localChatRoom, session.id, nostrPrivateKey)
+        advance(database, localChatRoom, session.id, session.userPublicKey, nostrPrivateKey)
     }
 
     private suspend fun acceptProposal(
@@ -588,10 +588,10 @@ object ShareRefreshManager {
         sessionId: String,
         userPublicKey: HexKey,
     ): ShareRefreshSession? {
-        database.shareRefreshDao().getSessionById(sessionId)?.let { return it }
+        database.shareRefreshDao().getSessionById(sessionId, userPublicKey)?.let { return it }
 
         val key = ShareRefreshEvents.parseKey(innerEvent.tags)
-            ?.let { database.dkgSessionDao().getSessionById(it) }
+            ?.let { database.dkgSessionDao().getSessionById(it, userPublicKey) }
             ?.takeIf { it.stage == DkgRitualStage.COMPLETE }
             ?: run {
                 logger.w("Refresh $sessionId names a key this device does not hold; dropping")
@@ -670,7 +670,7 @@ object ShareRefreshManager {
         announce(database, session, ChatMessage.TYPE_SHARE_REFRESH_STARTED, startedLine(session, active), innerEvent.pubKey)
 
         replayStoredMessages(database, localChatRoom, session)
-        return database.shareRefreshDao().getSessionById(sessionId)
+        return database.shareRefreshDao().getSessionById(sessionId, userPublicKey)
     }
 
     /** Messages that arrived before the proposal, read back out of the room's inner events. */
@@ -687,7 +687,7 @@ object ShareRefreshManager {
 
     /** Files one message. False when it ends the refresh. */
     private suspend fun record(database: GizaDatabase, session: ShareRefreshSession, innerEvent: Event): Boolean {
-        val key = database.dkgSessionDao().getSessionById(session.dkgSessionId) ?: return false
+        val key = database.dkgSessionDao().getSessionById(session.dkgSessionId, session.userPublicKey) ?: return false
         val base = ShareGenerations.at(database, key, session.baseGeneration) ?: return true
         val senderId = base.roster.firstOrNull { it.memberPublicKey == innerEvent.pubKey }?.participantId
         val fromRecipient = senderId != null && senderId in session.recipientIdList()
@@ -700,9 +700,9 @@ object ShareRefreshManager {
                 }
                 // Stored once, on first arrival: its time is when the rotation last
                 // moved, and a relay repeating itself is not progress ([progress]).
-                val known = database.shareRefreshDao().getMessage(session.id, innerEvent.kind, innerEvent.pubKey) != null
+                val known = database.shareRefreshDao().getMessage(session.id, session.userPublicKey, innerEvent.kind, innerEvent.pubKey) != null
                 if (!known) {
-                    database.shareRefreshDao().upsert(ShareRefreshMessage(session.id, innerEvent.pubKey, innerEvent.kind, innerEvent.content))
+                    database.shareRefreshDao().upsert(ShareRefreshMessage(session.id, session.userPublicKey, innerEvent.pubKey, innerEvent.kind, innerEvent.content))
                     if (innerEvent.pubKey != session.userPublicKey) {
                         announce(database, session, stepType(innerEvent.kind), stepLine(innerEvent.kind), innerEvent.pubKey)
                     }
@@ -736,11 +736,11 @@ object ShareRefreshManager {
      * what the stage says, so a crash or a redelivery repeats no work and skips
      * none.
      */
-    private suspend fun advance(database: GizaDatabase, localChatRoom: LocalChatRoom, sessionId: String, nostrPrivateKey: ByteArray) {
-        var session = database.shareRefreshDao().getSessionById(sessionId) ?: return
+    private suspend fun advance(database: GizaDatabase, localChatRoom: LocalChatRoom, sessionId: String, userPublicKey: HexKey, nostrPrivateKey: ByteArray) {
+        var session = database.shareRefreshDao().getSessionById(sessionId, userPublicKey) ?: return
         if (session.stage == ShareRefreshStage.COMPLETE || session.stage == ShareRefreshStage.FAILED) return
 
-        val key = database.dkgSessionDao().getSessionById(session.dkgSessionId) ?: return
+        val key = database.dkgSessionDao().getSessionById(session.dkgSessionId, session.userPublicKey) ?: return
         val base = ShareGenerations.at(database, key, session.baseGeneration) ?: return
         val leadership = DeviceCeremonyLeadership.pinShareRefreshLeaderIfUnset(
             database = database,
@@ -805,9 +805,10 @@ object ShareRefreshManager {
                 // Stored before it is confirmed, and claimed as this device's one
                 // confirmation from this generation in the same transaction.
                 val holder = database.shareRefreshDao().confirmAndStore(
-                    ShareRefreshConfirmation(key.id, session.baseGeneration, session.id),
+                    ShareRefreshConfirmation(key.id, key.userPublicKey, session.baseGeneration, session.id),
                     KeyShareGeneration(
                         dkgSessionId = key.id,
+                        userPublicKey = key.userPublicKey,
                         generation = session.baseGeneration + 1,
                         secretShare = step2.newSecretShare!!.value.toHex(),
                         publicShares = step2.newPublicShares!!.joinToString(",") { it.value.toHex() },
@@ -859,7 +860,7 @@ object ShareRefreshManager {
             }
             // A signing session at the new generation that arrived before the
             // certificate has been waiting on the share it now has.
-            if (isRecipient) FrostSigningManager.resumeAt(database, localChatRoom, key.id, session.baseGeneration + 1)
+            if (isRecipient) FrostSigningManager.resumeAt(database, localChatRoom, key.id, key.userPublicKey, session.baseGeneration + 1)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
@@ -898,7 +899,7 @@ object ShareRefreshManager {
                 ByteVector(certificate.hexToByteArray()),
             )
             finalized.fault.raiseIfFaulty("verifying the certificate", base)
-            val existingPending = database.keyShareDao().getGeneration(key.id, session.baseGeneration + 1)
+            val existingPending = database.keyShareDao().getGeneration(key.id, key.userPublicKey, session.baseGeneration + 1)
             preservedPendingSecret = existingPending != null &&
                 existingPending.secretShare != null &&
                 existingPending.refreshSessionId == session.id
@@ -951,7 +952,7 @@ object ShareRefreshManager {
             .sortedWith(compareBy({ it.createdAt }, { it.id }))
         for (stored in proposals) {
             val sessionId = ShareRefreshEvents.parseSessionId(stored.tags) ?: continue
-            if (database.shareRefreshDao().getSessionById(sessionId) != null) continue
+            if (database.shareRefreshDao().getSessionById(sessionId, userPublicKey) != null) continue
             val targetRoom = database.chatRoomDao().findChatRoomById(stored.chatRoomId) ?: continue
             if (!targetRoom.chatRoom.userPublicKey.equals(userPublicKey, ignoreCase = true)) continue
             val event = Event(
@@ -994,10 +995,10 @@ object ShareRefreshManager {
                 .sortedWith(compareBy({ ShareRefreshEvents.parseBaseGeneration(it.tags) ?: Int.MAX_VALUE }, { it.createdAt }, { it.id }))
             for (stored in proposals) {
                 val sessionId = ShareRefreshEvents.parseSessionId(stored.tags) ?: continue
-                if (database.shareRefreshDao().getSessionById(sessionId) != null) continue
+                if (database.shareRefreshDao().getSessionById(sessionId, userPublicKey) != null) continue
                 val keyId = ShareRefreshEvents.parseKey(stored.tags) ?: continue
                 val baseGen = ShareRefreshEvents.parseBaseGeneration(stored.tags) ?: continue
-                val key = database.dkgSessionDao().getSessionById(keyId)
+                val key = database.dkgSessionDao().getSessionById(keyId, userPublicKey)
                     ?.takeIf { it.stage == DkgRitualStage.COMPLETE && it.userPublicKey.equals(userPublicKey, ignoreCase = true) }
                     ?: continue
                 if (ShareGenerations.active(database, key).generation != baseGen) continue
@@ -1019,7 +1020,7 @@ object ShareRefreshManager {
                     userPublicKey = userPublicKey,
                     nostrPrivateKey = nostrPrivateKey,
                 )
-                if (database.shareRefreshDao().getSessionById(sessionId) != null) {
+                if (database.shareRefreshDao().getSessionById(sessionId, userPublicKey) != null) {
                     progressed = true
                 }
             }
@@ -1055,7 +1056,7 @@ object ShareRefreshManager {
     /** Every recipient's message of [kind], keyed by participant id, or null while any is missing. */
     private suspend fun byRecipient(database: GizaDatabase, session: ShareRefreshSession, base: ShareGenerations.Shares, kind: Kind): Map<UInt, String>? {
         val idByMember = base.roster.associate { it.memberPublicKey to it.participantId }
-        val messages = database.shareRefreshDao().getMessagesByKind(session.id, kind)
+        val messages = database.shareRefreshDao().getMessagesByKind(session.id, session.userPublicKey, kind)
             .mapNotNull { message -> idByMember[message.participantPublicKey]?.let { it to message.payload } }
             .toMap()
         val recipients = session.recipientIdList()
@@ -1070,6 +1071,7 @@ object ShareRefreshManager {
         return base.roster.map { entry ->
             KeyShareMember(
                 dkgSessionId = key.id,
+                userPublicKey = key.userPublicKey,
                 generation = session.baseGeneration + 1,
                 participantId = entry.participantId,
                 memberPublicKey = entry.memberPublicKey,
@@ -1123,10 +1125,10 @@ object ShareRefreshManager {
         val dao = database.keyShareDao()
 
         if (isRecipient) {
-            val pending = dao.getGeneration(key.id, next) ?: throw IllegalStateException("generation $next was confirmed but is not stored")
+            val pending = dao.getGeneration(key.id, key.userPublicKey, next) ?: throw IllegalStateException("generation $next was confirmed but is not stored")
             dao.upsert(pending.copy(state = ShareGenerationState.ACTIVE, recoveryData = recovery.toHex(), activatedAt = now, updatedAt = now))
         } else {
-            val existingPending = dao.getGeneration(key.id, next)
+            val existingPending = dao.getGeneration(key.id, key.userPublicKey, next)
             if (existingPending != null && existingPending.secretShare != null && existingPending.refreshSessionId == session.id) {
                 // Defense-in-depth: never overwrite a confirmed pending secret share with null
                 // if leadership shifted between round 2 and certificate arrival.
@@ -1139,6 +1141,7 @@ object ShareRefreshManager {
                     dao.upsert(
                         KeyShareGeneration(
                             dkgSessionId = key.id,
+                            userPublicKey = key.userPublicKey,
                             generation = next,
                             secretShare = null,
                             publicShares = public.newPublicShares!!.joinToString(",") { it.value.toHex() },
@@ -1154,7 +1157,7 @@ object ShareRefreshManager {
         }
 
         if (session.baseGeneration >= 1) {
-            dao.getGeneration(key.id, session.baseGeneration)?.let { previous ->
+            dao.getGeneration(key.id, key.userPublicKey, session.baseGeneration)?.let { previous ->
                 dao.upsert(previous.copy(state = ShareGenerationState.RETIRING, updatedAt = now))
             }
         }
@@ -1172,7 +1175,7 @@ object ShareRefreshManager {
      */
     suspend fun pendingApproval(database: GizaDatabase, session: ShareRefreshSession): ShareRefreshApprovalStep? {
         if (session.stage == ShareRefreshStage.COMPLETE || session.stage == ShareRefreshStage.FAILED) return null
-        val key = database.dkgSessionDao().getSessionById(session.dkgSessionId) ?: return null
+        val key = database.dkgSessionDao().getSessionById(session.dkgSessionId, session.userPublicKey) ?: return null
         val base = ShareGenerations.at(database, key, session.baseGeneration) ?: return null
         if (
             !DeviceCeremonyLeadership.resolveForShareRefresh(
@@ -1201,11 +1204,11 @@ object ShareRefreshManager {
      */
     suspend fun progress(database: GizaDatabase, session: ShareRefreshSession): Progress? {
         if (session.stage == ShareRefreshStage.COMPLETE || session.stage == ShareRefreshStage.FAILED) return null
-        val key = database.dkgSessionDao().getSessionById(session.dkgSessionId) ?: return null
+        val key = database.dkgSessionDao().getSessionById(session.dkgSessionId, session.userPublicKey) ?: return null
         val base = ShareGenerations.at(database, key, session.baseGeneration) ?: return null
         val memberOf = base.roster.associate { it.participantId to it.memberPublicKey }
         val recipients = session.recipientIdList()
-        val messages = database.shareRefreshDao().getMessagesForSession(session.id)
+        val messages = database.shareRefreshDao().getMessagesForSession(session.id, session.userPublicKey)
         fun missing(kind: Kind) = recipients
             .filter { id -> messages.none { it.kind == kind && it.participantPublicKey == memberOf[id] } }
             .mapNotNull { memberOf[it] }
@@ -1235,9 +1238,9 @@ object ShareRefreshManager {
     }
 
     /** Approves the step this device's owner is being asked for, and moves on. */
-    suspend fun approve(database: GizaDatabase, localChatRoom: LocalChatRoom, sessionId: String, nostrPrivateKey: ByteArray) {
-        val session = database.shareRefreshDao().getSessionById(sessionId) ?: return
-        val key = database.dkgSessionDao().getSessionById(session.dkgSessionId) ?: return
+    suspend fun approve(database: GizaDatabase, localChatRoom: LocalChatRoom, sessionId: String, userPublicKey: HexKey, nostrPrivateKey: ByteArray) {
+        val session = database.shareRefreshDao().getSessionById(sessionId, userPublicKey) ?: return
+        val key = database.dkgSessionDao().getSessionById(session.dkgSessionId, session.userPublicKey) ?: return
         val now = Clock.System.now()
         when (pendingApproval(database, session)) {
             ShareRefreshApprovalStep.DEAL -> {
@@ -1257,14 +1260,14 @@ object ShareRefreshManager {
             // Never pending any more; kept so the `when` stays over the whole enum.
             ShareRefreshApprovalStep.CONFIRM, null -> return
         }
-        advance(database, localChatRoom, sessionId, nostrPrivateKey)
+        advance(database, localChatRoom, sessionId, userPublicKey, nostrPrivateKey)
     }
 
     /** Ends a refresh for everyone. Only a recipient can; a refresh has no "no" short of this. */
-    suspend fun abandon(database: GizaDatabase, localChatRoom: LocalChatRoom, sessionId: String) {
-        val session = database.shareRefreshDao().getSessionById(sessionId) ?: return
+    suspend fun abandon(database: GizaDatabase, localChatRoom: LocalChatRoom, sessionId: String, userPublicKey: HexKey) {
+        val session = database.shareRefreshDao().getSessionById(sessionId, userPublicKey) ?: return
         if (session.stage == ShareRefreshStage.COMPLETE || session.stage == ShareRefreshStage.FAILED) return
-        val key = database.dkgSessionDao().getSessionById(session.dkgSessionId) ?: return
+        val key = database.dkgSessionDao().getSessionById(session.dkgSessionId, session.userPublicKey) ?: return
         if (
             !DeviceCeremonyLeadership.canAbandonShareRefresh(
                 database = database,
@@ -1286,7 +1289,7 @@ object ShareRefreshManager {
     // ---- persistence and transport --------------------------------------------------------------------------------
 
     private suspend fun current(database: GizaDatabase, session: ShareRefreshSession): ShareRefreshSession =
-        database.shareRefreshDao().getSessionById(session.id) ?: session
+        database.shareRefreshDao().getSessionById(session.id, session.userPublicKey) ?: session
 
     private suspend fun update(database: GizaDatabase, session: ShareRefreshSession, change: (ShareRefreshSession) -> ShareRefreshSession): ShareRefreshSession {
         val now = Clock.System.now()
@@ -1306,13 +1309,13 @@ object ShareRefreshManager {
     }
 
     private suspend fun ownMessage(database: GizaDatabase, session: ShareRefreshSession, kind: Kind): ShareRefreshMessage? =
-        database.shareRefreshDao().getMessage(session.id, kind, session.userPublicKey)
+        database.shareRefreshDao().getMessage(session.id, session.userPublicKey, kind, session.userPublicKey)
 
     /** Queues this device's own message and records it, so the coordinator's own is in its sums. */
     private suspend fun publishOwn(database: GizaDatabase, localChatRoom: LocalChatRoom, session: ShareRefreshSession, kind: Kind, content: String) {
         broadcast(database, localChatRoom, session, kind, content, ShareRefreshEvents.assembleTags(session.id))
         if (ownMessage(database, session, kind) != null) return
-        database.shareRefreshDao().upsert(ShareRefreshMessage(session.id, session.userPublicKey, kind, content))
+        database.shareRefreshDao().upsert(ShareRefreshMessage(session.id, session.userPublicKey, session.userPublicKey, kind, content))
         announce(database, session, stepType(kind), stepLine(kind), session.userPublicKey)
     }
 

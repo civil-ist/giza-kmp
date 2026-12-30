@@ -19,28 +19,32 @@ import kotlin.time.Instant
  * nonce is: there is one per member, and how many there are is what decides
  * whether the session goes on -- see `FrostSigningSession.declinesThatAbandon`.
  *
- * Keyed on `(sessionId, signerPublicKey, kind)`, which also means a member
+ * Keyed on `(sessionId, userPublicKey, signerPublicKey, kind)` -- the receiving profile's
+ * view, as for `DkgParticipantMessage` -- which also means a member
  * cannot replace their own nonce once the coordinator has aggregated it — a
  * second nonce from the same signer overwrites the first, and the aggregate
  * built from it simply stops matching. The session's own write-once rule on the
  * aggregate is what makes that a stalled session rather than a leaked share.
  */
 @Entity(
-    primaryKeys = ["sessionId", "signerPublicKey", "kind"],
+    primaryKeys = ["sessionId", "userPublicKey", "signerPublicKey", "kind"],
     foreignKeys = [
         ForeignKey(
             entity = FrostSigningSession::class,
-            parentColumns = ["id"],
-            childColumns = ["sessionId"],
+            parentColumns = ["id", "userPublicKey"],
+            childColumns = ["sessionId", "userPublicKey"],
             onDelete = ForeignKey.CASCADE,
         )
     ],
     indices = [
-        Index("sessionId"),
+        Index("sessionId", "userPublicKey"),
     ],
 )
 data class FrostSignerMessage(
     val sessionId: String,
+
+    /** Whose view it is in: the [FrostSigningSession] row of the profile that received it. */
+    val userPublicKey: HexKey,
 
     /** The member's nostr public key — who sent it. */
     val signerPublicKey: HexKey,

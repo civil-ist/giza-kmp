@@ -230,7 +230,7 @@ object ConfederationManager {
      * wraps and sends the seals, as the inbox does a reply's (`InboxReplies.onSigned`).
      */
     suspend fun onSigned(database: GizaDatabase, session: FrostSigningSession, signedEvents: List<Event>) {
-        val rumor = ConfederationRefusal.Carried.from(database.confederationDao().getSigning(session.id)).rumor ?: return
+        val rumor = ConfederationRefusal.Carried.from(database.confederationDao().getSigning(session.id, session.userPublicKey)).rumor ?: return
         if (signedEvents.none { it.kind == InboxSeal.KIND && it.pubKey.equals(session.chatRoomId, ignoreCase = true) }) return
         if (rumor.kind in ConfederationKinds.CHANGE_KINDS) {
             ConfederationProfileManager.onSigned(database, session, rumor, signedEvents)
@@ -291,7 +291,10 @@ object ConfederationManager {
 
     suspend fun disclosureFor(database: GizaDatabase, chatRoomId: String): Disclosure? {
         val admins = RoomAdmins.of(database, chatRoomId)?.admins ?: return null
-        val threshold = FrostSigningManager.completedKey(database, chatRoomId)?.threshold ?: return null
+        // The room's holder's key: until rooms are memberships (docs/two-profiles-in-one-group.md,
+        // slices 2-3) one profile holds a room, and the threshold is the same on every row.
+        val owner = database.chatRoomDao().findChatRoomById(chatRoomId)?.chatRoom?.userPublicKey ?: return null
+        val threshold = FrostSigningManager.completedKey(database, chatRoomId, owner)?.threshold ?: return null
         return Disclosure(chatRoomId, admins, threshold)
     }
 
@@ -473,7 +476,7 @@ object ConfederationManager {
             events = batch,
             proposalTags = arrayOf(InboxReplyManifest.tag(sealed)) + carried.toTags(),
         )
-        ConfederationRefusal.remember(database, session.id, carried, null)
+        ConfederationRefusal.remember(database, session.id, session.userPublicKey, carried, null)
         InboxRefusal.remember(database, session.id, group, refusal = null, manifest = sealed)
         logger.i("Proposed a confederation statement of kind ${rumor.kind} to ${built.seals.size - 1} group(s) as session ${session.id.take(8)}")
         return session

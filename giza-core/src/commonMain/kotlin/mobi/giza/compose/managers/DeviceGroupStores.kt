@@ -2982,7 +2982,7 @@ class DeviceGroupStores(
                     // in-flight ceremonies are never silently unpinned and persisted pin count
                     // never exceeds the wire replication cap (MAX_CEREMONY_PIN_ITEMS = 512).
                     val terminalKeys = nextPinned.keys.filter { existingId ->
-                        DeviceCeremonyLeadership.isTerminalCeremonySession(database, existingId) != false
+                        DeviceCeremonyLeadership.isTerminalCeremonySession(database, existingId, owner) != false
                     }
                     for (key in terminalKeys) {
                         nextPinned.remove(key)

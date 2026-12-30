@@ -219,6 +219,7 @@ class DeviceGroupFrostCustodyJvmTest {
             anchor.db.dkgSessionDao().upsert(
                 DkgParticipantMessage(
                     sessionId = ceremonyId,
+                    userPublicKey = anchor.owner,
                     participantPublicKey = member,
                     kind = DkgRitualEvents.HOST_KEY,
                     payload = hostKeys[idx],
@@ -273,6 +274,7 @@ class DeviceGroupFrostCustodyJvmTest {
         )
         val item = FrostSigningItem(
             sessionId = sessionId,
+            userPublicKey = anchor.owner,
             itemIndex = 0,
             unsignedEventJson = unsignedEvent.toJson(),
             eventId = unsignedEvent.id,
@@ -391,7 +393,7 @@ class DeviceGroupFrostCustodyJvmTest {
         deliverNewGroupEvents(thin, thinCursor, anchor)
 
         // Anchor must NOT have signed yet! It must hold a pending confirmation and broadcast AWAITING_ANCHOR_CONFIRMATION.
-        assertNull(anchor.db.frostSigningSessionDao().getSessionById(session1.id)?.signApprovedAt)
+        assertNull(anchor.db.frostSigningSessionDao().getSessionById(session1.id, session1.userPublicKey)?.signApprovedAt)
         assertEquals(1, anchor.router.state.value.pendingAnchorRemoteApprovals.size)
         assertEquals(req1.requestId, anchor.router.state.value.pendingAnchorRemoteApprovals.single().requestId)
 
@@ -405,8 +407,8 @@ class DeviceGroupFrostCustodyJvmTest {
         anchorCursor = anchor.acked.size
         val confirmedStatus = anchor.router.confirmPendingRemoteFrostSigning(req1.requestId)
         assertEquals(RemoteFrostSigningStatus.EXECUTED_APPROVED, confirmedStatus)
-        assertNotNull(anchor.db.frostSigningSessionDao().getSessionById(session1.id)?.signApprovedAt)
-        assertNotNull(anchor.db.frostSigningSessionDao().getMessage(session1.id, FrostSigningEvents.NONCE, anchor.owner))
+        assertNotNull(anchor.db.frostSigningSessionDao().getSessionById(session1.id, session1.userPublicKey)?.signApprovedAt)
+        assertNotNull(anchor.db.frostSigningSessionDao().getMessage(session1.id, session1.userPublicKey, FrostSigningEvents.NONCE, anchor.owner))
         assertTrue(anchor.router.state.value.pendingAnchorRemoteApprovals.isEmpty())
 
         deliverNewGroupEvents(anchor, anchorCursor, thin)
@@ -432,8 +434,8 @@ class DeviceGroupFrostCustodyJvmTest {
         )
         anchorCursor = anchor.acked.size
         deliverNewGroupEvents(thin, thinCursor, anchor)
-        assertNotNull(anchor.db.frostSigningSessionDao().getSessionById(session2.id)?.signApprovedAt)
-        assertNotNull(anchor.db.frostSigningSessionDao().getMessage(session2.id, FrostSigningEvents.NONCE, anchor.owner))
+        assertNotNull(anchor.db.frostSigningSessionDao().getSessionById(session2.id, session2.userPublicKey)?.signApprovedAt)
+        assertNotNull(anchor.db.frostSigningSessionDao().getMessage(session2.id, session2.userPublicKey, FrostSigningEvents.NONCE, anchor.owner))
         deliverNewGroupEvents(anchor, anchorCursor, thin)
         assertEquals(
             RemoteFrostSigningStatus.EXECUTED_APPROVED,
@@ -452,8 +454,8 @@ class DeviceGroupFrostCustodyJvmTest {
         )
         anchorCursor = anchor.acked.size
         deliverNewGroupEvents(thin, thinCursor, anchor)
-        assertNotNull(anchor.db.frostSigningSessionDao().getSessionById(session3.id)?.signDeclinedAt)
-        assertNotNull(anchor.db.frostSigningSessionDao().getMessage(session3.id, FrostSigningEvents.DECLINE, anchor.owner))
+        assertNotNull(anchor.db.frostSigningSessionDao().getSessionById(session3.id, session3.userPublicKey)?.signDeclinedAt)
+        assertNotNull(anchor.db.frostSigningSessionDao().getMessage(session3.id, session3.userPublicKey, FrostSigningEvents.DECLINE, anchor.owner))
         deliverNewGroupEvents(anchor, anchorCursor, thin)
         assertEquals(
             RemoteFrostSigningStatus.EXECUTED_DECLINED,
@@ -484,7 +486,7 @@ class DeviceGroupFrostCustodyJvmTest {
         var anchorCursor = anchor.acked.size
         deliverNewGroupEvents(thin, thinCursor, anchor)
 
-        val afterBad = assertNotNull(anchor.db.frostSigningSessionDao().getSessionById(session.id))
+        val afterBad = assertNotNull(anchor.db.frostSigningSessionDao().getSessionById(session.id, session.userPublicKey))
         assertNull(afterBad.signApprovedAt)
         assertNull(afterBad.signDeclinedAt)
         deliverNewGroupEvents(anchor, anchorCursor, thin)
@@ -495,8 +497,8 @@ class DeviceGroupFrostCustodyJvmTest {
 
         // 2. Prior decision immutability: Anchor declines locally, then Thin sends APPROVE for the exact digest.
         val anchorRoom = assertNotNull(anchor.db.chatRoomDao().findChatRoomById(room.chatRoomId))
-        FrostSigningManager.decline(anchor.db, anchorRoom, session.id)
-        assertNotNull(anchor.db.frostSigningSessionDao().getSessionById(session.id)?.signDeclinedAt)
+        FrostSigningManager.decline(anchor.db, anchorRoom, session.id, anchor.owner)
+        assertNotNull(anchor.db.frostSigningSessionDao().getSessionById(session.id, session.userPublicKey)?.signDeclinedAt)
 
         thinCursor = thin.acked.size
         val overrideReq = thin.router.requestRemoteFrostSigning(
@@ -509,7 +511,7 @@ class DeviceGroupFrostCustodyJvmTest {
         anchorCursor = anchor.acked.size
         deliverNewGroupEvents(thin, thinCursor, anchor)
 
-        val afterOverride = assertNotNull(anchor.db.frostSigningSessionDao().getSessionById(session.id))
+        val afterOverride = assertNotNull(anchor.db.frostSigningSessionDao().getSessionById(session.id, session.userPublicKey))
         assertNull(afterOverride.signApprovedAt)
         assertNotNull(afterOverride.signDeclinedAt)
         deliverNewGroupEvents(anchor, anchorCursor, thin)
@@ -575,7 +577,7 @@ class DeviceGroupFrostCustodyJvmTest {
             persistBeforeExecution = {},
         )
         assertEquals(RemoteFrostSigningStatus.REJECTED_UNTRUSTED_SENDER, inactiveRes.outcome?.status)
-        assertNull(anchor.db.frostSigningSessionDao().getSessionById(session.id)?.signApprovedAt)
+        assertNull(anchor.db.frostSigningSessionDao().getSessionById(session.id, session.userPublicKey)?.signApprovedAt)
 
         // End-to-end unlink on Anchor revokes thinSlot's permission & drops its subsequent intent.
         val thinCursor = thin.acked.size
@@ -590,7 +592,7 @@ class DeviceGroupFrostCustodyJvmTest {
         assertFalse(thinSlot.lowercase() in anchor.stores.loadFrostRemoteSigningState().allowRemoteApprovalFromSlots)
         // Deliver the pre-unlink encrypted event from thin device to anchor -> must not sign!
         thin.drainAckedGroupEvents(thinCursor).forEach { ev -> anchor.router.onGroupEvent(ev) }
-        assertNull(anchor.db.frostSigningSessionDao().getSessionById(session.id)?.signApprovedAt)
+        assertNull(anchor.db.frostSigningSessionDao().getSessionById(session.id, session.userPublicKey)?.signApprovedAt)
     }
 
     @Test
@@ -643,7 +645,7 @@ class DeviceGroupFrostCustodyJvmTest {
         )
         assertEquals(RemoteFrostSigningStatus.REJECTED_EXPIRED, expiredRes.outcome?.status)
         anchor.stores.saveFrostRemoteSigningState(expiredRes.nextState)
-        assertNull(anchor.db.frostSigningSessionDao().getSessionById(session.id)?.signApprovedAt)
+        assertNull(anchor.db.frostSigningSessionDao().getSessionById(session.id, session.userPublicKey)?.signApprovedAt)
 
         // 2. Live intent executes once; replaying exact same requestId against a fresh session is rejected as REJECTED_REPLAY.
         val liveRequestId = "6".repeat(64)
@@ -693,7 +695,7 @@ class DeviceGroupFrostCustodyJvmTest {
             persistBeforeExecution = { anchor.stores.saveFrostRemoteSigningState(it) },
         )
         assertEquals(RemoteFrostSigningStatus.REJECTED_REPLAY, replayRes.outcome?.status)
-        assertNull(anchor.db.frostSigningSessionDao().getSessionById(session2.id)?.signApprovedAt)
+        assertNull(anchor.db.frostSigningSessionDao().getSessionById(session2.id, session2.userPublicKey)?.signApprovedAt)
     }
 
     @Test
@@ -727,7 +729,7 @@ class DeviceGroupFrostCustodyJvmTest {
         // Anchor comes back online before expiresAt, receives queued intent, signs, and broadcasts outcome.
         val anchorCursor = anchor.acked.size
         deliverNewGroupEvents(thin, thinCursor, anchor)
-        assertNotNull(anchor.db.frostSigningSessionDao().getSessionById(session.id)?.signApprovedAt)
+        assertNotNull(anchor.db.frostSigningSessionDao().getSessionById(session.id, session.userPublicKey)?.signApprovedAt)
 
         deliverNewGroupEvents(anchor, anchorCursor, thin)
         val completed = thin.router.state.value.outboundRemoteSigningRequests.single()
@@ -1026,15 +1028,15 @@ class DeviceGroupFrostCustodyJvmTest {
         // Run approve and decline concurrently under the session lock.
         val (approveOutcome, declineOutcome) = coroutineScope {
             val approveJob = async {
-                FrostSigningManager.approveWithOutcome(anchor.db, anchorRoom, session.id)
+                FrostSigningManager.approveWithOutcome(anchor.db, anchorRoom, session.id, session.userPublicKey)
             }
             val declineJob = async {
-                FrostSigningManager.declineWithOutcome(anchor.db, anchorRoom, session.id)
+                FrostSigningManager.declineWithOutcome(anchor.db, anchorRoom, session.id, session.userPublicKey)
             }
             approveJob.await() to declineJob.await()
         }
 
-        val persisted = assertNotNull(anchor.db.frostSigningSessionDao().getSessionById(session.id))
+        val persisted = assertNotNull(anchor.db.frostSigningSessionDao().getSessionById(session.id, session.userPublicKey))
         // Exactly ONE decision wins; never both signApprovedAt and signDeclinedAt simultaneously!
         assertTrue((persisted.signApprovedAt != null) xor (persisted.signDeclinedAt != null))
         assertTrue(
@@ -1048,10 +1050,10 @@ class DeviceGroupFrostCustodyJvmTest {
         val (declinedSession, _) = seedPendingSigningSessionOnAnchor(anchor, room, "s9b".padEnd(64, 'b'), "Vouch race")
         assertEquals(
             FrostSigningManager.DecisionAttemptResult.DECLINED,
-            FrostSigningManager.declineWithOutcome(anchor.db, anchorRoom, declinedSession.id),
+            FrostSigningManager.declineWithOutcome(anchor.db, anchorRoom, declinedSession.id, declinedSession.userPublicKey),
         )
         assertFalse(FrostSigningManager.approveIfVouched(anchor.db, declinedSession))
-        val afterVouch = assertNotNull(anchor.db.frostSigningSessionDao().getSessionById(declinedSession.id))
+        val afterVouch = assertNotNull(anchor.db.frostSigningSessionDao().getSessionById(declinedSession.id, declinedSession.userPublicKey))
         assertNotNull(afterVouch.signDeclinedAt)
         assertNull(afterVouch.signApprovedAt)
 

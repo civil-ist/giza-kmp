@@ -256,13 +256,17 @@ object DisappearingMessageSweeper {
 
     private suspend fun redactTerminalSeals(database: GizaDatabase, sessionId: String, failureReason: String): Boolean {
         val dao = database.frostSigningSessionDao()
-        val existing = dao.getSessionById(sessionId) ?: return true
-        if (existing.stage != FrostSigningStage.COMPLETE && existing.stage != FrostSigningStage.FAILED) {
-            if (!FrostSigningManager.failForGroupDmScrub(database, sessionId, failureReason)) return false
-        }
-        val session = dao.getSessionById(sessionId) ?: return true
+        // Every profile's row in the session carried the expired message (docs/two-profiles-in-one-group.md, D3).
+        val owners = dao.getOwnersOfSession(sessionId)
+        if (owners.isEmpty()) return true
+        if (!FrostSigningManager.failForGroupDmScrub(database, sessionId, failureReason)) return false
+        return owners.all { owner -> redactTerminalSeals(dao, sessionId, owner) }
+    }
+
+    private suspend fun redactTerminalSeals(dao: mobi.giza.compose.database.dao.FrostSigningSessionDao, sessionId: String, userPublicKey: String): Boolean {
+        val session = dao.getSessionById(sessionId, userPublicKey) ?: return true
         if (session.stage != FrostSigningStage.COMPLETE && session.stage != FrostSigningStage.FAILED) return false
-        val items = dao.getItems(sessionId)
+        val items = dao.getItems(sessionId, userPublicKey)
         val redacted = items.map { item ->
             val root = Json.parseToJsonElement(item.unsignedEventJson) as? JsonObject
                 ?: throw IllegalStateException("A signing item is not an event")

@@ -340,6 +340,7 @@ class AndroidDeviceSecurityValidationTest {
                     listOf(
                         FrostSigningItem(
                             sessionId = sessionId,
+                            userPublicKey = user,
                             itemIndex = 0,
                             eventId = "b4".repeat(32),
                             unsignedEventJson = """{"kind":1,"content":"device-test"}""",
@@ -370,15 +371,15 @@ class AndroidDeviceSecurityValidationTest {
             // Reopen and advance state across MLS save (Epoch 2) and FROST nonce wipe (Epoch 3).
             val db2 = openIsolatedPersistentDb(dir, keyName)
             try {
-                val items = db2.frostSigningSessionDao().getItems(sessionId)
+                val items = db2.frostSigningSessionDao().getItems(sessionId, user)
                 assertEquals(canaryNonce, items.single().nonceRandom)
 
                 RoomMlsGroupStateStore(db2).save(roomId, ByteArray(64) { 0x33 })
                 assertEquals(2L, db2.secretCipherHolder.currentCommittedStateEpoch())
 
                 db2.withMonotonicStateAdvance {
-                    val s = assertNotNull(db2.frostSigningSessionDao().getSessionById(sessionId))
-                    val curItems = db2.frostSigningSessionDao().getItems(sessionId)
+                    val s = assertNotNull(db2.frostSigningSessionDao().getSessionById(sessionId, user))
+                    val curItems = db2.frostSigningSessionDao().getItems(sessionId, user)
                     db2.frostSigningSessionDao().upsertSessionAndItems(
                         s.copy(ownPartialSignedAt = Instant.fromEpochSeconds(1_700_000_200L)),
                         curItems.map { it.copy(nonceRandom = "") },
@@ -402,7 +403,7 @@ class AndroidDeviceSecurityValidationTest {
             val rolledBackDb = openIsolatedPersistentDb(dir, keyName)
             try {
                 assertFailsWith<DatabaseStateRollbackException> {
-                    rolledBackDb.frostSigningSessionDao().getSessionById(sessionId)
+                    rolledBackDb.frostSigningSessionDao().getSessionById(sessionId, user)
                 }
             } finally {
                 rolledBackDb.close()

@@ -759,8 +759,8 @@ class DevicesViewModelJvmTest {
                 session = session,
                 // Pass out-of-order itemIndex to verify canonical ordering by itemIndex.
                 items = listOf(
-                    FrostSigningItem(sessionId, 1, "{}", evB, "0".repeat(64)),
-                    FrostSigningItem(sessionId, 0, "{}", evA, "0".repeat(64)),
+                    FrostSigningItem(sessionId, id.nostrPublicKey, 1, "{}", evB, "0".repeat(64)),
+                    FrostSigningItem(sessionId, id.nostrPublicKey, 0, "{}", evA, "0".repeat(64)),
                 ),
             ),
             chatRepository = ChatRepository.NO_OP_CHAT_REPOSITORY,

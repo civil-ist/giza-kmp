@@ -423,7 +423,7 @@ object ConfederationProfileManager {
         if (!membership.includes(chatRoomId)) return ChangeProblem.NotMember
         val room = database.chatRoomDao().findChatRoomById(chatRoomId) ?: return ChangeProblem.NotMember
         if (room.chatRoom.mlsGroupState == null || room.chatRoom.leftGroupAt != null) return ChangeProblem.CannotSign
-        if (!FrostSigningManager.canSign(database, chatRoomId)) return ChangeProblem.CannotSign
+        if (!FrostSigningManager.canSign(database, chatRoomId, userPublicKey)) return ChangeProblem.CannotSign
         if (RoomAdmins.of(database, chatRoomId)?.admins?.contains(userPublicKey) != true) return ChangeProblem.NotAdmin
         if (ConfederationManager.announcedInboxKey(database, chatRoomId, userPublicKey) == null) return ChangeProblem.NoInbox
         membership.othersThan(chatRoomId).firstOrNull { !InboxReplies.hasAnnouncedKey(database, it) }?.let {
