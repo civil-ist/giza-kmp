@@ -145,7 +145,6 @@ class WebRtcSdkCallMediaEngine(context: Context) : CallMediaEngine {
     }
 
     private class Observer(private val listener: RtcPeerListener) : PeerConnection.Observer {
-        private var reported = false
 
         override fun onIceCandidate(candidate: IceCandidate) {
             listener.onIceCandidate(CallSignals.IceCandidate(candidate.sdp, candidate.sdpMid, candidate.sdpMLineIndex))
@@ -153,11 +152,9 @@ class WebRtcSdkCallMediaEngine(context: Context) : CallMediaEngine {
 
         override fun onConnectionChange(newState: PeerConnection.PeerConnectionState) {
             when (newState) {
-                PeerConnection.PeerConnectionState.CONNECTED -> if (!reported) {
-                    reported = true
-                    listener.onConnected()
-                }
+                PeerConnection.PeerConnectionState.CONNECTED -> listener.onConnected()
                 PeerConnection.PeerConnectionState.FAILED -> listener.onFailed()
+                PeerConnection.PeerConnectionState.DISCONNECTED -> listener.onDisconnected()
                 else -> Unit
             }
         }
@@ -206,6 +203,28 @@ private class WebRtcSdkPeer(private val connection: PeerConnection, private val 
 
     override suspend fun addIceCandidate(candidate: CallSignals.IceCandidate) {
         connection.addIceCandidate(IceCandidate(candidate.sdpMid, candidate.sdpMLineIndex, candidate.candidate))
+    }
+
+    override suspend fun createIceRestartOffer(): String {
+        val constraints = MediaConstraints().apply { mandatory.add(MediaConstraints.KeyValuePair("IceRestart", "true")) }
+        val offer = suspendCancellableCoroutine { cont -> connection.createOffer(cont.createObserver(), constraints) }
+        setLocal(offer)
+        return offer.description
+    }
+
+    override fun setMaxBitrate(bitsPerSecond: Int?) {
+        connection.senders.forEach { sender ->
+            val parameters = sender.parameters
+            parameters.encodings.forEach { it.maxBitrateBps = bitsPerSecond }
+            sender.setParameters(parameters)
+        }
+    }
+
+    override suspend fun audioLevel(): Double? = suspendCancellableCoroutine { cont ->
+        connection.getStats { report ->
+            val inbound = report.statsMap.values.firstOrNull { it.type == "inbound-rtp" && it.members["kind"] == "audio" }
+            if (cont.isActive) cont.resume((inbound?.members?.get("audioLevel") as? Number)?.toDouble())
+        }
     }
 
     override fun close() {

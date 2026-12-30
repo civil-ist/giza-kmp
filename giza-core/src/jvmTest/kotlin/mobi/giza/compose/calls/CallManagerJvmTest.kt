@@ -201,7 +201,7 @@ class CallManagerJvmTest {
     }
 
     @Test
-    fun `a group offer is not rung in this slice (D6)`() = runTest {
+    fun `a group offer with no room is not rung (docs-p2p-group-calls G4)`() = runTest {
         val h = harness()
         h.manager.onSignal(signal(CallSignal.Type.OFFER, to = setOf(me, other)))
         assertEquals(CallState.Idle, h.state)

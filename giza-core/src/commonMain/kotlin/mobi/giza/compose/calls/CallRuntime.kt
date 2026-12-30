@@ -29,6 +29,15 @@ interface Calls {
     val held: StateFlow<Boolean>
 
     suspend fun startCall(peer: HexKey): Boolean
+
+    /** Calls one person or a group's invitees (docs/p2p-group-calls.md, G2). */
+    suspend fun startCall(target: CallTarget): Boolean
+
+    /** Rings a member of the room into the group call under way (G1, inviting). */
+    suspend fun invite(peer: HexKey): Boolean
+
+    /** How loud each connected person is now, from 0 to 1, for the speaking ring (G7). */
+    suspend fun audioLevels(): Map<HexKey, Double>
     suspend fun accept()
     suspend fun reject()
     suspend fun hangup()
@@ -142,6 +151,12 @@ class CallRuntime(
     }
 
     override suspend fun startCall(peer: HexKey): Boolean = manager?.startCall(peer, CallType.VOICE) ?: false
+
+    override suspend fun startCall(target: CallTarget): Boolean = manager?.startCall(target, CallType.VOICE) ?: false
+
+    override suspend fun invite(peer: HexKey): Boolean = manager?.invite(peer) ?: false
+
+    override suspend fun audioLevels(): Map<HexKey, Double> = manager?.audioLevels() ?: emptyMap()
 
     override suspend fun accept() {
         manager?.accept()

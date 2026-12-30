@@ -19,6 +19,8 @@ data class OutgoingCallSignal(
     val wrapTo: Set<HexKey>,
     val content: String,
     val callType: CallType? = null,
+    /** The room hint a group call's events carry (docs/p2p-group-calls.md, G4). */
+    val roomHint: String? = null,
 )
 
 /** Sends call signalling. True when every wrap reached at least one relay of its recipient. */
@@ -49,6 +51,7 @@ class NostrCallSignalSender(
             content = signal.content,
             createdAt = at,
             callType = signal.callType,
+            roomHint = signal.roomHint,
         )
         var all = true
         for (recipient in signal.wrapTo) {

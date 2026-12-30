@@ -46,6 +46,21 @@ interface RtcPeer {
     /** Adds a candidate the other side found. Only after a remote description is set. */
     suspend fun addIceCandidate(candidate: CallSignals.IceCandidate)
 
+    /**
+     * An offer that restarts ICE on this connection, set as the local description: the way back
+     * after a short drop, sent as a renegotiation (docs/p2p-group-calls.md, G7).
+     */
+    suspend fun createIceRestartOffer(): String = createOffer()
+
+    /**
+     * Caps what this connection sends, in bits per second, or lifts the cap with null: a bigger
+     * mesh sends less to each person, so a mobile uplink keeps up (G7).
+     */
+    fun setMaxBitrate(bitsPerSecond: Int?) = Unit
+
+    /** How loud the other side is now, from 0 to 1, or null when the stack cannot say (G7). */
+    suspend fun audioLevel(): Double? = null
+
     fun close()
 }
 
@@ -53,11 +68,14 @@ interface RtcPeer {
 interface RtcPeerListener {
     fun onIceCandidate(candidate: CallSignals.IceCandidate)
 
-    /** ICE reached connected: audio flows. */
+    /** ICE reached connected, or came back to it after a drop: audio flows. */
     fun onConnected()
 
     /** ICE failed, or the connection closed under the call. */
     fun onFailed()
+
+    /** The connection dropped and may come back: an ICE restart can bring it back sooner (G7). */
+    fun onDisconnected() = Unit
 }
 
 /** A STUN or TURN server, as WebRTC takes one. */

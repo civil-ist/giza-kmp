@@ -4,6 +4,7 @@ import dev.onvoid.webrtc.media.audio.HeadlessAudioDeviceModule
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
 import mobi.giza.compose.nostr.call.CallSignals
@@ -75,6 +76,55 @@ class WebRtcJavaLoopbackJvmTest {
         } finally {
             callerEngine.dispose()
             calleeEngine.dispose()
+        }
+    }
+
+    /** Offers from [a] to [b], answers, and trickles candidates both ways until both connect. */
+    private suspend fun connect(a: RtcPeer, aSide: Side, b: RtcPeer, bSide: Side) {
+        val answer = b.createAnswer(a.createOffer())
+        a.setRemoteAnswer(answer)
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
+        var toB = 0
+        var toA = 0
+        while ((aSide.connected.count > 0 || bSide.connected.count > 0) && System.nanoTime() < deadline) {
+            val fromA = synchronized(aSide.candidates) { aSide.candidates.drop(toB) }
+            fromA.forEach { b.addIceCandidate(it) }
+            toB += fromA.size
+            val fromB = synchronized(bSide.candidates) { bSide.candidates.drop(toA) }
+            fromB.forEach { a.addIceCandidate(it) }
+            toA += fromB.size
+            aSide.connected.await(100, TimeUnit.MILLISECONDS)
+        }
+        assertTrue(aSide.connected.count == 0L && bSide.connected.count == 0L, "both sides reach connected")
+        assertTrue(!aSide.failed && !bSide.failed)
+    }
+
+    @Test
+    fun `three engines form a mesh, each sharing one microphone across two connections (docs-p2p-group-calls Phase 2)`() = runBlocking {
+        val engines = List(3) { WebRtcJavaCallMediaEngine(audioDeviceModule = { HeadlessAudioDeviceModule() }) }
+        try {
+            // A leg each way for every pair: a-b, a-c, b-c.
+            val pairs = listOf(0 to 1, 0 to 2, 1 to 2).map { (x, y) ->
+                val xSide = Side()
+                val ySide = Side()
+                val xPeer = engines[x].createPeer(emptyList(), xSide)
+                val yPeer = engines[y].createPeer(emptyList(), ySide)
+                connect(xPeer, xSide, yPeer, ySide)
+                listOf(xPeer, yPeer)
+            }
+            val peers = pairs.flatten()
+            assertEquals(6, peers.size)
+
+            // G7 on real libwebrtc: a send cap applies, levels can be read, and ICE restarts.
+            peers.forEach { it.setMaxBitrate(CallManager.MESH_BITRATE) }
+            peers.forEach { it.audioLevel() }
+            val (a, b) = pairs.first()
+            val restart = a.createIceRestartOffer()
+            assertTrue("a=ice-ufrag" in restart)
+            a.setRemoteAnswer(b.createAnswer(restart))
+            peers.forEach { it.close() }
+        } finally {
+            engines.forEach { it.dispose() }
         }
     }
 }
