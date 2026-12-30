@@ -236,6 +236,9 @@ class MeshEngine(
     private fun Out.relay(packet: MeshPacket, arrival: Link, nowMs: Long) {
         if (packet.ttl <= 1 || packet.recipientId == identity.peerId) return
         if (packet.type == MessageType.REQUEST_SYNC) return // neighbour-only
+        // An unsigned LEAVE is believed only from the neighbour it names, so passing one on would
+        // only carry someone's forgery further. Peers further off time out instead.
+        if (packet.type == MessageType.LEAVE) return
         if (nowMs - arrival.relayWindowStartMs >= 1_000) {
             arrival.relayWindowStartMs = nowMs
             arrival.relayedInWindow = 0
@@ -260,7 +263,7 @@ class MeshEngine(
     private fun Out.handleLocally(packet: MeshPacket, link: Link, nowMs: Long) {
         when (packet.type) {
             MessageType.ANNOUNCE -> announce(packet, link, nowMs)
-            MessageType.LEAVE -> peers[packet.senderId]?.let {
+            MessageType.LEAVE -> peers[packet.senderId]?.takeIf { leavesOwnLink(packet, link) || verifiedBy(packet) != null }?.let {
                 peers.remove(it.peerId)
                 security.remove(it.peerId)
                 event(MeshEvent.PeerLost(it.peerId))
@@ -273,6 +276,13 @@ class MeshEngine(
             MessageType.SONAR_ANNOUNCE -> verifiedBy(packet)?.let { event(MeshEvent.SonarAnnounce(it.peerId, packet.payload)) }
         }
     }
+
+    /**
+     * A LEAVE is unsigned in stock bitchat, so it counts only as the word of the neighbour on [link]
+     * about itself: a direct packet, from the peer that link announced. Anyone else could name anyone.
+     */
+    private fun leavesOwnLink(packet: MeshPacket, link: Link): Boolean =
+        packet.ttl == config.defaultTtl && link.peerId == packet.senderId
 
     /** The known peer whose pinned announce key signed [packet], or null. */
     private fun verifiedBy(packet: MeshPacket): PeerRecord? {
@@ -323,11 +333,14 @@ class MeshEngine(
 
     /**
      * Sends a Noise plaintext (`[type][body]`) to [peerId], handshaking first if needed. Queued sends
-     * are bounded; false when the queue is full or the peer is unknown.
+     * are bounded; false when the queue is full, the peer is unknown, or no link is up.
      */
     fun sendPrivate(peerId: MeshId, plaintext: ByteArray, nowMs: Long): Pair<Boolean, EngineOutput> {
         val out = Out()
         if (peerId == identity.peerId || peerId !in peers) return false to out.build()
+        // With no link up nothing would be written, and a caller that took true for "handed over"
+        // would mark it sent: say no, so it stays queued above.
+        if (links.isEmpty()) return false to out.build()
         val sec = security.getOrPut(peerId) { Security() }
         val session = sec.session
         if (session != null && !session.needsRekey) {
@@ -355,7 +368,7 @@ class MeshEngine(
     }
 
     private fun Out.handshake(from: MeshId, message: ByteArray, nowMs: Long) {
-        val sec = security.getOrPut(from) { Security() }
+        val sec = securityFor(from) ?: return
         val current = sec.handshake
         val isMessageOne = message.size == HANDSHAKE_MESSAGE_ONE_BYTES
         try {
@@ -383,8 +396,19 @@ class MeshEngine(
             }
         } catch (_: NoiseException) {
             sec.handshake = null
+        } catch (_: IllegalArgumentException) {
+            // NoiseHandshake maps its own; this is the backstop, because one escaping exception here
+            // would end the runtime's only radio collector and leave the mesh deaf.
+            sec.handshake = null
         }
     }
+
+    /**
+     * The session state for [from], made only for a peer whose signed announce we hold: random sender
+     * ids addressed to us would otherwise each leave an entry that nothing sweeps.
+     */
+    private fun securityFor(from: MeshId): Security? =
+        security[from] ?: if (from in peers) Security().also { security[from] = it } else null
 
     private fun Out.respond(from: MeshId, sec: Security, message: ByteArray, nowMs: Long) {
         val hs = NoiseHandshake.responder(identity.noise)
@@ -418,12 +442,12 @@ class MeshEngine(
     }
 
     private fun Out.encrypted(from: MeshId, ciphertext: ByteArray, nowMs: Long) {
-        val sec = security.getOrPut(from) { Security() }
+        val sec = securityFor(from) ?: return
         val session = sec.session
         if (session == null) {
             // The peer holds a session we lost (we restarted): offer a new one, at most every retry window.
             val last = sec.lastRehandshakeMs
-            if (sec.handshake == null && (last == null || nowMs - last >= config.handshakeRetryMs) && from in peers) {
+            if (sec.handshake == null && (last == null || nowMs - last >= config.handshakeRetryMs)) {
                 sec.lastRehandshakeMs = nowMs
                 startHandshake(from, sec, nowMs)
             }

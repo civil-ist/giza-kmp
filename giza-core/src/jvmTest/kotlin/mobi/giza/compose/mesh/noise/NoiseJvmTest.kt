@@ -126,6 +126,9 @@ class NoiseJvmTest {
     fun `a small-order ephemeral key is refused, not crashed on`() {
         val b = NoiseHandshake.responder(NoiseKeyPair.generate())
         b.readMessage(ByteArray(32)) // message 1 is only e: nothing to check yet
+        // Answering it is where `ee` meets the zero key: refused as a NoiseException, the one kind the
+        // engine catches, and not the IllegalArgumentException X25519 throws.
+        assertFailsWith<NoiseException> { b.writeMessage() }
         val a = NoiseHandshake.initiator(NoiseKeyPair.generate())
         a.writeMessage()
         assertFailsWith<NoiseException> { a.readMessage(ByteArray(32) + ByteArray(48) + ByteArray(16)) }

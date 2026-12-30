@@ -17,6 +17,7 @@ class NoiseKeyPair(privateKey: ByteArray, publicKey: ByteArray) {
     /** For storage beside the device's other secrets (docs/storage-security.md). */
     fun privateKey(): ByteArray = secret.copyOf()
 
+    /** Throws [IllegalArgumentException] for a small-order [remotePublic]; the handshake maps it to [NoiseException]. */
     internal fun dh(remotePublic: ByteArray): ByteArray = X25519.dh(secret, remotePublic)
 
     companion object {
@@ -71,6 +72,16 @@ class NoiseHandshake private constructor(
 
     fun writeMessage(payload: ByteArray = ByteArray(0)): ByteArray {
         if (!isMyTurn) throw NoiseException("not our turn to write")
+        return try {
+            writeStep(payload)
+        } catch (x: IllegalArgumentException) {
+            // A peer's small-order key makes the DH all zeros: message 2's `ee` meets message 1's `e`
+            // here, on the write side, before any tag could refuse it.
+            throw NoiseException("handshake message rejected")
+        }
+    }
+
+    private fun writeStep(payload: ByteArray): ByteArray {
         val out = ArrayList<ByteArray>()
         when (step) {
             0 -> { // -> e

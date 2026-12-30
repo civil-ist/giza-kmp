@@ -305,14 +305,95 @@ class MeshEngineJvmTest {
     @Test
     fun `sends to an unknown peer, or past the queue, are refused`() {
         val sim = MeshSimulator()
-        sim.node("a", config = MeshConfig(maxPendingPerPeer = 2)); sim.node("b")
+        sim.node("a", config = MeshConfig(maxPendingPerPeer = 2)); sim.node("b"); sim.node("c")
         assertFalse(sim.sendPrivate("a", "b", giza("nobody knows b yet")))
         sim.connect("a", "b")
+        sim.connect("a", "c")
         sim.run()
         sim.disconnect("a", "b") // b known, but unreachable: the handshake cannot finish
         assertTrue(sim.sendPrivate("a", "b", giza("1")))
         assertTrue(sim.sendPrivate("a", "b", giza("2")))
         assertFalse(sim.sendPrivate("a", "b", giza("3")))
         assertEquals(MeshId.SIZE, sim["b"].peerId.toByteArray().size)
+    }
+
+    @Test
+    fun `with no link up a send says no, even over a live session`() {
+        val sim = MeshSimulator()
+        sim.node("a"); sim.node("b")
+        sim.connect("a", "b")
+        sim.run()
+        assertTrue(sim.sendPrivate("a", "b", giza("hello")))
+        sim.run()
+        assertTrue(sim["a"].engine.hasSession(sim["b"].peerId))
+        sim.disconnect("a", "b") // the session outlives the link, which is how a relink resumes it
+        assertTrue(sim["a"].engine.hasSession(sim["b"].peerId))
+        assertFalse(sim.sendPrivate("a", "b", giza("into the void")), "nothing was written, so it was not handed over")
+    }
+
+    @Test
+    fun `a small-order message 1 is refused, and the engine goes on working`() {
+        val sim = MeshSimulator()
+        sim.node("a"); sim.node("b")
+        sim.connect("a", "b")
+        sim.run()
+        val a = sim["a"]
+        val zeros = MeshPacket(
+            type = MessageType.NOISE_HANDSHAKE, ttl = 7, timestamp = sim.nowMs, senderId = sim["b"].peerId,
+            recipientId = a.peerId, payload = ByteArray(32),
+        )
+        // Answering it puts the zero key into `ee`: the engine must refuse it, not throw out of here.
+        a.apply(a.engine.onRadioEvent(RadioEvent.Received("a>b", zeros.encode()), sim.nowMs))
+        assertFalse(a.engine.hasSession(sim["b"].peerId))
+        sim.sendPrivate("b", "a", giza("still listening"))
+        sim.run(10_000)
+        assertTrue("still listening" in a.payloads(), "the engine stopped working: ${a.payloads()}")
+    }
+
+    @Test
+    fun `a handshake from a sender that never announced gets no answer`() {
+        val sim = MeshSimulator()
+        sim.node("a"); sim.node("b")
+        sim.connect("a", "b")
+        sim.run()
+        val a = sim["a"]
+        val stranger = MeshIdentity.generate("stranger")
+        val m1 = mobi.giza.compose.mesh.noise.NoiseHandshake.initiator(stranger.noise).writeMessage()
+        val packet = MeshPacket(
+            type = MessageType.NOISE_HANDSHAKE, ttl = 7, timestamp = sim.nowMs, senderId = stranger.peerId,
+            recipientId = a.peerId, payload = m1,
+        )
+        val out = a.engine.onRadioEvent(RadioEvent.Received("a>b", packet.encode()), sim.nowMs)
+        assertTrue(out.commands.none { it is RadioCommand.Write && MeshPacket.decode(it.bytes).recipientId == stranger.peerId })
+    }
+
+    @Test
+    fun `a LEAVE counts only from the neighbour it names, and is never relayed`() {
+        val sim = MeshSimulator()
+        sim.node("a"); sim.node("b"); sim.node("c")
+        sim.connect("a", "b")
+        sim.connect("b", "c")
+        sim.run()
+        val a = sim["a"]
+        val c = sim["c"].peerId
+        val b = sim["b"].peerId
+        assertNotNull(a.engine.peer(c), "a hears c through b")
+
+        // b's link forges c's LEAVE: c is not b, so nothing happens.
+        val forged = MeshPacket(type = MessageType.LEAVE, ttl = 7, timestamp = sim.nowMs, senderId = c, payload = ByteArray(0))
+        a.apply(a.engine.onRadioEvent(RadioEvent.Received("a>b", forged.encode()), sim.nowMs))
+        assertNotNull(a.engine.peer(c))
+        assertTrue(a.received<MeshEvent.PeerLost>().none { it.peerId == c })
+
+        // c's own LEAVE, heard by b directly, takes c away there but goes no further.
+        val genuine = MeshPacket(type = MessageType.LEAVE, ttl = 7, timestamp = sim.nowMs + 1, senderId = c, payload = ByteArray(0))
+        val atB = sim["b"].engine.onRadioEvent(RadioEvent.Received("b>c", genuine.encode()), sim.nowMs)
+        assertNull(sim["b"].engine.peer(c))
+        assertTrue(atB.commands.none { it is RadioCommand.Write && MeshPacket.decode(it.bytes).type == MessageType.LEAVE })
+
+        // b's own, on b's link, is believed.
+        val bLeaves = MeshPacket(type = MessageType.LEAVE, ttl = 7, timestamp = sim.nowMs + 2, senderId = b, payload = ByteArray(0))
+        a.apply(a.engine.onRadioEvent(RadioEvent.Received("a>b", bLeaves.encode()), sim.nowMs))
+        assertNull(a.engine.peer(b))
     }
 }
