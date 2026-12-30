@@ -120,12 +120,15 @@ as it is dense, and Giza alone would not be dense anywhere.
 
 Two compatibility rules follow from §2–§5 of the spec:
 
-- **Giza never emits a compressed frame.** Stock bitchat iOS checks a signature by
-  re-compressing the payload, so a signed frame from any encoder but Apple's zlib level 5 fails
-  there (spec §12 ★). DEFLATE only applies to payloads of 100 bytes or more with low entropy. So
-  Giza keeps its signed frames under 100 bytes and lets everything else be Noise ciphertext,
-  which never compresses. The announce stays under 100 bytes if the nickname is at most 24
-  bytes, and D4 makes the nickname short anyway. Giza still *inflates* frames it receives.
+- **Giza compresses as bitchat does, with the platform's zlib at level 5.** Stock bitchat iOS
+  checks a signature by re-compressing the payload, so a signed frame from any encoder but Apple's
+  zlib level 5 fails there (spec §12 ★). DEFLATE only applies to payloads of 100 bytes or more
+  with low entropy. okio's `Deflater(5, nowrap = true)` is `java.util.zip` on the JVM and Android
+  and the system `libz` on iOS. On the JVM it reproduces Apple's stream for every iOS vector
+  (check 10). Android's and iOS's deflaters are still unmeasured, so until a device shows they
+  match, Giza keeps its own signed frames under 100 bytes. The announce stays under 100 bytes if
+  the nickname is at most 24 bytes, and D4 makes the nickname short anyway. Noise ciphertext
+  never compresses.
 - **Giza only pads Noise frames,** which is what the reference clients do today.
 
 ### D3. Events travel inside Noise, end to end, to the recipient's device
@@ -149,9 +152,10 @@ The TLV holds:
 | `0x03` | the event id being acknowledged (32 bytes) |
 
 Giza sends `0x47` only to a peer that has proven it is Giza (D4). A stock client never receives
-one. Its decoders reject an unknown Noise type, and the spec's §12 table shows bitchat-android
-dropping them. Phase 0 check 2 confirms that `0x47` is unused in both upstream registries and in
-Sonar's union registry.
+one. Even so, Phase 0 check 2 found that both stock clients log an unknown Noise type and drop it
+without ending the session, and that `0x47` is unassigned in both upstream registries and in
+Sonar's. Sonar's registry is not the union it claims: it lacks iOS's `0x22`–`0x25` and Android's
+`0x0A`, which `NoisePayloadType` names so a future collision shows up.
 
 ### D4. Who is nearby: only people who already know you can tell it is you
 
@@ -170,9 +174,13 @@ authenticated static keys:
 2. **Each side sends tags.** Peer A sends a padded list of 8-byte tags, one for each person or
    group it would talk to:
    - **Contacts** (everyone with a one-to-one NIP-17 room):
-     `HMAC-SHA256(ECDH(a, C), "giza-mesh-contact/v1" ‖ utcDay ‖ A_noiseStatic)[0..8]`
+     `HMAC-SHA256(K(a, C), "giza-mesh-contact/v1" ‖ utcDay ‖ A_noiseStatic)[0..8]`, where `K` is
+     the NIP-44 v2 conversation key (`Nip44v2().computeConversationKey`, already used by
+     `InboxWire`): HKDF over the ECDH x-coordinate, deterministic and symmetric (check 8).
    - **Groups** (each Marmot group A is in):
-     `HMAC-SHA256(MLS-Exporter("giza-mesh-presence", groupId, 32), utcDay ‖ A_noiseStatic)[0..8]`
+     `HMAC-SHA256(MLS-Exporter("giza-mesh-presence", groupId, 32), utcDay ‖ A_noiseStatic)[0..8]`,
+     from `marmotEngine.groupFor(id).exporterSecret(…)` as `MediaSecrets` does (check 4). A
+     receiver also tries its retained epochs, so a member one commit behind still matches.
 
    B computes the same values for its own contacts and groups, using A's authenticated Noise key,
    and looks for a match. A stranger learns nothing from the list, and its size is padded to a
@@ -411,8 +419,13 @@ unless they type it.
 
 **Over the internet, after mutual favourites,** as in bitchat:
 
-- **Favouriting** sends bitchat's favourite notification over Noise, carrying a Nostr pubkey.
-  Phase 0 check 11 reads its exact format upstream.
+- **Favouriting** is a bitchat private message whose content is
+  `[FAVORITED]:<npub>:<k>:<s>:<b>` (unfavouriting: `[UNFAVORITED]:…`), as check 11 found:
+  - `k` and `s` are the sender's Noise static key and Ed25519 key, in base64url;
+  - `b` is a BIP-340 signature by the npub's key over `SHA256("bitchat-invite-v1" ‖ k ‖ s)`.
+
+  Stock iOS refuses to bind a bare npub received over the mesh, so Giza always sends the signed
+  form. A remote signer could not make `b`, which is one more reason the key is a local one.
 - **That pubkey is a separate nearby key, not the profile's npub.** There is one per device. It
   is stored like the mesh keys and is never a profile. Favourites are usually strangers met on
   the mesh, and handing them the profile's npub would tie the person's Giza contacts, relays and
@@ -422,11 +435,18 @@ unless they type it.
   plaintext `[0x01][PM TLV]`, which is bitchat's `NostrEmbeddedBitChat`. It travels through
   Giza's normal sealing path, `DisappearingSettingsStore.stamp` included; bitchat ignores the
   tag. The embedded packet is unsigned, so Giza does not compress it.
-- **Receiving.** The nearby key's kind 1059 inbox is subscribed on the default DM relays. A rumor
-  whose content starts with `bitchat1:` and whose author is a favourite is filed into the
-  bitchat conversation, never a NIP-17 room. Anything else to the nearby key is dropped. That
-  includes a `bitchat1:` rumor from a non-favourite, so a stranger cannot open a NIP-17 room
-  through it.
+- **Receiving.** The nearby key's kind 1059 inbox is subscribed on the default DM relays and
+  on bitchat's own (relay.primal.net, relay.ditto.pub, nostr.bitcoiner.social, nostr.data.haus),
+  and the nearby key publishes a kind 10050. A rumor whose content starts with `bitchat1:` and
+  whose author is a favourite is filed into the bitchat conversation, never a NIP-17 room.
+  Anything else to the nearby key is dropped. That includes a `bitchat1:` rumor from a
+  non-favourite, so a stranger cannot open a NIP-17 room through it.
+- **bitchat's legacy envelope.** Both stock clients seal their first message to a peer in a
+  bitchat-only format: seal and wrap content `v2:` followed by base64url of XChaCha20-Poly1305
+  (nonce, ciphertext, tag), keyed by HKDF over the ECDH with info `nip44-v2`. They switch a peer
+  to standard NIP-44 once they receive NIP-44 from it (check 11). So Giza opens legacy `v2:`
+  wraps addressed to the nearby key, and always sends NIP-44. A legacy rumor's tags must be
+  empty or exactly one `p`. On NIP-44 the `expiration` tag passes, and both clients ignore it.
 
 **Choosing a transport is Sonar's rule, one leg per message:**
 
@@ -524,6 +544,21 @@ injected clocks. Nothing waits on a real clock.
 11. **Favourites upstream.** For D14, the exact format of bitchat's favourite notification and of
     the `bitchat1:` rumor on both stock clients, with vectors, and what stock bitchat does with a
     NIP-17 rumor from a favourite whose `expiration` tag it doesn't know.
+
+#### What Phase 0 found (2026-12-30)
+
+Desk checks against bitchat iOS `0bfab455` and bitchat-android `a446eca1` (both 2026-12-29), and
+Giza's own dependencies. Checks 1, 5, 6 and 9 need devices or Sonar's maintainers and are open.
+
+| check | result |
+|---|---|
+| 2. the byte is free | **Yes.** `0x47` is unassigned as a Noise payload type, an announce TLV and an outer type in both clients and in Sonar. Unknown announce TLVs are skipped (iOS) or kept (Android, Sonar); an unknown Noise type is logged and dropped with the session kept (iOS `BLENoisePacketHandler`, Android `MessageHandler`). D3 corrected: Sonar's registry is not a union |
+| 3. crypto parity | crypto-kmp has every primitive (`X25519`, `Ed25519`, `ChaCha20Poly1305`, `Hkdf`, HMAC through `MacInstance`). Transcript parity is tested in Phase 2 |
+| 4. MLS exporter | **Available.** `MlsGroup.exporterSecret(label, context, length)` in mls 1.7.0; Giza already calls it in `MediaSecrets`, through `marmotEngine.groupFor(id)`, and reaches retained epochs through `KeySchedule.mlsExporter`. D4 now tries retained epochs too |
+| 7. Android policy | **Allowed.** One service may declare `specialUse\|connectedDevice` and start with a subset. `connectedDevice` needs `FOREGROUND_SERVICE_CONNECTED_DEVICE` and a granted `BLUETOOTH_CONNECT`, `ADVERTISE` or `SCAN` at `startForeground`, or it throws `SecurityException`. So the service is promoted only after the permission is granted |
+| 8. remote signers | **No.** NIP-46 has no ECDH, and nip04/nip44 encryption hides the key behind a random nonce; quartz's `NostrSignerRemote.deriveKey` throws. Local keys get `Nip44v2().computeConversationKey(secret, C)`, deterministic and symmetric, which D4 now uses. Groupmates only for remote signers, as decided |
+| 10. deflate at level 5 | **JVM: yes.** `MeshCompression` (okio, `java.util.zip` underneath) reproduces Apple's stream for all eight iOS `compress` vectors and every compressed `packet_encode` frame, in `MeshWireVectorsJvmTest`. Android and iOS need a device run |
+| 11. favourites upstream | `[FAVORITED]:npub:k:s:b` with a BIP-340 binding iOS insists on; `bitchat1:` kind 14 over Nostr after **mutual** favourites on both clients; a legacy `v2:` envelope by default until a peer sends NIP-44; `expiration` ignored. D14 updated |
 
 ### Phase 1: the wire, pure
 
