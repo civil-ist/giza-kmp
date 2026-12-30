@@ -30,7 +30,9 @@ import mobi.giza.compose.nostr.DisappearingMessages
             onDelete = ForeignKey.CASCADE,
         )
     ],
-    indices = [Index("expiresAt")],
+    // A room's reactions and aliases read its payloads by kind (docs/android-performance.md,
+    // Phase 1.2).
+    indices = [Index("expiresAt"), Index("chatRoomId", "kind")],
 )
 data class GiftWrapPayload(
     @PrimaryKey

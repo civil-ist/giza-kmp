@@ -221,7 +221,12 @@ android {
     }
     buildTypes {
         getByName("release") {
-            isMinifyEnabled = false
+            // R8 for its optimiser: Compose leans on it, and an unoptimised build was a large
+            // part of why the chat list, a room and a thread loaded slowly
+            // (docs/android-performance.md, Phase 1.1). Names are kept; see the rules file.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfigs.findByName("upload")?.let { signingConfig = it }
         }
         getByName("debug") {
@@ -230,6 +235,19 @@ android {
             // build and data already there (docs/p2p-media-webtorrent.md, Phase 9).
             applicationIdSuffix = providers.gradleProperty("giza.debugApplicationIdSuffix").getOrElse(".debug")
             versionNameSuffix = "-DEBUG"
+        }
+        // Release, but signed with the debug key, profileable rather than debuggable, and
+        // installed beside the others: what every measurement in docs/android-performance.md is
+        // taken on. A debuggable build runs Compose several times slower than the one people get,
+        // and measures the wrong thing.
+        create("benchmark") {
+            initWith(getByName("release"))
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += listOf("release")
+            applicationIdSuffix = ".benchmark"
+            versionNameSuffix = "-BENCHMARK"
+            isDebuggable = false
+            isProfileable = true
         }
     }
     compileOptions {

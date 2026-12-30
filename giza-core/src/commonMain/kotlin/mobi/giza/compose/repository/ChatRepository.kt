@@ -41,6 +41,19 @@ interface ChatRepository {
     suspend fun observeChatRoomListByPublicKey(publicKey: String): Flow<List<LocalChatRoom>>
 
     /**
+     * The chat list for display and for anything that only asks which rooms are groups: every
+     * room as [observeChatRoomListByPublicKey] gives it, but with `mlsGroupState` elided to
+     * [mobi.giza.compose.database.model.ChatRoom.MLS_STATE_ELIDED] -- not loaded, not decrypted.
+     * Never restore a group from these rows (docs/android-performance.md, Phase 1.3).
+     */
+    suspend fun observeChatRoomSummaryListByPublicKey(publicKey: String): Flow<List<LocalChatRoom>> =
+        observeChatRoomListByPublicKey(publicKey)
+
+    /** [observeChatRoomSummaryListByPublicKey], once. */
+    suspend fun getChatRoomSummaryListByPublicKey(publicKey: String): List<LocalChatRoom> =
+        getChatRoomListByPublicKey(publicKey)
+
+    /**
      * Marks [chatRoomId] read up to its newest line. A no-op where nothing stores read state.
      * docs/notifications-and-background-sync.md, D8.
      */
@@ -269,7 +282,34 @@ interface ChatRepository {
 
     suspend fun getChatMessageListByChatRoomId(chatRoomId: String): List<LocalChatMessage>
 
-    suspend fun observeChatMessageListByChatRoomId(chatRoomId: String): Flow<List<LocalChatMessage>>
+    /**
+     * A window of [chatRoomId]'s channel, newest first, as it changes: its newest [limit] lines,
+     * without the replies attached to its threads -- [observeThreadSummaries] counts those and
+     * [observeThread] reads one (docs/android-performance.md, Phases 2.1 and 2.2). The window a
+     * transcript shows, widened as its reader scrolls back. [Int.MAX_VALUE] is the whole channel.
+     */
+    suspend fun observeChatMessageListByChatRoomId(chatRoomId: String, limit: Int): Flow<List<LocalChatMessage>>
+
+    /** Every thread of [chatRoomId], counted, by lowercase root id, as it changes. */
+    fun observeThreadSummaries(chatRoomId: String): Flow<Map<HexKey, mobi.giza.compose.nostr.ChatThreads.ThreadSummary>> =
+        kotlinx.coroutines.flow.flowOf(emptyMap())
+
+    /** One thread of [chatRoomId]: its root and its replies, oldest first, as it changes. */
+    fun observeThread(chatRoomId: String, rootId: HexKey): Flow<List<LocalChatMessage>> =
+        kotlinx.coroutines.flow.flowOf(emptyList())
+
+    /**
+     * Every agent approval prompt and answer in [chatRoomId] -- its channel's, however old, and its
+     * threads' -- as they change.
+     */
+    fun observeApprovalLines(chatRoomId: String): Flow<List<LocalChatMessage>> =
+        kotlinx.coroutines.flow.flowOf(emptyList())
+
+    /**
+     * A line a reply quotes that is older than the transcript's window: by its row when the reply
+     * names one, else by the event the reply names. Null where nothing stores lines.
+     */
+    suspend fun findQuotedMessage(chatRoomId: String, rowId: Long?, eventIds: List<HexKey>): LocalChatMessage? = null
 
     /** Live `kind:7` reactions stored for [chatRoomId], oldest first. */
     fun observeChatReactionsByChatRoomId(chatRoomId: String): Flow<List<ChatReaction>> =
@@ -820,7 +860,7 @@ interface ChatRepository {
                 return emptyList()
             }
 
-            override suspend fun observeChatMessageListByChatRoomId(chatRoomId: String): Flow<List<LocalChatMessage>> {
+            override suspend fun observeChatMessageListByChatRoomId(chatRoomId: String, limit: Int): Flow<List<LocalChatMessage>> {
                 return flow {
                 }
             }

@@ -319,6 +319,12 @@ class DatabaseChatRepository(
         return database.chatRoomDao().observeChatRoomListByUserPublicKey(publicKey)
     }
 
+    override suspend fun observeChatRoomSummaryListByPublicKey(publicKey: String): Flow<List<LocalChatRoom>> =
+        database.chatRoomDao().observeChatRoomSummaryListByUserPublicKey(publicKey)
+
+    override suspend fun getChatRoomSummaryListByPublicKey(publicKey: String): List<LocalChatRoom> =
+        database.chatRoomDao().getChatRoomSummaryListByUserPublicKey(publicKey)
+
     override suspend fun markChatRoomRead(chatRoomId: String) {
         database.notificationDao().markAllRead(chatRoomId)
     }
@@ -569,9 +575,51 @@ class DatabaseChatRepository(
         return database.chatMessageDao().getChatMessagesByChatRoomId(chatRoomId)
     }
 
-    override suspend fun observeChatMessageListByChatRoomId(chatRoomId: String): Flow<List<LocalChatMessage>> {
-        return database.chatMessageDao().observeChatMessagesByChatRoomId(chatRoomId)
+    override suspend fun findQuotedMessage(chatRoomId: String, rowId: Long?, eventIds: List<HexKey>): LocalChatMessage? {
+        rowId?.let { id -> database.chatMessageDao().getLocalChatMessageInRoom(chatRoomId, id)?.let { return it } }
+        if (eventIds.isEmpty()) return null
+        return database.chatMessageDao().getLocalChatMessageInRoomByEventIds(chatRoomId, eventIds.map { it.lowercase() })
     }
+
+    override suspend fun observeChatMessageListByChatRoomId(chatRoomId: String, limit: Int): Flow<List<LocalChatMessage>> {
+        return database.chatMessageDao().observeChatMessagesByChatRoomId(
+            chatRoomId,
+            mobi.giza.compose.nostr.ChatThreads.ATTACHABLE_TYPES.toList(),
+            limit,
+        )
+    }
+
+    override fun observeThreadSummaries(chatRoomId: String): Flow<Map<HexKey, mobi.giza.compose.nostr.ChatThreads.ThreadSummary>> =
+        database.chatMessageDao()
+            .observeThreadSummaries(
+                chatRoomId,
+                mobi.giza.compose.nostr.ChatThreads.ATTACHABLE_TYPES.toList(),
+                mobi.giza.compose.nostr.ChatThreads.NON_REPLY_TYPES.toList(),
+            )
+            .map { rows ->
+                rows.mapNotNull { row ->
+                    val rootId = mobi.giza.compose.nostr.ChatThreads.normalizeEventIdOrNull(row.rootId) ?: return@mapNotNull null
+                    rootId to mobi.giza.compose.nostr.ChatThreads.ThreadSummary(
+                        replyCount = row.replyCount,
+                        noticeCount = row.total - row.replyCount,
+                        lastReplyAt = row.lastReplyAt,
+                    )
+                }.toMap()
+            }
+            .distinctUntilChanged()
+
+    override fun observeThread(chatRoomId: String, rootId: HexKey): Flow<List<LocalChatMessage>> =
+        database.chatMessageDao().observeThread(
+            chatRoomId,
+            rootId.lowercase(),
+            mobi.giza.compose.nostr.ChatThreads.ATTACHABLE_TYPES.toList(),
+        )
+
+    override fun observeApprovalLines(chatRoomId: String): Flow<List<LocalChatMessage>> =
+        database.chatMessageDao().observeApprovalLines(
+            chatRoomId,
+            mobi.giza.compose.database.model.ChatMessage.AGENT_APPROVAL_TYPES.toList(),
+        )
 
     override fun observeChatPreferences(userPublicKey: HexKey): Flow<mobi.giza.compose.database.model.ChatPreferences> =
         LinkPreviewSettingsStore(database).observe(userPublicKey)
@@ -2000,8 +2048,11 @@ class DatabaseChatRepository(
     }
 
     override fun observePendingPromotion(chatRoomId: String): Flow<PromotionManager.Offer?> =
+        // This room's offers and acceptances, not every room's: each change re-works the offer
+        // through the Marmot engine, and counting every room's re-worked it on every inner event
+        // any group received (docs/android-performance.md, Phase 1.4).
         database.marmotInnerEventDao()
-            .observeCountByKinds(listOf(PromotionEvents.OFFER, PromotionEvents.ACCEPT))
+            .observeCountByChatRoomAndKinds(chatRoomId, listOf(PromotionEvents.OFFER, PromotionEvents.ACCEPT))
             .map { pendingPromotion(chatRoomId) }
             .distinctUntilChanged()
 

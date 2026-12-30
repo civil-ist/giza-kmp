@@ -1,6 +1,7 @@
 package mobi.giza.compose.database.model
 
 import androidx.room3.Entity
+import androidx.room3.Index
 import androidx.room3.ForeignKey
 import androidx.room3.Ignore
 import androidx.room3.PrimaryKey
@@ -26,6 +27,9 @@ import mobi.giza.compose.managers.retentionSeconds
             onDelete = ForeignKey.CASCADE,
         )
     ],
+    // Read by room and kind (a protocol backlog, a pending promotion) and by kind alone (the
+    // count an open room watches), docs/android-performance.md, Phase 1.2.
+    indices = [Index("chatRoomId", "kind"), Index("kind"), Index("marmotGroupEventId")],
 )
 data class MarmotInnerEvent( // TODO: Rename this to GiftWrapPayload...
     @PrimaryKey

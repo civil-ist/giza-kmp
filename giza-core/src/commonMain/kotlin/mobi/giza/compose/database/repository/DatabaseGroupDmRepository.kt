@@ -52,7 +52,7 @@ class DatabaseGroupDmRepository(
 
     override fun observeReadableRooms(userPublicKey: HexKey): Flow<List<mobi.giza.compose.managers.GroupDmInbox>> =
         kotlinx.coroutines.flow.combine(
-            database.chatRoomDao().observeChatRoomListByUserPublicKey(userPublicKey),
+            database.chatRoomDao().observeChatRoomSummaryListByUserPublicKey(userPublicKey),
             database.groupSignedEventDao().observeByKind(GroupDmRelays.KIND),
             database.groupDmDao().observeNewestWrapTimes(),
         ) { rooms, _, _ -> rooms }

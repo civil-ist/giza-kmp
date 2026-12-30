@@ -12,36 +12,55 @@ import kotlinx.datetime.toLocalDateTime
 import kotlin.time.Clock
 import kotlin.time.Instant
 
+// Built once: a format is parsed from its builder each time one is made, and these were made per
+// call -- per transcript row and chat-list row, on every recomposition
+// (docs/android-performance.md, Phase 3.1).
+private val TIME_AND_DATE = LocalDateTime.Format {
+    hour()
+    char(':')
+    minute()
+    char(' ')
+    day()
+    char(' ')
+    monthName(MonthNames.ENGLISH_ABBREVIATED)
+    char(' ')
+    year()
+}
+
+private val DAY_MONTH_YEAR = LocalDate.Format {
+    day()
+    char(' ')
+    monthName(MonthNames.ENGLISH_ABBREVIATED)
+    char(' ')
+    year()
+}
+
+private val TIME_OF_DAY = LocalDateTime.Format {
+    hour()
+    char(':')
+    minute()
+}
+
+private val WEEKDAY = LocalDate.Format {
+    dayOfWeek(DayOfWeekNames.ENGLISH_ABBREVIATED)
+}
+
+private val DAY_AND_MONTH = LocalDate.Format {
+    day()
+    char(' ')
+    monthName(MonthNames.ENGLISH_ABBREVIATED)
+}
+
 fun Instant.toFormattedTimeAndDateString(): String {
     return toLocalDateTime(TimeZone.currentSystemDefault()).format(
-        LocalDateTime.Format {
-
-
-            hour()
-            char(':')
-            minute()
-            char(' ')
-            day()
-            char(' ')
-            monthName(
-                MonthNames.ENGLISH_ABBREVIATED
-            )
-            char(' ')
-            year()
-        }
+        TIME_AND_DATE
     )
 }
 
 /** A day, without the time: a link preview's publication date (docs/link-previews.md). */
 fun Instant.toFormattedDateString(): String {
     return toLocalDateTime(TimeZone.currentSystemDefault()).date.format(
-        LocalDate.Format {
-            day()
-            char(' ')
-            monthName(MonthNames.ENGLISH_ABBREVIATED)
-            char(' ')
-            year()
-        }
+        DAY_MONTH_YEAR
     )
 }
 
@@ -65,37 +84,21 @@ fun Instant.toChatListTimestampString(now: Instant = Clock.System.now()): String
 
     return when {
         daysAgo == 0 -> dateTime.format(
-            LocalDateTime.Format {
-                hour()
-                char(':')
-                minute()
-            }
+            TIME_OF_DAY
         )
 
         daysAgo == 1 -> "Yesterday"
 
         daysAgo in 2..6 -> dateTime.date.format(
-            LocalDate.Format {
-                dayOfWeek(DayOfWeekNames.ENGLISH_ABBREVIATED)
-            }
+            WEEKDAY
         )
 
         dateTime.year == today.year -> dateTime.date.format(
-            LocalDate.Format {
-                day()
-                char(' ')
-                monthName(MonthNames.ENGLISH_ABBREVIATED)
-            }
+            DAY_AND_MONTH
         )
 
         else -> dateTime.date.format(
-            LocalDate.Format {
-                day()
-                char(' ')
-                monthName(MonthNames.ENGLISH_ABBREVIATED)
-                char(' ')
-                year()
-            }
+            DAY_MONTH_YEAR
         )
     }
 }

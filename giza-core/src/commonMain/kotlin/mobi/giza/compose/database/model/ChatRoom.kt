@@ -2,6 +2,7 @@ package mobi.giza.compose.database.model
 
 import androidx.room3.ColumnInfo
 import androidx.room3.Entity
+import androidx.room3.Index
 import androidx.room3.ForeignKey
 import androidx.room3.Ignore
 import androidx.room3.PrimaryKey
@@ -39,6 +40,9 @@ import mobi.giza.compose.nostr.MarmotProfile
             onDelete = ForeignKey.CASCADE,
         ),
     ],
+    // The chat list and the unread counts read rooms by their user (docs/android-performance.md,
+    // Phase 1.2).
+    indices = [Index("userPublicKey"), Index("initialGiftWrapPayloadId")],
 )
 data class ChatRoom(
     /**
@@ -192,6 +196,14 @@ data class ChatRoom(
         const val NOTIFICATIONS_ALL = "all"
         const val NOTIFICATIONS_MUTED = "muted"
 
+        /**
+         * What `mlsGroupState` reads in a chat-list summary row for a room that has state: not
+         * null, so the room still reads as a group, and not hex, so it is never mistaken for state
+         * (an empty string is, in places, a placeholder for state yet to come).
+         * `ChatRoomDao.observeChatRoomSummaryListByUserPublicKey`.
+         */
+        const val MLS_STATE_ELIDED = "elided:summary"
+
         @Ignore
         val logger = Logger.withTag(TAG)
 
@@ -269,6 +281,7 @@ data class ChatRoom(
     fun predatesMembership(publishedAt: Instant): Boolean = publishedAt < memberSince
 
     fun toMlsGroup(): MlsGroup? {
+        check(mlsGroupState != MLS_STATE_ELIDED) { "A chat-list summary row has no MLS state to restore; read the room by its id" }
         return mlsGroupState?.let {
             return MlsGroup.restore(
                 MlsGroupState.decodeTls(
@@ -289,6 +302,7 @@ data class ChatRoom(
      * The profile picks the room's pipeline -- see `MarmotEngine`.
      */
     fun marmotProfile(): MarmotProfile {
+        check(mlsGroupState != MLS_STATE_ELIDED) { "A chat-list summary row has no MLS state to read; read the room by its id" }
         val state = mlsGroupState ?: return MarmotProfile.LEGACY
         return runCatching {
             val extensions = MlsGroupState.decodeTls(state.hexToByteArray()).groupContext.extensions
@@ -302,6 +316,7 @@ data class ChatRoom(
      * without rebuilding the MLS key schedule or secret tree.
      */
     fun announcedRoomRelays(): List<String> {
+        check(mlsGroupState != MLS_STATE_ELIDED) { "A chat-list summary row has no MLS state to read; read the room by its id" }
         val state = mlsGroupState ?: return emptyList()
         return runCatching {
             val extensions = MlsGroupState.decodeTls(state.hexToByteArray()).groupContext.extensions

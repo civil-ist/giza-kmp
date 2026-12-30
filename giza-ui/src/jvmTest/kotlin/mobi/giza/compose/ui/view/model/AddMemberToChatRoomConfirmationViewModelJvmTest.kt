@@ -73,6 +73,8 @@ class AddMemberToChatRoomConfirmationViewModelJvmTest {
 
         override suspend fun getChatRoomByIdentifier(id: HexKey): LocalChatRoom? = room.takeIf { id == room.chatRoom.id }
 
+        override suspend fun getChatRoomSummaryListByPublicKey(publicKey: String): List<LocalChatRoom> = getChatRoomListByPublicKey(publicKey)
+
         override suspend fun getChatRoomListByPublicKey(publicKey: HexKey): List<LocalChatRoom> = listOf(room)
 
         override suspend fun groupKeyState(chatRoomId: String): GroupKeyState? =

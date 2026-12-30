@@ -483,7 +483,7 @@ internal class LinkPreviewDispatchRegistry {
         UnsignedNostrEvent::class,
         Zap::class
     ],
-    version = 75,
+    version = 76,
     autoMigrations = [
         // v2 only adds the DkgSession/DkgParticipantMessage tables, so Room can
         // generate the migration itself — nothing existing changes shape.
@@ -873,11 +873,14 @@ internal class LinkPreviewDispatchRegistry {
         // v74 adds `LegacyImportRecord`, the import of an adopting host's old database, written by
         // that import's own transaction (docs/giza-library.md, D11). A new table only.
         AutoMigration(from = 73, to = 74),
-        // v75 keys the ceremonies and sessions by (id, userPublicKey), and their children by
+        // v75 adds the indexes the chat list, a transcript and ingestion read through
+        // (docs/android-performance.md, Phase 1.2). Indexes only: no table changes shape.
+        AutoMigration(from = 74, to = 75),
+        // v76 keys the ceremonies and sessions by (id, userPublicKey), and their children by
         // the owner too, so two profiles on one phone are two participants rather than one
         // row (docs/two-profiles-in-one-group.md, D3). Room cannot change a primary key, and
         // the children's new column is filled from their parent, so it is manual: see
-        // MIGRATION_74_75.
+        // MIGRATION_75_76.
     ]
 )
 @OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)

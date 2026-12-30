@@ -791,10 +791,6 @@ class DatabaseNostrRepository(
     override suspend fun saveUnsignedNostrEvent(unsignedNostrEvent: UnsignedNostrEvent): UnsignedNostrEvent? = try {
         logger.d("Save unsigned: ${unsignedNostrEvent.kind}")
         // TODO: We can actually check the unsignedNostrEvent.pubKey for support... if it's writeable
-        if (unsignedNostrEvent.kind == MetadataEvent.KIND){
-            delay(2_100) // Just to make it look like we are doing serious work...
-        }
-
         unsignedNostrEvent.copy(
             id = database.unsignedNostrEventDao().upsert(unsignedNostrEvent)
         )
