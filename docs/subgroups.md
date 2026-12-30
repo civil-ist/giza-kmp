@@ -9,8 +9,8 @@ to `Quorum.MINIMUM`, not the majority-based `Quorum.default`. The three-admin ru
 original plan, superseded by the two-person governed-group change.
 
 The optional parent-identity line proposed for `SharedKeyDerivation.describe` was not built. The
-description contains purpose and path only; parentage is resolved from local
-`GroupKeyState.parentChatRoomId`. A late joiner without that key state receives no parent identity
+description contains purpose and path only; parentage is resolved from the local lineage,
+`GroupKeyStateParent`. A late joiner without that key state receives no parent identity
 or link, rather than the “Parent group: …” hint described below.
 
 The skipped-key objection is closed: mls-kmp carries skipped keys into saved state, and
@@ -318,6 +318,12 @@ joins the list in `GizaDatabase`.
 | `GroupKeyState` | `birthCertificateJson` | the state's certificate tag | **yes** — same |
 | `ChatRoom` | `parentChatRoomId` | the child's key state, as the room is created or adopted | **yes** |
 | `DkgSession` | `parentChatRoomId` | a tag on the ceremony proposal | **no** — a hint for the UI, see Phase 4 |
+
+**Since schema 76** the first three are one table, `GroupKeyStateParent`, a row per parent: a key
+state names every group it is a subgroup of, as paired, repeated `parent_group`/`birth_certificate`
+tags sorted by parent id, which is how Mantra writes a subgroup another group adopted. A rotation
+re-signs every pair, and an older build reading the first pair files a true lineage of one. The
+room column went: it was a cache of one parent. [giza-library.md](./giza-library.md), 9a.
 
 The trust column is the point of the table. Two of these are written only after a
 signature has been checked and one is written from an unauthenticated claim on a

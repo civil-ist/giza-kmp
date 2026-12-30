@@ -3,6 +3,7 @@ package mobi.giza.compose.ui.composable
 import mobi.giza.compose.ui.platform.appName
 import mobi.giza.compose.ui.composable.widgets.rendering.RenderChatRoomTitleText
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -292,6 +293,7 @@ import mobi.giza.compose.ui.composable.navigation.routes.GroupInboxRoute
 import mobi.giza.compose.ui.composable.navigation.routes.GroupInboxSettingsRoute
 import mobi.giza.compose.ui.composable.navigation.routes.GroupNostrProfileRoute
 import mobi.giza.compose.ui.composable.navigation.routes.GroupPostsRoute
+import mobi.giza.compose.ui.extension.LocalHostRoomDetailRows
 import mobi.giza.compose.ui.composable.navigation.routes.GroupRelaysRoute
 import mobi.giza.compose.nostr.GroupRelaySet
 import mobi.giza.compose.ui.composable.navigation.routes.GroupSharesRoute
@@ -1224,6 +1226,21 @@ private fun LazyListScope.hubSections(
                             )
                         },
                     )
+                    // A host's own rows, under the posts: more of what the group signs in its own
+                    // name for people outside the room -- Curare's curated lists, say.
+                    LocalHostRoomDetailRows.current.forEach { row ->
+                        SectionDivider()
+                        Box(modifier = Modifier.testTag("hostRoomDetailRow:${row.key}")) {
+                            DetailNavRow(
+                                icon = row.icon,
+                                headline = row.headline(),
+                                supporting = row.supporting(chatRoomId),
+                                onClick = {
+                                    onNavigateToRoute.invoke(row.route(activeUserPublicKey, chatRoomId, relayHint))
+                                },
+                            )
+                        }
+                    }
                     uiState.inbox?.let { inbox ->
                         SectionDivider()
                         DetailNavRow(
@@ -1467,7 +1484,7 @@ private fun LazyListScope.hubSections(
                     needsDivider = true
                 }
 
-                uiState.parentChatRoomId?.let { parentChatRoomId ->
+                uiState.parentChatRoomIds.forEach { parentChatRoomId ->
                     if (needsDivider) SectionDivider()
                     DetailNavRow(
                         icon = Icons.Default.AccountTree,

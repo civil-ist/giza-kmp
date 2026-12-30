@@ -12,6 +12,7 @@ import fr.acinq.bitcoin.PrivateKey
 import fr.acinq.bitcoin.XonlyPublicKey
 import fr.acinq.bitcoin.crypto.frost.Frost
 import fr.acinq.bitcoin.crypto.frost.KeyMaterial
+import mobi.giza.compose.nostr.subgroup.SubgroupLineage
 import mobi.giza.compose.nostr.subgroup.SubgroupParentage
 import mobi.giza.compose.nostr.subgroup.SubgroupBirthCertificateEvent
 import fr.acinq.bitcoin.crypto.frost.Session
@@ -720,7 +721,7 @@ class SignedGroupKeyStateTest {
         listOf(creator, other).forEach { device ->
             createAdminRoom(device)
 
-            val adopted = GroupKeyStateManager.adopt(device.db, adminRoomId)
+            val adopted = GroupKeyStateManager.adopt(device.db, adminRoomId)?.keyState
             assertNotNull(adopted, "a room should adopt the state its group signed for it")
 
             assertEquals(adminRoomId, adopted.chatRoomId)
@@ -759,8 +760,8 @@ class SignedGroupKeyStateTest {
 
         createAdminRoom(creator)
 
-        val first = GroupKeyStateManager.adopt(creator.db, adminRoomId)
-        val second = GroupKeyStateManager.adopt(creator.db, adminRoomId)
+        val first = GroupKeyStateManager.adopt(creator.db, adminRoomId)?.keyState
+        val second = GroupKeyStateManager.adopt(creator.db, adminRoomId)?.keyState
 
         assertNotNull(first)
         assertNotNull(second)
@@ -1152,6 +1153,91 @@ class SignedGroupKeyStateTest {
         }
 
         Unit
+    }
+
+    /**
+     * The count cap says how many events a batch holds, not how big they are. One
+     * event can be too large for the group event that would carry it, and that
+     * proposal used to go out anyway and stall with no error anywhere (Mantra,
+     * dbc794061). One event, so the count cap cannot be what refuses it.
+     */
+    @Test
+    fun `a proposal over the byte cap is refused when proposed`() = runBlocking {
+        val creator = device(members[0], signerIndex = 0)
+
+        val tooBig = TextNoteEvent.build(note = "w".repeat(FrostSigningManager.MAX_PROPOSAL_BYTES + 1))
+
+        assertFailsWith<IllegalArgumentException> {
+            FrostSigningManager.proposeSigning(
+                database = creator.db,
+                localChatRoom = creator.room,
+                userPublicKey = creator.publicKey,
+                kind = tooBig.kind,
+                tags = tooBig.tags,
+                content = tooBig.content
+            )
+        }
+        assertTrue(
+            creator.db.frostSigningSessionDao().getSessionsForChatRoom(creator.roomId).isEmpty(),
+            "a refused proposal must leave no session behind"
+        )
+    }
+
+    /**
+     * The byte cap is checked on arrival too, for the count cap's reason: a
+     * proposal is where a remote party decides how much this device holds and
+     * hashes. Three events, each a third of the bound and so each fine alone,
+     * with valid ids, so nothing but their size can be what drops them.
+     */
+    @Test
+    fun `a proposal over the byte cap is dropped on arrival`() = runBlocking {
+        val other = device(members[1], signerIndex = 1)
+        val third = FrostSigningManager.MAX_ARRIVING_PROPOSAL_BYTES / 3
+
+        assertNull(
+            deliverProposal(other, "e".repeat(64), List(3) { "w".repeat(third) }),
+            "a proposal over the arrival bound must be dropped"
+        )
+    }
+
+    /** The control for the test above: the same delivery, small, is a session. */
+    @Test
+    fun `a well-formed proposal under the byte cap is accepted on arrival`() = runBlocking {
+        val other = device(members[1], signerIndex = 1)
+
+        assertNotNull(deliverProposal(other, "f".repeat(64), listOf("Sepedi", "isiZulu", "Setswana")))
+        Unit
+    }
+
+    /** Hands [device] a proposal of posts authored by the admin room, as a proposer would send it. */
+    private suspend fun deliverProposal(device: Device, sessionId: String, notes: List<String>): FrostSigningSession? {
+        val events = notes.map { note ->
+            val template = TextNoteEvent.build(note = note)
+            Event(
+                id = EventHasher.hashId(adminRoomId, template.createdAt, template.kind, template.tags, template.content),
+                pubKey = adminRoomId,
+                createdAt = template.createdAt,
+                kind = template.kind,
+                tags = template.tags,
+                content = template.content,
+                sig = ""
+            )
+        }
+        FrostSigningManager.processSigningPayload(
+            database = device.db,
+            localChatRoom = device.room,
+            innerEvent = Event(
+                id = "4".repeat(64),
+                pubKey = members[0],
+                createdAt = 1,
+                kind = FrostSigningEvents.PROPOSAL,
+                tags = FrostSigningEvents.assembleTags(sessionId, dkgSessionId = ceremonyId),
+                content = FrostSigningEvents.encodeProposal(events),
+                sig = ""
+            ),
+            userPublicKey = device.publicKey
+        )
+        return device.session(sessionId)
     }
 
     /**
@@ -1669,9 +1755,11 @@ class SignedGroupKeyStateTest {
             localChatRoom = creator.room,
             userPublicKey = creator.publicKey,
             key = ceremonyOn(creator),
-            parent = SubgroupParentage(
-                parentChatRoomId = parentRoomId,
-                certificate = certificate
+            lineage = SubgroupLineage.of(
+                SubgroupParentage(
+                    parentChatRoomId = parentRoomId,
+                    certificate = certificate
+                )
             )
         )
         pump(creator, other)
@@ -1684,9 +1772,10 @@ class SignedGroupKeyStateTest {
 
             // The whole join. Neither device was sent a row; both derived the
             // event from their own items, both re-ran `certifies` against the
-            // parent's id, and both wrote the same two columns.
-            assertEquals(parentRoomId, state.parentChatRoomId)
-            assertEquals(certificate.toJson(), state.birthCertificateJson)
+            // parent's id, and both wrote the same parent row.
+            val parents = device.db.groupKeyStateDao().getParentsByChatRoomId(state.chatRoomId)
+            assertEquals(listOf(parentRoomId), parents.map { it.parentChatRoomId })
+            assertEquals(certificate.toJson(), parents.single().birthCertificateJson)
             assertTrue(state.verifies())
         }
     }
@@ -1706,9 +1795,11 @@ class SignedGroupKeyStateTest {
                 localChatRoom = creator.room,
                 userPublicKey = creator.publicKey,
                 key = ceremonyOn(creator),
-                parent = SubgroupParentage(
-                    parentChatRoomId = parentRoomId,
-                    certificate = birthCertificate(subgroupChatRoomId = parentRoomId)
+                lineage = SubgroupLineage.of(
+                    SubgroupParentage(
+                        parentChatRoomId = parentRoomId,
+                        certificate = birthCertificate(subgroupChatRoomId = parentRoomId)
+                    )
                 )
             )
         }
@@ -1718,7 +1809,7 @@ class SignedGroupKeyStateTest {
     }
 
     @Test
-    fun `a state signed with no parentage keeps both columns null`() = runBlocking {
+    fun `a state signed with no parentage files no parent rows`() = runBlocking {
         val creator = device(members[0], signerIndex = 0)
         val other = device(members[1], signerIndex = 1)
 
@@ -1736,8 +1827,7 @@ class SignedGroupKeyStateTest {
         // does every top-level group made after.
         listOf(creator, other).forEach { device ->
             val state = assertNotNull(device.keyState())
-            assertNull(state.parentChatRoomId)
-            assertNull(state.birthCertificateJson)
+            assertTrue(device.db.groupKeyStateDao().getParentsByChatRoomId(state.chatRoomId).isEmpty())
         }
     }
 

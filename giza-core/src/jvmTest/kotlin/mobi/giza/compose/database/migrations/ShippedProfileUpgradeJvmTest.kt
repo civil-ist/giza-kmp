@@ -80,10 +80,11 @@ class ShippedProfileUpgradeJvmTest {
      * for storing the Marmot rooms already on a device under their bare names
      * (docs/group-name-braces.md, Phase 3), so the upgrade crosses nineteen generated migrations
      * and the file has to come out at the last. 75 adds the read-path indexes
-     * (docs/android-performance.md, Phase 1.2), and 76 a voice message's columns
+     * (docs/android-performance.md, Phase 1.2), 76 moves a key state's parent onto
+     * `GroupKeyStateParent` (docs/giza-library.md, 9a), and 77 adds a voice message's columns
      * (docs/voice-messages.md, D8).
      */
-    private val current = 76
+    private val current = 77
 
     private val directory: File = Files.createTempDirectory("giza-shipped-profile").toFile()
     private val file: File = File(directory, "aux.db")

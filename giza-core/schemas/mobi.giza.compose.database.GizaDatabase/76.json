@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 76,
-    "identityHash": "ba0f3958d65dcf6f6d3273e7f020bc2b",
+    "identityHash": "97003fb0d100f9373bb99b1d8bfbd8b1",
     "entities": [
       {
         "tableName": "BroadcastNostrEventReceipt",
@@ -675,7 +675,7 @@
       },
       {
         "tableName": "ChatPreferences",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`userPublicKey` TEXT NOT NULL, `generateLinkPreviews` INTEGER NOT NULL, `linkPreviewNoticeAnswered` INTEGER NOT NULL, `voicePlaybackSpeed` REAL NOT NULL DEFAULT 1.0, PRIMARY KEY(`userPublicKey`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`userPublicKey` TEXT NOT NULL, `generateLinkPreviews` INTEGER NOT NULL, `linkPreviewNoticeAnswered` INTEGER NOT NULL, PRIMARY KEY(`userPublicKey`))",
         "fields": [
           {
             "fieldPath": "userPublicKey",
@@ -694,13 +694,6 @@
             "columnName": "linkPreviewNoticeAnswered",
             "affinity": "INTEGER",
             "notNull": true
-          },
-          {
-            "fieldPath": "voicePlaybackSpeed",
-            "columnName": "voicePlaybackSpeed",
-            "affinity": "REAL",
-            "notNull": true,
-            "defaultValue": "1.0"
           }
         ],
         "primaryKey": {
@@ -1057,7 +1050,7 @@
       },
       {
         "tableName": "ChatAttachment",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`messageEventId` TEXT NOT NULL, `position` INTEGER NOT NULL, `chatRoomId` TEXT NOT NULL, `isOwn` INTEGER NOT NULL, `scheme` TEXT NOT NULL, `mediaType` TEXT NOT NULL, `filename` TEXT NOT NULL, `plaintextSha256` TEXT NOT NULL, `ciphertextSha256` TEXT NOT NULL, `nonceHex` TEXT NOT NULL, `dim` TEXT, `thumbhash` TEXT, `epoch` INTEGER, `infoHash` TEXT, `torrentFile` BLOB, `blossomUrl` TEXT, `blossomUploadKeyHex` TEXT, `blossomServer` TEXT, `removalStartedAt` INTEGER, `blossomFailed` INTEGER NOT NULL, `localPath` TEXT, `state` TEXT NOT NULL, `sentAt` INTEGER NOT NULL, `seedingEndsAt` INTEGER, `messageExpiresAt` INTEGER, `durationSeconds` INTEGER, `waveform` TEXT, `playedAt` INTEGER, PRIMARY KEY(`messageEventId`, `position`), FOREIGN KEY(`chatRoomId`) REFERENCES `ChatRoom`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`messageEventId` TEXT NOT NULL, `position` INTEGER NOT NULL, `chatRoomId` TEXT NOT NULL, `isOwn` INTEGER NOT NULL, `scheme` TEXT NOT NULL, `mediaType` TEXT NOT NULL, `filename` TEXT NOT NULL, `plaintextSha256` TEXT NOT NULL, `ciphertextSha256` TEXT NOT NULL, `nonceHex` TEXT NOT NULL, `dim` TEXT, `thumbhash` TEXT, `epoch` INTEGER, `infoHash` TEXT, `torrentFile` BLOB, `blossomUrl` TEXT, `blossomUploadKeyHex` TEXT, `blossomServer` TEXT, `removalStartedAt` INTEGER, `blossomFailed` INTEGER NOT NULL, `localPath` TEXT, `state` TEXT NOT NULL, `sentAt` INTEGER NOT NULL, `seedingEndsAt` INTEGER, `messageExpiresAt` INTEGER, PRIMARY KEY(`messageEventId`, `position`), FOREIGN KEY(`chatRoomId`) REFERENCES `ChatRoom`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
         "fields": [
           {
             "fieldPath": "messageEventId",
@@ -1195,21 +1188,6 @@
           {
             "fieldPath": "messageExpiresAt",
             "columnName": "messageExpiresAt",
-            "affinity": "INTEGER"
-          },
-          {
-            "fieldPath": "durationSeconds",
-            "columnName": "durationSeconds",
-            "affinity": "INTEGER"
-          },
-          {
-            "fieldPath": "waveform",
-            "columnName": "waveform",
-            "affinity": "TEXT"
-          },
-          {
-            "fieldPath": "playedAt",
-            "columnName": "playedAt",
             "affinity": "INTEGER"
           }
         ],
@@ -1471,7 +1449,7 @@
       },
       {
         "tableName": "ChatRoom",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `userPublicKey` TEXT NOT NULL, `subject` TEXT, `description` TEXT, `mlsGroupState` TEXT, `initialGiftWrapPayloadId` TEXT, `leftGroupAt` INTEGER, `joinedGroupAt` INTEGER, `chronicleRequestedAt` INTEGER, `parentChatRoomId` TEXT, `lastReadMessageId` INTEGER, `notifications` TEXT NOT NULL DEFAULT 'all', `disappearingMessageSecs` INTEGER, `disappearingNoticeShownAt` INTEGER, `blossomServerUrl` TEXT, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, `savedAt` INTEGER NOT NULL, `viewedAt` INTEGER, `deletedAt` INTEGER, PRIMARY KEY(`id`), FOREIGN KEY(`userPublicKey`) REFERENCES `Profile`(`publicKey`) ON UPDATE NO ACTION ON DELETE CASCADE , FOREIGN KEY(`initialGiftWrapPayloadId`) REFERENCES `GiftWrapPayload`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `userPublicKey` TEXT NOT NULL, `subject` TEXT, `description` TEXT, `mlsGroupState` TEXT, `initialGiftWrapPayloadId` TEXT, `leftGroupAt` INTEGER, `joinedGroupAt` INTEGER, `chronicleRequestedAt` INTEGER, `lastReadMessageId` INTEGER, `notifications` TEXT NOT NULL DEFAULT 'all', `disappearingMessageSecs` INTEGER, `disappearingNoticeShownAt` INTEGER, `blossomServerUrl` TEXT, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, `savedAt` INTEGER NOT NULL, `viewedAt` INTEGER, `deletedAt` INTEGER, PRIMARY KEY(`id`), FOREIGN KEY(`userPublicKey`) REFERENCES `Profile`(`publicKey`) ON UPDATE NO ACTION ON DELETE CASCADE , FOREIGN KEY(`initialGiftWrapPayloadId`) REFERENCES `GiftWrapPayload`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
         "fields": [
           {
             "fieldPath": "id",
@@ -1519,11 +1497,6 @@
             "fieldPath": "chronicleRequestedAt",
             "columnName": "chronicleRequestedAt",
             "affinity": "INTEGER"
-          },
-          {
-            "fieldPath": "parentChatRoomId",
-            "columnName": "parentChatRoomId",
-            "affinity": "TEXT"
           },
           {
             "fieldPath": "lastReadMessageId",
@@ -4733,7 +4706,7 @@
       },
       {
         "tableName": "GroupKeyState",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`chatRoomId` TEXT NOT NULL, `dkgSessionId` TEXT NOT NULL, `thresholdPublicKey` TEXT NOT NULL, `derivationPath` TEXT NOT NULL, `announcedBy` TEXT NOT NULL, `announcedAt` INTEGER NOT NULL, `parentChatRoomId` TEXT, `birthCertificateJson` TEXT, `generation` INTEGER, `publicSharesHash` TEXT, `memberBindings` TEXT, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, `savedAt` INTEGER NOT NULL, PRIMARY KEY(`chatRoomId`), FOREIGN KEY(`chatRoomId`) REFERENCES `ChatRoom`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`chatRoomId` TEXT NOT NULL, `dkgSessionId` TEXT NOT NULL, `thresholdPublicKey` TEXT NOT NULL, `derivationPath` TEXT NOT NULL, `announcedBy` TEXT NOT NULL, `announcedAt` INTEGER NOT NULL, `generation` INTEGER, `publicSharesHash` TEXT, `memberBindings` TEXT, `createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, `savedAt` INTEGER NOT NULL, PRIMARY KEY(`chatRoomId`), FOREIGN KEY(`chatRoomId`) REFERENCES `ChatRoom`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
         "fields": [
           {
             "fieldPath": "chatRoomId",
@@ -4770,16 +4743,6 @@
             "columnName": "announcedAt",
             "affinity": "INTEGER",
             "notNull": true
-          },
-          {
-            "fieldPath": "parentChatRoomId",
-            "columnName": "parentChatRoomId",
-            "affinity": "TEXT"
-          },
-          {
-            "fieldPath": "birthCertificateJson",
-            "columnName": "birthCertificateJson",
-            "affinity": "TEXT"
           },
           {
             "fieldPath": "generation",
@@ -4842,6 +4805,61 @@
             ],
             "referencedColumns": [
               "id"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "GroupKeyStateParent",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`chatRoomId` TEXT NOT NULL, `parentChatRoomId` TEXT NOT NULL, `birthCertificateJson` TEXT NOT NULL, PRIMARY KEY(`chatRoomId`, `parentChatRoomId`), FOREIGN KEY(`chatRoomId`) REFERENCES `GroupKeyState`(`chatRoomId`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+        "fields": [
+          {
+            "fieldPath": "chatRoomId",
+            "columnName": "chatRoomId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "parentChatRoomId",
+            "columnName": "parentChatRoomId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "birthCertificateJson",
+            "columnName": "birthCertificateJson",
+            "affinity": "TEXT",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "chatRoomId",
+            "parentChatRoomId"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_GroupKeyStateParent_parentChatRoomId",
+            "unique": false,
+            "columnNames": [
+              "parentChatRoomId"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_GroupKeyStateParent_parentChatRoomId` ON `${TABLE_NAME}` (`parentChatRoomId`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "GroupKeyState",
+            "onDelete": "CASCADE",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "chatRoomId"
+            ],
+            "referencedColumns": [
+              "chatRoomId"
             ]
           }
         ]
@@ -9496,7 +9514,7 @@
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'ba0f3958d65dcf6f6d3273e7f020bc2b')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '97003fb0d100f9373bb99b1d8bfbd8b1')"
     ]
   }
 }

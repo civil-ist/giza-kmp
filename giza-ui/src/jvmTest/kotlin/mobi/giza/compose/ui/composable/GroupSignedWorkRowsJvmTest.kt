@@ -2,12 +2,15 @@ package mobi.giza.compose.ui.composable
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.ComposeUiTest
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.runDesktopComposeUiTest
@@ -26,6 +29,8 @@ import mobi.giza.compose.ui.composable.navigation.routes.GroupRelaysRoute
 import mobi.giza.compose.ui.composable.navigation.routes.ProposeGroupEventRoute
 import mobi.giza.compose.ui.composable.navigation.routes.Route
 import mobi.giza.compose.ui.composable.widgets.LocalCanSign
+import mobi.giza.compose.ui.extension.HostRoomDetailRow
+import mobi.giza.compose.ui.extension.LocalHostRoomDetailRows
 import mobi.giza.compose.ui.composable.widgets.ProvideSnackbarHost
 import mobi.giza.compose.ui.theme.GizaTheme
 import mobi.giza.compose.ui.view.state.ChatRoomDetailUIState
@@ -164,6 +169,46 @@ class GroupSignedWorkRowsJvmTest {
         onNodeWithText("Subgroups").assertIsDisplayed()
     }
 
+    /** A host's own route, as Curare's curated schemas are. */
+    private data class HostListsRoute(val activeUserPublicKey: String, val chatRoomId: String, val relayHint: String?) : Route()
+
+    private val lists = HostRoomDetailRow(
+        key = "lists",
+        icon = Icons.Default.Checklist,
+        headline = { "Curated lists" },
+        supporting = { chatRoomId -> "3 lists in ${chatRoomId.take(4)}" },
+        route = { activeUserPublicKey, chatRoomId, relayHint -> HostListsRoute(activeUserPublicKey, chatRoomId, relayHint) },
+    )
+
+    @Test
+    fun `a host's row sits under the posts, says its line for the room, and opens its own screen`() {
+        var opened: Route? = null
+
+        render(state(groupNostrProfile = profile), onNavigateToRoute = { opened = it }, hostRows = listOf(lists)) {
+            val postsTop = onNodeWithText("Posts").getBoundsInRoot().top
+            val listsTop = onNodeWithText("Curated lists").assertIsDisplayed().getBoundsInRoot().top
+            assertTrue(postsTop < listsTop)
+            onNodeWithTag("hostRoomDetailRow:lists").assertIsDisplayed()
+            onNodeWithText("3 lists in ${chatRoomId.take(4)}").assertIsDisplayed().performClick()
+        }
+
+        assertEquals(HostListsRoute(activeUserPublicKey, chatRoomId, relayHint = null), opened)
+    }
+
+    @Test
+    fun `a NIP-17 room has no host rows either`() = render(
+        state(groupNostrProfile = null, mlsGroupState = null),
+        hostRows = listOf(lists),
+    ) {
+        onNodeWithText("Curated lists").assertDoesNotExist()
+    }
+
+    @Test
+    fun `a host that adds no rows leaves the section as it was`() = render(state(groupNostrProfile = profile)) {
+        onNodeWithText("Curated lists").assertDoesNotExist()
+        onNodeWithText("Posts").assertIsDisplayed()
+    }
+
     private fun state(
         groupNostrProfile: GroupNostrProfile?,
         groupPosts: List<GroupPost> = emptyList(),
@@ -187,12 +232,13 @@ class GroupSignedWorkRowsJvmTest {
         uiState: ChatRoomDetailUIState,
         onNavigateToRoute: (Route) -> Unit = {},
         identityCanSign: Boolean = true,
+        hostRows: List<HostRoomDetailRow> = emptyList(),
         assertions: ComposeUiTest.() -> Unit
     ) = runDesktopComposeUiTest(width = 400, height = 4000) {
         setContent {
             GizaTheme {
                 ProvideSnackbarHost {
-                    CompositionLocalProvider(LocalCanSign provides identityCanSign) {
+                    CompositionLocalProvider(LocalCanSign provides identityCanSign, LocalHostRoomDetailRows provides hostRows) {
                     Box(modifier = Modifier.fillMaxSize()) {
                         ChatRoomDetailScreen(
                             activeUserPublicKey = activeUserPublicKey,

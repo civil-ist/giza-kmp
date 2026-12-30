@@ -1,5 +1,11 @@
 package mobi.giza.compose.ui.view.model
 
+import mobi.giza.compose.extension.HostExtensions
+
+import mobi.giza.compose.extension.HostChatRoom
+
+import mobi.giza.compose.extension.GizaExtensions
+
 import com.vitorpamplona.quartz.nip10Notes.TextNoteEvent
 import com.vitorpamplona.quartz.nip01Core.metadata.MetadataEvent
 import androidx.compose.runtime.MutableState
@@ -83,6 +89,8 @@ class BroadcastGroupSignedEventViewModel(
     initialBroadcastGroupSignedEventUIState: BroadcastGroupSignedEventUIState,
     val chatRepository: ChatRepository,
     val publishTransport: EventPublishTransport,
+    /** The host's kinds: one it marks as said publicly is sent from here too, to its relays as well. */
+    private val extensions: GizaExtensions = HostExtensions.current,
 ): ViewModel() {
 
     var broadcastGroupSignedEventUIState: BroadcastGroupSignedEventUIState by mutableStateOf(
@@ -160,11 +168,20 @@ class BroadcastGroupSignedEventViewModel(
         data object NoAnswer : RelayOutcome
     }
 
-    fun initiateBroadcastGroupSignedEvent() {
+    /** Loads the screen's state; returns the load, for a caller that has to wait for it. */
+    fun initiateBroadcastGroupSignedEvent(): Job =
         viewModelScope.launch(Dispatchers.IO) {
-            broadcastGroupSignedEventUIState = load()
+            broadcastGroupSignedEventUIState = try {
+                load()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                // Whatever load() did not see coming -- the database, say -- is an error on the
+                // screen, not an uncaught exception in the host's process.
+                logger.e("Couldn't load the signed event $signedEventId of $chatRoomId", e)
+                BroadcastGroupSignedEventUIState.Error("Couldn't load the signed event")
+            }
         }
-    }
 
     /** The screen's state, read once. */
     internal suspend fun load(): BroadcastGroupSignedEventUIState {
@@ -187,10 +204,8 @@ class BroadcastGroupSignedEventViewModel(
             // the group's whole history on chain to anyone. Curare's screen
             // refused the wallet's kind; this refuses everything not on the
             // list. docs/group-nostr-profile-and-posts.md, D7.
-            signedEvent.kind !in BROADCASTABLE_KINDS ->
-                BroadcastGroupSignedEventUIState.Error(
-                    "Only what the group says publicly is sent from here"
-                )
+            !isBroadcastable(signedEvent.kind, extensions) ->
+                BroadcastGroupSignedEventUIState.Error(NOT_PUBLIC)
 
             else -> {
                 // A list that cannot be read is not one the group never agreed:
@@ -200,12 +215,41 @@ class BroadcastGroupSignedEventViewModel(
                     ?: return BroadcastGroupSignedEventUIState.Error(
                         "Couldn't read where the group has said it lives, so nothing can be sent"
                     )
+                // The same for the host's relays: a host that could not say where its kind goes
+                // has not said it goes nowhere, so no send rather than a list without them.
+                val hostRelays = hostRelaysFor(signedEvent)
+                    ?: return BroadcastGroupSignedEventUIState.Error(
+                        "Couldn't ask where this kind of event goes, so nothing can be sent"
+                    )
                 BroadcastGroupSignedEventUIState.Loaded(
                     localChatRoom = localChatRoom,
                     signedEvent = signedEvent,
                     relayLists = relayLists,
+                    hostRelays = hostRelays,
                 )
             }
+        }
+    }
+
+    /**
+     * Where the host asks for an event of a kind it claims to go, as relays; empty for any other,
+     * and null when the host's callback, or the signed events it read, failed.
+     */
+    private suspend fun hostRelaysFor(signedEvent: GroupSignedEvent): List<NormalizedRelayUrl>? {
+        val broadcast = extensions.kinds[signedEvent.kind]?.broadcast ?: return emptyList()
+        val room = object : HostChatRoom {
+            override val chatRoomId: String = this@BroadcastGroupSignedEventViewModel.chatRoomId
+
+            override suspend fun signedEvents(kind: Kind): List<GroupSignedEvent> =
+                chatRepository.groupSignedEvents(chatRoomId, kind)
+        }
+        return try {
+            broadcast.relays(signedEvent.toEvent(), room).mapNotNull { GroupRelaySet.relayUrlOrNull(it) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            logger.e("The host couldn't say where kind ${signedEvent.kind} goes", e)
+            null
         }
     }
 
@@ -226,11 +270,11 @@ class BroadcastGroupSignedEventViewModel(
      * loaded state straight in. Once and only once, so a member who emptied the
      * list on purpose does not find it refilled by a state the view model re-emits.
      */
-    fun seedRelays(relayLists: List<GroupRelayList>, kind: Kind) {
+    fun seedRelays(relayLists: List<GroupRelayList>, kind: Kind, hostRelays: List<NormalizedRelayUrl> = emptyList()) {
         if (isSeeded) return
         isSeeded = true
 
-        relays.addAll(defaultRelaysFor(relayLists, kind))
+        relays.addAll(defaultRelaysFor(relayLists, kind, hostRelays))
     }
 
     fun clearAddFailure() {
@@ -282,6 +326,14 @@ class BroadcastGroupSignedEventViewModel(
         signedEvent: GroupSignedEvent,
         onNoRelays: () -> Unit,
     ): Job? {
+        // The screen offers the button only for a kind load() let through, but a caller can hand
+        // in any event, and a preview or a test hands in a loaded state without load(). So the
+        // rule is kept here as well, before anything changes (D7).
+        if (!isBroadcastable(signedEvent.kind, extensions)) {
+            logger.w("Refused to broadcast ${signedEvent.id}: kind ${signedEvent.kind} isn't one the group says publicly")
+            return null
+        }
+
         // Guard against double submits. A second press while the first is out
         // would answer each relay's OK twice and count it twice.
         if (isActionPending.value) return null
@@ -298,7 +350,7 @@ class BroadcastGroupSignedEventViewModel(
         targets.forEach { outcomes[it] = RelayOutcome.Sending }
 
         return viewModelScope.launch(Dispatchers.IO) {
-            val settled = sendToRelays(publishTransport, signedEvent, targets) { relay, outcome ->
+            val settled = sendToRelays(publishTransport, signedEvent, targets, extensions) { relay, outcome ->
                 outcomes[relay] = outcome
             }
 
@@ -323,6 +375,9 @@ class BroadcastGroupSignedEventViewModel(
          */
         val BROADCAST_TIMEOUT = (RelayPool.PUBLISH_TIMEOUT * 2).milliseconds
 
+        /** Why a relay was not asked to take an event of a kind the group does not say publicly. */
+        const val NOT_PUBLIC = "Only what the group says publicly is sent from here"
+
         /**
          * The kinds this screen will put on a relay: the group's profile and posts, and its
          * confederation events, which a member sends again by hand when the device that
@@ -332,6 +387,14 @@ class BroadcastGroupSignedEventViewModel(
          */
         val BROADCASTABLE_KINDS: Set<Kind> = setOf(MetadataEvent.KIND, TextNoteEvent.KIND) + ConfederationKinds.ALL +
             setOf(InboxAnnouncement.KEY_KIND, InboxAnnouncement.RELAYS_KIND) + GroupRelaySet.KINDS
+
+        /**
+         * Whether an event of [kind] the group signed may be sent to relays from here: one of
+         * [BROADCASTABLE_KINDS], or a host's kind it marks as said publicly (`HostKind.broadcast`).
+         * The one rule, kept by load(), [broadcast] and [sendToRelays] alike.
+         */
+        fun isBroadcastable(kind: Kind, extensions: GizaExtensions = HostExtensions.current): Boolean =
+            kind in BROADCASTABLE_KINDS || extensions.kinds[kind]?.broadcast != null
 
         /**
          * Sends [signedEvent] to [targets] and says what each relay answered.
@@ -346,12 +409,15 @@ class BroadcastGroupSignedEventViewModel(
          * the pool refused to ask at all is marked failed with the pool's reason.
          *
          * Returns once every relay has settled, with the answers in the order
-         * [targets] gave them.
+         * [targets] gave them. An event of a kind that is not [isBroadcastable]
+         * is sent to none of them: every relay is marked failed, and the
+         * transport is never asked.
          */
         suspend fun sendToRelays(
             publishTransport: EventPublishTransport,
             signedEvent: GroupSignedEvent,
             targets: List<NormalizedRelayUrl>,
+            extensions: GizaExtensions = HostExtensions.current,
             onOutcome: (NormalizedRelayUrl, RelayOutcome) -> Unit = { _, _ -> },
         ): Map<NormalizedRelayUrl, RelayOutcome> {
             val outcomes = mutableMapOf<NormalizedRelayUrl, RelayOutcome>()
@@ -359,6 +425,12 @@ class BroadcastGroupSignedEventViewModel(
             fun settle(relay: NormalizedRelayUrl, outcome: RelayOutcome) {
                 outcomes[relay] = outcome
                 onOutcome(relay, outcome)
+            }
+
+            if (!isBroadcastable(signedEvent.kind, extensions)) {
+                logger.w("Refused to send ${signedEvent.id}: kind ${signedEvent.kind} isn't one the group says publicly")
+                targets.forEach { settle(it, RelayOutcome.Failed(NOT_PUBLIC)) }
+                return targets.associateWith { outcomes.getValue(it) }
             }
 
             try {
@@ -459,9 +531,13 @@ class BroadcastGroupSignedEventViewModel(
          * group has blocked, whatever the other lists say; that is what a blocked
          * list is for.
          *
-         * Curare's, less its curated schemas' relays, which are Curare's own.
+         * Curare's, with its curated schemas' relays coming in as [hostRelays] (`HostKind.broadcast`).
          */
-        fun defaultRelaysFor(relayLists: List<GroupRelayList>, kind: Kind): List<NormalizedRelayUrl> {
+        fun defaultRelaysFor(
+            relayLists: List<GroupRelayList>,
+            kind: Kind,
+            hostRelays: List<NormalizedRelayUrl> = emptyList(),
+        ): List<NormalizedRelayUrl> {
             val general = relayLists.firstOrNull { it.set == GroupRelaySet.General }
                 ?.relays.orEmpty()
                 .filter { it.write }
@@ -476,7 +552,7 @@ class BroadcastGroupSignedEventViewModel(
                 .map { it.url }
                 .toSet()
 
-            return (where + indexers).distinct().filterNot { it in blocked }
+            return (where + indexers + hostRelays).distinct().filterNot { it in blocked }
         }
 
         fun factory(

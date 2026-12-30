@@ -24,7 +24,7 @@ import mobi.giza.compose.database.model.voiceNote
 import mobi.giza.compose.nostr.media.voice.VoiceNoteMeta
 
 /**
- * Verifies AutoMigration(75 -> 76) adds a voice message's three nullable columns to
+ * Verifies AutoMigration(76 -> 77) adds a voice message's columns to
  * `ChatAttachment`, keeping the attachments already there (docs/voice-messages.md, D8).
  */
 class VoiceNoteMigrationJvmTest {
@@ -49,17 +49,17 @@ class VoiceNoteMigrationJvmTest {
     private val user = "f".repeat(64)
     private val roomId = "c".repeat(64)
 
-    private fun writeV75WithAttachment() {
+    private fun writeV76WithAttachment() {
         BundledSQLiteDriver().open(file.absolutePath).use { connection ->
-            entities(75).forEach { entity ->
+            entities(76).forEach { entity ->
                 val table = entity["tableName"]!!.jsonPrimitive.content
                 connection.execSQL(entity["createSql"]!!.jsonPrimitive.content.replace("\${TABLE_NAME}", table))
                 entity["indices"]?.jsonArray.orEmpty().forEach { index ->
                     connection.execSQL(index.jsonObject["createSql"]!!.jsonPrimitive.content.replace("\${TABLE_NAME}", table))
                 }
             }
-            schema(75)["setupQueries"]!!.jsonArray.forEach { connection.execSQL(it.jsonPrimitive.content) }
-            connection.execSQL("PRAGMA user_version = 75")
+            schema(76)["setupQueries"]!!.jsonArray.forEach { connection.execSQL(it.jsonPrimitive.content) }
+            connection.execSQL("PRAGMA user_version = 76")
 
             insert(connection, "NostrEvent", mapOf("id" to "e".repeat(64), "pubKey" to user, "tags" to "[]"))
             insert(connection, "Profile", mapOf("publicKey" to user, "nostrEventId" to "e".repeat(64)))
@@ -71,7 +71,7 @@ class VoiceNoteMigrationJvmTest {
                     "senderPublicKey" to user,
                     "isUserMessage" to 1L,
                     "chatRoomId" to roomId,
-                    "content" to "existing v75 message",
+                    "content" to "existing v76 message",
                 ),
             )
             insert(
@@ -92,7 +92,7 @@ class VoiceNoteMigrationJvmTest {
     }
 
     private fun insert(connection: SQLiteConnection, table: String, values: Map<String, Any?>) {
-        val entity = entities(75).single { it["tableName"]!!.jsonPrimitive.content == table }
+        val entity = entities(76).single { it["tableName"]!!.jsonPrimitive.content == table }
         val filled = LinkedHashMap<String, Any?>()
         entity["fields"]!!.jsonArray.map { it.jsonObject }.forEach { field ->
             val column = field["columnName"]!!.jsonPrimitive.content
@@ -127,8 +127,8 @@ class VoiceNoteMigrationJvmTest {
     }
 
     @Test
-    fun `migrates v75 to v76 - keeps an attachment - stores a voice message and a playback speed`() = runBlocking {
-        writeV75WithAttachment()
+    fun `migrates v76 to v77 - keeps an attachment - stores a voice message and a playback speed`() = runBlocking {
+        writeV76WithAttachment()
 
         val db = getRoomDatabase(Room.databaseBuilder<GizaDatabase>(name = file.absolutePath))
         try {
