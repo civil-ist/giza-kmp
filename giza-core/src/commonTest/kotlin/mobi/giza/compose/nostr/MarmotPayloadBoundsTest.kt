@@ -55,7 +55,7 @@ class MarmotPayloadBoundsTest {
             count = 1,
             recipient = recipient,
             createdAt = at,
-            // The app's own list carries nothing at the moment, so the page is
+            // The app's own list carries nothing without a host, so the page is
             // built over the chronicle tests' list: what is under test is the
             // envelope's size, not which kinds fill it.
             kinds = TEST_KINDS,

@@ -87,9 +87,9 @@ automatic unresolved-event replay described in its current addendum. The
 sync note stands alone, and the dead-code inventory reads as a follow-up to it. The
 batch-signing note is a phased plan that has been built: read it after the
 derivation note, whose one rule is the same one it is built around. The member
-chronicle note is a phased plan that has been built and now carries nothing --
-the document kinds it was for are gone -- and its current addendum distinguishes
-what a chronicle itself cannot give from the shares experimental enrollment and
+chronicle note is a phased plan that has been built and now carries only the kinds
+a host names -- the library's document kinds it was for are gone -- and its current
+addendum distinguishes what a chronicle itself cannot give from the shares experimental enrollment and
 repair can give. The
 jvm-target note is unrelated to all of them: it is a build and packaging story.
 The subgroups note is a phased plan that has been built; it assumes both

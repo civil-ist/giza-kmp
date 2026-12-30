@@ -7,7 +7,7 @@ import com.vitorpamplona.quartz.nip65RelayList.AdvertisedRelayListEvent
 /**
  * The kinds the chronicle tests chronicle, in the order they apply.
  *
- * The app's own list, [ChronicleEvent.KINDS], is empty, so the machinery is
+ * The app's own list, [ChronicleEvent.KINDS], is empty without a host, so the machinery is
  * exercised with this one instead. It is not a proposal for what the app should
  * carry -- see [ChronicleEvent.KINDS] for why each of these is left out there.
  *

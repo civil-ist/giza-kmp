@@ -134,9 +134,20 @@ class GizaExtensions(
      * purpose (`ChronicleEvent.KINDS`), since a group-signed statement about the group itself, such
      * as an old key state, replays as validly as the day it was signed. A host names only work it
      * can apply twice. Empty, a chronicle is neither asked for nor sent.
+     *
+     * Never a [HostKind.localOnly] kind: a page travels as kind:30327, and the guards on the way out
+     * read that outer kind, never the payloads inside it. Never a retired wallet kind either, which
+     * has its own way to a member who joins late.
      */
     chronicle: List<Kind> = emptyList(),
 ) {
+    /** The constructor hosts built before [chronicle] call, kept so they link without a rebuild. */
+    @Deprecated("Kept for hosts compiled against the two-argument constructor", level = DeprecationLevel.HIDDEN)
+    constructor(
+        kinds: List<HostKind> = emptyList(),
+        lifecycle: HostLifecycleHooks = HostLifecycleHooks.NONE,
+    ) : this(kinds, lifecycle, emptyList())
+
     val kinds: Map<Kind, HostKind> = kinds.associateBy { it.kind }
 
     /** [chronicle] as the chronicle machinery reads it. */
@@ -149,6 +160,10 @@ class GizaExtensions(
         require(repeatedInChronicle.isEmpty()) { "kinds chronicled twice: $repeatedInChronicle" }
         val unclaimed = chronicle.filterNot { it in this.kinds }
         require(unclaimed.isEmpty()) { "a host chronicles only kinds it claims, not $unclaimed" }
+        val keptOnDevice = chronicle.filter { this.kinds.getValue(it).localOnly }
+        require(keptOnDevice.isEmpty()) { "a host chronicles no kind it keeps on the device, not $keptOnDevice" }
+        val wallet = chronicle.filter { RetiredKinds.isRetired(it) }
+        require(wallet.isEmpty()) { "a host chronicles no retired wallet kind, not $wallet" }
         kinds.forEach { claimed ->
             require(!KindRegistry.isLibraryKind(claimed.kind) || RetiredKinds.isRetired(claimed.kind)) {
                 "kind ${claimed.kind} is the library's (docs/kind-registry.md): a host claims a kind outside " +
