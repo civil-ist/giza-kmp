@@ -21,6 +21,7 @@ import fr.acinq.bitcoin.crypto.frost.ReducedShareAggregation
 import kotlin.time.Clock
 import kotlin.time.Instant
 import kotlinx.coroutines.CancellationException
+import mobi.giza.compose.nostr.MessageTime
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.model.ChatMessage
 import mobi.giza.compose.database.model.DkgSession
@@ -179,6 +180,7 @@ object ShareRepairManager {
             database, session, ChatMessage.TYPE_SHARE_REPAIR_REQUESTED,
             if (nParticipants != null) "asked to be given a share of the group's key." else "asked to be brought back into the group's signing.",
             userPublicKey,
+            Clock.System.now(),
         )
         broadcast(
             database, localChatRoom, userPublicKey, ShareRepairEvents.REQUEST, "",
@@ -386,7 +388,7 @@ object ShareRepairManager {
         }
         if (nParticipants == null) {
             database.shareRepairDao().upsert(session)
-            announce(database, session, ChatMessage.TYPE_SHARE_REPAIR_REQUESTED, line, event.pubKey)
+            announce(database, session, ChatMessage.TYPE_SHARE_REPAIR_REQUESTED, line, event.pubKey, MessageTime.claimed(event.createdAt))
             return session
         }
         PromotionManager.ensureAdminsReady(database)
@@ -398,7 +400,7 @@ object ShareRepairManager {
             }
             database.withWriteTransaction {
                 database.shareRepairDao().upsert(session)
-                announce(database, session, ChatMessage.TYPE_SHARE_REPAIR_REQUESTED, line, event.pubKey)
+                announce(database, session, ChatMessage.TYPE_SHARE_REPAIR_REQUESTED, line, event.pubKey, MessageTime.claimed(event.createdAt))
             }
             session
         }
@@ -517,7 +519,7 @@ object ShareRepairManager {
                 if (session.helpApprovedAt == null && session.nParticipants == null) {
                     if (!session.approvalRequested) {
                         update(database, session) { it.copy(approvalRequested = true) }
-                        announce(database, session, ChatMessage.TYPE_SHARE_REPAIR_APPROVAL_NEEDED, "Your approval is needed to help bring a member back into the group's signing.", session.userPublicKey)
+                        announce(database, session, ChatMessage.TYPE_SHARE_REPAIR_APPROVAL_NEEDED, "Your approval is needed to help bring a member back into the group's signing.", session.userPublicKey, Clock.System.now())
                     }
                     return
                 }
@@ -628,7 +630,7 @@ object ShareRepairManager {
         } catch (e: Throwable) {
             logger.e("Repair $sessionId failed", e)
             update(database, session) { it.copy(stage = ShareRepairStage.FAILED, failureReason = e.message) }
-            announce(database, session, ChatMessage.TYPE_SHARE_REPAIR_FAILED, "Bringing a member back into the group's signing failed: ${e.message}", session.targetPublicKey)
+            announce(database, session, ChatMessage.TYPE_SHARE_REPAIR_FAILED, "Bringing a member back into the group's signing failed: ${e.message}", session.targetPublicKey, Clock.System.now())
         }
     }
 
@@ -746,6 +748,7 @@ object ShareRepairManager {
             ChatMessage.TYPE_SHARE_REPAIR_FAILED,
             "Bringing a member back into the group's signing was abandoned.",
             session.targetPublicKey,
+            Clock.System.now(),
         )
         return true
     }
@@ -789,7 +792,7 @@ object ShareRepairManager {
                     )
                 }
             }
-        announce(database, now, ChatMessage.TYPE_SHARE_REPAIRED, line, actor)
+        announce(database, now, ChatMessage.TYPE_SHARE_REPAIRED, line, actor, Clock.System.now())
     }
 
     private suspend fun update(database: GizaDatabase, session: ShareRepairSession, change: (ShareRepairSession) -> ShareRepairSession): ShareRepairSession {
@@ -842,7 +845,16 @@ object ShareRepairManager {
         )
     }
 
-    private suspend fun announce(database: GizaDatabase, session: ShareRepairSession, messageType: String, content: String, actor: HexKey) {
+    private suspend fun announce(
+        database: GizaDatabase,
+        session: ShareRepairSession,
+        messageType: String,
+        content: String,
+        actor: HexKey,
+        // When it happened: the member's message for a step they took, this device's clock
+        // for what this device did or concluded (docs/message-timestamps.md, Phase 2).
+        at: Instant,
+    ) {
         database.chatMessageDao().upsert(
             ChatMessage(
                 senderPublicKey = actor,
@@ -853,6 +865,7 @@ object ShareRepairManager {
                 chatRoomId = session.chatRoomId,
                 content = content,
                 messageType = messageType,
+                createdAt = at,
             )
         )
     }

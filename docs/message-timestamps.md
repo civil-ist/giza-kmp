@@ -1,6 +1,6 @@
 # A line's time is when it was sent, not when it arrived
 
-A phased plan, not yet built. Every line in a transcript shows `ChatMessage.createdAt`, and the
+A phased plan, being built: Phases 0 and 1 are done; the rest are in progress. Every line in a transcript shows `ChatMessage.createdAt`, and the
 transcript, the chat list's preview and a notification's time all read it too. That column should
 hold the time the author gave the message. Today most user messages get that right, but some
 other rows don't. Protocol captions, membership captions and the sender's own copy of a message
@@ -22,9 +22,11 @@ Each row that goes in a transcript is one of three kinds, and each kind has one 
    a message queued offline is not when it was written.
 2. **A caption about somebody's event.** For example "Ama approved the signature" or "Kofi was
    added". `createdAt` is the `created_at` of the event the caption describes.
-3. **A line about this device's own act.** For example "This device forgot the group's inbox" or
-   "You added Ama". `createdAt` is now, read from an injected clock, because now is when the act
-   happened.
+3. **A line about this device's own act or conclusion.** For example "This device forgot the
+   group's inbox", "You added Ama", "Your approval is needed" or "The group signed it". `createdAt`
+   is now, because now is when this device acted or reached the conclusion. Each device writes
+   these from what it has already received, so a conclusion is this device's, even when the
+   messages behind it were somebody else's.
 
 `savedAt` already exists on every row and already holds the arrival time, so nothing has to be
 added to the schema.

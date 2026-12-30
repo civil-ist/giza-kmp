@@ -1,5 +1,6 @@
 package mobi.giza.compose.managers
 
+import mobi.giza.compose.nostr.MessageTime
 import mobi.giza.compose.database.repository.DisappearingSettingsStore
 import androidx.room3.withWriteTransaction
 import co.touchlab.kermit.Logger
@@ -293,6 +294,7 @@ object ConfederationRitualManager {
         announce(
             database, ceremony, ChatMessage.TYPE_CONFEDERATION_CEREMONY_STARTED,
             if (attempt == 1) "The confederation's key ceremony started" else "The confederation's key ceremony started again, as attempt $attempt",
+            at = Clock.System.now(),
         )
         replayStoredMessages(database, ceremony, actor)
         database.confederationCeremonyDao().getCeremony(ceremony.id)?.takeIf { it.isRunning }?.let {
@@ -445,7 +447,7 @@ object ConfederationRitualManager {
         val plan = planOf(ceremony) ?: return
         val roster = rosterFor(database, ceremony, plan) ?: return
         database.withWriteTransaction {
-            announce(database, ceremony, ChatMessage.TYPE_CONFEDERATION_CEREMONY_COMPLETE, "The confederation's key ceremony finished. Its key is made", once = true)
+            announce(database, ceremony, ChatMessage.TYPE_CONFEDERATION_CEREMONY_COMPLETE, "The confederation's key ceremony finished. Its key is made", once = true, at = Clock.System.now())
             checkNotNull(ConfederationFormation.onComplete(database, ceremony, plan, roster)) {
                 "The completed ceremony's confederation no longer verifies"
             }
@@ -670,7 +672,7 @@ object ConfederationRitualManager {
 
             ConfederationRitualEvents.FAILURE -> {
                 if (sender !in plan.people) return true
-                fail(database, ceremony, "Ended by ${ConfederationManager.nameOf(database, sender)}: ${innerEvent.content}", sender)
+                fail(database, ceremony, "Ended by ${ConfederationManager.nameOf(database, sender)}: ${innerEvent.content}", sender, at = MessageTime.claimed(innerEvent.createdAt))
                 return false
             }
         }
@@ -991,8 +993,14 @@ object ConfederationRitualManager {
         failOnce(database, ceremony, reason, culprit, signed)
     }
 
-    private suspend fun fail(database: GizaDatabase, ceremony: ConfederationCeremony, reason: String, culprit: HexKey?) {
-        failOnce(database, ceremony, reason, culprit, signedFailure = null)
+    private suspend fun fail(
+        database: GizaDatabase,
+        ceremony: ConfederationCeremony,
+        reason: String,
+        culprit: HexKey?,
+        at: Instant = Clock.System.now(),
+    ) {
+        failOnce(database, ceremony, reason, culprit, signedFailure = null, at = at)
     }
 
     private suspend fun failOnce(
@@ -1001,6 +1009,7 @@ object ConfederationRitualManager {
         reason: String,
         culprit: HexKey?,
         signedFailure: Event?,
+        at: Instant = Clock.System.now(),
     ) {
         val failed = database.withMonotonicStateAdvance(shouldAdvance = { it }) {
             val current = database.confederationCeremonyDao().getCeremony(ceremony.id) ?: ceremony
@@ -1016,7 +1025,7 @@ object ConfederationRitualManager {
             }
             signedFailure?.let { persistBroadcast(database, next, planOf(next), it) }
             afterFailurePersistForTest?.invoke()
-            announce(database, next, ChatMessage.TYPE_CONFEDERATION_CEREMONY_FAILED, "The confederation's key ceremony ended: $reason")
+            announce(database, next, ChatMessage.TYPE_CONFEDERATION_CEREMONY_FAILED, "The confederation's key ceremony ended: $reason", at = at)
             true
         }
         if (!failed) return
@@ -1111,7 +1120,16 @@ object ConfederationRitualManager {
      * device for itself and sent nowhere (docs/confederation-dkg-inboxes.md): where an admin looks, now
      * that the ceremony has no room. It carries the proposal's id, which is what the line opens.
      */
-    private suspend fun announce(database: GizaDatabase, ceremony: ConfederationCeremony, type: String, content: String, once: Boolean = false) {
+    private suspend fun announce(
+        database: GizaDatabase,
+        ceremony: ConfederationCeremony,
+        type: String,
+        content: String,
+        once: Boolean = false,
+        // A seat's FAILURE is dated by its message; what this device did or concluded, now
+        // (docs/message-timestamps.md, Phase 2).
+        at: Instant,
+    ) {
         val plan = planOf(ceremony) ?: return
         roomsFor(database, plan, ceremony.userPublicKey).forEach { room ->
             if (once && database.chatMessageDao().countSessionRoomLines(room.chatRoom.id, ceremony.proposalId, type) > 0) return@forEach
@@ -1128,6 +1146,7 @@ object ConfederationRitualManager {
                     chatRoomId = room.chatRoom.id,
                     content = content,
                     messageType = type,
+                    createdAt = at,
                 )
             )
         }
