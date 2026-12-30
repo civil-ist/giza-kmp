@@ -48,6 +48,8 @@ import mobi.giza.compose.resources.nearby_contacts_in_range
 import mobi.giza.compose.resources.nearby_could_not_save
 import mobi.giza.compose.resources.nearby_enabled
 import mobi.giza.compose.resources.nearby_enabled_supporting
+import mobi.giza.compose.resources.nearby_gateway
+import mobi.giza.compose.resources.nearby_gateway_supporting
 import mobi.giza.compose.resources.nearby_permission_denied
 import mobi.giza.compose.resources.nearby_phones_in_range
 import mobi.giza.compose.resources.nearby_remote_signer_note
@@ -165,6 +167,14 @@ fun NearbySettingsScreen(
                                 selected = prefs.visibility == MeshPreferences.VISIBLE_TO_ANYONE,
                             ) { if (prefs.visibility != MeshPreferences.VISIBLE_TO_ANYONE) confirmAnyone = true }
                         }
+                        ListItem(
+                            modifier = Modifier.toggleable(value = prefs.gateway, role = Role.Switch) { on ->
+                                save { store.setGateway(activeUserPublicKey, on) }
+                            },
+                            headlineContent = { Text(stringResource(Res.string.nearby_gateway)) },
+                            supportingContent = { Text(stringResource(Res.string.nearby_gateway_supporting)) },
+                            trailingContent = { Switch(checked = prefs.gateway, onCheckedChange = null) },
+                        )
                         if (remoteSigner) Note(stringResource(Res.string.nearby_remote_signer_note))
                         Note(stringResource(Res.string.nearby_battery_note))
                     }

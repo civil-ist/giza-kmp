@@ -1715,6 +1715,8 @@
     <string name="nearby_contacts_in_range">People you talk with nearby: %1$d</string>
     <string name="nearby_phones_in_range">Phones in range: %1$d</string>
     <string name="nearby_battery_note">Looking for nearby phones uses some battery. With Battery Saver on, it looks less often.</string>
+    <string name="nearby_gateway">Share your internet with people you talk with</string>
+    <string name="nearby_gateway_supporting">When someone you talk with has no internet, your phone can post their messages to relays for them. It can't read them.</string>
     <string name="nearby_could_not_save">Couldn't save the nearby setting</string>
     <string name="travelled_over_bluetooth">Travelled over Bluetooth</string>
     <string name="recipient_received_nearby">Received it over Bluetooth</string>
