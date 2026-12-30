@@ -172,6 +172,13 @@ interface ChatRepository {
     suspend fun groupSignedEvent(chatRoomId: String, id: HexKey): GroupSignedEvent?
 
     /**
+     * Every event of [kind] the group of [chatRoomId] signed and this device filed, as the group
+     * signed them. What a host reads its own kinds off -- Curare's curated schemas and entries --
+     * as the library reads its posts and relay lists. Empty where the device holds none.
+     */
+    suspend fun groupSignedEvents(chatRoomId: String, kind: Kind): List<GroupSignedEvent> = emptyList()
+
+    /**
      * Every subgroup this room has certified, as far as this device knows.
      *
      * Read off the parent's own signed certificates rather than off a table, so

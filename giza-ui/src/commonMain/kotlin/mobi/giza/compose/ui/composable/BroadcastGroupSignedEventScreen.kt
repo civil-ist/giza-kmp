@@ -178,6 +178,7 @@ fun BroadcastGroupSignedEventScreen(
                     broadcastGroupSignedEventViewModel.seedRelays(
                         relayLists = broadcastGroupSignedEventUIState.relayLists,
                         kind = signedEvent.kind,
+                        hostRelays = broadcastGroupSignedEventUIState.hostRelays,
                     )
                 }
 
