@@ -102,7 +102,7 @@ What remains:
   - runs a mention regex and a bech32 decode on every last message
   - re-subscribes the mentioned-profiles flow with `flatMapLatest`
   - deep-compares the whole list, MLS strings included, when it assigns `mutableStateOf`
-  
+
   It applies no `distinctUntilChanged`.
 - **Each row redoes work on every recomposition, without `remember`.** That includes the preview
   text (the mention regex and bech32 again, call, approval and reply decoding), the title parts and
@@ -118,7 +118,7 @@ What remains:
     writer connection, `restoreMutex` and possibly the state-transition lock. Otherwise it reaches
     `toMlsGroup()`, which rebuilds an MLS key schedule.
   - Three `findChatRoomById` calls each decrypt `mlsGroupState`.
-  
+
   The chat list already held this `LocalChatRoom` and passed only its id.
 - **Stage B, the messages.** It cannot start until stage A finishes.
   - `TRANSCRIPT` is `SELECT * … WHERE chatRoomId = ? ORDER BY createdAt DESC, id DESC`, with no
@@ -290,7 +290,7 @@ re-running during an MLS sync.
    - a messages flow that reads only `ChatMessage`
    - a delivery flow scoped to the visible window
    - a profiles flow
-   
+
    Combine them in the view model, with `conflate()` on the result. A relay acknowledgement then
    re-reads delivery for 80 rows, not the whole history. The Phase 0 emission count becomes the
    test.
