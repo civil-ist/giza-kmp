@@ -23,9 +23,9 @@ import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
 
 /**
- * MIGRATION_74_75 moves a key state's one parent onto `GroupKeyStateParent`, through Room, from a
- * v74 file: each parent comes across as one row, a top-level group as none, a half claim as none
- * with its state kept, and the three old columns are gone in the shape Room validates v75 against.
+ * MIGRATION_75_76 moves a key state's one parent onto `GroupKeyStateParent`, through Room, from a
+ * v75 file: each parent comes across as one row, a top-level group as none, a half claim as none
+ * with its state kept, and the three old columns are gone in the shape Room validates v76 against.
  */
 class SubgroupLineageMigrationJvmTest {
 
@@ -52,16 +52,16 @@ class SubgroupLineageMigrationJvmTest {
     private val certificate =
         """{"id":"aa","pubkey":"$parent","created_at":1700000000,"kind":30329,"tags":[],"content":"cc","sig":"dd"}"""
 
-    private fun writeV74() {
+    private fun writeV75() {
         BundledSQLiteDriver().open(file.absolutePath).use { connection ->
-            schema(74)["entities"]!!.jsonArray.map { it.jsonObject }.forEach { entity ->
+            schema(75)["entities"]!!.jsonArray.map { it.jsonObject }.forEach { entity ->
                 val table = entity["tableName"]!!.jsonPrimitive.content
                 connection.execSQL(entity["createSql"]!!.jsonPrimitive.content.replace("\${TABLE_NAME}", table))
                 entity["indices"]?.jsonArray.orEmpty().forEach { index ->
                     connection.execSQL(index.jsonObject["createSql"]!!.jsonPrimitive.content.replace("\${TABLE_NAME}", table))
                 }
             }
-            schema(74)["setupQueries"]!!.jsonArray.forEach { connection.execSQL(it.jsonPrimitive.content) }
+            schema(75)["setupQueries"]!!.jsonArray.forEach { connection.execSQL(it.jsonPrimitive.content) }
 
             connection.execSQL("INSERT INTO `NostrEvent` (`id`, `pubKey`, `createdAt`, `kind`, `tags`, `content`, `sig`, `updatedAt`, `savedAt`) VALUES ('${"e".repeat(64)}', '$user', 1, 0, '[]', '{}', '${"0".repeat(128)}', 1, 1)")
             connection.execSQL("INSERT INTO `Profile` (`publicKey`, `nostrEventId`, `createdAt`, `updatedAt`, `savedAt`) VALUES ('$user', '${"e".repeat(64)}', 1, 1, 1)")
@@ -81,13 +81,13 @@ class SubgroupLineageMigrationJvmTest {
             keyState(child, parent, certificate)
             keyState(topLevel, null, null)
             keyState(halfClaim, parent, null)
-            connection.execSQL("PRAGMA user_version = 74")
+            connection.execSQL("PRAGMA user_version = 75")
         }
     }
 
     @Test
-    fun `a v74 key state's parent becomes one lineage row, and the old columns go`() = runBlocking {
-        writeV74()
+    fun `a v75 key state's parent becomes one lineage row, and the old columns go`() = runBlocking {
+        writeV75()
 
         val db = getRoomDatabase(Room.databaseBuilder<GizaDatabase>(name = file.absolutePath))
         try {

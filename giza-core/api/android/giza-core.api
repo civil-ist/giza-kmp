@@ -1604,6 +1604,8 @@ public abstract class mobi/giza/compose/database/dao/ChatMessageDao {
 	public abstract fun getGiftWrapLinkPreviewSource (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun getLinesForSigningSession (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun getLinkPreview (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun getLocalChatMessageInRoom (Ljava/lang/String;JLkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun getLocalChatMessageInRoomByEventIds (Ljava/lang/String;Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun getMarmotInnerLinkPreviewSource (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun getMaxUnresolvedOuterMarmotUpdatedAt (Ljava/lang/String;Ljava/util/Collection;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun getOldestUntriedUnresolvedOuterMarmotGroupEvents (Ljava/lang/String;Ljava/util/Collection;ILkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -1617,7 +1619,10 @@ public abstract class mobi/giza/compose/database/dao/ChatMessageDao {
 	public abstract fun hasLinkPreview (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun insertLinkPreview (Lmobi/giza/compose/database/model/ChatLinkPreview;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun markUnresolvedOuterMarmotEventsAttempted (Ljava/lang/String;Ljava/util/List;Ljava/util/Collection;Lkotlin/time/Instant;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
-	public abstract fun observeChatMessagesByChatRoomId (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
+	public abstract fun observeApprovalLines (Ljava/lang/String;Ljava/util/List;)Lkotlinx/coroutines/flow/Flow;
+	public abstract fun observeChatMessagesByChatRoomId (Ljava/lang/String;Ljava/util/List;I)Lkotlinx/coroutines/flow/Flow;
+	public abstract fun observeThread (Ljava/lang/String;Ljava/lang/String;Ljava/util/List;)Lkotlinx/coroutines/flow/Flow;
+	public abstract fun observeThreadSummaries (Ljava/lang/String;Ljava/util/List;Ljava/util/List;)Lkotlinx/coroutines/flow/Flow;
 	public abstract fun rekeyGiftWrapPayloadId (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun rekeyLinkPreviewGiftWrapPayloadId (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun rekeyLinkPreviewMarmotInnerEventId (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -1668,11 +1673,13 @@ public abstract interface class mobi/giza/compose/database/dao/ChatRoomDao {
 	public abstract fun getChatRoomIdsWithMlsState (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun getChatRoomIdsWithMlsStateForOwner (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun getChatRoomListByUserPublicKey (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun getChatRoomSummaryListByUserPublicKey (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun getMlsGroupState (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun isActiveRoomForOwner (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun nameIfUnnamed (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun observeByParentChatRoomId (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public abstract fun observeChatRoomListByUserPublicKey (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
+	public abstract fun observeChatRoomSummaryListByUserPublicKey (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public abstract fun rekeyInitialGiftWrapPayloadId (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun setBlossomServerUrl (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun updateMlsGroupState (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -1899,6 +1906,7 @@ public abstract interface class mobi/giza/compose/database/dao/DkgSessionDao {
 	public abstract fun countMessagesByKind (Ljava/lang/String;ILkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun failIfRunning (Ljava/lang/String;Ljava/lang/String;Lkotlin/time/Instant;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun getByParentChatRoomId (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun getCompletedSessionsForUser (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun getKeyHoldingSessions (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun getLatestSessionFor (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun getLatestSessionForChatRoom (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -1909,6 +1917,7 @@ public abstract interface class mobi/giza/compose/database/dao/DkgSessionDao {
 	public abstract fun getRunningOwnSessionsFor (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun getRunningSessionsFor (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun getSessionById (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun getUnapprovedRunningSessionsFor (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun observeCompletedSessionsCoordinatedBy (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public abstract fun observeLatestSessionForChatRoom (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public abstract fun observeMessages (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
@@ -2757,6 +2766,7 @@ public abstract class mobi/giza/compose/database/dao/ShareRefreshDao {
 
 public abstract interface class mobi/giza/compose/database/dao/ShareRepairDao {
 	public abstract fun getMessagesByKind (Ljava/lang/String;ILkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun getRunningSessionsFor (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun getSessionById (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun getSessionsForKey (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun upsert (Lmobi/giza/compose/database/model/ShareRepairMessage;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -3045,7 +3055,7 @@ public final class mobi/giza/compose/database/migrations/RemoveWalletsMigrationK
 }
 
 public final class mobi/giza/compose/database/migrations/SubgroupLineageMigrationKt {
-	public static final fun getMIGRATION_74_75 ()Landroidx/room3/migration/Migration;
+	public static final fun getMIGRATION_75_76 ()Landroidx/room3/migration/Migration;
 }
 
 public final class mobi/giza/compose/database/model/BroadcastNostrEventReceipt : mobi/giza/compose/database/model/traits/NostrEventEntity, mobi/giza/compose/database/model/traits/UnsignedNostrEventEntity {
@@ -3346,6 +3356,7 @@ public final class mobi/giza/compose/database/model/ChatMessage : mobi/giza/comp
 	public static final field TYPE_UNDECRYPTABLE_OUTER_LAYER Ljava/lang/String;
 	public static final field TYPE_VOICE_CALL Ljava/lang/String;
 	public static final field TYPE_WALLET_NOT_TAKEN_PART_IN Ljava/lang/String;
+	public static final field TYPE_WELCOME_REFUSED_OTHER_PROFILE Ljava/lang/String;
 	public fun <init> (JLjava/lang/String;ZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Long;Ljava/lang/String;Ljava/lang/Long;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/time/Instant;Ljava/lang/String;Ljava/lang/String;Lkotlin/time/Instant;Lkotlin/time/Instant;Lkotlin/time/Instant;Lkotlin/time/Instant;Lkotlin/time/Instant;)V
 	public synthetic fun <init> (JLjava/lang/String;ZLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Long;Ljava/lang/String;Ljava/lang/Long;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/time/Instant;Ljava/lang/String;Ljava/lang/String;Lkotlin/time/Instant;Lkotlin/time/Instant;Lkotlin/time/Instant;Lkotlin/time/Instant;Lkotlin/time/Instant;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun component1 ()J
@@ -3562,6 +3573,7 @@ public final class mobi/giza/compose/database/model/ChatReaction {
 
 public final class mobi/giza/compose/database/model/ChatRoom : mobi/giza/compose/database/model/traits/LocalStoreEntity, mobi/giza/compose/database/model/traits/SoftDeletableEntity, mobi/giza/compose/database/model/traits/TimestampedEntity, mobi/giza/compose/database/model/traits/UserViewableEntity {
 	public static final field Companion Lmobi/giza/compose/database/model/ChatRoom$Companion;
+	public static final field MLS_STATE_ELIDED Ljava/lang/String;
 	public static final field NOTIFICATIONS_ALL Ljava/lang/String;
 	public static final field NOTIFICATIONS_MUTED Ljava/lang/String;
 	public static final field TAG Ljava/lang/String;
@@ -6846,6 +6858,23 @@ public final class mobi/giza/compose/database/model/intermdiate/LocalRepostedNos
 	public fun toString ()Ljava/lang/String;
 }
 
+public final class mobi/giza/compose/database/model/intermdiate/ThreadSummaryRow {
+	public fun <init> (Ljava/lang/String;IILkotlin/time/Instant;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()I
+	public final fun component3 ()I
+	public final fun component4 ()Lkotlin/time/Instant;
+	public final fun copy (Ljava/lang/String;IILkotlin/time/Instant;)Lmobi/giza/compose/database/model/intermdiate/ThreadSummaryRow;
+	public static synthetic fun copy$default (Lmobi/giza/compose/database/model/intermdiate/ThreadSummaryRow;Ljava/lang/String;IILkotlin/time/Instant;ILjava/lang/Object;)Lmobi/giza/compose/database/model/intermdiate/ThreadSummaryRow;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getLastReplyAt ()Lkotlin/time/Instant;
+	public final fun getReplyCount ()I
+	public final fun getRootId ()Ljava/lang/String;
+	public final fun getTotal ()I
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
 public abstract interface class mobi/giza/compose/database/model/traits/BroadcastableEntity {
 	public abstract fun getBroadcastedAt ()Lkotlin/time/Instant;
 }
@@ -7102,6 +7131,7 @@ public final class mobi/giza/compose/database/repository/DatabaseChatRepository 
 	public fun demoteMember (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun disbandChatRoom (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun findDirectMessageRoom (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun findQuotedMessage (Ljava/lang/String;Ljava/lang/Long;Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun finishFoundingInvite (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun finishFoundingInvite (Lmobi/giza/compose/database/model/DkgSession;Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun flushDeliveryReceipts (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -7111,6 +7141,7 @@ public final class mobi/giza/compose/database/repository/DatabaseChatRepository 
 	public fun getChatMessageRelayForPublicKey (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun getChatRoomByIdentifier (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun getChatRoomListByPublicKey (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun getChatRoomSummaryListByPublicKey (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun getDmRelaysForPublicKey (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun getLogger ()Lco/touchlab/kermit/Logger;
 	public fun getMarmotKeyPackageForPublicKey (Ljava/lang/String;Lmobi/giza/compose/nostr/MarmotProfile;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -7131,13 +7162,15 @@ public final class mobi/giza/compose/database/repository/DatabaseChatRepository 
 	public fun markChatRoomRead (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun memberActionOptions (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun memberConfederations (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun observeApprovalLines (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public fun observeBlossomServersOf (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public fun observeChatAttachments (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
-	public fun observeChatMessageListByChatRoomId (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun observeChatMessageListByChatRoomId (Ljava/lang/String;ILkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun observeChatMessageRelayListAuthors (Ljava/util/List;)Lkotlinx/coroutines/flow/Flow;
 	public fun observeChatPreferences (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public fun observeChatReactionsByChatRoomId (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public fun observeChatRoomListByPublicKey (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun observeChatRoomSummaryListByPublicKey (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun observeDmRelaysForPublicKey (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public fun observeMarmotKeyPackageById (Ljava/lang/String;Ljava/lang/String;Lmobi/giza/compose/nostr/MarmotProfile;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun observeMarmotKeyPackageForPublicKey (Ljava/lang/String;Lmobi/giza/compose/nostr/MarmotProfile;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -7145,6 +7178,8 @@ public final class mobi/giza/compose/database/repository/DatabaseChatRepository 
 	public fun observeOldestOwedDeliveryReceipt (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public fun observePendingPromotion (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public fun observeSharesInputs (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
+	public fun observeThread (Ljava/lang/String;Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
+	public fun observeThreadSummaries (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public fun observeUnreadCounts (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public fun observeUnsealedGiftWrapPayloads (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun parentsOf (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -7243,6 +7278,8 @@ public final class mobi/giza/compose/database/repository/DatabaseDkgRepository :
 	public fun abandon (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun adoptGroupKeyState (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun approve (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/lang/String;Lmobi/giza/compose/database/model/types/DkgApprovalStep;[BLkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun canAbandonCeremony (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun ceremonyLeadership (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun getOwnSessionsAmong (Ljava/util/Set;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun observeBirthCertificate (Ljava/lang/String;Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public fun observeMessages (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
@@ -7518,6 +7555,15 @@ public final class mobi/giza/compose/database/repository/LinkPreviewSettingsStor
 }
 
 public final class mobi/giza/compose/database/repository/LinkPreviewSettingsStore$Companion {
+}
+
+public final class mobi/giza/compose/diagnostics/PerfTraceKt {
+	public static final fun traceSection (Ljava/lang/String;Lkotlin/jvm/functions/Function0;)Ljava/lang/Object;
+}
+
+public final class mobi/giza/compose/diagnostics/PerfTrace_androidKt {
+	public static final fun beginTraceSection (Ljava/lang/String;)Z
+	public static final fun endTraceSection ()V
 }
 
 public class mobi/giza/compose/exceptions/GiftWrapImpersonationException : java/lang/Exception {
@@ -9133,6 +9179,45 @@ public final class mobi/giza/compose/identity/remote/RemoteSignerStore$WriteErro
 	public fun <init> ()V
 }
 
+public abstract interface class mobi/giza/compose/managers/AccountDeviceContext {
+}
+
+public final class mobi/giza/compose/managers/AccountDeviceContext$LinkedGroup : mobi/giza/compose/managers/AccountDeviceContext {
+	public fun <init> (Ljava/lang/String;Ljava/util/List;J)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/util/List;JILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/util/List;
+	public final fun component3 ()J
+	public final fun copy (Ljava/lang/String;Ljava/util/List;J)Lmobi/giza/compose/managers/AccountDeviceContext$LinkedGroup;
+	public static synthetic fun copy$default (Lmobi/giza/compose/managers/AccountDeviceContext$LinkedGroup;Ljava/lang/String;Ljava/util/List;JILjava/lang/Object;)Lmobi/giza/compose/managers/AccountDeviceContext$LinkedGroup;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getDevices ()Ljava/util/List;
+	public final fun getOwnSlot ()Ljava/lang/String;
+	public final fun getRosterEpoch ()J
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/managers/AccountDeviceContext$SingleDevice : mobi/giza/compose/managers/AccountDeviceContext {
+	public static final field INSTANCE Lmobi/giza/compose/managers/AccountDeviceContext$SingleDevice;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/managers/AccountDeviceContext$Unavailable : mobi/giza/compose/managers/AccountDeviceContext {
+	public fun <init> ()V
+	public fun <init> (Ljava/lang/String;)V
+	public synthetic fun <init> (Ljava/lang/String;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;)Lmobi/giza/compose/managers/AccountDeviceContext$Unavailable;
+	public static synthetic fun copy$default (Lmobi/giza/compose/managers/AccountDeviceContext$Unavailable;Ljava/lang/String;ILjava/lang/Object;)Lmobi/giza/compose/managers/AccountDeviceContext$Unavailable;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getOwnSlot ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
 public final class mobi/giza/compose/managers/AccountDevicesActivationResult : java/lang/Enum {
 	public static final field ACTIVATED Lmobi/giza/compose/managers/AccountDevicesActivationResult;
 	public static final field PROPOSED_FOR_QUORUM Lmobi/giza/compose/managers/AccountDevicesActivationResult;
@@ -9225,6 +9310,89 @@ public final class mobi/giza/compose/managers/BackgroundSyncPass$Outcome : java/
 	public static fun values ()[Lmobi/giza/compose/managers/BackgroundSyncPass$Outcome;
 }
 
+public final class mobi/giza/compose/managers/CeremonyContext {
+	public fun <init> (Lmobi/giza/compose/managers/CeremonyKind;Ljava/lang/String;ZLjava/lang/String;Ljava/lang/String;Ljava/util/Set;Ljava/util/Set;Ljava/util/Set;Ljava/util/Set;ZZILjava/util/Map;ZZ)V
+	public synthetic fun <init> (Lmobi/giza/compose/managers/CeremonyKind;Ljava/lang/String;ZLjava/lang/String;Ljava/lang/String;Ljava/util/Set;Ljava/util/Set;Ljava/util/Set;Ljava/util/Set;ZZILjava/util/Map;ZZILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Lmobi/giza/compose/managers/CeremonyKind;
+	public final fun component10 ()Z
+	public final fun component11 ()Z
+	public final fun component12 ()I
+	public final fun component13 ()Ljava/util/Map;
+	public final fun component14 ()Z
+	public final fun component15 ()Z
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Z
+	public final fun component4 ()Ljava/lang/String;
+	public final fun component5 ()Ljava/lang/String;
+	public final fun component6 ()Ljava/util/Set;
+	public final fun component7 ()Ljava/util/Set;
+	public final fun component8 ()Ljava/util/Set;
+	public final fun component9 ()Ljava/util/Set;
+	public final fun copy (Lmobi/giza/compose/managers/CeremonyKind;Ljava/lang/String;ZLjava/lang/String;Ljava/lang/String;Ljava/util/Set;Ljava/util/Set;Ljava/util/Set;Ljava/util/Set;ZZILjava/util/Map;ZZ)Lmobi/giza/compose/managers/CeremonyContext;
+	public static synthetic fun copy$default (Lmobi/giza/compose/managers/CeremonyContext;Lmobi/giza/compose/managers/CeremonyKind;Ljava/lang/String;ZLjava/lang/String;Ljava/lang/String;Ljava/util/Set;Ljava/util/Set;Ljava/util/Set;Ljava/util/Set;ZZILjava/util/Map;ZZILjava/lang/Object;)Lmobi/giza/compose/managers/CeremonyContext;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAnchorSlot ()Ljava/lang/String;
+	public final fun getConfirmedHolders ()Ljava/util/Set;
+	public final fun getConfirmedNonHolders ()Ljava/util/Set;
+	public final fun getConfirmedYieldRankBySlot ()Ljava/util/Map;
+	public final fun getConfirmedYielded ()Ljava/util/Set;
+	public final fun getCustodians ()Ljava/util/Set;
+	public final fun getDkgSessionId ()Ljava/lang/String;
+	public final fun getKind ()Lmobi/giza/compose/managers/CeremonyKind;
+	public final fun getLocalAnchorPendingAck ()Z
+	public final fun getLocalHeldRetractionAckedByAll ()Z
+	public final fun getLocalHoldsShare ()Z
+	public final fun getLocalYieldRank ()I
+	public final fun getLocalYieldedNonHolder ()Z
+	public final fun getPinnedSlot ()Ljava/lang/String;
+	public final fun getRosterEpochPendingAck ()Z
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/managers/CeremonyCustodyPayloadV1 {
+	public static final field Companion Lmobi/giza/compose/managers/CeremonyCustodyPayloadV1$Companion;
+	public static final field MAX_ANCHOR_VERSION J
+	public static final field MAX_HELD_KEYS I
+	public static final field VERSION I
+	public fun <init> (JLjava/util/Map;Ljava/util/Map;Ljava/lang/String;JLjava/lang/String;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;JLjava/util/Map;J)V
+	public synthetic fun <init> (JLjava/util/Map;Ljava/util/Map;Ljava/lang/String;JLjava/lang/String;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;JLjava/util/Map;JILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()J
+	public final fun component10 ()J
+	public final fun component11 ()Ljava/util/Map;
+	public final fun component12 ()J
+	public final fun component2 ()Ljava/util/Map;
+	public final fun component3 ()Ljava/util/Map;
+	public final fun component4 ()Ljava/lang/String;
+	public final fun component5 ()J
+	public final fun component6 ()Ljava/lang/String;
+	public final fun component7 ()Ljava/util/Map;
+	public final fun component8 ()Ljava/util/Map;
+	public final fun component9 ()Ljava/util/Map;
+	public final fun copy (JLjava/util/Map;Ljava/util/Map;Ljava/lang/String;JLjava/lang/String;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;JLjava/util/Map;J)Lmobi/giza/compose/managers/CeremonyCustodyPayloadV1;
+	public static synthetic fun copy$default (Lmobi/giza/compose/managers/CeremonyCustodyPayloadV1;JLjava/util/Map;Ljava/util/Map;Ljava/lang/String;JLjava/lang/String;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;JLjava/util/Map;JILjava/lang/Object;)Lmobi/giza/compose/managers/CeremonyCustodyPayloadV1;
+	public final fun encode ()Ljava/lang/String;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAnchorSetBySlot ()Ljava/lang/String;
+	public final fun getAnchorSlot ()Ljava/lang/String;
+	public final fun getAnchorVersion ()J
+	public final fun getHeldGenerations ()Ljava/util/Map;
+	public final fun getNonHolderGenerations ()Ljava/util/Map;
+	public final fun getObservedStateSeqBySlot ()Ljava/util/Map;
+	public final fun getPinnedDkgLeaders ()Ljava/util/Map;
+	public final fun getRosterEpoch ()J
+	public final fun getSeq ()J
+	public final fun getStateSeq ()J
+	public final fun getYieldRanks ()Ljava/util/Map;
+	public final fun getYieldedGenerations ()Ljava/util/Map;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/managers/CeremonyCustodyPayloadV1$Companion {
+	public final fun decodeOrNull (Ljava/lang/String;)Lmobi/giza/compose/managers/CeremonyCustodyPayloadV1;
+}
+
 public final class mobi/giza/compose/managers/CeremonyFollowThrough {
 	public static final field INSTANCE Lmobi/giza/compose/managers/CeremonyFollowThrough;
 	public final fun followThrough (Lmobi/giza/compose/database/GizaDatabase;Lmobi/giza/compose/repository/ChatRepository;Lmobi/giza/compose/database/model/DkgSession;Lcom/vitorpamplona/quartz/nip01Core/crypto/KeyPair;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -9305,6 +9473,155 @@ public final class mobi/giza/compose/managers/CeremonyFollowThrough$Step$Waiting
 	public static final field INSTANCE Lmobi/giza/compose/managers/CeremonyFollowThrough$Step$Waiting;
 	public fun equals (Ljava/lang/Object;)Z
 	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/managers/CeremonyKind : java/lang/Enum {
+	public static final field CHILL_DKG Lmobi/giza/compose/managers/CeremonyKind;
+	public static final field SHARE_REFRESH Lmobi/giza/compose/managers/CeremonyKind;
+	public static final field SHARE_REPAIR_HELP Lmobi/giza/compose/managers/CeremonyKind;
+	public static final field SHARE_REPAIR_TARGET Lmobi/giza/compose/managers/CeremonyKind;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lmobi/giza/compose/managers/CeremonyKind;
+	public static fun values ()[Lmobi/giza/compose/managers/CeremonyKind;
+}
+
+public abstract interface class mobi/giza/compose/managers/CeremonyLeadership {
+	public abstract fun getLeaderLabel ()Ljava/lang/String;
+	public abstract fun getLeaderSlot ()Ljava/lang/String;
+	public abstract fun isLeader ()Z
+}
+
+public final class mobi/giza/compose/managers/CeremonyLeadership$Leader : mobi/giza/compose/managers/CeremonyLeadership {
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;ZLmobi/giza/compose/managers/CeremonyLeadership$Leader$Reason;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Z
+	public final fun component4 ()Lmobi/giza/compose/managers/CeremonyLeadership$Leader$Reason;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;ZLmobi/giza/compose/managers/CeremonyLeadership$Leader$Reason;)Lmobi/giza/compose/managers/CeremonyLeadership$Leader;
+	public static synthetic fun copy$default (Lmobi/giza/compose/managers/CeremonyLeadership$Leader;Ljava/lang/String;Ljava/lang/String;ZLmobi/giza/compose/managers/CeremonyLeadership$Leader$Reason;ILjava/lang/Object;)Lmobi/giza/compose/managers/CeremonyLeadership$Leader;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun getLeaderLabel ()Ljava/lang/String;
+	public fun getLeaderSlot ()Ljava/lang/String;
+	public final fun getReason ()Lmobi/giza/compose/managers/CeremonyLeadership$Leader$Reason;
+	public fun hashCode ()I
+	public fun isLeader ()Z
+	public final fun isSingleDevice ()Z
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/managers/CeremonyLeadership$Leader$Reason : java/lang/Enum {
+	public static final field ANCHOR_SLOT Lmobi/giza/compose/managers/CeremonyLeadership$Leader$Reason;
+	public static final field EXISTING_SHARE_HOLDER Lmobi/giza/compose/managers/CeremonyLeadership$Leader$Reason;
+	public static final field EXPLICIT_CUSTODIAN Lmobi/giza/compose/managers/CeremonyLeadership$Leader$Reason;
+	public static final field LOWEST_ACTIVE_SLOT Lmobi/giza/compose/managers/CeremonyLeadership$Leader$Reason;
+	public static final field SINGLE_DEVICE Lmobi/giza/compose/managers/CeremonyLeadership$Leader$Reason;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lmobi/giza/compose/managers/CeremonyLeadership$Leader$Reason;
+	public static fun values ()[Lmobi/giza/compose/managers/CeremonyLeadership$Leader$Reason;
+}
+
+public final class mobi/giza/compose/managers/CeremonyLeadership$Passive : mobi/giza/compose/managers/CeremonyLeadership {
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lmobi/giza/compose/managers/CeremonyLeadership$Passive$Reason;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Ljava/lang/String;
+	public final fun component4 ()Lmobi/giza/compose/managers/CeremonyLeadership$Passive$Reason;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lmobi/giza/compose/managers/CeremonyLeadership$Passive$Reason;)Lmobi/giza/compose/managers/CeremonyLeadership$Passive;
+	public static synthetic fun copy$default (Lmobi/giza/compose/managers/CeremonyLeadership$Passive;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lmobi/giza/compose/managers/CeremonyLeadership$Passive$Reason;ILjava/lang/Object;)Lmobi/giza/compose/managers/CeremonyLeadership$Passive;
+	public fun equals (Ljava/lang/Object;)Z
+	public fun getLeaderLabel ()Ljava/lang/String;
+	public fun getLeaderSlot ()Ljava/lang/String;
+	public final fun getOwnSlot ()Ljava/lang/String;
+	public final fun getReason ()Lmobi/giza/compose/managers/CeremonyLeadership$Passive$Reason;
+	public fun hashCode ()I
+	public fun isLeader ()Z
+	public final fun passiveMessage ()Ljava/lang/String;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/managers/CeremonyLeadership$Passive$Reason : java/lang/Enum {
+	public static final field CUSTODY_SYNC_PENDING Lmobi/giza/compose/managers/CeremonyLeadership$Passive$Reason;
+	public static final field DELEGATED_TO_LEADER Lmobi/giza/compose/managers/CeremonyLeadership$Passive$Reason;
+	public static final field DEVICE_NOT_ELIGIBLE Lmobi/giza/compose/managers/CeremonyLeadership$Passive$Reason;
+	public static final field NO_LOCAL_SHARE Lmobi/giza/compose/managers/CeremonyLeadership$Passive$Reason;
+	public static final field ROSTER_UNAVAILABLE Lmobi/giza/compose/managers/CeremonyLeadership$Passive$Reason;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lmobi/giza/compose/managers/CeremonyLeadership$Passive$Reason;
+	public static fun values ()[Lmobi/giza/compose/managers/CeremonyLeadership$Passive$Reason;
+}
+
+public final class mobi/giza/compose/managers/CeremonyLeadershipConfig {
+	public fun <init> ()V
+	public fun <init> (Ljava/lang/String;JLjava/lang/String;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;JJJJJLjava/util/Map;Ljava/lang/String;Ljava/lang/String;)V
+	public synthetic fun <init> (Ljava/lang/String;JLjava/lang/String;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;JJJJJLjava/util/Map;Ljava/lang/String;Ljava/lang/String;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component10 ()Ljava/util/Map;
+	public final fun component11 ()Ljava/util/Map;
+	public final fun component12 ()Ljava/util/Map;
+	public final fun component13 ()Ljava/util/Map;
+	public final fun component14 ()Ljava/util/Map;
+	public final fun component15 ()Ljava/util/Map;
+	public final fun component16 ()J
+	public final fun component17 ()J
+	public final fun component18 ()J
+	public final fun component19 ()J
+	public final fun component2 ()J
+	public final fun component20 ()J
+	public final fun component21 ()Ljava/util/Map;
+	public final fun component22 ()Ljava/lang/String;
+	public final fun component23 ()Ljava/lang/String;
+	public final fun component3 ()Ljava/lang/String;
+	public final fun component4 ()Ljava/util/Map;
+	public final fun component5 ()Ljava/util/Map;
+	public final fun component6 ()Ljava/util/Map;
+	public final fun component7 ()Ljava/util/Map;
+	public final fun component8 ()Ljava/util/Map;
+	public final fun component9 ()Ljava/util/Map;
+	public final fun confirmedHolders (Ljava/lang/String;Ljava/util/Set;Ljava/lang/Integer;)Ljava/util/Set;
+	public static synthetic fun confirmedHolders$default (Lmobi/giza/compose/managers/CeremonyLeadershipConfig;Ljava/lang/String;Ljava/util/Set;Ljava/lang/Integer;ILjava/lang/Object;)Ljava/util/Set;
+	public final fun confirmedNonHolders (Ljava/lang/String;ILjava/util/Set;)Ljava/util/Set;
+	public static synthetic fun confirmedNonHolders$default (Lmobi/giza/compose/managers/CeremonyLeadershipConfig;Ljava/lang/String;ILjava/util/Set;ILjava/lang/Object;)Ljava/util/Set;
+	public final fun confirmedYieldRankBySlot (Ljava/lang/String;ILjava/util/Set;)Ljava/util/Map;
+	public static synthetic fun confirmedYieldRankBySlot$default (Lmobi/giza/compose/managers/CeremonyLeadershipConfig;Ljava/lang/String;ILjava/util/Set;ILjava/lang/Object;)Ljava/util/Map;
+	public final fun confirmedYielded (Ljava/lang/String;ILjava/util/Set;)Ljava/util/Set;
+	public static synthetic fun confirmedYielded$default (Lmobi/giza/compose/managers/CeremonyLeadershipConfig;Ljava/lang/String;ILjava/util/Set;ILjava/lang/Object;)Ljava/util/Set;
+	public final fun copy (Ljava/lang/String;JLjava/lang/String;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;JJJJJLjava/util/Map;Ljava/lang/String;Ljava/lang/String;)Lmobi/giza/compose/managers/CeremonyLeadershipConfig;
+	public static synthetic fun copy$default (Lmobi/giza/compose/managers/CeremonyLeadershipConfig;Ljava/lang/String;JLjava/lang/String;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;Ljava/util/Map;JJJJJLjava/util/Map;Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Lmobi/giza/compose/managers/CeremonyLeadershipConfig;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun explicitCustodians (Ljava/lang/String;Ljava/util/Set;)Ljava/util/Set;
+	public static synthetic fun explicitCustodians$default (Lmobi/giza/compose/managers/CeremonyLeadershipConfig;Ljava/lang/String;Ljava/util/Set;ILjava/lang/Object;)Ljava/util/Set;
+	public final fun getAnchorSetBySlot ()Ljava/lang/String;
+	public final fun getAnchorSlot ()Ljava/lang/String;
+	public final fun getAnchorVersion ()J
+	public final fun getCustodiansByKey ()Ljava/util/Map;
+	public final fun getLastPublishedFingerprint ()Ljava/lang/String;
+	public final fun getLastPublishedStateFingerprint ()Ljava/lang/String;
+	public final fun getLocalAnchorPendingStateSeq ()J
+	public final fun getLocalHeldSinceStateSeq ()Ljava/util/Map;
+	public final fun getLocalSeq ()J
+	public final fun getLocalStateSeq ()J
+	public final fun getObservedRosterEpoch ()J
+	public final fun getObservedRosterEpochSinceEpochSeconds ()J
+	public final fun getPinnedDkgLeaderBySession ()Ljava/util/Map;
+	public final fun getReportedAckedStateSeqBySlot ()Ljava/util/Map;
+	public final fun getReportedHoldingsBySlot ()Ljava/util/Map;
+	public final fun getReportedNonHolderBySlot ()Ljava/util/Map;
+	public final fun getReportedRosterEpochBySlot ()Ljava/util/Map;
+	public final fun getReportedSeqBySlot ()Ljava/util/Map;
+	public final fun getReportedStateSeqBySlot ()Ljava/util/Map;
+	public final fun getReportedYieldRankBySlot ()Ljava/util/Map;
+	public final fun getReportedYieldedBySlot ()Ljava/util/Map;
+	public final fun getSelfYieldRankByKey ()Ljava/util/Map;
+	public final fun getSelfYieldedGenerations ()Ljava/util/Map;
+	public final fun hasAllSiblingsAckedHeld (Ljava/lang/String;Ljava/lang/String;Ljava/util/Set;)Z
+	public final fun hasSelfYielded (Ljava/lang/String;I)Z
+	public final fun hasUnackedLocalAnchorChange (Ljava/lang/String;Ljava/util/Set;)Z
+	public final fun hasUnackedRosterEpoch (Ljava/lang/String;Ljava/util/Set;JJJ)Z
+	public static synthetic fun hasUnackedRosterEpoch$default (Lmobi/giza/compose/managers/CeremonyLeadershipConfig;Ljava/lang/String;Ljava/util/Set;JJJILjava/lang/Object;)Z
+	public fun hashCode ()I
+	public final fun isEmpty ()Z
+	public final fun selfYieldRank (Ljava/lang/String;I)I
 	public fun toString ()Ljava/lang/String;
 }
 
@@ -9788,6 +10105,43 @@ public final class mobi/giza/compose/managers/DeliveryReceipts {
 	public static synthetic fun owe$default (Lmobi/giza/compose/managers/DeliveryReceipts;Lmobi/giza/compose/database/GizaDatabase;Ljava/lang/String;Lmobi/giza/compose/database/model/ChatMessage;[[Ljava/lang/String;Lkotlin/time/Instant;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 }
 
+public final class mobi/giza/compose/managers/DeviceCeremonyLeadership {
+	public static final field CUSTODY_SYNC_KIND I
+	public static final field INSTANCE Lmobi/giza/compose/managers/DeviceCeremonyLeadership;
+	public static final field ROSTER_EPOCH_ACK_TIMEOUT_SECONDS J
+	public final fun canAbandonDkg (Lmobi/giza/compose/database/GizaDatabase;Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun canAbandonShareRefresh (Lmobi/giza/compose/database/GizaDatabase;Ljava/lang/String;Lmobi/giza/compose/database/model/DkgSession;ILjava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun canAbandonShareRepair (Lmobi/giza/compose/database/GizaDatabase;Ljava/lang/String;Lmobi/giza/compose/database/model/DkgSession;Lmobi/giza/compose/database/model/ShareRepairSession;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun canRecoverMissingLiveShare (Lmobi/giza/compose/database/GizaDatabase;Ljava/lang/String;Lmobi/giza/compose/database/model/DkgSession;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun canTakeOverOrphanedShareRepairHelper (Lmobi/giza/compose/database/GizaDatabase;Ljava/lang/String;Lmobi/giza/compose/database/model/DkgSession;ILjava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun hasNoOtherEligibleCustodianFor (Lmobi/giza/compose/database/GizaDatabase;Ljava/lang/String;Lmobi/giza/compose/database/model/DkgSession;ILkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun isOrphanedPinnedSession (Lmobi/giza/compose/database/GizaDatabase;Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun localShareSnapshot (Lmobi/giza/compose/database/GizaDatabase;Ljava/lang/String;Ljava/util/Map;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun localShareSnapshot$default (Lmobi/giza/compose/managers/DeviceCeremonyLeadership;Lmobi/giza/compose/database/GizaDatabase;Ljava/lang/String;Ljava/util/Map;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+	public final fun mergeRemoteCustody (Lmobi/giza/compose/managers/CeremonyLeadershipConfig;Ljava/lang/String;Lmobi/giza/compose/managers/CeremonyCustodyPayloadV1;Ljava/util/Set;Ljava/lang/String;Ljava/util/Set;)Lmobi/giza/compose/managers/CeremonyLeadershipConfig;
+	public static synthetic fun mergeRemoteCustody$default (Lmobi/giza/compose/managers/DeviceCeremonyLeadership;Lmobi/giza/compose/managers/CeremonyLeadershipConfig;Ljava/lang/String;Lmobi/giza/compose/managers/CeremonyCustodyPayloadV1;Ljava/util/Set;Ljava/lang/String;Ljava/util/Set;ILjava/lang/Object;)Lmobi/giza/compose/managers/CeremonyLeadershipConfig;
+	public final fun notifyLocalShareHoldingsChanged (Lmobi/giza/compose/database/GizaDatabase;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun pinDkgLeaderIfUnset (Lmobi/giza/compose/database/GizaDatabase;Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun pinShareRefreshLeaderIfUnset (Lmobi/giza/compose/database/GizaDatabase;Ljava/lang/String;Lmobi/giza/compose/database/model/DkgSession;Ljava/lang/Integer;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun pinShareRefreshLeaderIfUnset$default (Lmobi/giza/compose/managers/DeviceCeremonyLeadership;Lmobi/giza/compose/database/GizaDatabase;Ljava/lang/String;Lmobi/giza/compose/database/model/DkgSession;Ljava/lang/Integer;Ljava/lang/String;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+	public final fun pinShareRepairHelperLeaderIfUnset (Lmobi/giza/compose/database/GizaDatabase;Ljava/lang/String;Lmobi/giza/compose/database/model/DkgSession;ILjava/lang/String;ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun pinShareRepairHelperLeaderIfUnset$default (Lmobi/giza/compose/managers/DeviceCeremonyLeadership;Lmobi/giza/compose/database/GizaDatabase;Ljava/lang/String;Lmobi/giza/compose/database/model/DkgSession;ILjava/lang/String;ZLkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+	public final fun pinShareRepairTargetLeaderIfUnset (Lmobi/giza/compose/database/GizaDatabase;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun pinShareRepairTargetLeaderIfUnset (Lmobi/giza/compose/database/GizaDatabase;Ljava/lang/String;Lmobi/giza/compose/database/model/DkgSession;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun pruneDepartedSlots (Lmobi/giza/compose/managers/CeremonyLeadershipConfig;Ljava/util/Set;)Lmobi/giza/compose/managers/CeremonyLeadershipConfig;
+	public final fun readAccountDeviceContext (Lmobi/giza/compose/database/GizaDatabase;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun recoverShareForCustodyTakeover (Lmobi/giza/compose/database/GizaDatabase;Ljava/lang/String;Lmobi/giza/compose/database/model/DkgSession;[BLkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun resolve (Lmobi/giza/compose/managers/AccountDeviceContext;Lmobi/giza/compose/managers/CeremonyContext;)Lmobi/giza/compose/managers/CeremonyLeadership;
+	public final fun resolveForDkg (Lmobi/giza/compose/database/GizaDatabase;Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun resolveForDkg$default (Lmobi/giza/compose/managers/DeviceCeremonyLeadership;Lmobi/giza/compose/database/GizaDatabase;Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+	public final fun resolveForShareRefresh (Lmobi/giza/compose/database/GizaDatabase;Ljava/lang/String;Lmobi/giza/compose/database/model/DkgSession;Ljava/lang/Integer;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun resolveForShareRefresh$default (Lmobi/giza/compose/managers/DeviceCeremonyLeadership;Lmobi/giza/compose/database/GizaDatabase;Ljava/lang/String;Lmobi/giza/compose/database/model/DkgSession;Ljava/lang/Integer;Ljava/lang/String;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+	public final fun resolveForShareRepairHelper (Lmobi/giza/compose/database/GizaDatabase;Ljava/lang/String;Lmobi/giza/compose/database/model/DkgSession;ILjava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun resolveForShareRepairHelper$default (Lmobi/giza/compose/managers/DeviceCeremonyLeadership;Lmobi/giza/compose/database/GizaDatabase;Ljava/lang/String;Lmobi/giza/compose/database/model/DkgSession;ILjava/lang/String;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+	public final fun resolveForShareRepairTarget (Lmobi/giza/compose/database/GizaDatabase;Ljava/lang/String;Lmobi/giza/compose/database/model/DkgSession;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun resolveForShareRepairTarget$default (Lmobi/giza/compose/managers/DeviceCeremonyLeadership;Lmobi/giza/compose/database/GizaDatabase;Ljava/lang/String;Lmobi/giza/compose/database/model/DkgSession;Ljava/lang/String;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+}
+
 public final class mobi/giza/compose/managers/DeviceChatSyncSummary {
 	public fun <init> ()V
 	public fun <init> (ILjava/lang/Long;Ljava/util/List;)V
@@ -9839,6 +10193,12 @@ public final class mobi/giza/compose/managers/DeviceGroupDelivery$UnwrappedWelco
 	public final fun getRumor ()Lcom/vitorpamplona/quartz/nip01Core/core/Event;
 	public fun hashCode ()I
 	public fun toString ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/managers/DeviceGroupFrostCustody {
+	public static final field FROST_CUSTODY_KIND I
+	public static final field INSTANCE Lmobi/giza/compose/managers/DeviceGroupFrostCustody;
+	public static final field PAYLOAD_VERSION Ljava/lang/String;
 }
 
 public final class mobi/giza/compose/managers/DeviceGroupHistoryPolicy {
@@ -9924,18 +10284,35 @@ public final class mobi/giza/compose/managers/DeviceGroupReadError : java/lang/E
 	public static fun values ()[Lmobi/giza/compose/managers/DeviceGroupReadError;
 }
 
+public final class mobi/giza/compose/managers/DeviceGroupRemoteSigning {
+	public static final field ANCHOR_ONLINE_RECENCY_SECONDS J
+	public static final field DEFAULT_TTL_SECONDS J
+	public static final field FROST_REMOTE_SIGN_KIND I
+	public static final field INSTANCE Lmobi/giza/compose/managers/DeviceGroupRemoteSigning;
+	public static final field MAX_CLOCK_SKEW_SECONDS J
+	public static final field MAX_TTL_SECONDS J
+	public static final field PAYLOAD_VERSION Ljava/lang/String;
+	public final fun computeItemEventIdsDigest (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;)Ljava/lang/String;
+	public final fun isAnchorOnline (Lcom/vitorpamplona/marmot/appComponents/DeviceEntryV1;Ljava/lang/Long;J)Z
+	public final fun resolveThinDeviceStatus (Lmobi/giza/compose/managers/RemoteSigningRequestItem;Lcom/vitorpamplona/marmot/appComponents/DeviceEntryV1;Ljava/lang/Long;J)Lmobi/giza/compose/managers/RemoteFrostSigningStatus;
+}
+
 public final class mobi/giza/compose/managers/DeviceGroupRouter {
 	public static final field Companion Lmobi/giza/compose/managers/DeviceGroupRouter$Companion;
 	public fun <init> (Lmobi/giza/compose/managers/MarmotEngine;Lmobi/giza/compose/database/GizaDatabase;Lcom/vitorpamplona/marmot/client/MarmotPublisher;Lmobi/giza/compose/managers/DeviceGroupStores;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;)V
 	public synthetic fun <init> (Lmobi/giza/compose/managers/MarmotEngine;Lmobi/giza/compose/database/GizaDatabase;Lcom/vitorpamplona/marmot/client/MarmotPublisher;Lmobi/giza/compose/managers/DeviceGroupStores;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun advertiseFrostCustody (ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun advertiseFrostCustody$default (Lmobi/giza/compose/managers/DeviceGroupRouter;ZLkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public final fun answerPairing (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun cancelNewDevicePairing (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun completeLocalUnlink (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun confirmExistingDevice (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun confirmExistingDevice$default (Lmobi/giza/compose/managers/DeviceGroupRouter;Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public final fun confirmNewDevice (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun confirmPendingRemoteFrostSigning (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun declineIncomingPairing (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun dismissIncomingPrompt (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun dismissShareRotationObligation (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun flushDeviceGroupOutbox (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun flushPendingAppEvents (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun flushPendingInboundLinkWelcomes (ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -9949,12 +10326,21 @@ public final class mobi/giza/compose/managers/DeviceGroupRouter {
 	public final fun refresh (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun rejectIncomingPairing (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun rejectNewDeviceSas (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun rejectPendingRemoteFrostSigning (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun removeDevice (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun removeDevice (Ljava/lang/String;Lmobi/giza/compose/managers/DeviceUnlinkReason;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun renameDevice (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun requestRemoteFrostSigning (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Lmobi/giza/compose/managers/RemoteFrostSigningDecision;JLkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun requestRemoteFrostSigning$default (Lmobi/giza/compose/managers/DeviceGroupRouter;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Lmobi/giza/compose/managers/RemoteFrostSigningDecision;JLkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public final fun resetNewDevicePairingUi (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun setAllowRemoteFrostApproval (Ljava/lang/String;ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun setBringHistory (Ljava/lang/String;ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun setCeremonyAnchorSlot (Ljava/lang/String;ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun setCeremonyAnchorSlot$default (Lmobi/giza/compose/managers/DeviceGroupRouter;Ljava/lang/String;ZLkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public final fun setKeepWhileInactive (Ljava/lang/String;ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun startPairing (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun syncCeremonyLeadership (ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun syncCeremonyLeadership$default (Lmobi/giza/compose/managers/DeviceGroupRouter;ZLkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public final fun syncHistory (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun tick (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 }
@@ -10002,8 +10388,8 @@ public final class mobi/giza/compose/managers/DeviceGroupRoutingGuard$HiddenWrap
 }
 
 public final class mobi/giza/compose/managers/DeviceGroupSnapshot {
-	public fun <init> (Ljava/lang/String;Ljava/lang/String;ZZZLmobi/giza/compose/managers/LinkedDeviceItem;Ljava/util/List;Ljava/util/List;Lmobi/giza/compose/managers/NewDevicePairingPhase;Ljava/util/List;ZZLmobi/giza/compose/managers/DeviceGroupReadError;Lmobi/giza/compose/managers/DeviceGroupHistoryStatus;Lmobi/giza/compose/managers/DeviceChatSyncSummary;)V
-	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;ZZZLmobi/giza/compose/managers/LinkedDeviceItem;Ljava/util/List;Ljava/util/List;Lmobi/giza/compose/managers/NewDevicePairingPhase;Ljava/util/List;ZZLmobi/giza/compose/managers/DeviceGroupReadError;Lmobi/giza/compose/managers/DeviceGroupHistoryStatus;Lmobi/giza/compose/managers/DeviceChatSyncSummary;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;ZZZLmobi/giza/compose/managers/LinkedDeviceItem;Ljava/util/List;Ljava/util/List;Lmobi/giza/compose/managers/NewDevicePairingPhase;Ljava/util/List;ZZLmobi/giza/compose/managers/DeviceGroupReadError;Lmobi/giza/compose/managers/DeviceGroupHistoryStatus;Lmobi/giza/compose/managers/DeviceChatSyncSummary;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;ZZZLmobi/giza/compose/managers/LinkedDeviceItem;Ljava/util/List;Ljava/util/List;Lmobi/giza/compose/managers/NewDevicePairingPhase;Ljava/util/List;ZZLmobi/giza/compose/managers/DeviceGroupReadError;Lmobi/giza/compose/managers/DeviceGroupHistoryStatus;Lmobi/giza/compose/managers/DeviceChatSyncSummary;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun component1 ()Ljava/lang/String;
 	public final fun component10 ()Ljava/util/List;
 	public final fun component11 ()Z
@@ -10011,6 +10397,10 @@ public final class mobi/giza/compose/managers/DeviceGroupSnapshot {
 	public final fun component13 ()Lmobi/giza/compose/managers/DeviceGroupReadError;
 	public final fun component14 ()Lmobi/giza/compose/managers/DeviceGroupHistoryStatus;
 	public final fun component15 ()Lmobi/giza/compose/managers/DeviceChatSyncSummary;
+	public final fun component16 ()Ljava/util/List;
+	public final fun component17 ()Ljava/util/List;
+	public final fun component18 ()Ljava/util/List;
+	public final fun component19 ()Ljava/util/List;
 	public final fun component2 ()Ljava/lang/String;
 	public final fun component3 ()Z
 	public final fun component4 ()Z
@@ -10019,20 +10409,24 @@ public final class mobi/giza/compose/managers/DeviceGroupSnapshot {
 	public final fun component7 ()Ljava/util/List;
 	public final fun component8 ()Ljava/util/List;
 	public final fun component9 ()Lmobi/giza/compose/managers/NewDevicePairingPhase;
-	public final fun copy (Ljava/lang/String;Ljava/lang/String;ZZZLmobi/giza/compose/managers/LinkedDeviceItem;Ljava/util/List;Ljava/util/List;Lmobi/giza/compose/managers/NewDevicePairingPhase;Ljava/util/List;ZZLmobi/giza/compose/managers/DeviceGroupReadError;Lmobi/giza/compose/managers/DeviceGroupHistoryStatus;Lmobi/giza/compose/managers/DeviceChatSyncSummary;)Lmobi/giza/compose/managers/DeviceGroupSnapshot;
-	public static synthetic fun copy$default (Lmobi/giza/compose/managers/DeviceGroupSnapshot;Ljava/lang/String;Ljava/lang/String;ZZZLmobi/giza/compose/managers/LinkedDeviceItem;Ljava/util/List;Ljava/util/List;Lmobi/giza/compose/managers/NewDevicePairingPhase;Ljava/util/List;ZZLmobi/giza/compose/managers/DeviceGroupReadError;Lmobi/giza/compose/managers/DeviceGroupHistoryStatus;Lmobi/giza/compose/managers/DeviceChatSyncSummary;ILjava/lang/Object;)Lmobi/giza/compose/managers/DeviceGroupSnapshot;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;ZZZLmobi/giza/compose/managers/LinkedDeviceItem;Ljava/util/List;Ljava/util/List;Lmobi/giza/compose/managers/NewDevicePairingPhase;Ljava/util/List;ZZLmobi/giza/compose/managers/DeviceGroupReadError;Lmobi/giza/compose/managers/DeviceGroupHistoryStatus;Lmobi/giza/compose/managers/DeviceChatSyncSummary;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;)Lmobi/giza/compose/managers/DeviceGroupSnapshot;
+	public static synthetic fun copy$default (Lmobi/giza/compose/managers/DeviceGroupSnapshot;Ljava/lang/String;Ljava/lang/String;ZZZLmobi/giza/compose/managers/LinkedDeviceItem;Ljava/util/List;Ljava/util/List;Lmobi/giza/compose/managers/NewDevicePairingPhase;Ljava/util/List;ZZLmobi/giza/compose/managers/DeviceGroupReadError;Lmobi/giza/compose/managers/DeviceGroupHistoryStatus;Lmobi/giza/compose/managers/DeviceChatSyncSummary;Ljava/util/List;Ljava/util/List;Ljava/util/List;Ljava/util/List;ILjava/lang/Object;)Lmobi/giza/compose/managers/DeviceGroupSnapshot;
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getBeingRemovedDevices ()Ljava/util/List;
 	public final fun getChatSyncSummary ()Lmobi/giza/compose/managers/DeviceChatSyncSummary;
 	public final fun getCompetingRequests ()Z
+	public final fun getFrostCustodyRooms ()Ljava/util/List;
 	public final fun getHasLoadedSuccessfully ()Z
 	public final fun getHistoryStatus ()Lmobi/giza/compose/managers/DeviceGroupHistoryStatus;
 	public final fun getIncomingRequests ()Ljava/util/List;
 	public final fun getNewDevicePairing ()Lmobi/giza/compose/managers/NewDevicePairingPhase;
 	public final fun getOtherDevices ()Ljava/util/List;
+	public final fun getOutboundRemoteSigningRequests ()Ljava/util/List;
 	public final fun getOwnSlot ()Ljava/lang/String;
 	public final fun getOwnerPublicKey ()Ljava/lang/String;
+	public final fun getPendingAnchorRemoteApprovals ()Ljava/util/List;
 	public final fun getPendingIncomingRequestCount ()I
+	public final fun getPendingShareRotations ()Ljava/util/List;
 	public final fun getReadError ()Lmobi/giza/compose/managers/DeviceGroupReadError;
 	public final fun getThisDevice ()Lmobi/giza/compose/managers/LinkedDeviceItem;
 	public fun hashCode ()I
@@ -10073,6 +10467,7 @@ public final class mobi/giza/compose/managers/DeviceGroupStores {
 	public final fun isHistoryRetracted (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun isOwedConsumedInProcess (Lcom/vitorpamplona/marmot/features/deviceGroup/DeviceGroupWork$OwedHistory;)Z
 	public final fun isWorkScrubbedUntilRelink (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun loadCeremonyLeadership (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun loadEpochLeafSlots (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun loadHistoryGroupMeta (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun loadHistoryRetractedTargetsForAuthor (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -10097,6 +10492,7 @@ public final class mobi/giza/compose/managers/DeviceGroupStores {
 	public final fun removePendingInboundLinkWelcome (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun removePendingLinkWelcome (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun removePendingSiblingWelcome (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun saveCeremonyLeadership (Lmobi/giza/compose/managers/CeremonyLeadershipConfig;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun saveEpochLeafSlots (Ljava/lang/String;Ljava/util/Map;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun savePendingHistoryDeliveries (Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun savePendingInboundLinkWelcome (Lmobi/giza/compose/managers/PendingInboundLinkWelcome;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -10156,6 +10552,15 @@ public final class mobi/giza/compose/managers/DeviceRosterStatus : java/lang/Enu
 	public static fun values ()[Lmobi/giza/compose/managers/DeviceRosterStatus;
 }
 
+public final class mobi/giza/compose/managers/DeviceUnlinkReason : java/lang/Enum {
+	public static final field LOST_OR_COMPROMISED Lmobi/giza/compose/managers/DeviceUnlinkReason;
+	public static final field RETIRED_AND_WIPED Lmobi/giza/compose/managers/DeviceUnlinkReason;
+	public static final field THIN_DEVICE Lmobi/giza/compose/managers/DeviceUnlinkReason;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lmobi/giza/compose/managers/DeviceUnlinkReason;
+	public static fun values ()[Lmobi/giza/compose/managers/DeviceUnlinkReason;
+}
+
 public final class mobi/giza/compose/managers/DisappearingMessageSweeper {
 	public static final field INSTANCE Lmobi/giza/compose/managers/DisappearingMessageSweeper;
 	public final fun dropOnArrival (Lmobi/giza/compose/database/GizaDatabase;Ljava/lang/String;[[Ljava/lang/String;JLkotlin/time/Instant;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -10197,6 +10602,60 @@ public final class mobi/giza/compose/managers/EngineMlsGroupStateStore$DefaultIm
 	public static fun loadSenderRatchet (Lmobi/giza/compose/managers/EngineMlsGroupStateStore;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static fun saveConvergenceWindow (Lmobi/giza/compose/managers/EngineMlsGroupStateStore;Ljava/lang/String;[BLkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static fun saveSenderRatchet (Lmobi/giza/compose/managers/EngineMlsGroupStateStore;Ljava/lang/String;[BLkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
+public final class mobi/giza/compose/managers/FrostCustodyRoomSummary {
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/Set;I)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/Set;IILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Ljava/lang/String;
+	public final fun component4 ()Ljava/util/Set;
+	public final fun component5 ()I
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/Set;I)Lmobi/giza/compose/managers/FrostCustodyRoomSummary;
+	public static synthetic fun copy$default (Lmobi/giza/compose/managers/FrostCustodyRoomSummary;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/Set;IILjava/lang/Object;)Lmobi/giza/compose/managers/FrostCustodyRoomSummary;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getChatRoomId ()Ljava/lang/String;
+	public final fun getCustodians ()Ljava/util/Set;
+	public final fun getDkgSessionId ()Ljava/lang/String;
+	public final fun getGeneration ()I
+	public final fun getRoomName ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/managers/FrostRotationUrgency : java/lang/Enum {
+	public static final field RECOMMENDED_RETIRED Lmobi/giza/compose/managers/FrostRotationUrgency;
+	public static final field URGENT_COMPROMISED Lmobi/giza/compose/managers/FrostRotationUrgency;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lmobi/giza/compose/managers/FrostRotationUrgency;
+	public static fun values ()[Lmobi/giza/compose/managers/FrostRotationUrgency;
+}
+
+public final class mobi/giza/compose/managers/FrostShareRotationObligation {
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lmobi/giza/compose/managers/FrostRotationUrgency;JI)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lmobi/giza/compose/managers/FrostRotationUrgency;JIILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Ljava/lang/String;
+	public final fun component4 ()Ljava/lang/String;
+	public final fun component5 ()Ljava/lang/String;
+	public final fun component6 ()Lmobi/giza/compose/managers/FrostRotationUrgency;
+	public final fun component7 ()J
+	public final fun component8 ()I
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lmobi/giza/compose/managers/FrostRotationUrgency;JI)Lmobi/giza/compose/managers/FrostShareRotationObligation;
+	public static synthetic fun copy$default (Lmobi/giza/compose/managers/FrostShareRotationObligation;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lmobi/giza/compose/managers/FrostRotationUrgency;JIILjava/lang/Object;)Lmobi/giza/compose/managers/FrostShareRotationObligation;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getBaseGeneration ()I
+	public final fun getChatRoomId ()Ljava/lang/String;
+	public final fun getDkgSessionId ()Ljava/lang/String;
+	public final fun getFlaggedAt ()J
+	public final fun getRemovedDeviceLabel ()Ljava/lang/String;
+	public final fun getRemovedSlot ()Ljava/lang/String;
+	public final fun getRoomName ()Ljava/lang/String;
+	public final fun getUrgency ()Lmobi/giza/compose/managers/FrostRotationUrgency;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
 }
 
 public final class mobi/giza/compose/managers/FrostSigningManager {
@@ -10804,11 +11263,13 @@ public final class mobi/giza/compose/managers/IncomingLinkRequestState$WaitingFo
 }
 
 public final class mobi/giza/compose/managers/LinkedDeviceItem {
-	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JLjava/lang/Long;Lmobi/giza/compose/managers/DeviceRosterStatus;ZZZZ)V
-	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JLjava/lang/Long;Lmobi/giza/compose/managers/DeviceRosterStatus;ZZZZILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JLjava/lang/Long;Lmobi/giza/compose/managers/DeviceRosterStatus;ZZZZLjava/util/List;Z)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JLjava/lang/Long;Lmobi/giza/compose/managers/DeviceRosterStatus;ZZZZLjava/util/List;ZILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun component1 ()Ljava/lang/String;
 	public final fun component10 ()Z
 	public final fun component11 ()Z
+	public final fun component12 ()Ljava/util/List;
+	public final fun component13 ()Z
 	public final fun component2 ()Ljava/lang/String;
 	public final fun component3 ()Ljava/lang/String;
 	public final fun component4 ()Ljava/lang/String;
@@ -10817,12 +11278,15 @@ public final class mobi/giza/compose/managers/LinkedDeviceItem {
 	public final fun component7 ()Lmobi/giza/compose/managers/DeviceRosterStatus;
 	public final fun component8 ()Z
 	public final fun component9 ()Z
-	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JLjava/lang/Long;Lmobi/giza/compose/managers/DeviceRosterStatus;ZZZZ)Lmobi/giza/compose/managers/LinkedDeviceItem;
-	public static synthetic fun copy$default (Lmobi/giza/compose/managers/LinkedDeviceItem;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JLjava/lang/Long;Lmobi/giza/compose/managers/DeviceRosterStatus;ZZZZILjava/lang/Object;)Lmobi/giza/compose/managers/LinkedDeviceItem;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JLjava/lang/Long;Lmobi/giza/compose/managers/DeviceRosterStatus;ZZZZLjava/util/List;Z)Lmobi/giza/compose/managers/LinkedDeviceItem;
+	public static synthetic fun copy$default (Lmobi/giza/compose/managers/LinkedDeviceItem;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JLjava/lang/Long;Lmobi/giza/compose/managers/DeviceRosterStatus;ZZZZLjava/util/List;ZILjava/lang/Object;)Lmobi/giza/compose/managers/LinkedDeviceItem;
 	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAllowRemoteFrostApproval ()Z
 	public final fun getBringHistory ()Z
 	public final fun getCanRemove ()Z
 	public final fun getClient ()Ljava/lang/String;
+	public final fun getFrostCustodyRooms ()Ljava/util/List;
+	public final fun getHoldsFrostShares ()Z
 	public final fun getKeepWhileInactive ()Z
 	public final fun getLabel ()Ljava/lang/String;
 	public final fun getLastActiveAt ()Ljava/lang/Long;
@@ -10850,6 +11314,21 @@ public final class mobi/giza/compose/managers/LiveSubscriptionManager {
 
 public final class mobi/giza/compose/managers/LiveSubscriptionManager$Companion {
 	public final fun groupRelaysFrom (Ljava/util/List;Ljava/util/List;)Ljava/util/List;
+}
+
+public final class mobi/giza/compose/managers/LocalShareSnapshot {
+	public fun <init> ()V
+	public fun <init> (Ljava/util/Map;Ljava/util/Map;)V
+	public synthetic fun <init> (Ljava/util/Map;Ljava/util/Map;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/util/Map;
+	public final fun component2 ()Ljava/util/Map;
+	public final fun copy (Ljava/util/Map;Ljava/util/Map;)Lmobi/giza/compose/managers/LocalShareSnapshot;
+	public static synthetic fun copy$default (Lmobi/giza/compose/managers/LocalShareSnapshot;Ljava/util/Map;Ljava/util/Map;ILjava/lang/Object;)Lmobi/giza/compose/managers/LocalShareSnapshot;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getHeldGenerations ()Ljava/util/Map;
+	public final fun getNonHolderGenerations ()Ljava/util/Map;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
 }
 
 public final class mobi/giza/compose/managers/MarmotEngine {
@@ -11290,6 +11769,39 @@ public abstract interface class mobi/giza/compose/managers/PayloadRetention {
 	public abstract fun isReleased (Lmobi/giza/compose/database/GizaDatabase;Lmobi/giza/compose/database/model/GiftWrapPayload;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 }
 
+public final class mobi/giza/compose/managers/PendingAnchorRemoteSigningItem {
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lmobi/giza/compose/managers/RemoteFrostSigningDecision;Ljava/lang/String;IJJ)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component10 ()I
+	public final fun component11 ()J
+	public final fun component12 ()J
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Ljava/lang/String;
+	public final fun component4 ()Ljava/lang/String;
+	public final fun component5 ()Ljava/lang/String;
+	public final fun component6 ()Ljava/lang/String;
+	public final fun component7 ()Ljava/lang/String;
+	public final fun component8 ()Lmobi/giza/compose/managers/RemoteFrostSigningDecision;
+	public final fun component9 ()Ljava/lang/String;
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lmobi/giza/compose/managers/RemoteFrostSigningDecision;Ljava/lang/String;IJJ)Lmobi/giza/compose/managers/PendingAnchorRemoteSigningItem;
+	public static synthetic fun copy$default (Lmobi/giza/compose/managers/PendingAnchorRemoteSigningItem;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lmobi/giza/compose/managers/RemoteFrostSigningDecision;Ljava/lang/String;IJJILjava/lang/Object;)Lmobi/giza/compose/managers/PendingAnchorRemoteSigningItem;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getChatRoomId ()Ljava/lang/String;
+	public final fun getDecision ()Lmobi/giza/compose/managers/RemoteFrostSigningDecision;
+	public final fun getDkgSessionId ()Ljava/lang/String;
+	public final fun getExpiresAt ()J
+	public final fun getItemCount ()I
+	public final fun getItemEventIdsDigest ()Ljava/lang/String;
+	public final fun getReceivedAt ()J
+	public final fun getRequestId ()Ljava/lang/String;
+	public final fun getRoomName ()Ljava/lang/String;
+	public final fun getSenderLabel ()Ljava/lang/String;
+	public final fun getSenderSlot ()Ljava/lang/String;
+	public final fun getSessionId ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
 public final class mobi/giza/compose/managers/PendingHistoryCapacity {
 	public fun <init> (IJ)V
 	public final fun component1 ()I
@@ -11387,6 +11899,20 @@ public final class mobi/giza/compose/managers/PendingSiblingWelcome {
 	public fun toString ()Ljava/lang/String;
 }
 
+public final class mobi/giza/compose/managers/PinnedDkgLeader {
+	public fun <init> (Ljava/lang/String;J)V
+	public synthetic fun <init> (Ljava/lang/String;JILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()J
+	public final fun copy (Ljava/lang/String;J)Lmobi/giza/compose/managers/PinnedDkgLeader;
+	public static synthetic fun copy$default (Lmobi/giza/compose/managers/PinnedDkgLeader;Ljava/lang/String;JILjava/lang/Object;)Lmobi/giza/compose/managers/PinnedDkgLeader;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getAnchorVersion ()J
+	public final fun getSlot ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
 public final class mobi/giza/compose/managers/PromotionManager {
 	public static final field INSTANCE Lmobi/giza/compose/managers/PromotionManager;
 	public final fun accept (Lmobi/giza/compose/database/GizaDatabase;Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/lang/String;[BLjava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -11439,6 +11965,74 @@ public final class mobi/giza/compose/managers/Quorum {
 	public final fun range (I)Lkotlin/ranges/IntRange;
 }
 
+public final class mobi/giza/compose/managers/RemoteFrostSigningDecision : java/lang/Enum {
+	public static final field APPROVE Lmobi/giza/compose/managers/RemoteFrostSigningDecision;
+	public static final field DECLINE Lmobi/giza/compose/managers/RemoteFrostSigningDecision;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lmobi/giza/compose/managers/RemoteFrostSigningDecision;
+	public static fun values ()[Lmobi/giza/compose/managers/RemoteFrostSigningDecision;
+}
+
+public final class mobi/giza/compose/managers/RemoteFrostSigningStatus : java/lang/Enum {
+	public static final field ANCHOR_OFFLINE Lmobi/giza/compose/managers/RemoteFrostSigningStatus;
+	public static final field AWAITING_ANCHOR_CONFIRMATION Lmobi/giza/compose/managers/RemoteFrostSigningStatus;
+	public static final field EXECUTED_APPROVED Lmobi/giza/compose/managers/RemoteFrostSigningStatus;
+	public static final field EXECUTED_DECLINED Lmobi/giza/compose/managers/RemoteFrostSigningStatus;
+	public static final field EXPIRED Lmobi/giza/compose/managers/RemoteFrostSigningStatus;
+	public static final field REJECTED_ALREADY_DECIDED Lmobi/giza/compose/managers/RemoteFrostSigningStatus;
+	public static final field REJECTED_BY_ANCHOR_USER Lmobi/giza/compose/managers/RemoteFrostSigningStatus;
+	public static final field REJECTED_DIGEST_MISMATCH Lmobi/giza/compose/managers/RemoteFrostSigningStatus;
+	public static final field REJECTED_EXPIRED Lmobi/giza/compose/managers/RemoteFrostSigningStatus;
+	public static final field REJECTED_NOT_CUSTODIAN Lmobi/giza/compose/managers/RemoteFrostSigningStatus;
+	public static final field REJECTED_POLICY Lmobi/giza/compose/managers/RemoteFrostSigningStatus;
+	public static final field REJECTED_REPLAY Lmobi/giza/compose/managers/RemoteFrostSigningStatus;
+	public static final field REJECTED_UNKNOWN_SESSION Lmobi/giza/compose/managers/RemoteFrostSigningStatus;
+	public static final field REJECTED_UNTRUSTED_SENDER Lmobi/giza/compose/managers/RemoteFrostSigningStatus;
+	public static final field SENT_AWAITING_ANCHOR Lmobi/giza/compose/managers/RemoteFrostSigningStatus;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public final fun isTerminal ()Z
+	public static fun valueOf (Ljava/lang/String;)Lmobi/giza/compose/managers/RemoteFrostSigningStatus;
+	public static fun values ()[Lmobi/giza/compose/managers/RemoteFrostSigningStatus;
+}
+
+public final class mobi/giza/compose/managers/RemoteSigningRequestItem {
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lmobi/giza/compose/managers/RemoteFrostSigningDecision;Ljava/lang/String;IJJLmobi/giza/compose/managers/RemoteFrostSigningStatus;Ljava/lang/String;J)V
+	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lmobi/giza/compose/managers/RemoteFrostSigningDecision;Ljava/lang/String;IJJLmobi/giza/compose/managers/RemoteFrostSigningStatus;Ljava/lang/String;JILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component10 ()J
+	public final fun component11 ()J
+	public final fun component12 ()Lmobi/giza/compose/managers/RemoteFrostSigningStatus;
+	public final fun component13 ()Ljava/lang/String;
+	public final fun component14 ()J
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Ljava/lang/String;
+	public final fun component4 ()Ljava/lang/String;
+	public final fun component5 ()Ljava/lang/String;
+	public final fun component6 ()Ljava/lang/String;
+	public final fun component7 ()Lmobi/giza/compose/managers/RemoteFrostSigningDecision;
+	public final fun component8 ()Ljava/lang/String;
+	public final fun component9 ()I
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lmobi/giza/compose/managers/RemoteFrostSigningDecision;Ljava/lang/String;IJJLmobi/giza/compose/managers/RemoteFrostSigningStatus;Ljava/lang/String;J)Lmobi/giza/compose/managers/RemoteSigningRequestItem;
+	public static synthetic fun copy$default (Lmobi/giza/compose/managers/RemoteSigningRequestItem;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lmobi/giza/compose/managers/RemoteFrostSigningDecision;Ljava/lang/String;IJJLmobi/giza/compose/managers/RemoteFrostSigningStatus;Ljava/lang/String;JILjava/lang/Object;)Lmobi/giza/compose/managers/RemoteSigningRequestItem;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getChatRoomId ()Ljava/lang/String;
+	public final fun getCreatedAt ()J
+	public final fun getDecision ()Lmobi/giza/compose/managers/RemoteFrostSigningDecision;
+	public final fun getDkgSessionId ()Ljava/lang/String;
+	public final fun getExpiresAt ()J
+	public final fun getItemCount ()I
+	public final fun getItemEventIdsDigest ()Ljava/lang/String;
+	public final fun getRequestId ()Ljava/lang/String;
+	public final fun getSessionId ()Ljava/lang/String;
+	public final fun getStatus ()Lmobi/giza/compose/managers/RemoteFrostSigningStatus;
+	public final fun getStatusDetail ()Ljava/lang/String;
+	public final fun getTargetCustodianSlot ()Ljava/lang/String;
+	public final fun getTargetDeviceLabel ()Ljava/lang/String;
+	public final fun getUpdatedAt ()J
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
 public final class mobi/giza/compose/managers/RoomAdmins {
 	public static final field Companion Lmobi/giza/compose/managers/RoomAdmins$Companion;
 	public fun <init> (Ljava/util/Set;Z)V
@@ -11485,6 +12079,23 @@ public final class mobi/giza/compose/managers/RoomPublishObligationStore : com/v
 	public fun loadGates (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun save (Ljava/lang/String;[BLkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun saveGate (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
+public final class mobi/giza/compose/managers/RosterDevice {
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;ZZ)V
+	public final fun component1 ()Ljava/lang/String;
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Z
+	public final fun component4 ()Z
+	public final fun copy (Ljava/lang/String;Ljava/lang/String;ZZ)Lmobi/giza/compose/managers/RosterDevice;
+	public static synthetic fun copy$default (Lmobi/giza/compose/managers/RosterDevice;Ljava/lang/String;Ljava/lang/String;ZZILjava/lang/Object;)Lmobi/giza/compose/managers/RosterDevice;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getLabel ()Ljava/lang/String;
+	public final fun getSlot ()Ljava/lang/String;
+	public fun hashCode ()I
+	public final fun isActive ()Z
+	public final fun isEligible ()Z
+	public fun toString ()Ljava/lang/String;
 }
 
 public abstract interface class mobi/giza/compose/managers/RotationHold {
@@ -11698,6 +12309,7 @@ public final class mobi/giza/compose/managers/ShareRefreshManager$Progress$Step 
 
 public final class mobi/giza/compose/managers/ShareRepairManager {
 	public static final field INSTANCE Lmobi/giza/compose/managers/ShareRepairManager;
+	public final fun abandon (Lmobi/giza/compose/database/GizaDatabase;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun approve (Lmobi/giza/compose/database/GizaDatabase;Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/lang/String;[BLkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun isAwaitingApproval (Lmobi/giza/compose/database/GizaDatabase;Lmobi/giza/compose/database/model/ShareRepairSession;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun processRepairPayload (Lmobi/giza/compose/database/GizaDatabase;Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lcom/vitorpamplona/quartz/nip01Core/core/Event;Ljava/lang/String;[BLkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -12958,8 +13570,11 @@ public final class mobi/giza/compose/nostr/ChatThreads {
 	public final fun assembleThreadTags (Ljava/lang/String;)[[Ljava/lang/String;
 	public final fun canStartThread (ZLmobi/giza/compose/database/model/ChatMessage;)Z
 	public final fun extractThreadRootEventId ([[Ljava/lang/String;)Ljava/lang/String;
+	public final fun getATTACHABLE_TYPES ()Ljava/util/Set;
+	public final fun getNON_REPLY_TYPES ()Ljava/util/Set;
 	public final fun normalizeEventIdOrNull (Ljava/lang/String;)Ljava/lang/String;
 	public final fun partitionTranscript (Ljava/util/List;)Lmobi/giza/compose/nostr/ChatThreads$PartitionedTranscript;
+	public final fun threadFrom (Ljava/lang/String;Ljava/util/List;)Lmobi/giza/compose/nostr/ChatThreads$ThreadData;
 }
 
 public final class mobi/giza/compose/nostr/ChatThreads$PartitionedTranscript {
@@ -12988,6 +13603,22 @@ public final class mobi/giza/compose/nostr/ChatThreads$ThreadData {
 	public final fun getReplies ()Ljava/util/List;
 	public final fun getReplyCount ()I
 	public final fun getRoot ()Lmobi/giza/compose/database/model/intermdiate/LocalChatMessage;
+	public fun hashCode ()I
+	public final fun summary ()Lmobi/giza/compose/nostr/ChatThreads$ThreadSummary;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/nostr/ChatThreads$ThreadSummary {
+	public fun <init> (IILkotlin/time/Instant;)V
+	public final fun component1 ()I
+	public final fun component2 ()I
+	public final fun component3 ()Lkotlin/time/Instant;
+	public final fun copy (IILkotlin/time/Instant;)Lmobi/giza/compose/nostr/ChatThreads$ThreadSummary;
+	public static synthetic fun copy$default (Lmobi/giza/compose/nostr/ChatThreads$ThreadSummary;IILkotlin/time/Instant;ILjava/lang/Object;)Lmobi/giza/compose/nostr/ChatThreads$ThreadSummary;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getLastReplyAt ()Lkotlin/time/Instant;
+	public final fun getNoticeCount ()I
+	public final fun getReplyCount ()I
 	public fun hashCode ()I
 	public fun toString ()Ljava/lang/String;
 }
@@ -16519,6 +17150,7 @@ public abstract interface class mobi/giza/compose/repository/ChatRepository {
 	public abstract fun demoteMember (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun disbandChatRoom (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun findDirectMessageRoom (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun findQuotedMessage (Ljava/lang/String;Ljava/lang/Long;Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun finishFoundingInvite (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun finishFoundingInvite (Lmobi/giza/compose/database/model/DkgSession;Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun flushDeliveryReceipts (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -16528,6 +17160,7 @@ public abstract interface class mobi/giza/compose/repository/ChatRepository {
 	public abstract fun getChatMessageRelayForPublicKey (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun getChatRoomByIdentifier (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun getChatRoomListByPublicKey (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun getChatRoomSummaryListByPublicKey (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun getDmRelaysForPublicKey (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun getMarmotKeyPackageForPublicKey (Ljava/lang/String;Lmobi/giza/compose/nostr/MarmotProfile;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun getMarmotKeyPackageForPublicKey$default (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;Lmobi/giza/compose/nostr/MarmotProfile;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
@@ -16549,13 +17182,15 @@ public abstract interface class mobi/giza/compose/repository/ChatRepository {
 	public fun markChatRoomRead (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun memberActionOptions (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun memberConfederations (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun observeApprovalLines (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public fun observeBlossomServersOf (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public fun observeChatAttachments (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
-	public abstract fun observeChatMessageListByChatRoomId (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun observeChatMessageListByChatRoomId (Ljava/lang/String;ILkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun observeChatMessageRelayListAuthors (Ljava/util/List;)Lkotlinx/coroutines/flow/Flow;
 	public fun observeChatPreferences (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public fun observeChatReactionsByChatRoomId (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public abstract fun observeChatRoomListByPublicKey (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun observeChatRoomSummaryListByPublicKey (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun observeDmRelaysForPublicKey (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public fun observeMarmotKeyPackageById (Ljava/lang/String;Ljava/lang/String;Lmobi/giza/compose/nostr/MarmotProfile;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun observeMarmotKeyPackageById$default (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;Ljava/lang/String;Lmobi/giza/compose/nostr/MarmotProfile;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
@@ -16565,6 +17200,8 @@ public abstract interface class mobi/giza/compose/repository/ChatRepository {
 	public fun observeOldestOwedDeliveryReceipt (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public fun observePendingPromotion (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public abstract fun observeSharesInputs (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
+	public fun observeThread (Ljava/lang/String;Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
+	public fun observeThreadSummaries (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public fun observeUnreadCounts (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public abstract fun observeUnsealedGiftWrapPayloads (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun parentsOf (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -16624,7 +17261,9 @@ public final class mobi/giza/compose/repository/ChatRepository$DefaultImpls {
 	public static synthetic fun createMlsDirectMessage$default (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lmobi/giza/compose/database/model/MarmotKeyPackage;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public static synthetic fun createNip17ChatRoom$default (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;Ljava/util/List;Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public static fun deleteNoteToSelf (Lmobi/giza/compose/repository/ChatRepository;Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lmobi/giza/compose/database/model/ChatMessage;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static fun findQuotedMessage (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;Ljava/lang/Long;Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static fun flushDeliveryReceipts (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static fun getChatRoomSummaryListByPublicKey (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static fun getDmRelaysForPublicKey (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun getMarmotKeyPackageForPublicKey$default (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;Lmobi/giza/compose/nostr/MarmotProfile;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public static fun getPublicKeysWithMarmotKeyPackage (Lmobi/giza/compose/repository/ChatRepository;Lmobi/giza/compose/nostr/MarmotProfile;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -16634,11 +17273,13 @@ public final class mobi/giza/compose/repository/ChatRepository$DefaultImpls {
 	public static fun inboxSummary (Lmobi/giza/compose/repository/ChatRepository;Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static fun markChatRoomRead (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static fun memberConfederations (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static fun observeApprovalLines (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public static fun observeBlossomServersOf (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public static fun observeChatAttachments (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public static fun observeChatMessageRelayListAuthors (Lmobi/giza/compose/repository/ChatRepository;Ljava/util/List;)Lkotlinx/coroutines/flow/Flow;
 	public static fun observeChatPreferences (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public static fun observeChatReactionsByChatRoomId (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
+	public static fun observeChatRoomSummaryListByPublicKey (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static fun observeDmRelaysForPublicKey (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public static fun observeMarmotKeyPackageById (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;Ljava/lang/String;Lmobi/giza/compose/nostr/MarmotProfile;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun observeMarmotKeyPackageById$default (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;Ljava/lang/String;Lmobi/giza/compose/nostr/MarmotProfile;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
@@ -16646,6 +17287,8 @@ public final class mobi/giza/compose/repository/ChatRepository$DefaultImpls {
 	public static fun observeNip17RumorAliasesByChatRoomId (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public static fun observeOldestOwedDeliveryReceipt (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public static fun observePendingPromotion (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
+	public static fun observeThread (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
+	public static fun observeThreadSummaries (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public static fun observeUnreadCounts (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public static fun proposeAsConfederation (Lmobi/giza/compose/repository/ChatRepository;Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/lang/String;I[[Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static fun requestBlossomServerList (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -16752,6 +17395,9 @@ public abstract interface class mobi/giza/compose/repository/DkgRepository {
 	public abstract fun abandon (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun adoptGroupKeyState (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun approve (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/lang/String;Lmobi/giza/compose/database/model/types/DkgApprovalStep;[BLkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun canAbandonCeremony (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun ceremonyLeadership (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun ceremonyLeadership$default (Lmobi/giza/compose/repository/DkgRepository;Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public abstract fun getOwnSessionsAmong (Ljava/util/Set;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun observeBirthCertificate (Ljava/lang/String;Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public abstract fun observeMessages (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
@@ -16776,6 +17422,9 @@ public final class mobi/giza/compose/repository/DkgRepository$Companion {
 }
 
 public final class mobi/giza/compose/repository/DkgRepository$DefaultImpls {
+	public static fun canAbandonCeremony (Lmobi/giza/compose/repository/DkgRepository;Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static fun ceremonyLeadership (Lmobi/giza/compose/repository/DkgRepository;Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun ceremonyLeadership$default (Lmobi/giza/compose/repository/DkgRepository;Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public static fun observeSigningMessages (Lmobi/giza/compose/repository/DkgRepository;Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public static synthetic fun proposeRitual$default (Lmobi/giza/compose/repository/DkgRepository;Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/lang/String;[BILjava/lang/String;Ljava/util/Set;Ljava/lang/String;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public static fun signingMembersOwing (Lmobi/giza/compose/repository/DkgRepository;Lmobi/giza/compose/database/model/FrostSigningSession;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -17503,8 +18152,8 @@ public final class mobi/giza/compose/repository/model/RotationPreview {
 
 public final class mobi/giza/compose/repository/model/SharesSummary {
 	public static final field Companion Lmobi/giza/compose/repository/model/SharesSummary$Companion;
-	public fun <init> (ILjava/util/List;Ljava/util/List;Lmobi/giza/compose/repository/model/SharesSummary$Rotation;ZLmobi/giza/compose/repository/model/SharesSummary$Running;Ljava/lang/String;)V
-	public synthetic fun <init> (ILjava/util/List;Ljava/util/List;Lmobi/giza/compose/repository/model/SharesSummary$Rotation;ZLmobi/giza/compose/repository/model/SharesSummary$Running;Ljava/lang/String;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (ILjava/util/List;Ljava/util/List;Lmobi/giza/compose/repository/model/SharesSummary$Rotation;ZLmobi/giza/compose/repository/model/SharesSummary$Running;Ljava/lang/String;ZLjava/lang/String;)V
+	public synthetic fun <init> (ILjava/util/List;Ljava/util/List;Lmobi/giza/compose/repository/model/SharesSummary$Rotation;ZLmobi/giza/compose/repository/model/SharesSummary$Running;Ljava/lang/String;ZLjava/lang/String;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun component1 ()I
 	public final fun component2 ()Ljava/util/List;
 	public final fun component3 ()Ljava/util/List;
@@ -17512,17 +18161,21 @@ public final class mobi/giza/compose/repository/model/SharesSummary {
 	public final fun component5 ()Z
 	public final fun component6 ()Lmobi/giza/compose/repository/model/SharesSummary$Running;
 	public final fun component7 ()Ljava/lang/String;
-	public final fun copy (ILjava/util/List;Ljava/util/List;Lmobi/giza/compose/repository/model/SharesSummary$Rotation;ZLmobi/giza/compose/repository/model/SharesSummary$Running;Ljava/lang/String;)Lmobi/giza/compose/repository/model/SharesSummary;
-	public static synthetic fun copy$default (Lmobi/giza/compose/repository/model/SharesSummary;ILjava/util/List;Ljava/util/List;Lmobi/giza/compose/repository/model/SharesSummary$Rotation;ZLmobi/giza/compose/repository/model/SharesSummary$Running;Ljava/lang/String;ILjava/lang/Object;)Lmobi/giza/compose/repository/model/SharesSummary;
+	public final fun component8 ()Z
+	public final fun component9 ()Ljava/lang/String;
+	public final fun copy (ILjava/util/List;Ljava/util/List;Lmobi/giza/compose/repository/model/SharesSummary$Rotation;ZLmobi/giza/compose/repository/model/SharesSummary$Running;Ljava/lang/String;ZLjava/lang/String;)Lmobi/giza/compose/repository/model/SharesSummary;
+	public static synthetic fun copy$default (Lmobi/giza/compose/repository/model/SharesSummary;ILjava/util/List;Ljava/util/List;Lmobi/giza/compose/repository/model/SharesSummary$Rotation;ZLmobi/giza/compose/repository/model/SharesSummary$Running;Ljava/lang/String;ZLjava/lang/String;ILjava/lang/Object;)Lmobi/giza/compose/repository/model/SharesSummary;
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getCanAskToBeRepaired ()Z
 	public final fun getGeneration ()I
+	public final fun getHandledOnDeviceLabel ()Ljava/lang/String;
 	public final fun getLastFailure ()Ljava/lang/String;
 	public final fun getMembers ()Ljava/util/List;
 	public final fun getPending ()Ljava/util/List;
 	public final fun getRotation ()Lmobi/giza/compose/repository/model/SharesSummary$Rotation;
 	public final fun getRunning ()Lmobi/giza/compose/repository/model/SharesSummary$Running;
 	public fun hashCode ()I
+	public final fun isPassiveDevice ()Z
 	public fun toString ()Ljava/lang/String;
 }
 
@@ -17793,7 +18446,9 @@ public final class mobi/giza/compose/security/LoadedDatabaseDek {
 }
 
 public final class mobi/giza/compose/security/LocalAuthorizationAction : java/lang/Enum {
+	public static final field ALLOW_REMOTE_SIGNING Lmobi/giza/compose/security/LocalAuthorizationAction;
 	public static final field APPROVE_LINK Lmobi/giza/compose/security/LocalAuthorizationAction;
+	public static final field CONFIRM_REMOTE_SIGNING Lmobi/giza/compose/security/LocalAuthorizationAction;
 	public static final field REMOVE_DEVICE Lmobi/giza/compose/security/LocalAuthorizationAction;
 	public static final field START_LINKING Lmobi/giza/compose/security/LocalAuthorizationAction;
 	public static fun getEntries ()Lkotlin/enums/EnumEntries;

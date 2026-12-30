@@ -475,10 +475,48 @@ note. Porting is not the default:
 | Mantra change | proposal |
 |---|---|
 | two local profiles in one group, membership as a row (schema 23, 25), refusing a welcome another profile holds | **port.** [multiple-profiles.md](./multiple-profiles.md) names this collision and calls keying a room by `(id, userPublicKey)` the real fix. Mantra built it. It is the largest port in the plan, a migration of every table that references a room, and it gets its own plan |
-| subgroups with several parents, adoption, `subgroupFor` | port the several-parents model, and keep `subgroupFor` as Mantra's own tag through `claim`. **Lineage ported** (`lib/subgroup-lineage`, schema 75): a key state writes and reads every parent as paired, repeated `parent_group`/`birth_certificate` tags sorted by parent id, so an older build still reads a true first pair; `GroupKeyStateParent` holds them, `GroupKeyStateDao.replace` rewrites them with the state, and a rotation (`generationTemplate`) re-signs every pair instead of dropping all but one. `MIGRATION_74_75` copies each row's one parent and drops the two columns and `ChatRoom.parentChatRoomId`; a legacy import carries a pre-75 host's pair across. Adoption, acceptance and disavowal are the next slice |
+| subgroups with several parents, adoption, `subgroupFor` | port the several-parents model, and keep `subgroupFor` as Mantra's own tag through `claim`. **Lineage ported** (`lib/subgroup-lineage`, schema 76): a key state writes and reads every parent as paired, repeated `parent_group`/`birth_certificate` tags sorted by parent id, so an older build still reads a true first pair; `GroupKeyStateParent` holds them, `GroupKeyStateDao.replace` rewrites them with the state, and a rotation (`generationTemplate`) re-signs every pair instead of dropping all but one. `MIGRATION_75_76` copies each row's one parent and drops the two columns and `ChatRoom.parentChatRoomId`; a legacy import carries a pre-76 host's pair across. Adoption, acceptance and disavowal are the next slice |
 | FROST proposal size, one transcript line per wave | compare with Giza's current code, and port what is still missing |
 | DKG ritual rows per profile (schema 22) | very likely covered by Giza's multiple-profiles work. Confirm it |
 | iOS Darwin engine, Room constructor without reflection | Giza has both |
+
+**9a as decided** (2026-12-29, against `origin/giza` 9562ba1a at schema 74 and Mantra `mantra` 314eed6d):
+
+| Mantra change | Giza today | decision | why |
+|---|---|---|---|
+| two local profiles in one group (Mantra's v24 → 26) | one `ChatRoom` row per group, so a Welcome for a room another profile holds is ignored without a word (`NostrDao`'s welcome branch) | **port, by its own plan: [two-profiles-in-one-group.md](./two-profiles-in-one-group.md)**, agreed 2026-12-29. Mantra did not re-key the room. It split a `ChatRoomMembership` row out of it, and Giza does the same. Slice 0, a loud refusal until then, now | 21 of the 28 tables with a foreign key to a room carry no owner, and most of them hold the group's work, so they need none. Mantra's import lands on the split as it is |
+| DKG ritual rows per profile (Mantra's "schema 22", `3c8489ad`) | **not covered**: `DkgSession`'s key is the wire id alone, and `ChillDkgRitualManager` hands a second local participant the first one's row, host key, randomness and share | **port, as slice 1 of that plan**, widened: `FrostSigningSession`, `ShareRefreshSession`, `ShareRepairSession` and `InboxKeyCeremony` have the same flaw, which Mantra did not fix | the plan expected Giza's multiple-profiles work to cover it. It does not. That work made several profiles possible, not two in one session |
+| subgroups with several parents, adoption | one parent, read from the first `parent_group` tag. Rotation (`generationTemplate`) rebuilds the key state from that one parent, so a Giza member rotating a two-parent child drops the other parents on every Mantra device | **port** the lineage (paired repeated tags on the key state, a `GroupKeyStateParent` table) as its own PR with a schema step; adoption, acceptance and disavowal after it | the rotation drop is data loss in a mixed group, so it lands before Mantra adopts. Old builds read the first pair, which is why Mantra wrote pairs |
+| — (found on the way) | a group's certificate naming itself as its own subgroup is filed and listed, a gap Mantra also had and fixed | **ported**: `lib/subgroup-self-parent`, refused in `SubgroupBirthCertificateEvent.certifies`, which every reader goes through | a guard with no schema |
+| `subgroupFor` | none | **stays Mantra's**, through a generic origin `(kind, id)` the library carries on a ritual and its birth certificate, without reading it. Not `claim` | `claim` is per kind, but `subgroupFor` is a tag on the library's own kinds (30329 and the ritual proposal), and it needs to be kept between the two steps |
+| FROST proposal size (`dbc79406`) | a count cap (64), no byte cap | **ported**: `lib/frost-proposal-bytes`. Proposing is capped at the chronicle page's 48 KiB, measured as it travels (escaped); arrival at 64 KiB, the Marmot decoder's own bound | Mantra's 64 KiB raw is over the bound an MDK peer holds a payload to, which is why the chronicle went to 48. Arrival stays at the decoder's bound so that an older build's proposal that decoded is not refused, splitting the group |
+| one transcript line per wave (`226653d2`) | one line per signed event, so a batch of posts files N identical lines | **ported**: `lib/frost-wave-lines`. A kind that repeats in a batch files no line of its own, and the session's completion line speaks for it | a library batch of one kind already shows it, and so will any host's |
+| iOS Darwin engine (`e6c3c8a2`) | in `giza-core` since Curare's `b9140c6a`, and media goes through Darwin too | nothing to port | |
+| Room constructor without reflection (`73b2c8ae`) | `@ConstructedBy(GizaDatabaseConstructor)` since `987df2c8` | nothing to port | |
+
+**9c needs more seams than Curare's lists did**, and they come before Mantra adopts, each as its own
+small library PR on the #200–#203 stack. Curare's lists are a projection of what the group signed,
+read through `ChatRepository.groupSignedEvents`. Mantra's documents also have:
+
+| need | why Curare did without it | proposed seam |
+|---|---|---|
+| member submissions: a member's unsigned `SubmissionEvent` with its payload, in the room for the group to take up | Curare's members only propose, through FROST | **built**, `lib/host-received`: `HostKind.received(event, room, sender)`, asked for a member's own event of a claimed kind, never the group's signature |
+| a chronicle of the documents for a member who joins late | Curare has none | **built**, `lib/host-chronicle-kinds`: `GizaExtensions.chronicle`, host kinds in apply order, carried by `ChronicleKinds` |
+| rows written as a signed document arrives, in `MantraDatabase` (D4) | Curare reads its rows straight off `GroupSignedEvent` | none, if Mantra projects its 16 tables from `groupSignedEvents` and the submissions; a change notice per room (`ChatRepository.observeGroupSignedEvents`) if reading on demand proves too slow |
+| `subgroupFor` | — | the generic origin above |
+
+**Mantra's integration branch.** `claude/giza-kmp-integration-plan-9ddbe1` in Mantra (its
+`docs/giza-to-mantra.md`) replayed 479 of Giza's commits into Mantra, Phases 0–16, at its schema 52,
+keeping the documents and the membership rows. It is neither merged nor released. What it settles here:
+
+- 9c starts from its document code, which already speaks the engine's API, rather than from `mantra`'s;
+- two profiles in one group: its `MembershipMlsGroupStateStore`, and the sender ratchet keyed
+  `(chatRoomId, userPublicKey)` with a two-profile test, are slices 2–3 done once on Giza's engine;
+- 9e: its fixture of a version-2 blob, which passes here too (below).
+
+Its D1 (2026-12-22) put Mantra's project kinds at 30404–30406. That is inside the library's band
+30370–30439, which no host can claim, so 9b's mapping stands: 30530–30532. 30404–30406 never left
+development devices.
 
 **9b. Kinds (D8).** NIP-30303 moves out of the library's bands, because 30330 is FROST's `DECLINE`
 and 30310–30312 are DKG's, to a band of its own: 30500–30599 is clear of all four apps (docs/kind-registry.md). Mantra reads both the old and the new numbers for one release, and tells
@@ -502,6 +540,27 @@ people affected are told before they update, not after.
 
 **Checks:** as Phase 8. Add a Mantra project signed by a group before the update, which is still
 readable after it, and a translation proposed after it, which signs under the new kind.
+
+### Phase 9 checks
+
+| check | state |
+|---|---|
+| each 9a row has a decision and a reason | passed: the table above |
+| the multiple-profiles port has its own plan | written and agreed 2026-12-29: [two-profiles-in-one-group.md](./two-profiles-in-one-group.md), the split, with slice 0 now |
+| each confirmed small port lands with a test that failed first | passed: `lib/frost-proposal-bytes` (two tests failed with the checks taken out; a control passed), `lib/frost-wave-lines` (3 lines where 0 were expected), `lib/subgroup-self-parent` (a self-certificate was filed) |
+| the library after each port | passed on each branch: `giza-core` 3,116–3,119 run (4 skipped), `giza-ui` 835, `composeApp` 15, 0 failed; `checkKotlinAbi`, Android compiles, layer, brand and wallet audits |
+| 9d: Kotlin 2.5.0, Compose MP 1.12.2, AGP 9.5.1 in Mantra, one commit each | passed on Mantra `claude/phase9-adopt-giza`: `jvmTest` 1,298 run, 0 failed after each (the baseline at 314eed6d is 1,298); Android compiles; m3-audit within budget; `lightning-kmp-app` at the library's 3ca351af, its library's 173 tests passing |
+| 9d: quartz onto the Magpie cohort | measured, not ported, as in Curare: quartz 2.38.0 breaks 111 `quartz.marmot` import lines in 35 files, which adoption deletes; about 25 lines of event classes that moved artifacts (NIP-17 relay lists, NIP-59 seals, zaps, long-form, NIP-51, NIP-28); and three utilities now in crypto-kmp |
+| 9b: the mapping | agreed 2026-12-29 (every kind up by 200, to 30500–30512 and 30530–30532) and committed on Mantra `claude/phase9b-kind-band` (96f598a2, Mantra's `docs/nip30303-kind-band.md`): 1,308 tests, 0 failed |
+| 9c's library seams | built on a stack over #200–#203: `lib/host-chronicle-kinds`, `lib/host-received`. At its tip `giza-core` 3,137 run (4 skipped), `giza-ui` 841, `composeApp` 15, 0 failed; `checkKotlinAbi`, Android compiles, m3Audit, layer, brand and wallet audits. The generic subgroup origin is not built |
+| 9e: a Mantra MLS state (quartz 1.14.0, version 2) under the library's mls-kmp 1.7.0 | passed in `MlsGroupStateCompatibilityTest` (`lib/mantra-v2-blob`), from Mantra's own fixture: it decodes, restores under `MarmotGroupPolicy` and re-saves, so the import keeps every group and marks none for rejoin. A real install's history **needs a device** |
+| Mantra builds on the library | passed on Mantra `claude/phase9-adopt-giza`: giza-kmp pinned at 25292c56 (the seam stack); Mantra's engine and screens deleted; `MantraHost` keeps every on-wire and on-disk name. JVM and Android compile; `m3Audit` and `librarySyncAudit` pass |
+| 9c: the documents as a host feature | passed: a `MantraDatabase` of Mantra's own (15 tables, `mantra-documents.db`, no foreign key to the library); the engine's apply arms reached through `HostKind.line` and `received`; 16 current and 10 old kinds claimed outside the library's bands, in chronicle order; then the helpers, the dialect catalogue and the fifteen screens as host destinations, with projects in the bar and filekit for uploads. `DocumentsJvmTest` drives `ChatMessage.applyInnerEvent` with Mantra's extensions (10 tests, all failing on the library alone). Mantra's `jvmTest` 293 run, 0 failed. The subgroup-origin UI waits on the generic origin seam. A chapter's limit is now the chronicle page (48 KiB, where Mantra had 64), so a forty-paragraph chapter fits 16 KiB |
+| 9e: the import | passed in `MantraLegacyImportJvmTest` (7) on a v26 file from Mantra's schema with a real quartz 1.14.0 blob. Mantra's v26 is reshaped on a copy first: its `ChatRoomMembership` folded back onto `ChatRoom` (a second local profile's counted, not imported, until two-profiles slice 2), `isUserMessage` from `senderIdentity`, one parent of several, and an MLS state that will not open cleared so the group is rejoined with its history. The documents go to `MantraDatabase`. A real install **needs a device** |
+| 9f: the wallet | passed in `MantraWalletJvmTest` (5): `MantraWallet` follows the active profile through `SeedAccess`, as Curare's |
+| a Mantra project signed before the update is still readable after it | passed in `ProjectApplyJvmTest` on `claude/phase9b-kind-band` (a project signed under 30330 is still a project); **needs devices** across the update |
+| a translation proposed after the update signs under the new kind | **needs devices**; the builders write only the new numbers (`DocumentKindsTest`) |
+| everything Phase 8's checks needed a device or a Mac for | **needs a device**, as there |
 
 ### Phase 10 — steady state
 

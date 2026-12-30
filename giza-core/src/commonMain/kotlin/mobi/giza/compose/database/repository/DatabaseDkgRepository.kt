@@ -12,7 +12,9 @@ import mobi.giza.compose.database.model.GroupSignedEvent
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.database.model.intermdiate.LocalFrostSigningSession
 import mobi.giza.compose.database.model.types.DkgApprovalStep
+import mobi.giza.compose.managers.CeremonyLeadership
 import mobi.giza.compose.managers.ChillDkgRitualManager
+import mobi.giza.compose.managers.DeviceCeremonyLeadership
 import mobi.giza.compose.managers.FrostSigningManager
 import mobi.giza.compose.managers.GroupKeyStateManager
 import mobi.giza.compose.managers.SubgroupManager
@@ -94,6 +96,16 @@ class DatabaseDkgRepository(
 
     override suspend fun pendingApproval(session: DkgSession): DkgApprovalStep? =
         ChillDkgRitualManager.pendingApproval(database, session)
+
+    override suspend fun ceremonyLeadership(
+        userPublicKey: HexKey,
+        dkgSessionId: String?,
+    ): CeremonyLeadership = DeviceCeremonyLeadership.resolveForDkg(database, userPublicKey, dkgSessionId)
+
+    override suspend fun canAbandonCeremony(
+        userPublicKey: HexKey,
+        dkgSessionId: String,
+    ): Boolean = DeviceCeremonyLeadership.canAbandonDkg(database, userPublicKey, dkgSessionId)
 
     override suspend fun proposeGroupKeyState(
         localChatRoom: LocalChatRoom,

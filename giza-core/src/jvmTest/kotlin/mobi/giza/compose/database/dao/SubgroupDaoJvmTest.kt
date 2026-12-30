@@ -22,7 +22,7 @@ import mobi.giza.compose.database.model.Profile
 import mobi.giza.compose.database.model.types.DkgRitualStage
 
 /**
- * What schema 75 has to survive, and the two things it must refuse to do.
+ * What schema 76 has to survive, and the two things it must refuse to do.
  *
  * A room's parentage is a table now rather than two nullable columns, because a
  * key state can name more than one group -- Mantra founds a subgroup with one and

@@ -93,6 +93,7 @@ import kotlinx.coroutines.yield
 import mobi.giza.compose.database.GENESIS_AT
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
+import mobi.giza.compose.database.cancelAndJoin
 import mobi.giza.compose.database.dao.currentProfileKeyPackageEventFor
 import mobi.giza.compose.database.model.ChatRoom
 import mobi.giza.compose.database.model.Confederation
@@ -123,6 +124,9 @@ import okio.Path.Companion.toPath
 class SiblingRoomMaterializerAndAccountDevicesJvmTest {
     private val databases = mutableListOf<GizaDatabase>()
 
+    /** The scopes of [Device] engines no test passed one for: joined before their databases close. */
+    private val engineScopes = mutableListOf<CoroutineScope>()
+
     /**
      * Also called before a test deletes the directory a file-backed [Device] keeps its database in.
      * A database still open there runs Room's invalidation refresh after its next write, and the
@@ -132,6 +136,8 @@ class SiblingRoomMaterializerAndAccountDevicesJvmTest {
      */
     @AfterTest
     fun closeDatabases() {
+        runBlocking { engineScopes.forEach { it.cancelAndJoin() } }
+        engineScopes.clear()
         databases.forEach { it.close() }
         databases.clear()
     }
@@ -150,6 +156,8 @@ class SiblingRoomMaterializerAndAccountDevicesJvmTest {
         } else {
             getRoomDatabase(Room.inMemoryDatabaseBuilder<GizaDatabase>())
         }.also { databases += it }
+        private val ownEngineScope: CoroutineScope? =
+            if (engineScope == null) CoroutineScope(SupervisorJob() + Dispatchers.Default).also { engineScopes += it } else null
         val owner: HexKey = keys.pubKey.toHexKey()
         val acked = mutableListOf<Event>()
         lateinit var manager: MarmotManager
@@ -163,7 +171,7 @@ class SiblingRoomMaterializerAndAccountDevicesJvmTest {
                 factory = { dbInstance ->
                     var selfEngine: MarmotEngine? = null
                     activeCheck = { selfEngine?.isActive ?: true }
-                    val constructorScope = engineScope ?: CoroutineScope(SupervisorJob() + Dispatchers.Default)
+                    val constructorScope = engineScope ?: checkNotNull(ownEngineScope)
                     MarmotEngine(
                         database = dbInstance,
                         scope = constructorScope,
@@ -191,6 +199,12 @@ class SiblingRoomMaterializerAndAccountDevicesJvmTest {
         val router = DeviceGroupRouter(engine, db, manager.publisher, stores) { now }
         val chatRepository = DatabaseChatRepository(db, CoroutineScope(Dispatchers.Default))
         val marmotRepository = DatabaseMarmotRepository(db, CoroutineScope(Dispatchers.Default), keyPackageClientName = mobi.giza.compose.TestHost.keyPackageClientName)
+
+        /** Joins this device's own engine scope, then closes its database: `db.close()` alone races the engine. */
+        suspend fun close() {
+            ownEngineScope?.cancelAndJoin()
+            db.close()
+        }
 
         suspend fun boot(name: String = "Device") {
             val profileEventId = owner.take(32).padEnd(64, 'c')
@@ -1046,7 +1060,7 @@ class SiblingRoomMaterializerAndAccountDevicesJvmTest {
             // 2. Cold reopened engine that has NOT called ensureRestored() yet still stamps 0x800f device tag!
             val carol = KeyPair()
             val carolHex = carol.pubKey.toHexKey()
-            a.db.close()
+            a.close()
             databases.remove(a.db)
 
             val coldReopened = Device(account, dbDir = coldDir)
@@ -1849,7 +1863,7 @@ class SiblingRoomMaterializerAndAccountDevicesJvmTest {
             assertEquals(1, a.stores.loadPendingSiblingWelcomes().size)
 
             // Cold restart A and clear the transient failure: ensureRestored().flushPendingSiblingWelcomes() recovers & clears!
-            a.db.close()
+            a.close()
             databases.remove(a.db)
             val aRestarted = Device(account, dbDir = dbDirA)
             failMaterialize = false
@@ -2257,7 +2271,7 @@ class SiblingRoomMaterializerAndAccountDevicesJvmTest {
             assertEquals(DeviceGroupRouteOutcome.CONSUMED, a.router.onGroupEventOutcome(commitEvent))
 
             // Cold restart A onto dbDirA -> epochClaims is empty; both continuations MUST complete!
-            a.db.close()
+            a.close()
             databases.remove(a.db)
             val aRestarted = Device(account, dbDir = dbDirA).also { it.boot("Laptop") }
 
@@ -2396,7 +2410,7 @@ class SiblingRoomMaterializerAndAccountDevicesJvmTest {
             assertEquals(DeviceGroupRouteOutcome.CONSUMED, a.router.onGroupEventOutcome(commitEvent))
 
             // Cold restart A onto dbDirA -> volatile epochClaims is empty, group is at E + 1.
-            a.db.close()
+            a.close()
             databases.remove(a.db)
             val aRestarted = Device(account, dbDir = dbDirA).also { it.boot("Laptop") }
 
@@ -2494,7 +2508,7 @@ class SiblingRoomMaterializerAndAccountDevicesJvmTest {
 
             // Cold restart A onto dbDirA with failure cleared; ensureRestored() drains PENDING_APP_EVENTS without tick().
             a.engine.cancelForWipe()
-            a.db.close()
+            a.close()
             databases.remove(a.db)
             failDispatch = false
             val aRestarted = Device(account, dbDir = dbDirA)
@@ -2682,7 +2696,7 @@ class SiblingRoomMaterializerAndAccountDevicesJvmTest {
 
             // First cold restart of A onto dbDirA -> MarmotDeviceGroupManager.epochClaims is empty.
             a.engine.cancelForWipe()
-            a.db.close()
+            a.close()
             databases.remove(a.db)
             val aRestarted1 = Device(account, now = baseNow, dbDir = dbDirA).also { it.boot("Laptop") }
 
@@ -2700,7 +2714,7 @@ class SiblingRoomMaterializerAndAccountDevicesJvmTest {
 
             // Second cold restart of A -> ensureRestored() ALONE (without tick()) remaps to live leaf and applies handoff!
             aRestarted1.engine.cancelForWipe()
-            aRestarted1.db.close()
+            aRestarted1.close()
             databases.remove(aRestarted1.db)
             val aRestarted2 = Device(account, now = TimeUtils.now(), dbDir = dbDirA)
             aRestarted2.engine.ensureRestored()
@@ -2789,7 +2803,7 @@ class SiblingRoomMaterializerAndAccountDevicesJvmTest {
 
             // Cold restart A and inject a loadEpochLeafSlots failure BEFORE hydration occurs.
             a.engine.cancelForWipe()
-            a.db.close()
+            a.close()
             databases.remove(a.db)
             val aRestarted = Device(account, dbDir = dbDirA)
             aRestarted.engine.ensureRestored()
@@ -3065,7 +3079,7 @@ class SiblingRoomMaterializerAndAccountDevicesJvmTest {
 
             // Cold restart A: C still has no live tagged leaf -> continuation MUST be retained, NOT silently dropped!
             a.engine.cancelForWipe()
-            a.db.close()
+            a.close()
             databases.remove(a.db)
             val aRestarted = Device(account, dbDir = dbDirA)
             aRestarted.engine.ensureRestored()
@@ -3126,7 +3140,7 @@ class SiblingRoomMaterializerAndAccountDevicesJvmTest {
             assertEquals(1, a1.stores.loadPendingSiblingWelcomes().size)
             val issuedBefore1 = a1.stores.privateKeyPackages.load()!!.issued.size
             a1.engine.awaitDrained()
-            a1.db.close()
+            a1.close()
             databases.remove(a1.db)
 
             val a2 = Device(account, now = testNow, dbDir = dirJoined)
@@ -3186,7 +3200,7 @@ class SiblingRoomMaterializerAndAccountDevicesJvmTest {
             assertEquals(1, b2.stores.loadPendingSiblingWelcomes().size)
             val issuedBefore2 = b2.stores.privateKeyPackages.load()!!.issued.size
             b2.engine.awaitDrained()
-            b2.db.close()
+            b2.close()
             databases.remove(b2.db)
 
             val b2Joined = Device(account, now = testNow, dbDir = dirAlreadyJoined)
@@ -3203,7 +3217,7 @@ class SiblingRoomMaterializerAndAccountDevicesJvmTest {
             assertEquals(1, b2Joined.stores.loadPendingSiblingWelcomes().size)
             assertEquals(issuedBefore2, b2Joined.stores.privateKeyPackages.load()!!.issued.size)
             b2Joined.engine.awaitDrained()
-            b2Joined.db.close()
+            b2Joined.close()
             databases.remove(b2Joined.db)
 
             val b3 = Device(account, now = testNow, dbDir = dirAlreadyJoined)
@@ -4446,7 +4460,7 @@ class SiblingRoomMaterializerAndAccountDevicesJvmTest {
             a.engine.beforeSaveHiddenApplicationMessageForTest = null
             a.engine.beforeSettleDueConvergenceForTest = null
             a.engine.awaitDrained()
-            engineScope.cancel()
+            engineScope.cancelAndJoin()
         }
     }
 
@@ -4633,7 +4647,7 @@ class SiblingRoomMaterializerAndAccountDevicesJvmTest {
             a.router.beforeAppEventDispatchForTest = null
             a.engine.beforeSettleDueConvergenceForTest = null
             a.engine.awaitDrained()
-            engineScope.cancel()
+            engineScope.cancelAndJoin()
         }
     }
 
@@ -4791,7 +4805,7 @@ class SiblingRoomMaterializerAndAccountDevicesJvmTest {
             a.engine.beforeSaveHiddenApplicationMessageForTest = null
             a.engine.beforeSettleDueConvergenceForTest = null
             a.engine.awaitDrained()
-            engineScope.cancel()
+            engineScope.cancelAndJoin()
         }
     }
 
@@ -5360,7 +5374,7 @@ class SiblingRoomMaterializerAndAccountDevicesJvmTest {
 
             // Reboot onto a fresh engine sharing the persisted DB; outer-TX restore runs read-only preflight,
             // then post-restore quarantines & reloads active room via full per-group restore.
-            dev.db.close()
+            dev.close()
             databases.remove(dev.db)
             val dev2 = Device(creator, dbDir = dbDir)
             dev2.db.withWriteTransaction {
@@ -5449,7 +5463,7 @@ class SiblingRoomMaterializerAndAccountDevicesJvmTest {
 
             // Reboot onto fresh engine sharing the persisted DB; outer-TX restore skips migration, then first
             // non-outer-TX post-restore hits a transient reload failure after migration commits.
-            dev.db.close()
+            dev.close()
             databases.remove(dev.db)
             val dev2 = Device(creator, dbDir = dbDir)
             dev2.db.withWriteTransaction {
@@ -5545,7 +5559,7 @@ class SiblingRoomMaterializerAndAccountDevicesJvmTest {
             )
             dev.db.chatRoomDao().delete(assertNotNull(dev.db.chatRoomDao().findChatRoomById(roomId)).chatRoom)
 
-            dev.db.close()
+            dev.close()
             databases.remove(dev.db)
             val dev2 = Device(creator, dbDir = dbDir)
             dev2.db.withWriteTransaction {
@@ -5637,7 +5651,7 @@ class SiblingRoomMaterializerAndAccountDevicesJvmTest {
             )
             dev.db.chatRoomDao().delete(assertNotNull(dev.db.chatRoomDao().findChatRoomById(roomId)).chatRoom)
 
-            dev.db.close()
+            dev.close()
             databases.remove(dev.db)
             val dev2 = Device(creator, dbDir = dbDir)
             dev2.db.withWriteTransaction {
@@ -5701,7 +5715,7 @@ class SiblingRoomMaterializerAndAccountDevicesJvmTest {
                 ),
             )
 
-            dev.db.close()
+            dev.close()
             databases.remove(dev.db)
             val dev2 = Device(creator, dbDir = dbDir)
             dev2.db.withWriteTransaction {
@@ -5770,7 +5784,7 @@ class SiblingRoomMaterializerAndAccountDevicesJvmTest {
 
             // (a) Transient sender-ratchet read failure during PRIMARY cold-start ensureRestored()
             // must throw, evict the partial group, and leave retry ready to restore completely.
-            dev.db.close()
+            dev.close()
             databases.remove(dev.db)
             val dev2 = Device(creator, dbDir = dbDir)
             val routedStore2 = dev2.engine.store as RoutedMlsGroupStateStore
@@ -5821,7 +5835,7 @@ class SiblingRoomMaterializerAndAccountDevicesJvmTest {
 
             // Corrupt ONLY the first room's sender-ratchet row.
             dev2.db.marmotSenderRatchetDao().upsert(validRatchetRow.copy(record = byteArrayOf(0x01, 0x02, 0x03)))
-            dev2.db.close()
+            dev2.close()
             databases.remove(dev2.db)
 
             val dev3 = Device(creator, dbDir = dbDir)
@@ -5969,7 +5983,7 @@ class SiblingRoomMaterializerAndAccountDevicesJvmTest {
                 )
             )
 
-            dev3.db.close()
+            dev3.close()
             databases.remove(dev3.db)
             val dev4 = Device(creator, dbDir = dbDir)
             dev4.engine.ensureRestored()
@@ -6129,7 +6143,7 @@ class SiblingRoomMaterializerAndAccountDevicesJvmTest {
 
             // Post-restore reload loop catches UnreadableMlsGroupStateException cleanly without
             // failing ensureRestored(), keeping the healthy sibling active and subscribed.
-            dev4.db.close()
+            dev4.close()
             databases.remove(dev4.db)
             val dev5 = Device(creator, dbDir = dbDir)
             dev5.db.withWriteTransaction {
@@ -6171,7 +6185,7 @@ class SiblingRoomMaterializerAndAccountDevicesJvmTest {
                     MarmotEngine.PENDING_WAL_SCRUB_NAME,
                 )
             )
-            dev5.db.close()
+            dev5.close()
             databases.remove(dev5.db)
 
             val dev6 = Device(creator, dbDir = dbDir)
@@ -6256,7 +6270,7 @@ class SiblingRoomMaterializerAndAccountDevicesJvmTest {
                 "corrupt nested treeBytes must fail MlsGroup.restore",
             )
             dev.db.chatRoomDao().updateMlsGroupState(corruptRoomId, corruptEnvelope.toHex())
-            dev.db.close()
+            dev.close()
             databases.remove(dev.db)
 
             val dev2 = Device(creator, dbDir = dbDir)
@@ -6284,7 +6298,7 @@ class SiblingRoomMaterializerAndAccountDevicesJvmTest {
                 chatRepoScope.cancel()
             }
 
-            dev2.db.close()
+            dev2.close()
             databases.remove(dev2.db)
             val dev3 = Device(creator, dbDir = dbDir)
             dev3.engine.ensureRestored()
@@ -6340,7 +6354,7 @@ class SiblingRoomMaterializerAndAccountDevicesJvmTest {
                 "corrupt nested treeBytes on hidden device group must fail MlsGroup.restore",
             )
             a.db.marmotDeviceGroupStateDao().updateState(owner, dgId, corruptDgEnvelope)
-            a.db.close()
+            a.close()
             databases.remove(a.db)
 
             val a2 = Device(account, dbDir = dbDir)

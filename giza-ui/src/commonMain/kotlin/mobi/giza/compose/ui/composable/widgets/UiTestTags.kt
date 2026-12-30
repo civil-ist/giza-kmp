@@ -58,4 +58,26 @@ object UiTestTags {
     const val DEVICE_HISTORY_SYNC_RETRY_BUTTON = "device-history-sync-retry-button"
     const val DEVICE_REMOVE_BUTTON = "device-remove-button"
     const val DEVICE_REMOVE_CONFIRM_BUTTON = "device-remove-confirm-button"
+    const val DEVICE_REMOVE_RETIRED_BUTTON = "device-remove-retired-button"
+    const val DEVICE_REMOVE_COMPROMISED_BUTTON = "device-remove-compromised-button"
+    const val DEVICE_ALLOW_REMOTE_APPROVAL_SWITCH = "device-allow-remote-approval-switch"
+    const val DEVICE_SHARE_ROTATION_QUEUE_CARD = "device-share-rotation-queue-card"
+    const val DEVICE_PENDING_REMOTE_SIGNING_CARD = "device-pending-remote-signing-card"
+    const val DEVICE_OUTBOUND_REMOTE_SIGNING_CARD = "device-outbound-remote-signing-card"
+    const val FROST_REMOTE_SIGNING_CARD = "frost-remote-signing-card"
+    const val FROST_REMOTE_APPROVE_BUTTON = "frost-remote-approve-button"
+    const val FROST_REMOTE_DECLINE_BUTTON = "frost-remote-decline-button"
+    const val FROST_ANCHOR_PENDING_REMOTE_CARD = "frost-anchor-pending-remote-card"
+    const val FROST_ANCHOR_CONFIRM_REMOTE_BUTTON = "frost-anchor-confirm-remote-button"
+    const val FROST_ANCHOR_REJECT_REMOTE_BUTTON = "frost-anchor-reject-remote-button"
+
+    fun deviceRotateRoomSharesButton(chatRoomId: String): String = "device-rotate-shares-$chatRoomId"
+
+    fun deviceDismissRotationButton(dkgSessionId: String): String = "device-dismiss-rotation-$dkgSessionId"
+
+    fun deviceReviewRemoteSigningButton(requestId: String): String = "device-review-remote-sign-$requestId"
+
+    fun deviceConfirmRemoteSigningButton(requestId: String): String = "device-confirm-remote-sign-$requestId"
+
+    fun deviceRejectRemoteSigningButton(requestId: String): String = "device-reject-remote-sign-$requestId"
 }

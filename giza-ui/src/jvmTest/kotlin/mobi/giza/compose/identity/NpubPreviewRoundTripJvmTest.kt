@@ -156,7 +156,11 @@ class NpubPreviewRoundTripJvmTest {
         assertFalse(identity.canSign)
         assertNull(identity.nostrPrivateKey)
 
-        val activeIdentity = MutableStateFlow<Identity?>(null)
+        // Active before the machine starts watching, as startup leaves it once it has activated the
+        // identity. Set afterwards, the machine could see the empty start first and route to
+        // StartupPhoenix -- which a fixed 2.1 s delay in NavigationViewModel used to hide
+        // (docs/android-performance.md, Phase 1.0).
+        val activeIdentity = MutableStateFlow<Identity?>(identity)
         val navigation = NavigationViewModel(
             activeIdentityStateFlow = activeIdentity,
             initialNavigationUIState = NavigationUIState.Loading("Introducing... Torch"),
@@ -171,8 +175,6 @@ class NpubPreviewRoundTripJvmTest {
             marmotRepository = marmotRepository,
             scope = scope,
         )
-
-        activeIdentity.value = identity
 
         // 4. The machine takes it from the placeholder: fetch, do not create.
         val first = withTimeout(15_000) {

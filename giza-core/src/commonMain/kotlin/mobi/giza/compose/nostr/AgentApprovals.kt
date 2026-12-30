@@ -1,5 +1,6 @@
 package mobi.giza.compose.nostr
 
+import mobi.giza.compose.diagnostics.traceSection
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -347,7 +348,7 @@ object AgentApprovals {
      * - decision timestamp must precede the prompt's expiry (`expiresAtEpochSec`),
      * - chronologically earliest valid reply wins so later replies cannot overwrite settlement.
      */
-    fun resolveDecisions(messages: List<LocalChatMessage>): Map<ApprovalKey, ApprovalResolution.Decided> {
+    fun resolveDecisions(messages: List<LocalChatMessage>): Map<ApprovalKey, ApprovalResolution.Decided> = traceSection("resolveDecisions") {
         val promptsByEventId = LinkedHashMap<HexKey, Pair<LocalChatMessage, ApprovalRequest>>()
         for (item in messages) {
             if (item.chatMessage.messageType != ChatMessage.TYPE_AGENT_APPROVAL) continue

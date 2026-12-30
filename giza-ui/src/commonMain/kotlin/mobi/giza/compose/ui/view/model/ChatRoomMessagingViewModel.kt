@@ -1,5 +1,7 @@
 package mobi.giza.compose.ui.view.model
 
+import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.flow.retryWhen
 import mobi.giza.compose.nostr.MarmotProfile
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
@@ -52,18 +54,25 @@ class ChatRoomMessagingViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             val localChatRoom = chatRepository.getChatRoomByIdentifier(chatRoomId)
 
+            // Loaded as soon as the room is read. The promotion offer arrives from the flow below:
+            // working it out reaches the Marmot engine, whose restore and writer lock a sync can
+            // hold for seconds, and the room used to wait on it before showing anything
+            // (docs/android-performance.md, Phase 1.4).
             chatRoomMessagingUIState = if (localChatRoom == null) {
                 // Initiate new chat... and navigate to new chat...
                 ChatRoomMessagingUIState.InitiatingNewChat
             } else {
-                val initialOffer = runCatching { chatRepository.pendingPromotion(localChatRoom.chatRoom.id) }.getOrNull()
-                ChatRoomMessagingUIState.Loaded(
-                    localChatRoom = localChatRoom,
-                    promotionOffer = initialOffer,
-                )
+                ChatRoomMessagingUIState.Loaded(localChatRoom = localChatRoom, promotionOffer = null)
             }
             if (localChatRoom != null) {
-                chatRepository.observePendingPromotion(localChatRoom.chatRoom.id).collect { offer ->
+                // A failure tries again with a growing pause, rather than ending the offer's updates
+                // (and leaving a stale one showing) for as long as the room is open.
+                chatRepository.observePendingPromotion(localChatRoom.chatRoom.id).retryWhen { e, attempt ->
+                    if (e is CancellationException) return@retryWhen false
+                    logger.w("Could not work out a pending promotion; trying again", e)
+                    kotlinx.coroutines.delay(ChatMessageListViewModel.retryBackoffMillis(attempt))
+                    true
+                }.collect { offer ->
                     val current = chatRoomMessagingUIState
                     if (current is ChatRoomMessagingUIState.Loaded) {
                         chatRoomMessagingUIState = current.copy(promotionOffer = offer)

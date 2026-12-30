@@ -292,8 +292,8 @@ internal class LegacyImport(
     }
 
     /**
-     * A host on the schema before 75 keeps a key state's one parent in two `GroupKeyState` columns,
-     * which the library moved onto `GroupKeyStateParent` (`MIGRATION_74_75`). Carried across as that
+     * A host on the schema before 76 keeps a key state's one parent in two `GroupKeyState` columns,
+     * which the library moved onto `GroupKeyStateParent` (`MIGRATION_75_76`). Carried across as that
      * row, the way the migration carries it, rather than counted as two columns with no counterpart:
      * the lineage is what a rotation re-signs, and losing it here would drop the parent from the
      * next key state. A source that already has `GroupKeyStateParent` -- Mantra's -- is copied by

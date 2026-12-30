@@ -9,6 +9,7 @@ import mobi.giza.compose.database.model.intermdiate.LocalParticipant
 import mobi.giza.compose.database.model.types.DkgApprovalStep
 import mobi.giza.compose.database.model.types.DkgRitualStage
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
+import mobi.giza.compose.managers.CeremonyLeadership
 import mobi.giza.compose.managers.ChillDkgRitualManager
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.days
@@ -122,6 +123,15 @@ sealed interface DkgRitualUIState {
          * sessions at all.
          */
         val certificateSession: FrostSigningSession? = null,
+        /** Whether this device leads this ceremony or observes passively while another linked device handles it. */
+        val ceremonyLeadership: CeremonyLeadership = CeremonyLeadership.Leader(
+            leaderSlot = null,
+            leaderLabel = null,
+            isSingleDevice = true,
+            reason = CeremonyLeadership.Leader.Reason.SINGLE_DEVICE,
+        ),
+        /** Whether this device may abandon the ceremony (leader, or surviving roster leader after pinned leader unlink). */
+        val canAbandonCeremony: Boolean = ceremonyLeadership.isLeader,
     ): DkgRitualUIState {
         val hostKeyCount: Int get() = hostKeyParticipants.size
         val round1Count: Int get() = round1Participants.size
@@ -172,7 +182,8 @@ sealed interface DkgRitualUIState {
          * running, and only if they are in it. See `ChillDkgRitualManager.abandon`.
          */
         val canAbandon: Boolean
-            get() = session.stage != DkgRitualStage.COMPLETE &&
+            get() = canAbandonCeremony &&
+                session.stage != DkgRitualStage.COMPLETE &&
                 session.stage != DkgRitualStage.FAILED &&
                 session.userPublicKey in ChillDkgRitualManager.participantsOf(session, localChatRoom)
 

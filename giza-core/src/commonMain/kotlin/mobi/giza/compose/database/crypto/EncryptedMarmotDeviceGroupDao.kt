@@ -1,5 +1,6 @@
 package mobi.giza.compose.database.crypto
 
+import kotlinx.coroutines.CancellationException
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.dao.MarmotDeviceGroupBlobDao
 import mobi.giza.compose.database.dao.MarmotDeviceGroupRetainedEpochDao
@@ -88,6 +89,27 @@ internal class EncryptedMarmotDeviceGroupBlobDao(
     override suspend fun getByNameRange(ownerLower: String, prefix: String, prefixEnd: String): List<MarmotDeviceGroupBlob> =
         delegate.getByNameRange(ownerLower.lowercase(), prefix, prefixEnd)
             .map { DeviceGroupSecretCodec.decryptBlob(holder.requireCipher(), it) }
+
+    internal suspend fun getByNameRangeIndividually(
+        ownerLower: String,
+        prefix: String,
+        prefixEnd: String,
+    ): List<Pair<MarmotDeviceGroupBlob, Result<MarmotDeviceGroupBlob>>> {
+        val rawRows = delegate.getByNameRange(ownerLower.lowercase(), prefix, prefixEnd)
+        if (rawRows.isEmpty()) return emptyList()
+        val cipher = holder.requireCipher()
+        return rawRows.map { raw ->
+            raw to try {
+                Result.success(DeviceGroupSecretCodec.decryptBlob(cipher, raw))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
+                throw e
+            } catch (t: Throwable) {
+                Result.failure(t)
+            }
+        }
+    }
 
     override suspend fun upsert(row: MarmotDeviceGroupBlob) {
         val owner = row.ownerPublicKey.lowercase()

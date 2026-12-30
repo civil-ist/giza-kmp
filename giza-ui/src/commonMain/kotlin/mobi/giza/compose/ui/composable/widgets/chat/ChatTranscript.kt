@@ -1,5 +1,7 @@
 package mobi.giza.compose.ui.composable.widgets.chat
 
+import kotlinx.coroutines.flow.distinctUntilChanged
+import androidx.compose.runtime.snapshotFlow
 import mobi.giza.compose.ui.platform.appName
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import mobi.giza.compose.ui.platform.rememberLocalNetworkPermission
@@ -83,6 +85,7 @@ import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.PanTool
 import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.PersonOff
 import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material.icons.filled.WorkspacePremium
@@ -211,7 +214,8 @@ import mobi.giza.compose.managers.MarmotGroupName
  * at its foot.
  *
  * This was `ChatMessageListViewModel.RenderMessages`, 380 lines of layout inside a 1,100
- * line view model, which is where the only two `BoxWithConstraints` in the app ended up.
+ * line view model, which is where the only two `BoxWithConstraints` in the app ended up (the
+ * one per row is now one per list).
  * It moves here for the pane work: a transcript that has to render at 400dp as a whole
  * screen and at 900dp as the detail half of a two-pane layout is a layout decision, and
  * layout decisions that live in a view model cannot be composed twice or previewed once.
@@ -297,8 +301,13 @@ fun ChatTranscript(
                 // The message info sheet follows the live row, so a relay answering while it is
                 // open changes what it shows (docs/delivery-receipts.md, Phase 5).
                 viewModel.deliveryInfoFor?.let { shownId ->
-                    chatRoomDetailMessageListUIState.chatMessageList
-                        .firstOrNull { it.chatMessage.id == shownId }
+                    // A thread's lines are not in the channel's list; the open thread holds them.
+                    (
+                        chatRoomDetailMessageListUIState.chatMessageList.firstOrNull { it.chatMessage.id == shownId }
+                            ?: viewModel.threadLookup?.thread?.let { thread ->
+                                (listOf(thread.root) + thread.replies).firstOrNull { it.chatMessage.id == shownId }
+                            }
+                        )
                         ?.let { shown ->
                             MessageInfoSheet(
                                 isNotesToSelf = viewModel.localChatRoom.isNotesToSelf,
@@ -327,9 +336,7 @@ fun ChatTranscript(
                     }
                 }
 
-                val partitioned = remember(chatRoomDetailMessageListUIState.chatMessageList) {
-                    ChatThreads.partitionTranscript(chatRoomDetailMessageListUIState.chatMessageList)
-                }
+                val partitioned = chatRoomDetailMessageListUIState.partitioned
                 val awaitingYou = viewModel.proposalsAwaitingYou
                 val ceremoniesAwaitingYou = viewModel.ceremoniesAwaitingYou
                 val leadingHeaderCount =
@@ -499,16 +506,10 @@ fun ChatTranscript(
                         // -- the rows are what a line rendered days later has --
                         // and both rules live on ChatMessage, where they can be
                         // stated once and tested.
-                        val messages = chatRoomDetailMessageListUIState
-                            .chatMessageList
-                            .map { it.chatMessage }
-
-                        val answeredRequests = ChatMessage.answeredRequests(messages)
-                        val settledRequests = ChatMessage.settledRequests(messages)
-
-                        val approvalDecisions = remember(chatRoomDetailMessageListUIState.chatMessageList) {
-                            AgentApprovals.resolveDecisions(chatRoomDetailMessageListUIState.chatMessageList)
-                        }
+                        // Worked out where the list is built (docs/android-performance.md, Phase 2.5).
+                        val answeredRequests = chatRoomDetailMessageListUIState.answeredRequests
+                        val settledRequests = chatRoomDetailMessageListUIState.settledRequests
+                        val approvalDecisions = chatRoomDetailMessageListUIState.approvalDecisions
                         var nowEpochSec by remember { mutableLongStateOf(Clock.System.now().epochSeconds) }
                         val nextApprovalExpiry = remember(partitioned.mainMessages, approvalDecisions, nowEpochSec) {
                             AgentApprovals.pendingApprovals(
@@ -524,7 +525,28 @@ fun ChatTranscript(
                             nowEpochSec = Clock.System.now().epochSeconds
                         }
 
-                        Box(modifier = Modifier.fillMaxWidth()) {
+                        // Reading back toward the oldest line in the window widens it by a page
+                        // (docs/android-performance.md, Phase 2.1). The layout is reversed, so the
+                        // oldest line is the last item.
+                        val canLoadOlder = chatRoomDetailMessageListUIState.canLoadOlder
+                        // Keyed on the window's size too: a page that still leaves the reader near
+                        // the oldest line asks for the next one.
+                        LaunchedEffect(listState, canLoadOlder, chatRoomDetailMessageListUIState.chatMessageList.size) {
+                            if (!canLoadOlder) return@LaunchedEffect
+                            snapshotFlow {
+                                val info = listState.layoutInfo
+                                val last = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+                                info.totalItemsCount > 0 && last >= info.totalItemsCount - LOAD_OLDER_WITHIN
+                            }
+                                .distinctUntilChanged()
+                                .collect { nearOldest -> if (nearOldest) viewModel.loadOlderMessages() }
+                        }
+
+                        // The list's width, read once here rather than by a `BoxWithConstraints` --
+                        // a subcomposition -- in every row (docs/android-performance.md, Phase 3.1).
+                        // A row is the list's width less the list's padding on both sides.
+                        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                        val rowWidth = maxWidth - MaterialTheme.spacing.space50 * 2
                         LazyColumn(
                             state = listState,
                             modifier = Modifier.fillMaxWidth().padding(MaterialTheme.spacing.space50),
@@ -602,7 +624,16 @@ fun ChatTranscript(
                             }
                             itemsIndexed(
                                 items = collapsedMainEntries,
-                                key = { _, it -> it.stableKey }
+                                key = { _, it -> it.stableKey },
+                                // A run of agent notices and a line are different layouts, and a
+                                // line's kind decides which card it draws: slots are reused within a
+                                // kind (docs/android-performance.md, Phase 3.1).
+                                contentType = { _, it ->
+                                    when (it) {
+                                        is AgentNotices.TranscriptDisplayEntry.AgentNoticeRun -> "agentNoticeRun"
+                                        is AgentNotices.TranscriptDisplayEntry.Single -> it.message.chatMessage.messageType
+                                    }
+                                },
                             ) { entryIndex, entry ->
                                 if (entry is AgentNotices.TranscriptDisplayEntry.AgentNoticeRun) {
                                     val expanded = expandedNoticeRuns[entry.stableKey] == true
@@ -897,10 +928,10 @@ fun ChatTranscript(
                                     return@itemsIndexed
                                 }
 
-                                BoxWithConstraints(
+                                Box(
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    val screenWidth = maxWidth
+                                    val screenWidth = rowWidth
                                     val rowInteractionSource = remember { MutableInteractionSource() }
                                     val isRowHovered by rowInteractionSource.collectIsHoveredAsState()
 
@@ -916,7 +947,9 @@ fun ChatTranscript(
                                     } else {
                                         null
                                     }
-                                    val threadData = threadRootId?.let { partitioned.threadsByRootId[it] }
+                                    // Counted in SQL: the channel holds none of a thread's replies
+                                    // (docs/android-performance.md, Phase 2.2).
+                                    val threadData = threadRootId?.let { chatRoomDetailMessageListUIState.threadSummaries[it] }
                                     val canReply = ChatReplies.canReplyInline(localChatMessage.chatMessage)
                                     val canReplyInThread = threadRootId != null
                                     val canCopy = localChatMessage.chatMessage.content.isNotBlank()
@@ -973,6 +1006,7 @@ fun ChatTranscript(
                                             localChatMessage.chatMessage,
                                             chatRoomDetailMessageListUIState.chatMessageList,
                                             viewModel.nip17RumorToPayloadId,
+                                            viewModel.quotedOutsideWindow,
                                         ) {
                                             viewModel.resolveQuotedMessage(
                                                 message = localChatMessage.chatMessage,
@@ -1781,6 +1815,8 @@ internal fun RitualNotice(
         ChatMessage.TYPE_MEMBER_INVITED -> Icons.Default.PersonAdd
         ChatMessage.TYPE_MEMBER_INVITE_SENT -> Icons.Default.Upload
         ChatMessage.TYPE_MEMBER_INVITE_FAILED -> Icons.Default.ErrorOutline
+        // About a person, not an invite: the profile this device could not let in.
+        ChatMessage.TYPE_WELCOME_REFUSED_OTHER_PROFILE -> Icons.Default.PersonOff
         ChatMessage.TYPE_CHANGE_REJECTED -> Icons.Default.ErrorOutline
         ChatMessage.TYPE_ADMIN_ADDED -> Icons.Default.AdminPanelSettings
         ChatMessage.TYPE_ADMIN_REMOVED -> Icons.Default.RemoveModerator
@@ -1827,6 +1863,7 @@ internal fun RitualNotice(
         chatMessage.messageType == ChatMessage.TYPE_DKG_FAILED ||
             chatMessage.messageType == ChatMessage.TYPE_FROST_FAILED ||
             chatMessage.messageType == ChatMessage.TYPE_MEMBER_INVITE_FAILED ||
+            chatMessage.messageType == ChatMessage.TYPE_WELCOME_REFUSED_OTHER_PROFILE ||
             chatMessage.messageType == ChatMessage.TYPE_CHANGE_REJECTED ||
             chatMessage.messageType == ChatMessage.TYPE_CHANGE_NOT_APPLIED ->
             MaterialTheme.colorScheme.error
@@ -2118,3 +2155,6 @@ internal fun ChatMessageBody(
         }
     }
 }
+
+/** How close to the window's oldest line a reader gets before the next page is read. */
+private const val LOAD_OLDER_WITHIN = 15

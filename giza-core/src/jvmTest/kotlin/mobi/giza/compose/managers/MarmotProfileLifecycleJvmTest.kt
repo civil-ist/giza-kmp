@@ -31,6 +31,7 @@ import kotlinx.coroutines.withTimeout
 import mobi.giza.compose.IdentityTransitionCoordinator
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
+import mobi.giza.compose.database.cancelAndJoin
 import mobi.giza.compose.database.model.ChatRoom
 import mobi.giza.compose.database.model.MarmotDeviceGroupState
 import mobi.giza.compose.database.model.NostrEvent
@@ -220,7 +221,7 @@ class MarmotProfileLifecycleJvmTest {
             assertTrue(thrown is IllegalStateException, "Expected retired IllegalStateException, got $thrown")
             restoreTask.await()
         } finally {
-            inFlightScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+            inFlightScope.cancelAndJoin()
         }
         assertNull(db.chatRoomDao().getMlsGroupState(roomId))
         assertTrue(first.deviceStores != null)
@@ -266,7 +267,7 @@ class MarmotProfileLifecycleJvmTest {
             inFlight.await()
             withTimeout(5_000) { restoreTask.await() }
         } finally {
-            scope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+            scope.cancelAndJoin()
         }
     }
 
@@ -309,7 +310,7 @@ class MarmotProfileLifecycleJvmTest {
             withTimeout(5_000) { wipeJob.await() }
         } finally {
             db.beforeWipeFinalizeForTest = null
-            scope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+            scope.cancelAndJoin()
         }
 
         assertNull(db.chatRoomDao().getMlsGroupState(roomId))
@@ -375,7 +376,7 @@ class MarmotProfileLifecycleJvmTest {
             assertEquals(activeIdentity.value?.nostrPublicKey, db.deviceGroupOwner)
         } finally {
             coordinator.onSlotPreparedForTest = null
-            scope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+            scope.cancelAndJoin()
         }
     }
 
@@ -428,7 +429,7 @@ class MarmotProfileLifecycleJvmTest {
             withTimeout(5_000) { restoreSecond.await() }
         } finally {
             first.afterStateTransitionEntryCheckForTest = null
-            scope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+            scope.cancelAndJoin()
         }
     }
 
@@ -481,7 +482,7 @@ class MarmotProfileLifecycleJvmTest {
             withTimeout(5_000) { restoreSecond.await() }
         } finally {
             first.afterSideEffectsEntryCheckForTest = null
-            scope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+            scope.cancelAndJoin()
         }
     }
 

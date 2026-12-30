@@ -96,10 +96,19 @@ internal val deferredRemoteDirectMessageMutex = Mutex()
         ),
     ],
     // The chat list reads the newest line of every room the user is in, once per
-    // room, and re-reads all of them each time a message lands anywhere. Without
-    // this that is a scan of every message this device holds, per room, per
-    // arrival -- work that grows with the whole history rather than with the room.
-    indices = [Index("chatRoomId"), Index("expiresAt"), Index("threadRootEventId")],
+    // room, and re-reads all of them each time a message lands anywhere; a transcript
+    // reads a room in the same order. `(chatRoomId, createdAt, id)` answers both from
+    // the index, without sorting the room's history each time, and serves a lookup
+    // by room alone as well (docs/android-performance.md, Phase 1.2). The three event
+    // columns are how ingestion finds a message, and how a cascading delete does.
+    indices = [
+        Index("chatRoomId", "createdAt", "id"),
+        Index("expiresAt"),
+        Index("threadRootEventId"),
+        Index("giftWrapPayloadId"),
+        Index("marmotGroupEventId"),
+        Index("marmotInnerEventId"),
+    ],
 )
 data class ChatMessage(
     @PrimaryKey(autoGenerate = true)
@@ -867,6 +876,15 @@ data class ChatMessage(
         const val TYPE_FOUNDING_ADMINS_MISSING = "foundingAdminsMissing"
 
         /**
+         * A Welcome for a group this device already holds under another of its profiles, refused
+         * (docs/two-profiles-in-one-group.md, slice 0). Written into the room the other profile
+         * holds, the only room the device has for the group. The inviter's device sees nothing of
+         * this and believes the invite landed, so the line names the inviter, the invitee and the
+         * holder. Mantra's value, so its imported lines keep rendering as notices.
+         */
+        const val TYPE_WELCOME_REFUSED_OTHER_PROFILE = "welcomeRefusedOtherProfile"
+
+        /**
          * Every membership line, for the one check the transcript dispatches on.
          *
          * A type missing from here renders as a chat bubble -- silently, and looking
@@ -885,6 +903,7 @@ data class ChatMessage(
             TYPE_CHANGE_NOT_APPLIED,
             TYPE_CHANGE_REJECTED,
             TYPE_FOUNDING_ADMINS_MISSING,
+            TYPE_WELCOME_REFUSED_OTHER_PROFILE,
         )
 
         const val TYPE_UNDECRYPTABLE_OUTER_LAYER = "undecryptableOuterLayer"
@@ -1239,7 +1258,8 @@ data class ChatMessage(
 
                     // Device-group coordination is never an ordinary-room inner row or bubble.
                     if (MarmotDeviceGroupKinds.isDeviceGroupKind(event.kind) ||
-                        mobi.giza.compose.managers.DeviceGroupSignedStateBridge.isSignedStateKind(event.kind)
+                        mobi.giza.compose.managers.DeviceGroupSignedStateBridge.isSignedStateKind(event.kind) ||
+                        event.kind == mobi.giza.compose.managers.DeviceCeremonyLeadership.CUSTODY_SYNC_KIND
                     ) {
                         return null
                     }

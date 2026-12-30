@@ -14,7 +14,7 @@ import com.vitorpamplona.quartz.nip01Core.core.HexKey
  * so a parent kept here is a parent the next state still names.
  *
  * These rows were two nullable columns on [GroupKeyState] while a lineage could
- * only ever be one link, until schema 75. Nothing about their meaning changed in
+ * only ever be one link, until schema 76. Nothing about their meaning changed in
  * the move.
  *
  * ### The primary key is the rule

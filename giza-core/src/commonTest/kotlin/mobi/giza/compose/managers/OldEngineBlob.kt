@@ -54,4 +54,38 @@ internal object OldEngineBlob {
 
     /** The first two bytes of [HEX], which are the state version. */
     fun stateVersionOf(bytes: ByteArray): Int = (bytes[0].toInt() and 0xff shl 8) or (bytes[1].toInt() and 0xff)
+
+    /** What quartz 1.14.0's `MlsGroupState.STATE_VERSION` was: what every installed Mantra wrote. */
+    const val MANTRA_STATE_VERSION = 2
+
+    /**
+     * Mantra's own: `MlsGroup.create(identity, initialExtensions = listOf(MarmotGroupData.bootstrap(...)))`
+     * under quartz 1.14.0, the way `createMlsDirectMessageChatRoom` made a room before
+     * docs/giza-to-mantra.md's Phase 1, saved and TLS-encoded at version 2. Made by
+     * Mantra's docs/tools/old-state-blob-v2 (claude/giza-kmp-integration-plan-9ddbe1), whose
+     * README carries the run; never regenerate it with
+     * the new engine. Same room id as [HEX].
+     */
+    const val MANTRA_HEX =
+        "00020001000120290ffe86fa4f6db393af55764a495e83fd73b13a525fe59f03644e8885dd3b20000000000000000020" +
+            "5c76fd150be18386b9d8b367d5c208ebe11db515951f2c8870a4f5460f1fbbc800407200030902f2ee02000a020001f2" +
+            "ee40620002aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa000020b59bed0255c6e749" +
+            "11a4a5560718bd297fd6dc46313ba6655994b1259c0a100418177773733a2f2f72656c61792e6578616d706c652e636f" +
+            "6d0000000040cc40ca010120dc0a96c3e2d0323015805aae558f3d2ce0601a725a530c1e1f7337da702f567120851cc9" +
+            "91bb8cdc70c66ddaae805fe20911c55f7be765f346ffb6b7dd187b08a8000120b59bed0255c6e74911a4a5560718bd29" +
+            "7fd6dc46313ba6655994b1259c0a100402000102000102f2ee02000a0200010100000000000000007fffffffffffffff" +
+            "004040b097780859d7c172b771fd08eab432db8bd12ebf95bca58f1e5d0c6530bd362ca6df05bc5d33921cc403e1fd57" +
+            "1bb3ec6c40ba76376bae7d5d95843e1736aa060000000020d009e148a79d9ae8e85f6effd1109c90c33ae094671391a1" +
+            "be3e2fa6c398ef022091377076a930fcf77c925d8125ec5acca608899e18b2b030ed6da79ceabf9e59204f1069d02578" +
+            "b1426a1351ed2294ccdf7c6d3864a80b40ad5964a24da0a641dc20e44d0aedb1a26da1128b3fe44977baf30671ac58da" +
+            "084043a01c72a201c865cc20af05c706a58df2385dcb4bf26f49d8ba3842737fbd04efc778b38aeb8c85f374209f34d8" +
+            "0b9971c92011bb6b05e1fb15ead2a724ed198178e9cd52e96797e65f3220c33e258f16f52a5f6938f2c99e0ee8a594fc" +
+            "37766e01bafd698dde50269760bc20557bd27a43c211dc27714c02736ce58fb698ba735df27fe61b530d9ed21b51e820" +
+            "604e76097a017ca97ea9dce8611bc85452740a01f9dab6e7888b77e4027d3da020641d40cb56b6335ec4d4d04c1fe679" +
+            "1c33c331242155789e2db4bceaaca0563d204c162e80b286dfd977f85e5d18519762bba14860f43c9b288c6c074818fd" +
+            "78fd20e27ce13d8813d503b693660b7468b52a4a5a9885e19dbcfee46bde09cb1ce5ea20e27ce13d8813d503b693660b" +
+            "7468b52a4a5a9885e19dbcfee46bde09cb1ce5ea404054404302f936b4ac4f3e77c6b92a10d3c0e4654eee054fc5e92f" +
+            "557f189d75df851cc991bb8cdc70c66ddaae805fe20911c55f7be765f346ffb6b7dd187b08a8208b601624109efd51fc" +
+            "61d004d0c2e1be8756974a427f6a70d5454df3f294657d0020af05c706a58df2385dcb4bf26f49d8ba3842737fbd04ef" +
+            "c778b38aeb8c85f37400000000"
 }

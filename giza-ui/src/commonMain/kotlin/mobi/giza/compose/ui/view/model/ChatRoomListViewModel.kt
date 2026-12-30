@@ -51,6 +51,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -115,11 +116,16 @@ class ChatRoomListViewModel(
         feedObserver = viewModelScope.launch(Dispatchers.IO) {
             val selfJob = currentCoroutineContext()[Job]
             try {
-                chatRepository.observeChatRoomListByPublicKey(
+                chatRepository.observeChatRoomSummaryListByPublicKey(
                     publicKey
                 ).combine(chatRepository.observeUnreadCounts(publicKey)) { chatRooms, unread ->
                     NotesToSelf.pinnedFirst(chatRooms) to unread
-                }.flatMapLatest { (pinnedRooms, unread) ->
+                }
+                    // Room re-runs the query on every write to the tables it reads, which during
+                    // a sync is most of them, and most of those runs change nothing on this list
+                    // (docs/android-performance.md, Phase 1.3).
+                    .distinctUntilChanged()
+                    .flatMapLatest { (pinnedRooms, unread) ->
                     val resolvedParticipantKeys = pinnedRooms
                         .flatMap { it.accountParticipants }
                         .filter { it.profile?.isResolved() == true }
@@ -236,6 +242,8 @@ class ChatRoomListViewModel(
             )
 
             // Get/observe groupIds for publicKey
+            // The full rows: the relays a group announces are read off its MLS state, which a
+            // summary row does not carry.
             val chatRooms = chatRepository.getChatRoomListByPublicKey(publicKey)
             // The addresses the rooms' traffic travels under, not their ids: a relay
             // indexes the `h` tag, and on the current profile that is the routing id.
@@ -279,6 +287,8 @@ class ChatRoomListViewModel(
     fun RenderFeed(
         onNavigateToDirectMessageDetail: (mobi.giza.compose.ui.composable.navigation.routes.Route) -> Unit
     ) {
+        // The chat list is what a cold start is for: its first rows are "fully drawn".
+        mobi.giza.compose.ui.platform.ReportDrawnWhen { chatRoomListUIState !is ChatRoomListUIState.Loading }
         Column(
             modifier = Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally

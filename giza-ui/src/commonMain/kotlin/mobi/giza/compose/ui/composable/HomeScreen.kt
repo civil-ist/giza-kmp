@@ -148,6 +148,27 @@ fun HomeScreen(
         ),
     )
 
+    // Started beside the profile query rather than inside its loaded branch: the list needs
+    // only the key, which the route already carries, and waiting for the profile (with every
+    // profile it follows) put one query in front of the other on every cold start
+    // (docs/android-performance.md, Phase 1.0). The pager below asks for it by the same key.
+    val chatRoomListViewModel: ChatRoomListViewModel = viewModel(
+        key = HomeScreenType.Messages.name,
+        factory = ChatRoomListViewModel.factory(
+            initialChatRoomListUIState = mobi.giza.compose.ui.view.state.ChatRoomListUIState.Loading,
+            publicKey = activeUserPublicKey,
+            nostrRepository = nostrRepository,
+            chatRepository = chatRepository
+        ),
+    )
+    // Only for an identity that can sign: a read-only one draws no list, and must not queue the
+    // notes room, the inbox sync or the MLS negentropy the list would (see the `!canSign` branch).
+    if (canSign) {
+        LaunchedEffect(chatRoomListViewModel) {
+            chatRoomListViewModel.initiate()
+        }
+    }
+
     ScreenStateTransition(homeScreenViewModel.homeScreenUIState) { uiState ->
     when (val homeScreenUIState = uiState) {
             HomeScreenUIState.Error -> {
@@ -240,26 +261,12 @@ fun HomeScreen(
                             HorizontalPager(
                                 state = homeScreenViewModel.pagerState,
                             ) { pageIndex ->
-                                when (val homeScreenTypeType = HomeScreenType.entries[pageIndex]) {
+                                when (HomeScreenType.entries[pageIndex]) {
                                     HomeScreenType.Messages -> {
-                                        val chatRoomListViewModel: ChatRoomListViewModel = viewModel(
-                                            key = homeScreenTypeType.name,
-                                            factory = ChatRoomListViewModel.factory(
-                                                initialChatRoomListUIState = mobi.giza.compose.ui.view.state.ChatRoomListUIState.Loading,
-                                                publicKey = homeScreenUIState.profileWithFollowing.profile.publicKey,
-                                                nostrRepository = nostrRepository,
-                                                chatRepository = chatRepository
-                                            ),
-                                        )
-
                                         key(true) {
                                             chatRoomListViewModel.RenderFeed(
                                                 onNavigateToDirectMessageDetail = onOpenChatRoom
                                             )
-                                        }
-
-                                        LaunchedEffect(chatRoomListViewModel) {
-                                            chatRoomListViewModel.initiate()
                                         }
                                     }
                                 }

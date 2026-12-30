@@ -319,7 +319,7 @@ joins the list in `GizaDatabase`.
 | `ChatRoom` | `parentChatRoomId` | the child's key state, as the room is created or adopted | **yes** |
 | `DkgSession` | `parentChatRoomId` | a tag on the ceremony proposal | **no** — a hint for the UI, see Phase 4 |
 
-**Since schema 75** the first three are one table, `GroupKeyStateParent`, a row per parent: a key
+**Since schema 76** the first three are one table, `GroupKeyStateParent`, a row per parent: a key
 state names every group it is a subgroup of, as paired, repeated `parent_group`/`birth_certificate`
 tags sorted by parent id, which is how Mantra writes a subgroup another group adopted. A rotation
 re-signs every pair, and an older build reading the first pair files a true lineage of one. The

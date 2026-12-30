@@ -372,7 +372,7 @@ class LegacyImportJvmTest {
     private val certificate = """{"id":"aa","pubkey":"${"9".repeat(64)}","kind":30329,"tags":[],"content":"","sig":"dd","created_at":1}"""
 
     @Test
-    fun `a host's key state parent, in the columns before schema 75, comes across as a lineage row`(): Unit = runBlocking {
+    fun `a host's key state parent, in the columns before schema 76, comes across as a lineage row`(): Unit = runBlocking {
         seedLegacy()
         create("GroupKeyState")
         keyState(", `parentChatRoomId`, `birthCertificateJson`", ", '$parentRoom', '$certificate'")
@@ -439,13 +439,13 @@ internal object LegacyFixture {
             .associateBy { it["tableName"]!!.jsonPrimitive.content }
 
     /** The library's tables as they are now. */
-    val library: Map<String, JsonObject> by lazy { entities(75) }
+    val library: Map<String, JsonObject> by lazy { entities(76) }
 
     /**
-     * A Bennu-family host's tables, which are v74's: a key state's one parent in two columns. A
-     * table v74 does not have -- Mantra's `GroupKeyStateParent` -- is made as the library makes it.
+     * A Bennu-family host's tables, which are v75's: a key state's one parent in two columns. A
+     * table v75 does not have -- Mantra's `GroupKeyStateParent` -- is made as the library makes it.
      */
-    private val legacy: Map<String, JsonObject> by lazy { entities(74) }
+    private val legacy: Map<String, JsonObject> by lazy { entities(75) }
 
     fun create(source: SQLiteConnection, vararg tables: String) {
         for (table in tables) {

@@ -170,6 +170,9 @@ object CeremonyFollowThrough {
     ): Step = mutex.withLock {
         val current = database.dkgSessionDao().getSessionById(session.id) ?: return@withLock Step.NothingToDo
         if (!current.isCoordinator()) return@withLock Step.NothingToDo
+        if (!DeviceCeremonyLeadership.resolveForDkg(database, current.userPublicKey, current.id).isLeader) {
+            return@withLock Step.NothingToDo
+        }
 
         val thresholdPublicKey = current.thresholdPublicKey ?: return@withLock Step.NothingToDo
         val roomId = SharedKeyDerivation.marmotGroupId(thresholdPublicKey)

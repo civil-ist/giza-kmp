@@ -1,5 +1,11 @@
 package mobi.giza.compose.ui.view.model
 
+import kotlinx.coroutines.flow.retryWhen
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.firstOrNull
 import com.vitorpamplona.marmot.groups.currentGroupState
 
@@ -335,6 +341,8 @@ class ChatMessageListViewModel(
     }
 
     fun openSearch() {
+        // A search looks through every line, not the window (docs/android-performance.md, 2.1).
+        loadWholeTranscript()
         isSearchOpen = true
         openMessageActionsFor = null
     }
@@ -359,14 +367,47 @@ class ChatMessageListViewModel(
         message.replyToMessageId?.let { rowId ->
             allMessages.firstOrNull { it.chatMessage.id == rowId }?.let { return it }
         }
-        val targetEventId = ChatReplies.normalizeEventIdOrNull(message.replyToEventId) ?: return null
-        val aliasPayloadId = nip17RumorToPayloadId[targetEventId]
-        return allMessages.firstOrNull { candidate ->
-            val innerId = ChatReplies.normalizeEventIdOrNull(candidate.chatMessage.marmotInnerEventId)
-            val payloadId = ChatReplies.normalizeEventIdOrNull(candidate.chatMessage.giftWrapPayloadId)
-            innerId == targetEventId ||
-                payloadId == targetEventId ||
-                (aliasPayloadId != null && payloadId == aliasPayloadId)
+        val targetEventId = ChatReplies.normalizeEventIdOrNull(message.replyToEventId)
+        val aliasPayloadId = targetEventId?.let { nip17RumorToPayloadId[it] }
+        val inWindow = targetEventId?.let {
+            allMessages.firstOrNull { candidate ->
+                val innerId = ChatReplies.normalizeEventIdOrNull(candidate.chatMessage.marmotInnerEventId)
+                val payloadId = ChatReplies.normalizeEventIdOrNull(candidate.chatMessage.giftWrapPayloadId)
+                innerId == targetEventId ||
+                    payloadId == targetEventId ||
+                    (aliasPayloadId != null && payloadId == aliasPayloadId)
+            }
+        }
+        if (inWindow != null) return inWindow
+        // Older than the window: read it on its own, once, and draw it when it arrives.
+        quotedOutsideWindow[message.id]?.let { return it }
+        if (message.replyToMessageId != null || targetEventId != null) lookUpQuoted(message, targetEventId, aliasPayloadId)
+        return null
+    }
+
+    private fun lookUpQuoted(message: ChatMessage, targetEventId: HexKey?, aliasPayloadId: HexKey?) {
+        // Not only when there are older pages: a quoted line in a thread is never in the channel's
+        // window, however small the room (docs/android-performance.md, Phase 2.2). One lookup at a
+        // time per quoting line; one that finds nothing is let go, so a quoted line that has not
+        // synced yet is found by a later emission once it arrives.
+        var claimed = false
+        quoteLookups.update { inFlight -> claimed = message.id !in inFlight; inFlight + message.id }
+        if (!claimed) return
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val found = chatRepository.findQuotedMessage(
+                    chatRoomId = localChatRoom.chatRoom.id,
+                    rowId = message.replyToMessageId,
+                    eventIds = listOfNotNull(targetEventId, aliasPayloadId),
+                )
+                if (found != null) quotedOutsideWindow = quotedOutsideWindow + (message.id to found)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                logger.w("Could not look up a quoted line", e)
+            } finally {
+                quoteLookups.update { inFlight -> inFlight - message.id }
+            }
         }
     }
 
@@ -434,10 +475,47 @@ class ChatMessageListViewModel(
         val normalized = ChatThreads.normalizeEventIdOrNull(rootEventId) ?: return
         activeThreadRootEventId = normalized
         openMessageActionsFor = null
+        observeThread(normalized)
     }
 
     fun closeThread() {
         activeThreadRootEventId = null
+        threadObserver?.cancel()
+        threadObserver = null
+        threadLookup = null
+    }
+
+    /** What the thread query answered for [rootId]: the thread, or null when its root is not here. */
+    data class ThreadLookup(val rootId: HexKey, val thread: ChatThreads.ThreadData?)
+
+    /**
+     * The open thread, read on its own: the channel holds none of its replies
+     * (docs/android-performance.md, Phase 2.2). Null until the query first answers.
+     */
+    var threadLookup: ThreadLookup? by mutableStateOf(null)
+        private set
+    private var threadObserver: Job? = null
+
+    private fun observeThread(rootId: HexKey) {
+        if (threadLookup?.rootId == rootId && threadObserver?.isActive == true) return
+        threadObserver?.cancel()
+        threadLookup = null
+        threadObserver = viewModelScope.launch(Dispatchers.IO) {
+            chatRepository.observeThread(localChatRoom.chatRoom.id, rootId)
+                .distinctUntilChanged()
+                .map { rows -> ThreadLookup(rootId, ChatThreads.threadFrom(rootId, rows)) }
+                .flowOn(Dispatchers.Default)
+                .conflate()
+                // A failed read leaves the thread loading and tries again, rather than ending its
+                // updates for as long as it stays open.
+                .retryWhen { cause, attempt ->
+                    if (cause is CancellationException) return@retryWhen false
+                    logger.w("Could not read the open thread; trying again", cause)
+                    kotlinx.coroutines.delay(retryBackoffMillis(attempt))
+                    true
+                }
+                .collect { lookup -> if (activeThreadRootEventId == rootId) threadLookup = lookup }
+        }
     }
 
     /**
@@ -448,7 +526,14 @@ class ChatMessageListViewModel(
         partitioned: ChatThreads.PartitionedTranscript,
     ): ChatThreads.ThreadData? {
         val rootId = activeThreadRootEventId ?: return null
+        val lookup = threadLookup?.takeIf { it.rootId == rootId }
+        lookup?.thread?.let { return it }
         partitioned.threadsByRootId[rootId]?.let { return it }
+        // Until the thread's own query answers, nothing: a root alone would draw "No replies yet"
+        // for a thread whose replies are on their way, and a route would settle on it
+        // (docs/android-performance.md, Phase 2.2). Once it has answered without the thread, a
+        // root in the channel is a thread nobody has replied to yet.
+        if (lookup == null) return null
         val root = partitioned.mainMessages.firstOrNull {
             ChatThreads.normalizeEventIdOrNull(it.chatMessage.marmotInnerEventId) == rootId
         } ?: return null
@@ -466,6 +551,41 @@ class ChatMessageListViewModel(
     private var initiated: Boolean = false
     private var participantsObserver: Job? = null
     private var feedObserver: Job? = null
+
+    /**
+     * How many of the newest main-channel lines the transcript holds, with their threads. It starts
+     * at a page and grows by a page as the reader nears the oldest one, so opening a room with
+     * years in it reads a page, and so does every change while it is open
+     * (docs/android-performance.md, Phase 2.1).
+     */
+    private val transcriptLimit = kotlinx.coroutines.flow.MutableStateFlow(TRANSCRIPT_PAGE)
+
+    /** The window size a page was last asked for at, so one window asks once. */
+    private var olderRequestedAt: Int = -1
+
+    /** Widens the window by a page, when there is more to read. */
+    fun loadOlderMessages() {
+        val loaded = chatMessageListUIState as? ChatMessageListUIState.Loaded ?: return
+        if (!loaded.canLoadOlder) return
+        val have = loaded.chatMessageList.size
+        if (olderRequestedAt == have) return
+        olderRequestedAt = have
+        transcriptLimit.update { current -> if (current == Int.MAX_VALUE) current else current + TRANSCRIPT_PAGE }
+    }
+
+    /**
+     * Reads the whole history: for what has to see every line -- a search, a thread or a route to
+     * one whose root is older than the window.
+     */
+    fun loadWholeTranscript() {
+        transcriptLimit.value = Int.MAX_VALUE
+    }
+
+    /** Lines quoted by a line in the window but older than it, read on their own: by quoting line. */
+    var quotedOutsideWindow: Map<Long, LocalChatMessage> by mutableStateOf(emptyMap())
+        private set
+    /** Quoting lines whose quoted line is being looked up; read from composition and IO alike. */
+    private val quoteLookups = kotlinx.coroutines.flow.MutableStateFlow<Set<Long>>(emptySet())
     private var reactionsObserver: Job? = null
     private var nip17AliasesObserver: Job? = null
     private var proposalsObserver: Job? = null
@@ -515,7 +635,7 @@ class ChatMessageListViewModel(
     private fun observeParticipants() {
         if (participantsObserver != null) return
         participantsObserver = viewModelScope.launch(Dispatchers.IO) {
-            chatRepository.observeChatRoomListByPublicKey(localChatRoom.chatRoom.userPublicKey)
+            chatRepository.observeChatRoomSummaryListByPublicKey(localChatRoom.chatRoom.userPublicKey)
                 .mapNotNull { rooms ->
                     rooms.firstOrNull { it.chatRoom.id == localChatRoom.chatRoom.id }?.accountParticipants
                 }
@@ -589,7 +709,10 @@ class ChatMessageListViewModel(
                     .mapNotNull { session ->
                         val ask = dkgRepository.pendingApproval(session)?.let { Ask.SharedKeyStep(it) }
                             ?: session
-                                .takeIf { it.coordinatorPublicKey == it.userPublicKey }
+                                .takeIf {
+                                    it.coordinatorPublicKey == it.userPublicKey &&
+                                        dkgRepository.ceremonyLeadership(it.userPublicKey, it.id).isLeader
+                                }
                                 ?.let { dkgRepository.roomAwaitingCreation(it) }
                                 ?.let { Ask.RoomCreation(it) }
                             ?: return@mapNotNull null
@@ -826,18 +949,41 @@ class ChatMessageListViewModel(
         }
     }
 
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     fun observeChatRoomFeed() {
         if (feedObserver != null) return
         logger.d("observeChatRoomFeed")
         feedObserver = viewModelScope.launch(Dispatchers.IO) {
-            chatRepository.observeChatMessageListByChatRoomId(
-                localChatRoom.chatRoom.id
-            ).distinctUntilChanged().collect { chatMessages ->
-                logger.d("getChatMessageListByChatRoomId: ${chatMessages.size} message(s)")
-                chatMessageListUIState = ChatMessageListUIState.Loaded(
-                    chatMessageList = chatMessages
-                )
+            val roomId = localChatRoom.chatRoom.id
+            transcriptLimit.flatMapLatest { limit ->
+                kotlinx.coroutines.flow.combine(
+                    chatRepository.observeChatMessageListByChatRoomId(roomId, limit).distinctUntilChanged(),
+                    chatRepository.observeThreadSummaries(roomId),
+                    chatRepository.observeApprovalLines(roomId),
+                ) { chatMessages, summaries, approvalLines -> Triple(limit, chatMessages, summaries to approvalLines) }
             }
+                // Built off the main thread with everything the transcript derives from it, so
+                // composition reads the partition and the decisions instead of working them out
+                // (docs/android-performance.md, Phase 2.5). Conflated: a burst of writes builds
+                // the newest list, not every one in between.
+                .map { (limit, chatMessages, threads) ->
+                    val (summaries, approvalLines) = threads
+                    val partitioned = ChatThreads.partitionTranscript(chatMessages)
+                    ChatMessageListUIState.Loaded(
+                        chatMessageList = chatMessages,
+                        partitioned = partitioned,
+                        // A list that holds a thread's replies (a test's, a host's) counts them itself.
+                        threadSummaries = partitioned.threadsByRootId.mapValues { (_, thread) -> thread.summary() } + summaries,
+                        approvalLines = approvalLines,
+                        canLoadOlder = limit != Int.MAX_VALUE && chatMessages.size >= limit,
+                    )
+                }
+                .flowOn(Dispatchers.Default)
+                .conflate()
+                .collect { loaded ->
+                    logger.d("getChatMessageListByChatRoomId: ${loaded.chatMessageList.size} message(s)")
+                    chatMessageListUIState = loaded
+                }
         }
     }
 
@@ -1034,6 +1180,15 @@ class ChatMessageListViewModel(
     }
 
     companion object {
+        /**
+         * A transcript's window grows by this many main-channel lines, each with its thread
+         * (docs/android-performance.md, Phase 2.1). A screen shows a dozen or so.
+         */
+        const val TRANSCRIPT_PAGE = 25
+
+        /** How long to wait before the [attempt]th retry of a failed read: doubling, at most 30 s. */
+        internal fun retryBackoffMillis(attempt: Long): Long = (1_000L shl attempt.coerceAtMost(5).toInt()).coerceAtMost(30_000L)
+
         const val TAG = "ChatMessageListViewModel"
 
         /** Why a file cannot go to one member: a reason, as a send's failure is. */

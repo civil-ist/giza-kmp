@@ -995,7 +995,7 @@ class SecurityValidationWave3JvmTest {
                 // v71's attachments and per-room Blossom server (docs/p2p-media-webtorrent.md, Phase 2).
                 raw.execSQL("DROP TABLE IF EXISTS `ChatAttachment`")
                 raw.execSQL("ALTER TABLE `ChatRoom` DROP COLUMN `blossomServerUrl`")
-                // v75's lineage table (docs/giza-library.md, 9a): the parent columns it replaced come back.
+                // v76's lineage table (docs/giza-library.md, 9a): the parent columns it replaced come back.
                 raw.execSQL("DROP TABLE `GroupKeyStateParent`")
                 raw.execSQL("ALTER TABLE `GroupKeyState` ADD COLUMN `parentChatRoomId` TEXT")
                 raw.execSQL("ALTER TABLE `GroupKeyState` ADD COLUMN `birthCertificateJson` TEXT")

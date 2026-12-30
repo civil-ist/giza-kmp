@@ -5,7 +5,7 @@ import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.execSQL
 
 /**
- * v75: a room's parentage moves off two `GroupKeyState` columns onto `GroupKeyStateParent`, so a
+ * v76: a room's parentage moves off two `GroupKeyState` columns onto `GroupKeyStateParent`, so a
  * key state can name every group it is a subgroup of (docs/giza-library.md, 9a). Mantra lets a
  * second group adopt a subgroup, and a rotation that rebuilt the state from one parent would drop
  * the other on every Mantra device in the group.
@@ -39,7 +39,7 @@ import androidx.sqlite.execSQL
  * SQLite 3.35 and a column free of indices and constraints; all three columns are, and
  * `getRoomDatabase` pins `BundledSQLiteDriver`, so the SQLite version is the library's own.
  */
-val MIGRATION_74_75 = object : Migration(74, 75) {
+val MIGRATION_75_76 = object : Migration(75, 76) {
     override suspend fun migrate(connection: SQLiteConnection) {
         connection.execSQL(
             "CREATE TABLE IF NOT EXISTS `GroupKeyStateParent` (" +
