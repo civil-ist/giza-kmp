@@ -141,6 +141,9 @@ class MarmotEngine(
     private var leafCapabilityRefreshRescheduleRequested = false
     private var leafCapabilityRefreshOwner: HexKey? = null
     internal var leafCapabilityRefreshBaseDelayMsForTest: Long = LEAF_CAPABILITY_REFRESH_BASE_DELAY_MS
+
+    internal fun isLeafCapabilityRefreshPumpActiveForTest(): Boolean =
+        lifecycleLock.withLock { leafCapabilityRefreshJob?.isActive == true }
     private val knownOrdinaryRoomIds = hashSetOf<HexKey>()
     private val pendingPostTxRoomRearms = hashMapOf<HexKey, Long>()
     private var postTxRoomRearmSeq = 0L
@@ -1495,7 +1498,7 @@ class MarmotEngine(
             return
         }
         if (!inOuterTx) {
-            val shouldArm = lifecycleLock.withLock {
+            val (armRoomSync, leafRefreshOwner) = lifecycleLock.withLock {
                 val remaining = (inFlightOrdinaryRoomSaves[normalized] ?: 0) - 1
                 if (remaining > 0) {
                     inFlightOrdinaryRoomSaves[normalized] = remaining
@@ -1503,17 +1506,22 @@ class MarmotEngine(
                     inFlightOrdinaryRoomSaves.remove(normalized)
                 }
                 val currentGen = roomForgetGenerations[normalized] ?: 0L
-                val arm = if (currentGen != preSaveForgetGen) {
-                    false
+                val result = if (currentGen != preSaveForgetGen) {
+                    false to null
                 } else {
                     val isNew = knownOrdinaryRoomIds.add(normalized)
-                    isNew && postRestoreComplete && active && initializedRouter != null
+                    val shouldArmAny = isNew && postRestoreComplete && active
+                    (shouldArmAny && initializedRouter != null) to
+                        (if (shouldArmAny) leafCapabilityRefreshOwner else null)
                 }
                 pruneRoomForgetGenerationIfIdleLocked(normalized)
-                arm
+                result
             }
-            if (shouldArm) {
+            if (armRoomSync) {
                 scheduleDeviceGroupRoomSyncPump()
+            }
+            if (leafRefreshOwner != null) {
+                scheduleLeafCapabilityRefreshPump(leafRefreshOwner)
             }
             return
         }
@@ -1527,7 +1535,7 @@ class MarmotEngine(
             }
             val currentGen = roomForgetGenerations[normalized] ?: 0L
             if (currentGen != preSaveForgetGen ||
-                !postRestoreComplete || !active || initializedRouter == null ||
+                !postRestoreComplete || !active || (initializedRouter == null && leafCapabilityRefreshOwner == null) ||
                 normalized in knownOrdinaryRoomIds || normalized in pendingPostTxRoomRearms
             ) {
                 pruneRoomForgetGenerationIfIdleLocked(normalized)
@@ -1556,7 +1564,7 @@ class MarmotEngine(
                 checkFailed = true
                 logger.w("Post-tx room-sync rearm check failed for ${routingId.take(8)}…: ${t.message}", t)
             } finally {
-                val shouldArm = lifecycleLock.withLock {
+                val (armRoomSync, leafRefreshOwner) = lifecycleLock.withLock {
                     val tokenMatches = pendingPostTxRoomRearms[normalized] == token
                     if (tokenMatches) {
                         pendingPostTxRoomRearms.remove(normalized)
@@ -1564,20 +1572,23 @@ class MarmotEngine(
                     val genMatches = (roomForgetGenerations[normalized] ?: 0L) == preSaveForgetGen
                     pruneRoomForgetGenerationIfIdleLocked(normalized)
                     when {
-                        !tokenMatches || !genMatches || !postRestoreComplete || !active || initializedRouter == null -> false
+                        !tokenMatches || !genMatches || !postRestoreComplete || !active -> false to null
                         committed -> {
                             knownOrdinaryRoomIds.add(normalized)
-                            true
+                            (initializedRouter != null) to leafCapabilityRefreshOwner
                         }
                         checkFailed -> {
                             // Transient barrier/DB failure: schedule a fallback pump pass without latching.
-                            true
+                            (initializedRouter != null) to leafCapabilityRefreshOwner
                         }
-                        else -> false
+                        else -> false to null
                     }
                 }
-                if (shouldArm) {
+                if (armRoomSync) {
                     scheduleDeviceGroupRoomSyncPump()
+                }
+                if (leafRefreshOwner != null) {
+                    scheduleLeafCapabilityRefreshPump(leafRefreshOwner)
                 }
             }
         }
@@ -1748,6 +1759,17 @@ class MarmotEngine(
                     }
                 }
             }
+        }
+    }
+
+    internal fun rearmLeafCapabilityRefreshOnRoomJoin(ownerPublicKey: HexKey) {
+        val normalized = ownerPublicKey.trim().lowercase()
+        if (normalized.isEmpty()) return
+        val shouldRearm = lifecycleLock.withLock {
+            active && leafCapabilityRefreshOwner == normalized
+        }
+        if (shouldRearm) {
+            scheduleLeafCapabilityRefreshPump(normalized)
         }
     }
 
@@ -2997,8 +3019,28 @@ class MarmotEngine(
         if (confirmedObligation != null && (outcome == CommitApplyOutcome.APPLIED || outcome == CommitApplyOutcome.ALREADY_APPLIED)) {
             applyConfirmedCommitSideEffects(confirmedObligation, allowFollowUp = true)
             rearmRoomSyncIfPendingSiblingAdd(confirmedObligation.obligationId)
+            rearmLeafCapabilityRefreshIfNeeded()
         }
         return outcome
+    }
+
+    private suspend fun rearmLeafCapabilityRefreshIfNeeded() {
+        val owner = lifecycleLock.withLock { if (active) leafCapabilityRefreshOwner else null } ?: return
+        val hasMissing = try {
+            withStateTransitionLock {
+                groupManager.activeGroupIds().any { groupManager.ownLeafMissingComponents(it).isNotEmpty() }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: DatabaseStateRollbackException) {
+            throw e
+        } catch (t: Throwable) {
+            logger.w("Failed checking missing leaf components for refresh rearm: ${t.message}", t)
+            false
+        }
+        if (hasMissing) {
+            scheduleLeafCapabilityRefreshPump(owner)
+        }
     }
 
     private suspend fun rearmRoomSyncIfPendingSiblingAdd(obligationId: HexKey) {
@@ -3227,6 +3269,7 @@ class MarmotEngine(
         if (sanitizedObligation != null && (outcome == CommitApplyOutcome.APPLIED || outcome == CommitApplyOutcome.ALREADY_APPLIED)) {
             applyConfirmedCommitSideEffects(sanitizedObligation, allowFollowUp = true)
             rearmRoomSyncIfPendingSiblingAdd(sanitizedObligation.obligationId)
+            rearmLeafCapabilityRefreshIfNeeded()
         }
         return outcome
     }

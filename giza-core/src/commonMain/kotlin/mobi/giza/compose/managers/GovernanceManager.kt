@@ -6,10 +6,20 @@ import com.vitorpamplona.marmot.groups.MarmotGroupPolicy
 import com.vitorpamplona.marmot.groups.MlsGroupManager
 import com.vitorpamplona.marmot.groups.currentGroupState
 import com.vitorpamplona.marmot.mip03GroupMessages.GroupEventEncryption
+import com.vitorpamplona.mls.codec.TlsReader
+import com.vitorpamplona.mls.framing.ContentType
+import com.vitorpamplona.mls.framing.MlsMessage
+import com.vitorpamplona.mls.framing.PrivateMessage
+import com.vitorpamplona.mls.framing.PrivateMessageCodec
+import com.vitorpamplona.mls.framing.PublicMessage
+import com.vitorpamplona.mls.framing.SenderType
+import com.vitorpamplona.mls.framing.WireFormat
 import com.vitorpamplona.mls.group.MlsGroup
 import com.vitorpamplona.mls.group.MlsGroupState
 import com.vitorpamplona.mls.group.PendingProposal
+import com.vitorpamplona.mls.messages.Commit
 import com.vitorpamplona.mls.messages.CommitResult
+import com.vitorpamplona.mls.schedule.SecretTree
 import com.vitorpamplona.quartz.marmot.mip03GroupMessages.GroupEvent
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
@@ -741,6 +751,13 @@ object GovernanceManager {
             if (!state.isCurrentProfile || state.isDisbanded) return@withStateTransition null
             if (DeviceRosterRules.rosterOf(live.view().extensions) != null) return@withStateTransition null
             if (engine.groupManager.ownLeafMissingComponents(routingId).isEmpty()) return@withStateTransition null
+            if (live.saveState().pendingProposals.isNotEmpty()) {
+                logger.w(
+                    "Skipping exempt leaf refresh for ${localChatRoom.chatRoom.id.take(8)}…: " +
+                        "pending proposal pool is non-empty",
+                )
+                return@withStateTransition null
+            }
 
             val candidate = try {
                 engine.groupManager.stageLeafRefresh(routingId)
@@ -996,13 +1013,18 @@ object GovernanceManager {
         live: MlsGroup,
         staged: MlsGroupManager.StagedCommit,
     ): Boolean {
+        if (staged.priorState.pendingProposals.isNotEmpty()) return false
         if (staged.result.welcomeBytes != null) return false
         if (!GovernanceGate.isValidFramedCommit(
                 priorState = staged.priorState,
                 framedCommitBytes = staged.result.framedCommitBytes,
+                preCommitExporterSecret = staged.result.preCommitExporterSecret,
                 pendingState = staged.pendingState,
             )
         ) {
+            return false
+        }
+        if (!hasEmptyCommitProposals(staged.priorState, staged.result.framedCommitBytes)) {
             return false
         }
         val afterGroup = runCatching { MlsGroup.restore(staged.pendingState, MarmotGroupPolicy) }.getOrNull() ?: return false
@@ -1018,6 +1040,43 @@ object GovernanceManager {
         val floor = GovernanceGate.minimumAdmins(live) ?: 1
         return postAdmins.size >= floor
     }
+
+    private fun hasEmptyCommitProposals(
+        priorState: MlsGroupState,
+        framedCommitBytes: ByteArray,
+    ): Boolean = runCatching {
+        val topReader = TlsReader(framedCommitBytes)
+        val message = MlsMessage.decodeTls(topReader)
+        if (topReader.hasRemaining) return@runCatching false
+        val commit = when (message.wireFormat) {
+            WireFormat.PUBLIC_MESSAGE -> {
+                val pubReader = TlsReader(message.payload)
+                val pub = PublicMessage.decodeTls(pubReader)
+                if (pubReader.hasRemaining || pub.contentType != ContentType.COMMIT) return@runCatching false
+                if (pub.sender.senderType != SenderType.MEMBER) return@runCatching false
+                val commitReader = TlsReader(pub.content)
+                Commit.decodeTls(commitReader).also {
+                    if (commitReader.hasRemaining) return@runCatching false
+                }
+            }
+            WireFormat.PRIVATE_MESSAGE -> {
+                val privReader = TlsReader(message.payload)
+                val priv = PrivateMessage.decodeTls(privReader)
+                if (privReader.hasRemaining || priv.contentType != ContentType.COMMIT) return@runCatching false
+                val beforeGroup = MlsGroup.restore(priorState, MarmotGroupPolicy)
+                val suite = beforeGroup.cipherSuite
+                val senderData = PrivateMessageCodec.openSenderData(priv, priorState.epochSecrets.senderDataSecret, suite)
+                val secretTree = SecretTree(priorState.encryptionSecret, beforeGroup.view().leafCount, suite = suite)
+                val keyNonce = secretTree.handshakeKeyNonceForGeneration(senderData.leafIndex, senderData.generation)
+                val opened = PrivateMessageCodec.openContent(priv, senderData, keyNonce, suite)
+                if (opened.content.contentType != ContentType.COMMIT) return@runCatching false
+                if (opened.content.sender.senderType != SenderType.MEMBER) return@runCatching false
+                opened.content.commit()
+            }
+            else -> return@runCatching false
+        }
+        commit.proposals.isEmpty()
+    }.getOrDefault(false)
 
     private fun MlsGroup.currentAdminIdentitiesSet(): Set<HexKey> =
         com.vitorpamplona.marmot.groups.MarmotGroupPolicy.adminIdentitiesIn(extensions)

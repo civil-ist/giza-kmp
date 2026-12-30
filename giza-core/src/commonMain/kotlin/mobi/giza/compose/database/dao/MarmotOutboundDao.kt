@@ -1327,9 +1327,10 @@ abstract class MarmotOutboundDao(
      * Stages an exempt self-update commit adding any missing [GIZA_ORDINARY_SUPPORTED_COMPONENTS]
      * (such as `0x800d` `AccountDevicesV1`) to this account's own MLS leaf in [localChatRoom].
      *
-     * Governed rooms wrap the commit in an [OwnCommitEvent] (`kind:30371`) validated via
-     * [GovernanceGate.admit]; ungoverned rooms stage a standard gated commit. Returns true when
-     * a commit obligation was durably staged for broadcast.
+     * Governed rooms wrap the commit in an [OwnCommitEvent] (`kind:30371`), validate exempt
+     * invariants locally before staging, and are admitted by peers via [GovernanceGate.admit];
+     * ungoverned rooms stage a standard gated commit. Returns true when a commit obligation was
+     * durably staged for broadcast.
      */
     internal suspend fun refreshOwnLeafCapabilities(
         localChatRoom: LocalChatRoom,
