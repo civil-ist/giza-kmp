@@ -2450,6 +2450,7 @@ public abstract interface class mobi/giza/compose/database/dao/MeshConversationD
 	public abstract fun advance (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;ILjava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun blocked (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun byNostrKey (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun claimTransport (JLjava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun countQueued (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun deleteBroadcastsBefore (Lkotlin/time/Instant;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun deleteBroadcastsFrom (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -2467,6 +2468,7 @@ public abstract interface class mobi/giza/compose/database/dao/MeshConversationD
 	public abstract fun observeBroadcasts (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public abstract fun observeMessages (Ljava/lang/String;Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public abstract fun queued (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun releaseTransport (JLjava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun setParts (JLjava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun trimBroadcasts (ILkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun unreadTheirs (Ljava/lang/String;Ljava/lang/String;JLkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -12870,6 +12872,7 @@ public final class mobi/giza/compose/mesh/bitchat/BitchatConversations {
 	public fun <init> (Lmobi/giza/compose/database/GizaDatabase;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function2;)V
 	public synthetic fun <init> (Lmobi/giza/compose/database/GizaDatabase;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function2;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun byNostrKey (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun claim (Lmobi/giza/compose/database/model/MeshConversationMessage;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun conversation (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun ensure (Ljava/lang/String;Lmobi/giza/compose/mesh/bitchat/BitchatPeerKeys;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun isBlocked (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -12888,6 +12891,7 @@ public final class mobi/giza/compose/mesh/bitchat/BitchatConversations {
 	public final fun receive (Ljava/lang/String;Lmobi/giza/compose/mesh/bitchat/BitchatPeerKeys;Lmobi/giza/compose/mesh/bitchat/BitchatPrivateMessage;Ljava/lang/String;Lkotlin/time/Instant;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun receiveBroadcast (Ljava/lang/String;Lmobi/giza/compose/mesh/wire/MeshId;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;JLkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun recordPost (Ljava/lang/String;Lmobi/giza/compose/mesh/wire/MeshId;Ljava/lang/String;Ljava/lang/String;JLkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun release (Lmobi/giza/compose/database/model/MeshConversationMessage;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun sent (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun setBlocked (Ljava/lang/String;Lmobi/giza/compose/mesh/bitchat/BitchatPeerKeys;ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun setFavourite (Ljava/lang/String;Ljava/lang/String;ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -13120,6 +13124,7 @@ public final class mobi/giza/compose/mesh/carrier/MeshCarrier {
 	public static final field ACK_EVIDENCE_KIND I
 	public static final field Companion Lmobi/giza/compose/mesh/carrier/MeshCarrier$Companion;
 	public static final field INBOUND_EVENTS_PER_MINUTE I
+	public static final field MAX_REMEMBERED I
 	public fun <init> (Lmobi/giza/compose/database/GizaDatabase;Lmobi/giza/compose/database/repository/DatabaseNostrRepository;Lmobi/giza/compose/mesh/identity/MeshPeerDirectory;Lmobi/giza/compose/mesh/carrier/MeshSender;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lmobi/giza/compose/mesh/carrier/MeshGateway;)V
 	public synthetic fun <init> (Lmobi/giza/compose/database/GizaDatabase;Lmobi/giza/compose/database/repository/DatabaseNostrRepository;Lmobi/giza/compose/mesh/identity/MeshPeerDirectory;Lmobi/giza/compose/mesh/carrier/MeshSender;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lmobi/giza/compose/mesh/carrier/MeshGateway;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun deliverAllOwed (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -13344,6 +13349,7 @@ public final class mobi/giza/compose/mesh/engine/MeshEvent$SonarAnnounce : mobi/
 public final class mobi/giza/compose/mesh/engine/MeshGattProfile {
 	public static final field CCC_DESCRIPTOR_UUID Ljava/lang/String;
 	public static final field CHARACTERISTIC_UUID Ljava/lang/String;
+	public static final field DIAL_SETUP_MS J
 	public static final field INSTANCE Lmobi/giza/compose/mesh/engine/MeshGattProfile;
 	public static final field MAX_QUEUED_FRAMES I
 	public static final field REQUESTED_MTU I
@@ -13477,6 +13483,26 @@ public final class mobi/giza/compose/mesh/engine/RadioEvent$Received : mobi/giza
 	public fun <init> (Ljava/lang/String;[B)V
 	public final fun getBytes ()[B
 	public final fun getLink ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/mesh/engine/RadioEventQueue {
+	public static final field Companion Lmobi/giza/compose/mesh/engine/RadioEventQueue$Companion;
+	public static final field DEFAULT_MAX_PENDING_DATA I
+	public fun <init> ()V
+	public fun <init> (I)V
+	public synthetic fun <init> (IILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun admit ()Z
+	public final fun control (Lmobi/giza/compose/mesh/engine/RadioEvent;)V
+	public final fun getEvents ()Lkotlinx/coroutines/flow/Flow;
+	public final fun getGeneration ()I
+	public final fun getPendingData ()I
+	public final fun newGeneration ()V
+	public final fun offer (Lmobi/giza/compose/mesh/engine/RadioEvent;)V
+	public final fun offerIfRoom (Lmobi/giza/compose/mesh/engine/RadioEvent;)Z
+	public final fun release ()V
+}
+
+public final class mobi/giza/compose/mesh/engine/RadioEventQueue$Companion {
 }
 
 public final class mobi/giza/compose/mesh/identity/BoundPeer {
