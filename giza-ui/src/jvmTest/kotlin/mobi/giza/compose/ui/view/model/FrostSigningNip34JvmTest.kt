@@ -51,7 +51,7 @@ class FrostSigningNip34JvmTest {
         val unrelatedConfederation = key(6)
         val outsider = key(7)
         val chat = object : ChatRepository by ChatRepository.NO_OP_CHAT_REPOSITORY {
-            override suspend fun parentOf(chatRoomId: String): HexKey = parent
+            override suspend fun parentsOf(chatRoomId: String): List<HexKey> = listOf(parent)
 
             override suspend fun subgroupsOf(chatRoomId: String): List<SubgroupManager.Subgroup> =
                 listOf(subgroup(current, child))

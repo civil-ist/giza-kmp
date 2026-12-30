@@ -756,7 +756,7 @@ object PromotionManager {
         val newId = table.size - 1
         val newEntry = roster.getOrNull(newId)
 
-        val state = GroupKeyStateManager.stateFrom(localChatRoom.chatRoom.id, keyStateEvent)
+        val state = GroupKeyStateManager.stateFrom(localChatRoom.chatRoom.id, keyStateEvent)?.keyState
         val signedGen = GroupKeyStateEvent.parseShareGeneration(keyStateEvent.tags).getOrNull()
         val signedBindings = signedGen?.bindings.orEmpty().associateBy { it.participantId }
         val signedRetired = signedGen?.retiredIds.orEmpty().toSet()
@@ -899,7 +899,7 @@ object PromotionManager {
                 Json.parseToJsonElement(handover.content).jsonObject["keyState"]?.jsonPrimitive?.content
             }.getOrNull() ?: return@forEach
             val keyStateEvent = Event.fromJsonOrNull(keyStateJson) ?: return@forEach
-            val candidate = GroupKeyStateManager.stateFrom(handover.chatRoomId, keyStateEvent) ?: return@forEach
+            val candidate = GroupKeyStateManager.stateFrom(handover.chatRoomId, keyStateEvent)?.keyState ?: return@forEach
             val known = database.groupKeyStateDao().getByChatRoomId(handover.chatRoomId)
             if (known != null) {
                 val knownGen = known.generation ?: 0

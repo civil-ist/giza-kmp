@@ -1,6 +1,6 @@
 # Two of the device's profiles in one group
 
-**Agreed 2026-12-29: the split (D1), with slice 0 now.** Slice 0 is on `lib/welcome-other-profile`; slice 1 is built on `lib/sessions-per-profile` (schema 76); slices 2–5 are not built. The largest port in
+**Agreed 2026-12-29: the split (D1), with slice 0 now.** Slice 0 is on `lib/welcome-other-profile`; slice 1 is built on `lib/sessions-per-profile` (schema 77); slices 2–5 are not built. The largest port in
 [giza-library.md](./giza-library.md) Phase 9a (row 1), from Mantra, which built it at its schema
 24 → 26. Written against `origin/giza` 9562ba1a (schema 74) and Mantra `mantra` 314eed6d.
 
@@ -85,7 +85,7 @@ each lands.
 | # | slice | schema |
 |---|---|---|
 | 0 | **Refuse loudly, now.** A Welcome for a room another local profile holds, deleted or not, is refused, with a line in the holder's room naming the inviter, the invitee and the holder (Mantra's `679d5249`). Slice 4 replaces the refusal | none |
-| 1 | **Built** (`lib/sessions-per-profile`, schema 76; 75 went to the read-path indexes). The sessions are a profile's (D3), with a two-profiles-in-one-session test for each kind | +1 |
+| 1 | **Built** (`lib/sessions-per-profile`, schema 77; 75 went to the read-path indexes and 76 to subgroup lineage). The sessions are a profile's (D3), with a two-profiles-in-one-session test for each kind | +1 |
 | 2 | The membership row (D1, D2, D5): one table rebuild with foreign keys off, through-Room migration tests on a real v74 file, and `ChatRoomDao` reads that hand back a member's state | +1 |
 | 3 | The engine and screens read the membership: `RoomMlsGroupStateStore` by owner, the ratchet (D4), about 113 `findChatRoomById` callers and 65 `.mlsGroupState` reads | +1 |
 | 4 | The second profile joins: the Welcome branch asks for this profile's membership, not whether the room exists, and `SiblingRoomMaterializer`'s two refusals do the same. First `StoredSecret` and `InboxSigning` take the owner (see slice 1 as built) | +1 |
@@ -104,7 +104,7 @@ each lands.
 - **Who asks.** A repository reads as its `activeIdentity`; an approval as the key it signs with.
   Engine code holding a room and no profile uses the room's holder, `chatRoom.userPublicKey`,
   which is the profile while a room has one (slices 2–3 replace it with the membership).
-- **Migration 75 → 76.** Backups by `CREATE TABLE ... AS SELECT` first, so no cascade can reach a
+- **Migration 76 → 77.** Backups by `CREATE TABLE ... AS SELECT` first, so no cascade can reach a
   row; each child takes its parent's owner, and one with no parent is dropped. A ledger row whose
   session was already gone keeps `''`, so it still diverges. Sealed secrets keep their AAD.
 - **The ledger digest** stays over (`sessionId`, `stateAuthMac`), ordered by both, so a migrated

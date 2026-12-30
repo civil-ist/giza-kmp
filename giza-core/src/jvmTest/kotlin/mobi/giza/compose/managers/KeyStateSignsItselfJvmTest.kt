@@ -37,7 +37,6 @@ class KeyStateSignsItselfJvmTest {
             ceremony: DkgSession,
             ceremonyRoom: LocalChatRoom,
             keyPair: KeyPair,
-            parentChatRoomId: HexKey?,
         ): MarmotGroupCreation.Outcome {
             val groupId = SharedKeyDerivation.marmotGroupId(ceremony.thresholdPublicKey!!)
             val adminPublicKeys = ChillDkgRitualManager.participantsOf(ceremony, ceremonyRoom)

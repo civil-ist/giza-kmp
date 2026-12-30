@@ -125,7 +125,10 @@ public class LegacyImportPlan(
                 LegacyImportStage("memberships", listOf("Participant")),
                 LegacyImportStage(
                     "dkg",
-                    listOf("DkgSession", "DkgParticipantMessage", "GroupKeyState", "KeyShareGeneration", "KeyShareMember"),
+                    listOf(
+                        "DkgSession", "DkgParticipantMessage", "GroupKeyState", "GroupKeyStateParent",
+                        "KeyShareGeneration", "KeyShareMember",
+                    ),
                 ),
                 LegacyImportStage("frost", listOf("FrostSigningSession", "FrostSigningItem", "FrostSignerMessage")),
                 LegacyImportStage("signed events", listOf("GroupSignedEvent")),
@@ -261,6 +264,7 @@ internal class LegacyImport(
             }
             afterStageForTest?.invoke(stage.name)
         }
+        carryLegacyLineage(target, source, sourceTables, copied, dropped)
 
         for (table in sourceTables) {
             if (table in planned || table in LIBRARY_ONLY) continue
@@ -285,6 +289,57 @@ internal class LegacyImport(
         )
         writeRecord(target, report)
         return report
+    }
+
+    /**
+     * A host on the schema before 76 keeps a key state's one parent in two `GroupKeyState` columns,
+     * which the library moved onto `GroupKeyStateParent` (`MIGRATION_75_76`). Carried across as that
+     * row, the way the migration carries it, rather than counted as two columns with no counterpart:
+     * the lineage is what a rotation re-signs, and losing it here would drop the parent from the
+     * next key state. A source that already has `GroupKeyStateParent` -- Mantra's -- is copied by
+     * the plan and needs none of this. A row with one half and not the other is left behind, as the
+     * migration leaves it, and counted.
+     */
+    private suspend fun carryLegacyLineage(
+        target: androidx.room3.Transactor,
+        source: SQLiteConnection,
+        sourceTables: Set<String>,
+        copied: MutableList<String>,
+        dropped: MutableList<LegacyImportDrop>,
+    ) {
+        if ("GroupKeyState" !in copied || "GroupKeyStateParent" in sourceTables) return
+        val legacyColumns = setOf("parentChatRoomId", "birthCertificateJson")
+        if (!source.columnNames("GroupKeyState").containsAll(legacyColumns)) return
+
+        val before = target.count("GroupKeyStateParent")
+        var attempted = 0L
+        source.prepare(
+            "SELECT `chatRoomId`, `parentChatRoomId`, `birthCertificateJson` FROM `GroupKeyState` " +
+                "WHERE `parentChatRoomId` IS NOT NULL AND `birthCertificateJson` IS NOT NULL",
+        ).use { read ->
+            while (read.step()) {
+                attempted++
+                target.usePrepared(
+                    "INSERT OR IGNORE INTO `GroupKeyStateParent` (`chatRoomId`, `parentChatRoomId`, `birthCertificateJson`) " +
+                        "VALUES (?, ?, ?)",
+                ) { insert ->
+                    for (index in 0..2) insert.bindText(index + 1, read.getText(index))
+                    insert.step()
+                }
+            }
+        }
+
+        dropped.removeAll { it.table == "GroupKeyState" && it.reason == LegacyImportDrop.Reason.NO_COLUMN && it.column in legacyColumns }
+        // Half a pair cannot be a lineage row: report each under the column whose value is lost.
+        for ((kept, missing) in listOf("parentChatRoomId" to "birthCertificateJson", "birthCertificateJson" to "parentChatRoomId")) {
+            val halves = source.prepare(
+                "SELECT COUNT(*) FROM `GroupKeyState` WHERE `$kept` IS NOT NULL AND `$missing` IS NULL",
+            ).use { it.step(); it.getLong(0) }
+            if (halves > 0) dropped += LegacyImportDrop("GroupKeyState", kept, halves, LegacyImportDrop.Reason.NO_COLUMN)
+        }
+        val conflicts = attempted - (target.count("GroupKeyStateParent") - before)
+        if (conflicts > 0) dropped += LegacyImportDrop("GroupKeyStateParent", null, conflicts, LegacyImportDrop.Reason.CONFLICT)
+        if (attempted > 0) copied += "GroupKeyStateParent"
     }
 
     private suspend fun writeRecord(target: androidx.room3.Transactor, report: LegacyImportReport) {

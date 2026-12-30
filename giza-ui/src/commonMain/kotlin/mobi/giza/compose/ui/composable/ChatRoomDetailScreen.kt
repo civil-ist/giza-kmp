@@ -1467,7 +1467,7 @@ private fun LazyListScope.hubSections(
                     needsDivider = true
                 }
 
-                uiState.parentChatRoomId?.let { parentChatRoomId ->
+                uiState.parentChatRoomIds.forEach { parentChatRoomId ->
                     if (needsDivider) SectionDivider()
                     DetailNavRow(
                         icon = Icons.Default.AccountTree,

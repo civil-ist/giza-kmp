@@ -69,6 +69,7 @@ import mobi.giza.compose.nostr.frost.GovernanceStatementEvent
 import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
 import mobi.giza.compose.nostr.inbox.InboxAnnouncement
 import mobi.giza.compose.nostr.subgroup.SubgroupBirthCertificateEvent
+import mobi.giza.compose.nostr.subgroup.SubgroupLineage
 import mobi.giza.compose.nostr.subgroup.SubgroupParentage
 import mobi.giza.compose.security.DatabaseSecretKeySource
 import okio.Path.Companion.toPath
@@ -281,7 +282,7 @@ class DeviceGroupSignedStateSyncJvmTest {
                 chatRoomId = fixture.chatRoomId,
                 dkgSessionId = dkgSessionId,
                 path = SharedKeyDerivation.MARMOT_ADMIN_GROUP_PATH,
-                parent = parent,
+                lineage = parent?.let(SubgroupLineage::of),
                 generation = generation,
             ),
             content = thresholdPubKey,
@@ -538,8 +539,8 @@ class DeviceGroupSignedStateSyncJvmTest {
         assertEquals(seeded.dkgSessionId, adopted.dkgSessionId)
         assertEquals(seeded.thresholdPubKey, adopted.thresholdPublicKey)
         assertEquals(SharedKeyDerivation.formatPath(SharedKeyDerivation.MARMOT_ADMIN_GROUP_PATH), adopted.derivationPath)
-        assertEquals(parentFixture.chatRoomId, adopted.parentChatRoomId)
-        assertNotNull(adopted.birthCertificateJson)
+        val adoptedParents = b.db.groupKeyStateDao().getParentsByChatRoomId(fixture.chatRoomId)
+        assertEquals(listOf(parentFixture.chatRoomId), adoptedParents.map { it.parentChatRoomId })
         assertEquals(1, adopted.generation)
         assertEquals(1, GroupKeyStateEvent.MemberBinding.decodeAll(adopted.memberBindings).size)
         assertNotNull(GroupKeyStateManager.signedEventFor(b.db, fixture.chatRoomId))
@@ -576,7 +577,7 @@ class DeviceGroupSignedStateSyncJvmTest {
 
         val bSubgroups = SubgroupManager.subgroupsOf(b.db, fixture.chatRoomId)
         assertEquals(listOf(childFixture.chatRoomId), bSubgroups.map { it.chatRoomId })
-        assertEquals(parentFixture.chatRoomId, SubgroupManager.parentOf(b.db, fixture.chatRoomId))
+        assertEquals(listOf(parentFixture.chatRoomId), SubgroupManager.parentsOf(b.db, fixture.chatRoomId))
 
         val bConfederations = ConfederationProfileManager.confederationsOf(b.db, fixture.chatRoomId)
         assertEquals(listOf(confedFixture.chatRoomId), bConfederations)
@@ -976,7 +977,7 @@ class DeviceGroupSignedStateSyncJvmTest {
         b3.engine.ensureRestored()
         val persistedKeyState = assertNotNull(GroupKeyStateManager.keyStateFor(b3.db, fixture.chatRoomId))
         assertEquals(seeded.thresholdPubKey, persistedKeyState.thresholdPublicKey)
-        assertEquals(parentFixture.chatRoomId, persistedKeyState.parentChatRoomId)
+        assertEquals(listOf(parentFixture.chatRoomId), SubgroupManager.parentsOf(b3.db, fixture.chatRoomId))
         assertEquals(
             "Civilist Core",
             GroupNostrProfile.newestAmong(

@@ -26,7 +26,7 @@ import androidx.sqlite.execSQL
  * `DkgSessionPerProfileMigration` did, every row is first copied into a backup made with
  * `CREATE TABLE ... AS SELECT`, which carries no constraint at all: by the time anything is
  * dropped, nothing a cascade can reach holds a row that is not also somewhere it cannot.
- * `SessionsPerProfileMigrationJvmTest` migrates a real v75 file through Room and checks foreign
+ * `SessionsPerProfileMigrationJvmTest` migrates a real v76 file through Room and checks foreign
  * keys afterwards.
  *
  * ### What the new column is filled with
@@ -47,25 +47,25 @@ import androidx.sqlite.execSQL
  * Sealed secrets are not reopened. Their AAD names the row by its wire id, as it did; the key
  * now tells two profiles' rows apart, and the AAD still stops a value moving to another session.
  */
-val MIGRATION_75_76 = object : Migration(75, 76) {
+val MIGRATION_76_77 = object : Migration(76, 77) {
     override suspend fun migrate(connection: SQLiteConnection) {
         // 1. Every row, into tables that carry no constraint at all.
-        connection.execSQL("CREATE TABLE `DkgSession_v75` AS SELECT * FROM `DkgSession`")
-        connection.execSQL("CREATE TABLE `FrostSigningSession_v75` AS SELECT * FROM `FrostSigningSession`")
-        connection.execSQL("CREATE TABLE `ShareRefreshSession_v75` AS SELECT * FROM `ShareRefreshSession`")
-        connection.execSQL("CREATE TABLE `ShareRepairSession_v75` AS SELECT * FROM `ShareRepairSession`")
-        connection.execSQL("CREATE TABLE `InboxKeyCeremony_v75` AS SELECT * FROM `InboxKeyCeremony`")
-        connection.execSQL("CREATE TABLE `DkgParticipantMessage_v75` AS SELECT * FROM `DkgParticipantMessage`")
-        connection.execSQL("CREATE TABLE `KeyShareGeneration_v75` AS SELECT * FROM `KeyShareGeneration`")
-        connection.execSQL("CREATE TABLE `FrostSigningItem_v75` AS SELECT * FROM `FrostSigningItem`")
-        connection.execSQL("CREATE TABLE `FrostSignerMessage_v75` AS SELECT * FROM `FrostSignerMessage`")
-        connection.execSQL("CREATE TABLE `ConfederationSigning_v75` AS SELECT * FROM `ConfederationSigning`")
-        connection.execSQL("CREATE TABLE `ShareRefreshMessage_v75` AS SELECT * FROM `ShareRefreshMessage`")
-        connection.execSQL("CREATE TABLE `ShareRepairMessage_v75` AS SELECT * FROM `ShareRepairMessage`")
-        connection.execSQL("CREATE TABLE `InboxKeyCeremonyMessage_v75` AS SELECT * FROM `InboxKeyCeremonyMessage`")
-        connection.execSQL("CREATE TABLE `KeyShareMember_v75` AS SELECT * FROM `KeyShareMember`")
-        connection.execSQL("CREATE TABLE `FrostSigningSessionLedger_v75` AS SELECT * FROM `FrostSigningSessionLedger`")
-        connection.execSQL("CREATE TABLE `ShareRefreshConfirmation_v75` AS SELECT * FROM `ShareRefreshConfirmation`")
+        connection.execSQL("CREATE TABLE `DkgSession_v76` AS SELECT * FROM `DkgSession`")
+        connection.execSQL("CREATE TABLE `FrostSigningSession_v76` AS SELECT * FROM `FrostSigningSession`")
+        connection.execSQL("CREATE TABLE `ShareRefreshSession_v76` AS SELECT * FROM `ShareRefreshSession`")
+        connection.execSQL("CREATE TABLE `ShareRepairSession_v76` AS SELECT * FROM `ShareRepairSession`")
+        connection.execSQL("CREATE TABLE `InboxKeyCeremony_v76` AS SELECT * FROM `InboxKeyCeremony`")
+        connection.execSQL("CREATE TABLE `DkgParticipantMessage_v76` AS SELECT * FROM `DkgParticipantMessage`")
+        connection.execSQL("CREATE TABLE `KeyShareGeneration_v76` AS SELECT * FROM `KeyShareGeneration`")
+        connection.execSQL("CREATE TABLE `FrostSigningItem_v76` AS SELECT * FROM `FrostSigningItem`")
+        connection.execSQL("CREATE TABLE `FrostSignerMessage_v76` AS SELECT * FROM `FrostSignerMessage`")
+        connection.execSQL("CREATE TABLE `ConfederationSigning_v76` AS SELECT * FROM `ConfederationSigning`")
+        connection.execSQL("CREATE TABLE `ShareRefreshMessage_v76` AS SELECT * FROM `ShareRefreshMessage`")
+        connection.execSQL("CREATE TABLE `ShareRepairMessage_v76` AS SELECT * FROM `ShareRepairMessage`")
+        connection.execSQL("CREATE TABLE `InboxKeyCeremonyMessage_v76` AS SELECT * FROM `InboxKeyCeremonyMessage`")
+        connection.execSQL("CREATE TABLE `KeyShareMember_v76` AS SELECT * FROM `KeyShareMember`")
+        connection.execSQL("CREATE TABLE `FrostSigningSessionLedger_v76` AS SELECT * FROM `FrostSigningSessionLedger`")
+        connection.execSQL("CREATE TABLE `ShareRefreshConfirmation_v76` AS SELECT * FROM `ShareRefreshConfirmation`")
 
         // 2. Children before parents, though step 1 is what makes a cascade harmless.
         connection.execSQL("DROP TABLE `KeyShareMember`")
@@ -117,7 +117,7 @@ val MIGRATION_75_76 = object : Migration(75, 76) {
             "`certificate`, `thresholdPublicKey`, `secretShare`, `publicShares`, `recoveryData`, " +
             "`failureReason`, `hostKeyApprovedAt`, `round1ApprovedAt`, `round2ApprovedAt`, " +
             "`approvalRequestedThrough`, `parentChatRoomId`, `origin`, `createdAt`, `updatedAt`, " +
-            "`savedAt` FROM `DkgSession_v75`"
+            "`savedAt` FROM `DkgSession_v76`"
         )
         connection.execSQL(
             "CREATE TABLE IF NOT EXISTS `FrostSigningSession` (`id` TEXT NOT NULL, " +
@@ -148,7 +148,7 @@ val MIGRATION_75_76 = object : Migration(75, 76) {
             "`signerId`, `derivationPath`, `generation`, `stage`, `signerIds`, `failureReason`, " +
             "`signApprovedAt`, `signDeclinedAt`, `approvalRequestedAt`, `resentAt`, `subject`, " +
             "`ownPartialSignedAt`, `stateAuthMac`, `createdAt`, `updatedAt`, " +
-            "`savedAt` FROM `FrostSigningSession_v75`"
+            "`savedAt` FROM `FrostSigningSession_v76`"
         )
         connection.execSQL(
             "CREATE TABLE IF NOT EXISTS `ShareRefreshSession` (`id` TEXT NOT NULL, " +
@@ -177,7 +177,7 @@ val MIGRATION_75_76 = object : Migration(75, 76) {
             "`coordinatorPublicKey`, `userPublicKey`, `baseGeneration`, `recipientIds`, `withheld`, " +
             "`stage`, `round1Random`, `auxRandom`, `dealApprovedAt`, `confirmApprovedAt`, " +
             "`approvalRequestedThrough`, `coordinatorRound1`, `certificate`, `failureReason`, " +
-            "`createdAt`, `updatedAt`, `savedAt` FROM `ShareRefreshSession_v75`"
+            "`createdAt`, `updatedAt`, `savedAt` FROM `ShareRefreshSession_v76`"
         )
         connection.execSQL(
             "CREATE TABLE IF NOT EXISTS `ShareRepairSession` (`id` TEXT NOT NULL, " +
@@ -204,7 +204,7 @@ val MIGRATION_75_76 = object : Migration(75, 76) {
             "`dkgSessionId`, `generation`, `targetId`, `targetPublicKey`, `targetHostPublicKey`, " +
             "`helperIds`, `userPublicKey`, `stage`, `sessionRandom`, `helpApprovedAt`, " +
             "`approvalRequested`, `failureReason`, `nParticipants`, `createdAt`, `updatedAt`, " +
-            "`savedAt` FROM `ShareRepairSession_v75`"
+            "`savedAt` FROM `ShareRepairSession_v76`"
         )
         connection.execSQL(
             "CREATE TABLE IF NOT EXISTS `InboxKeyCeremony` (`id` TEXT NOT NULL, " +
@@ -228,7 +228,7 @@ val MIGRATION_75_76 = object : Migration(75, 76) {
             "`coordinatorPublicKey`, `userPublicKey`, `participantPublicKeys`, `stage`, " +
             "`hostPublicKey`, `round1Random`, `round2AuxRandom`, `announceRelays`, `inboxPublicKey`, " +
             "`failureReason`, `culprit`, `lastMessageAt`, `createdAt`, " +
-            "`updatedAt` FROM `InboxKeyCeremony_v75`"
+            "`updatedAt` FROM `InboxKeyCeremony_v76`"
         )
         connection.execSQL(
             "CREATE TABLE IF NOT EXISTS `DkgParticipantMessage` (`sessionId` TEXT NOT NULL, " +
@@ -248,7 +248,7 @@ val MIGRATION_75_76 = object : Migration(75, 76) {
             "`participantPublicKey`, `kind`, `payload`, `keyPackageEventId`, " +
             "`createdAt`) SELECT `c`.`sessionId`, `p`.`userPublicKey`, `c`.`participantPublicKey`, " +
             "`c`.`kind`, `c`.`payload`, `c`.`keyPackageEventId`, " +
-            "`c`.`createdAt` FROM `DkgParticipantMessage_v75` AS `c` JOIN `DkgSession` AS `p` ON `p`.`id` = `c`.`sessionId`"
+            "`c`.`createdAt` FROM `DkgParticipantMessage_v76` AS `c` JOIN `DkgSession` AS `p` ON `p`.`id` = `c`.`sessionId`"
         )
         connection.execSQL(
             "CREATE TABLE IF NOT EXISTS `KeyShareGeneration` (`dkgSessionId` TEXT NOT NULL, " +
@@ -271,7 +271,7 @@ val MIGRATION_75_76 = object : Migration(75, 76) {
             "`p`.`userPublicKey`, `c`.`generation`, `c`.`secretShare`, `c`.`publicShares`, " +
             "`c`.`state`, `c`.`refreshSessionId`, `c`.`recoveryData`, `c`.`activatedAt`, " +
             "`c`.`wipedAt`, `c`.`createdAt`, `c`.`updatedAt`, " +
-            "`c`.`savedAt` FROM `KeyShareGeneration_v75` AS `c` JOIN `DkgSession` AS `p` ON `p`.`id` = `c`.`dkgSessionId`"
+            "`c`.`savedAt` FROM `KeyShareGeneration_v76` AS `c` JOIN `DkgSession` AS `p` ON `p`.`id` = `c`.`dkgSessionId`"
         )
         connection.execSQL(
             "CREATE TABLE IF NOT EXISTS `FrostSigningItem` (`sessionId` TEXT NOT NULL, " +
@@ -291,7 +291,7 @@ val MIGRATION_75_76 = object : Migration(75, 76) {
             "`unsignedEventJson`, `eventId`, `nonceRandom`, `aggregatedNonce`, " +
             "`signature`) SELECT `c`.`sessionId`, `p`.`userPublicKey`, `c`.`itemIndex`, " +
             "`c`.`unsignedEventJson`, `c`.`eventId`, `c`.`nonceRandom`, `c`.`aggregatedNonce`, " +
-            "`c`.`signature` FROM `FrostSigningItem_v75` AS `c` JOIN `FrostSigningSession` AS `p` ON `p`.`id` = `c`.`sessionId`"
+            "`c`.`signature` FROM `FrostSigningItem_v76` AS `c` JOIN `FrostSigningSession` AS `p` ON `p`.`id` = `c`.`sessionId`"
         )
         connection.execSQL(
             "CREATE TABLE IF NOT EXISTS `FrostSignerMessage` (`sessionId` TEXT NOT NULL, " +
@@ -309,7 +309,7 @@ val MIGRATION_75_76 = object : Migration(75, 76) {
             "INSERT INTO `FrostSignerMessage` (`sessionId`, `userPublicKey`, `signerPublicKey`, " +
             "`kind`, `payload`, `createdAt`) SELECT `c`.`sessionId`, `p`.`userPublicKey`, " +
             "`c`.`signerPublicKey`, `c`.`kind`, `c`.`payload`, " +
-            "`c`.`createdAt` FROM `FrostSignerMessage_v75` AS `c` JOIN `FrostSigningSession` AS `p` ON `p`.`id` = `c`.`sessionId`"
+            "`c`.`createdAt` FROM `FrostSignerMessage_v76` AS `c` JOIN `FrostSigningSession` AS `p` ON `p`.`id` = `c`.`sessionId`"
         )
         connection.execSQL(
             "CREATE TABLE IF NOT EXISTS `ConfederationSigning` (`sessionId` TEXT NOT NULL, " +
@@ -322,7 +322,7 @@ val MIGRATION_75_76 = object : Migration(75, 76) {
             "INSERT INTO `ConfederationSigning` (`sessionId`, `userPublicKey`, `rumorJson`, " +
             "`invitationJson`, `refusal`, `createdAt`) SELECT `c`.`sessionId`, `p`.`userPublicKey`, " +
             "`c`.`rumorJson`, `c`.`invitationJson`, `c`.`refusal`, " +
-            "`c`.`createdAt` FROM `ConfederationSigning_v75` AS `c` JOIN `FrostSigningSession` AS `p` ON `p`.`id` = `c`.`sessionId`"
+            "`c`.`createdAt` FROM `ConfederationSigning_v76` AS `c` JOIN `FrostSigningSession` AS `p` ON `p`.`id` = `c`.`sessionId`"
         )
         connection.execSQL(
             "CREATE TABLE IF NOT EXISTS `ShareRefreshMessage` (`sessionId` TEXT NOT NULL, " +
@@ -338,7 +338,7 @@ val MIGRATION_75_76 = object : Migration(75, 76) {
             "`kind`, `payload`, `createdAt`, `updatedAt`, `savedAt`) SELECT `c`.`sessionId`, " +
             "`p`.`userPublicKey`, `c`.`participantPublicKey`, `c`.`kind`, `c`.`payload`, " +
             "`c`.`createdAt`, `c`.`updatedAt`, " +
-            "`c`.`savedAt` FROM `ShareRefreshMessage_v75` AS `c` JOIN `ShareRefreshSession` AS `p` ON `p`.`id` = `c`.`sessionId`"
+            "`c`.`savedAt` FROM `ShareRefreshMessage_v76` AS `c` JOIN `ShareRefreshSession` AS `p` ON `p`.`id` = `c`.`sessionId`"
         )
         connection.execSQL(
             "CREATE TABLE IF NOT EXISTS `ShareRepairMessage` (`sessionId` TEXT NOT NULL, " +
@@ -355,7 +355,7 @@ val MIGRATION_75_76 = object : Migration(75, 76) {
             "`kind`, `recipientPublicKey`, `payload`, `createdAt`, `updatedAt`, " +
             "`savedAt`) SELECT `c`.`sessionId`, `p`.`userPublicKey`, `c`.`senderPublicKey`, " +
             "`c`.`kind`, `c`.`recipientPublicKey`, `c`.`payload`, `c`.`createdAt`, `c`.`updatedAt`, " +
-            "`c`.`savedAt` FROM `ShareRepairMessage_v75` AS `c` JOIN `ShareRepairSession` AS `p` ON `p`.`id` = `c`.`sessionId`"
+            "`c`.`savedAt` FROM `ShareRepairMessage_v76` AS `c` JOIN `ShareRepairSession` AS `p` ON `p`.`id` = `c`.`sessionId`"
         )
         connection.execSQL(
             "CREATE TABLE IF NOT EXISTS `InboxKeyCeremonyMessage` (`sessionId` TEXT NOT NULL, " +
@@ -369,7 +369,7 @@ val MIGRATION_75_76 = object : Migration(75, 76) {
             "INSERT INTO `InboxKeyCeremonyMessage` (`sessionId`, `userPublicKey`, `senderPublicKey`, " +
             "`kind`, `payload`, `receivedAt`) SELECT `c`.`sessionId`, `p`.`userPublicKey`, " +
             "`c`.`senderPublicKey`, `c`.`kind`, `c`.`payload`, " +
-            "`c`.`receivedAt` FROM `InboxKeyCeremonyMessage_v75` AS `c` JOIN `InboxKeyCeremony` AS `p` ON `p`.`id` = `c`.`sessionId`"
+            "`c`.`receivedAt` FROM `InboxKeyCeremonyMessage_v76` AS `c` JOIN `InboxKeyCeremony` AS `p` ON `p`.`id` = `c`.`sessionId`"
         )
         connection.execSQL(
             "CREATE TABLE IF NOT EXISTS `KeyShareMember` (`dkgSessionId` TEXT NOT NULL, " +
@@ -391,7 +391,7 @@ val MIGRATION_75_76 = object : Migration(75, 76) {
             "`updatedAt`, `savedAt`) SELECT `c`.`dkgSessionId`, `g`.`userPublicKey`, `c`.`generation`, " +
             "`c`.`participantId`, `c`.`memberPublicKey`, `c`.`hostPublicKey`, `c`.`standing`, " +
             "`c`.`createdAt`, `c`.`updatedAt`, " +
-            "`c`.`savedAt` FROM `KeyShareMember_v75` AS `c` JOIN `KeyShareGeneration` AS `g` ON `g`.`dkgSessionId` = `c`.`dkgSessionId` AND `g`.`generation` = `c`.`generation`"
+            "`c`.`savedAt` FROM `KeyShareMember_v76` AS `c` JOIN `KeyShareGeneration` AS `g` ON `g`.`dkgSessionId` = `c`.`dkgSessionId` AND `g`.`generation` = `c`.`generation`"
         )
         connection.execSQL(
             "CREATE TABLE IF NOT EXISTS `FrostSigningSessionLedger` (`sessionId` TEXT NOT NULL, " +
@@ -401,7 +401,7 @@ val MIGRATION_75_76 = object : Migration(75, 76) {
         connection.execSQL(
             "INSERT INTO `FrostSigningSessionLedger` (`sessionId`, `userPublicKey`, " +
             "`stateAuthMac`) SELECT `c`.`sessionId`, COALESCE(`s`.`userPublicKey`, ''), " +
-            "`c`.`stateAuthMac` FROM `FrostSigningSessionLedger_v75` AS `c` LEFT JOIN `FrostSigningSession` AS `s` ON `s`.`id` = `c`.`sessionId`"
+            "`c`.`stateAuthMac` FROM `FrostSigningSessionLedger_v76` AS `c` LEFT JOIN `FrostSigningSession` AS `s` ON `s`.`id` = `c`.`sessionId`"
         )
         connection.execSQL(
             "CREATE TABLE IF NOT EXISTS `ShareRefreshConfirmation` (`dkgSessionId` TEXT NOT NULL, " +
@@ -416,25 +416,25 @@ val MIGRATION_75_76 = object : Migration(75, 76) {
             "`o`.`confirmedAt` FROM (SELECT `c`.`dkgSessionId`, `c`.`baseGeneration`, " +
             "`c`.`refreshSessionId`, `c`.`confirmedAt`, " +
             "COALESCE((SELECT `k`.`userPublicKey` FROM `DkgSession` AS `k` WHERE `k`.`id` = `c`.`dkgSessionId`), " +
-            "(SELECT `r`.`userPublicKey` FROM `ShareRefreshSession` AS `r` WHERE `r`.`id` = `c`.`refreshSessionId`)) AS `owner` FROM `ShareRefreshConfirmation_v75` AS `c`) AS `o` WHERE `o`.`owner` IS NOT NULL"
+            "(SELECT `r`.`userPublicKey` FROM `ShareRefreshSession` AS `r` WHERE `r`.`id` = `c`.`refreshSessionId`)) AS `owner` FROM `ShareRefreshConfirmation_v76` AS `c`) AS `o` WHERE `o`.`owner` IS NOT NULL"
         )
 
         // 4.
-        connection.execSQL("DROP TABLE `DkgSession_v75`")
-        connection.execSQL("DROP TABLE `FrostSigningSession_v75`")
-        connection.execSQL("DROP TABLE `ShareRefreshSession_v75`")
-        connection.execSQL("DROP TABLE `ShareRepairSession_v75`")
-        connection.execSQL("DROP TABLE `InboxKeyCeremony_v75`")
-        connection.execSQL("DROP TABLE `DkgParticipantMessage_v75`")
-        connection.execSQL("DROP TABLE `KeyShareGeneration_v75`")
-        connection.execSQL("DROP TABLE `FrostSigningItem_v75`")
-        connection.execSQL("DROP TABLE `FrostSignerMessage_v75`")
-        connection.execSQL("DROP TABLE `ConfederationSigning_v75`")
-        connection.execSQL("DROP TABLE `ShareRefreshMessage_v75`")
-        connection.execSQL("DROP TABLE `ShareRepairMessage_v75`")
-        connection.execSQL("DROP TABLE `InboxKeyCeremonyMessage_v75`")
-        connection.execSQL("DROP TABLE `KeyShareMember_v75`")
-        connection.execSQL("DROP TABLE `FrostSigningSessionLedger_v75`")
-        connection.execSQL("DROP TABLE `ShareRefreshConfirmation_v75`")
+        connection.execSQL("DROP TABLE `DkgSession_v76`")
+        connection.execSQL("DROP TABLE `FrostSigningSession_v76`")
+        connection.execSQL("DROP TABLE `ShareRefreshSession_v76`")
+        connection.execSQL("DROP TABLE `ShareRepairSession_v76`")
+        connection.execSQL("DROP TABLE `InboxKeyCeremony_v76`")
+        connection.execSQL("DROP TABLE `DkgParticipantMessage_v76`")
+        connection.execSQL("DROP TABLE `KeyShareGeneration_v76`")
+        connection.execSQL("DROP TABLE `FrostSigningItem_v76`")
+        connection.execSQL("DROP TABLE `FrostSignerMessage_v76`")
+        connection.execSQL("DROP TABLE `ConfederationSigning_v76`")
+        connection.execSQL("DROP TABLE `ShareRefreshMessage_v76`")
+        connection.execSQL("DROP TABLE `ShareRepairMessage_v76`")
+        connection.execSQL("DROP TABLE `InboxKeyCeremonyMessage_v76`")
+        connection.execSQL("DROP TABLE `KeyShareMember_v76`")
+        connection.execSQL("DROP TABLE `FrostSigningSessionLedger_v76`")
+        connection.execSQL("DROP TABLE `ShareRefreshConfirmation_v76`")
     }
 }

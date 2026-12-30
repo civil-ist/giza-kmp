@@ -22,11 +22,11 @@ import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
 
 /**
- * MIGRATION_75_76 (docs/two-profiles-in-one-group.md, D3), through Room, on a real v75 file.
+ * MIGRATION_76_77 (docs/two-profiles-in-one-group.md, D3), through Room, on a real v76 file.
  *
- * Every table the migration rebuilds holds rows, children included, and some rows a v75 file
+ * Every table the migration rebuilds holds rows, children included, and some rows a v76 file
  * could only hold if foreign keys had been off when they were written. After Room has opened it
- * at v76 -- which is Room checking the rebuilt tables against the entities -- the file is opened
+ * at v77 -- which is Room checking the rebuilt tables against the entities -- the file is opened
  * again with foreign keys **on** and checked: nothing cascaded away, every child took its
  * parent's owner, and the key is the profile's.
  */
@@ -76,17 +76,17 @@ class SessionsPerProfileMigrationJvmTest {
 
     private val stamps = arrayOf("createdAt" to now, "updatedAt" to now, "savedAt" to now)
 
-    /** A v75 database holding one of everything the migration touches, and a few strays. */
-    private fun writeV75() {
+    /** A v76 database holding one of everything the migration touches, and a few strays. */
+    private fun writeV76() {
         BundledSQLiteDriver().open(file.absolutePath).use { c ->
-            schema(75)["entities"]!!.jsonArray.map { it.jsonObject }.forEach { entity ->
+            schema(76)["entities"]!!.jsonArray.map { it.jsonObject }.forEach { entity ->
                 val table = entity["tableName"]!!.jsonPrimitive.content
                 c.execSQL(entity["createSql"]!!.jsonPrimitive.content.replace("\${TABLE_NAME}", table))
                 entity["indices"]?.jsonArray.orEmpty().forEach { index ->
                     c.execSQL(index.jsonObject["createSql"]!!.jsonPrimitive.content.replace("\${TABLE_NAME}", table))
                 }
             }
-            schema(75)["setupQueries"]!!.jsonArray.forEach { c.execSQL(it.jsonPrimitive.content) }
+            schema(76)["setupQueries"]!!.jsonArray.forEach { c.execSQL(it.jsonPrimitive.content) }
 
             c.insert("NostrEvent", "id" to "0e".repeat(32), "pubKey" to alice, "kind" to 0, "tags" to "[]", "content" to "{}", "sig" to "00".repeat(64), *stamps)
             c.insert("Profile", "publicKey" to alice, "nostrEventId" to "0e".repeat(32), *stamps)
@@ -142,7 +142,7 @@ class SessionsPerProfileMigrationJvmTest {
             )
             c.insert("InboxKeyCeremonyMessage", "sessionId" to inbox, "senderPublicKey" to bob, "kind" to 30410, "payload" to "{}", "receivedAt" to now)
 
-            c.execSQL("PRAGMA user_version = 75")
+            c.execSQL("PRAGMA user_version = 76")
         }
     }
 
@@ -171,7 +171,7 @@ class SessionsPerProfileMigrationJvmTest {
 
     @Test
     fun `every row survives, with the owner of the row it belongs to`() {
-        writeV75()
+        writeV76()
         migrateThroughRoom()
 
         val sessions = listOf("DkgSession", "FrostSigningSession", "ShareRefreshSession", "ShareRepairSession", "InboxKeyCeremony")
@@ -195,7 +195,7 @@ class SessionsPerProfileMigrationJvmTest {
         val sealed = query("SELECT `stateAuthMac` FROM `FrostSigningSession`") { it.getText(0) }.single()
         assertEquals(listOf(Triple(signing, alice, sealed)), query("SELECT `sessionId`, `userPublicKey`, `stateAuthMac` FROM `FrostSigningSessionLedger`") { Triple(it.getText(0), it.getText(1), it.getText(2)) })
 
-        assertEquals(emptyList(), query("SELECT `name` FROM `sqlite_master` WHERE `name` LIKE '%_v75'") { it.getText(0) }, "no backup is left behind")
+        assertEquals(emptyList(), query("SELECT `name` FROM `sqlite_master` WHERE `name` LIKE '%_v76'") { it.getText(0) }, "no backup is left behind")
     }
 
     /**
@@ -204,8 +204,8 @@ class SessionsPerProfileMigrationJvmTest {
      */
     @Test
     fun `the migration alone keeps the ledger's evidence and drops only what has no owner`() {
-        writeV75()
-        BundledSQLiteDriver().open(file.absolutePath).use { c -> runBlocking { MIGRATION_75_76.migrate(c) } }
+        writeV76()
+        BundledSQLiteDriver().open(file.absolutePath).use { c -> runBlocking { MIGRATION_76_77.migrate(c) } }
 
         assertEquals(
             listOf("" to gone, alice to signing),
@@ -217,7 +217,7 @@ class SessionsPerProfileMigrationJvmTest {
 
     @Test
     fun `with foreign keys on, nothing points nowhere`() {
-        writeV75()
+        writeV76()
         migrateThroughRoom()
 
         val violations = BundledSQLiteDriver().open(file.absolutePath).use { c ->
@@ -232,7 +232,7 @@ class SessionsPerProfileMigrationJvmTest {
     /** What the key is for: a second profile on the phone can now hold the same ceremony. */
     @Test
     fun `a second profile's row of the same ceremony sits beside the first`() {
-        writeV75()
+        writeV76()
         migrateThroughRoom { db ->
             val alices = assertNotNull(db.dkgSessionDao().getSessionById(ceremony, alice))
             assertNull(db.dkgSessionDao().getSessionById(ceremony, bob), "nobody else's row is handed to Bob")

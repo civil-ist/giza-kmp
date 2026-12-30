@@ -37,7 +37,6 @@ class TwoProfilesInOneSigningSessionJvmTest {
             ceremony: DkgSession,
             ceremonyRoom: LocalChatRoom,
             keyPair: KeyPair,
-            parentChatRoomId: HexKey?,
         ): MarmotGroupCreation.Outcome = MarmotGroupCreation.Outcome.Failed("not this test's")
     }
 

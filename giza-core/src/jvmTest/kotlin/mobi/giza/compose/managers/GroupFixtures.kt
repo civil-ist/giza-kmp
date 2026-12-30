@@ -25,6 +25,7 @@ import mobi.giza.compose.database.model.ChatRoom
 import mobi.giza.compose.database.model.DkgParticipantMessage
 import mobi.giza.compose.database.model.DkgSession
 import mobi.giza.compose.database.model.GroupKeyState
+import mobi.giza.compose.database.model.GroupKeyStateParent
 import mobi.giza.compose.database.model.NostrEvent
 import mobi.giza.compose.database.model.Participant
 import mobi.giza.compose.database.model.Profile
@@ -68,7 +69,7 @@ internal object GroupFixtures {
     /** [material]'s verified key state on this device, carrying [certificate] when it is somebody's subgroup. */
     suspend fun fileKeyState(db: GizaDatabase, material: KeyMaterial, certificate: Event? = null) {
         seedRoom(db, roomOf(material))
-        db.groupKeyStateDao().upsert(
+        db.groupKeyStateDao().replace(
             GroupKeyState(
                 chatRoomId = roomOf(material),
                 dkgSessionId = "ceremony-" + roomOf(material).take(8),
@@ -76,9 +77,16 @@ internal object GroupFixtures {
                 derivationPath = SharedKeyDerivation.formatPath(path),
                 announcedBy = roomOf(material),
                 announcedAt = Instant.fromEpochSeconds(1_700_000_000),
-                parentChatRoomId = certificate?.let { SubgroupBirthCertificateEvent.parseParentChatRoomId(it.tags) },
-                birthCertificateJson = certificate?.toJson(),
-            )
+            ),
+            listOfNotNull(
+                certificate?.let {
+                    GroupKeyStateParent(
+                        chatRoomId = roomOf(material),
+                        parentChatRoomId = SubgroupBirthCertificateEvent.parseParentChatRoomId(it.tags)!!,
+                        birthCertificateJson = it.toJson(),
+                    )
+                }
+            ),
         )
     }
 

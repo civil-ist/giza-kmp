@@ -36,7 +36,6 @@ class TwoGroupsFromTheSamePeopleJvmTest {
             ceremony: DkgSession,
             ceremonyRoom: LocalChatRoom,
             keyPair: KeyPair,
-            parentChatRoomId: HexKey?,
         ): MarmotGroupCreation.Outcome {
             created += Triple(
                 SharedKeyDerivation.marmotGroupId(ceremony.thresholdPublicKey!!),
@@ -78,7 +77,7 @@ class TwoGroupsFromTheSamePeopleJvmTest {
                 GroupKeyStateManager.stateAmong(
                     device.db.groupSignedEventDao().getByKind(GroupKeyStateEvent.KIND),
                     roomId,
-                ),
+                )?.keyState,
                 "$device holds $roomId's signed key state",
             )
             assertEquals(sessionId, state.dkgSessionId, "$device: $roomId's state names its own ceremony")
