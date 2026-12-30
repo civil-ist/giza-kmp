@@ -45,8 +45,8 @@ class TranscriptWindowJvmTest {
         chatRoom = ChatRoom(id = roomId, userPublicKey = user, subject = "Room", description = null, mlsGroupState = null),
     )
 
-    /** 200 lines, newest first, as the transcript query orders them. */
-    private val history = (200L downTo 1L).map { id ->
+    /** Two and a half pages of lines, newest first, as the transcript query orders them. */
+    private val history = (ChatMessageListViewModel.TRANSCRIPT_PAGE * 5L / 2 downTo 1L).map { id ->
         LocalChatMessage(
             chatMessage = ChatMessage(
                 id = id,

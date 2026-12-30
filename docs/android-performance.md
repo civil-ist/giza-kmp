@@ -229,9 +229,17 @@ re-running during an MLS sync.
    - Implement it with `room-paging` if it fits KMP and `reverseLayout`; otherwise as a hand-made
      window flow.
    - Search, jump-to-reply and opening an old thread root then load around a target.
-   - **Done.** `observeChatMessagesByChatRoomId(chatRoomId, limit)` reads the newest `limit` lines
-     on the new index. The view model starts at 80 (`TRANSCRIPT_PAGE`) and widens by a page when the
-     reader comes within 15 items of the oldest. `Loaded.canLoadOlder` says when there is more.
+   - **Done.** `observeChatMessagesByChatRoomId(chatRoomId, limit)` reads the newest `limit`
+     main-channel lines, every line since the oldest of them, and the whole of every thread those
+     lines touch.
+     - It counts main-channel lines, not rows. In the agent room only 20 of the 998 lines newer
+       than its latest thread root are in the channel, so a window of rows was mostly thread
+       replies, drawn as orphans with their roots outside it.
+     - The view model starts at 25 (`TRANSCRIPT_PAGE`) and widens by a page when the reader comes
+       within 15 items of the oldest. `Loaded.canLoadOlder` says when there is more.
+     - On the phone's data, 20 channel lines are 1,021 of the room's 6,583 rows.
+     - The remaining cost is threads, which is what 2.2 (threads by query, the channel without
+       their replies) addresses.
    - A search, and a route to a thread whose root is older than the window, read the whole history.
    - A reply quoting a line older than the window looks that line up on its own
      (`findQuotedMessage`) instead of saying it is unavailable. Jumping to such a line needs the

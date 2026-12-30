@@ -523,7 +523,9 @@ fun ChatTranscript(
                         // (docs/android-performance.md, Phase 2.1). The layout is reversed, so the
                         // oldest line is the last item.
                         val canLoadOlder = chatRoomDetailMessageListUIState.canLoadOlder
-                        LaunchedEffect(listState, canLoadOlder) {
+                        // Keyed on the window's size too: a page that still leaves the reader near
+                        // the oldest line asks for the next one.
+                        LaunchedEffect(listState, canLoadOlder, chatRoomDetailMessageListUIState.chatMessageList.size) {
                             if (!canLoadOlder) return@LaunchedEffect
                             snapshotFlow {
                                 val info = listState.layoutInfo

@@ -14,6 +14,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import kotlin.time.Instant
 
 /**
@@ -110,5 +111,51 @@ class ChatRoomSummaryListJvmTest {
         assertEquals(older.chatMessage, database.chatMessageDao().getLocalChatMessageInRoom(groupId, older.chatMessage.id)?.chatMessage)
         assertNull(database.chatMessageDao().getLocalChatMessageInRoom(directId, older.chatMessage.id), "not from another room")
         assertNull(database.chatMessageDao().getLocalChatMessageInRoomByEventIds(groupId, listOf("f".repeat(64))))
+    }
+
+    @Test
+    fun `a transcript window counts the channel's lines and brings in every thread it touches, whole`(): Unit = runBlocking {
+        seed()
+        suspend fun inner(id: String, at: Long) = database.marmotInnerEventDao().upsert(
+            mobi.giza.compose.database.model.MarmotInnerEvent(
+                id = id,
+                publicKey = user,
+                chatRoomId = groupId,
+                tags = emptyArray(),
+                content = "",
+                createdAt = Instant.fromEpochSeconds(at),
+            )
+        )
+        suspend fun line(content: String, at: Long, innerId: String? = null, root: String? = null) =
+            database.chatMessageDao().upsert(
+                ChatMessage(
+                    chatRoomId = groupId,
+                    senderPublicKey = user,
+                    content = content,
+                    isUserMessage = true,
+                    giftWrapPayloadId = null,
+                    marmotInnerEventId = innerId,
+                    marmotGroupEventId = null,
+                    threadRootEventId = root,
+                    createdAt = Instant.fromEpochSeconds(at),
+                )
+            )
+        val rootId = "1".repeat(64)
+        val earlyReplyId = "2".repeat(64)
+        inner(rootId, 1)
+        inner(earlyReplyId, 2)
+        line("old root", 1, innerId = rootId)
+        line("early reply", 2, innerId = earlyReplyId, root = rootId)
+        line("recent reply", 100, root = rootId)
+        repeat(30) { line("reply noise $it", 200L + it, root = rootId) }
+
+        // The newest channel line is "line at 10"; the thread's replies are newer, its root older.
+        val window = database.chatMessageDao().observeChatMessagesByChatRoomId(groupId, 1).first()
+        val contents = window.map { it.chatMessage.content }
+        assertEquals(listOf("line at 10"), window.filter { it.chatMessage.threadRootEventId == null && it.chatMessage.content.startsWith("line") }.map { it.chatMessage.content })
+        assertTrue("old root" in contents, "a reply's root comes with it, however old")
+        assertTrue("early reply" in contents, "and so does the rest of its thread")
+        assertTrue("line at 5" !in contents, "an older channel line does not")
+        assertEquals(contents.size, contents.distinct().size)
     }
 }

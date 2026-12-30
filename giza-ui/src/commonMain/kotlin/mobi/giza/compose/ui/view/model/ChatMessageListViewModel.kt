@@ -497,17 +497,24 @@ class ChatMessageListViewModel(
     private var feedObserver: Job? = null
 
     /**
-     * How many of the newest lines the transcript holds. It starts at a screenful or two and grows
-     * by a page as the reader nears the oldest one, so opening a room with years in it reads a page,
-     * and so does every change while it is open (docs/android-performance.md, Phase 2.1).
+     * How many of the newest main-channel lines the transcript holds, with their threads. It starts
+     * at a page and grows by a page as the reader nears the oldest one, so opening a room with
+     * years in it reads a page, and so does every change while it is open
+     * (docs/android-performance.md, Phase 2.1).
      */
     private val transcriptLimit = kotlinx.coroutines.flow.MutableStateFlow(TRANSCRIPT_PAGE)
+
+    /** The window size a page was last asked for at, so one window asks once. */
+    private var olderRequestedAt: Int = -1
 
     /** Widens the window by a page, when there is more to read. */
     fun loadOlderMessages() {
         val loaded = chatMessageListUIState as? ChatMessageListUIState.Loaded ?: return
         if (!loaded.canLoadOlder) return
-        transcriptLimit.update { current -> maxOf(current, loaded.chatMessageList.size + TRANSCRIPT_PAGE) }
+        val have = loaded.chatMessageList.size
+        if (olderRequestedAt == have) return
+        olderRequestedAt = have
+        transcriptLimit.update { current -> if (current == Int.MAX_VALUE) current else current + TRANSCRIPT_PAGE }
     }
 
     /**
@@ -899,7 +906,8 @@ class ChatMessageListViewModel(
                 .map { (limit, chatMessages) ->
                     ChatMessageListUIState.Loaded(
                         chatMessageList = chatMessages,
-                        canLoadOlder = limit != Int.MAX_VALUE && chatMessages.size >= limit,
+                        canLoadOlder = limit != Int.MAX_VALUE &&
+                            chatMessages.count { it.chatMessage.threadRootEventId == null } >= limit,
                     )
                 }
                 .flowOn(Dispatchers.Default)
@@ -1104,8 +1112,11 @@ class ChatMessageListViewModel(
     }
 
     companion object {
-        /** A transcript's window grows by this many lines (docs/android-performance.md, Phase 2.1). */
-        const val TRANSCRIPT_PAGE = 80
+        /**
+         * A transcript's window grows by this many main-channel lines, each with its thread
+         * (docs/android-performance.md, Phase 2.1). A screen shows a dozen or so.
+         */
+        const val TRANSCRIPT_PAGE = 25
 
         const val TAG = "ChatMessageListViewModel"
 

@@ -46,14 +46,29 @@ private const val TRANSCRIPT =
 @Dao
 abstract class ChatMessageDao {
     /**
-     * The room's newest [limit] lines, in the transcript's order, as they change. A screen shows a
-     * window of the newest lines and widens it as the reader scrolls back, so each change re-reads
-     * (and re-reads the relations of) a window rather than the whole history
-     * (docs/android-performance.md, Phase 2.1). The `(chatRoomId, createdAt, id)` index hands the
-     * rows over already in order, so the limit stops the scan.
+     * A window of the room's transcript, in its order, as it changes: the newest [limit] lines of
+     * the main channel, every line since the oldest of them, and the whole of every thread any of
+     * those lines belongs to -- its root and all its replies, however old. A screen shows the
+     * window and widens it as the reader scrolls back, so each change re-reads a window rather than
+     * the whole history (docs/android-performance.md, Phase 2.1).
+     *
+     * Counted in main-channel lines, not rows: a room an agent works in can hold fifty thread
+     * replies for every line in the channel, and a window of rows would have been all replies --
+     * drawn as orphans in the channel, their roots outside it. [Int.MAX_VALUE] is everything.
      */
     @Transaction
-    @Query("$TRANSCRIPT LIMIT :limit")
+    @Query(
+        "WITH cutoff AS (SELECT COALESCE((" +
+            "SELECT createdAt FROM ChatMessage WHERE chatRoomId = :chatRoomId AND threadRootEventId IS NULL " +
+            "ORDER BY createdAt DESC, id DESC LIMIT 1 OFFSET :limit - 1), 0) AS at), " +
+            "roots AS (SELECT DISTINCT threadRootEventId AS root FROM ChatMessage " +
+            "WHERE chatRoomId = :chatRoomId AND threadRootEventId IS NOT NULL AND createdAt >= (SELECT at FROM cutoff)) " +
+            "SELECT * FROM ChatMessage WHERE chatRoomId = :chatRoomId AND (" +
+            "createdAt >= (SELECT at FROM cutoff) " +
+            "OR marmotInnerEventId IN (SELECT root FROM roots) " +
+            "OR threadRootEventId IN (SELECT root FROM roots)) " +
+            "ORDER BY createdAt DESC, id DESC"
+    )
     abstract fun observeChatMessagesByChatRoomId(
         chatRoomId: String,
         limit: Int,

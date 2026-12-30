@@ -283,7 +283,8 @@ interface ChatRepository {
     suspend fun getChatMessageListByChatRoomId(chatRoomId: String): List<LocalChatMessage>
 
     /**
-     * The newest [limit] lines of [chatRoomId], newest first, as they change: the window a
+     * A window of [chatRoomId]'s transcript, newest first, as it changes: its newest [limit]
+     * main-channel lines with everything since and every thread they touch, whole. The window a
      * transcript shows, widened as its reader scrolls back (docs/android-performance.md, Phase 2.1).
      * [Int.MAX_VALUE] is the whole history.
      */
