@@ -1,5 +1,6 @@
 package mobi.giza.compose.managers
 
+import mobi.giza.compose.nostr.MessageTime
 import mobi.giza.compose.database.repository.DisappearingSettingsStore
 import mobi.giza.compose.database.model.isGuardedSubgroup
 
@@ -219,6 +220,10 @@ object ChillDkgRitualManager {
         subject: String? = null,
     ): DkgSession {
         val userPublicKey = userPublicKey.lowercase()
+        val leadership = DeviceCeremonyLeadership.resolveForDkg(database, userPublicKey)
+        check(leadership.isLeader) {
+            (leadership as CeremonyLeadership.Passive).passiveMessage()
+        }
 
         // Built the way a receiver rebuilds it from the proposal — the p-tags
         // `broadcast` writes, plus this device — so both sides count the same `n`
@@ -253,7 +258,7 @@ object ChillDkgRitualManager {
                 // by its room, which is what it was named by when it opened.
                 val asked = (requestedSubject ?: roomSubject)?.let(::sameName)
                 database.dkgSessionDao()
-                    .getRunningOwnSessionsFor(localChatRoom.chatRoom.id)
+                    .getRunningOwnSessionsFor(localChatRoom.chatRoom.id, userPublicKey)
                     .firstOrNull { (it.subject ?: roomSubject)?.let(::sameName) == asked }
             } else {
                 // Same parent, same admins -- and still running. A *completed* one is
@@ -265,7 +270,8 @@ object ChillDkgRitualManager {
                 database.dkgSessionDao().getLatestSubgroupSessionFor(
                     chatRoomId = localChatRoom.chatRoom.id,
                     parentChatRoomId = parentChatRoomId,
-                    participantPublicKeys = DkgSession.formatParticipants(members).orEmpty()
+                    participantPublicKeys = DkgSession.formatParticipants(members).orEmpty(),
+                    userPublicKey = userPublicKey,
                 )?.takeIf {
                     it.stage != DkgRitualStage.FAILED && it.stage != DkgRitualStage.COMPLETE
                 }
@@ -317,7 +323,7 @@ object ChillDkgRitualManager {
             // its key makes would be another `&Ekklesia`. The screens that open one
             // always name it; reaching this without a name is a bug in the caller.
             val holdsAnotherGroup = parentChatRoomId == null && database.dkgSessionDao()
-                .getOwnSessionsForChatRoom(localChatRoom.chatRoom.id)
+                .getOwnSessionsForChatRoom(localChatRoom.chatRoom.id, userPublicKey)
                 .any { it.stage != DkgRitualStage.FAILED }
 
             require(parentChatRoomId != null || requestedSubject != null || !holdsAnotherGroup) {
@@ -359,7 +365,7 @@ object ChillDkgRitualManager {
                 parentChatRoomId = parentChatRoomId
             )
             database.dkgSessionDao().upsert(createdSession)
-            announceStarted(database, createdSession)
+            announceStarted(database, createdSession, Clock.System.now())
 
             logger.i("Proposing DKG ritual $sessionId: $threshold-of-${members.size}")
 
@@ -390,6 +396,10 @@ object ChillDkgRitualManager {
 
         if (!created) return session
 
+        val pinned = DeviceCeremonyLeadership.pinDkgLeaderIfUnset(database, userPublicKey, session.id)
+        check(pinned.isLeader) {
+            (pinned as CeremonyLeadership.Passive).passiveMessage()
+        }
         publishHostKey(database, localChatRoom, session)
 
         return session
@@ -443,7 +453,7 @@ object ChillDkgRitualManager {
             // top of that -- so a round-1 message routinely lands before the
             // proposal that opens the ritual. The payload is already stored, and
             // [acceptProposal] replays it once the proposal turns up.
-            database.dkgSessionDao().getSessionById(sessionId)
+            database.dkgSessionDao().getSessionById(sessionId, userPublicKey.lowercase())
         }
 
         if (session == null) {
@@ -474,6 +484,7 @@ object ChillDkgRitualManager {
             database = database,
             localChatRoom = localChatRoom,
             sessionId = session.id,
+            userPublicKey = session.userPublicKey,
             nostrPrivateKey = nostrPrivateKey
         )
     }
@@ -498,7 +509,8 @@ object ChillDkgRitualManager {
         userPublicKey: HexKey,
         nostrPrivateKey: ByteArray
     ): Int {
-        val running = database.dkgSessionDao().getRunningSessionsFor(userPublicKey.lowercase())
+        val normalizedUser = userPublicKey.lowercase()
+        val running = database.dkgSessionDao().getRunningSessionsFor(normalizedUser)
 
         running.forEach { session ->
             val localChatRoom = database.chatRoomDao().findChatRoomById(session.chatRoomId)
@@ -511,13 +523,36 @@ object ChillDkgRitualManager {
                 database = database,
                 localChatRoom = localChatRoom,
                 sessionId = session.id,
+                userPublicKey = session.userPublicKey,
                 nostrPrivateKey = nostrPrivateKey
             )
         }
 
-        if (running.isNotEmpty()) logger.i("Resumed ${running.size} running ritual(s)")
+        // Passive linked-device observers never set `hostKeyApprovedAt`; sweep unapproved
+        // nonterminal sessions on restart so a crash between storing `CERTIFICATE` and running
+        // `observePassiveProgress` never strands the ceremony or downstream `ShareRefresh` replay.
+        var passiveResumed = 0
+        val unapproved = database.dkgSessionDao().getUnapprovedRunningSessionsFor(normalizedUser)
+        unapproved.forEach { session ->
+            val isPassiveOrForeign =
+                !DeviceCeremonyLeadership.resolveForDkg(database, session.userPublicKey, session.id).isLeader ||
+                    hasForeignSiblingContribution(database, session)
+            if (!isPassiveOrForeign) return@forEach
+            val localChatRoom = database.chatRoomDao().findChatRoomById(session.chatRoomId) ?: return@forEach
+            observePassiveProgress(
+                database = database,
+                localChatRoom = localChatRoom,
+                session = session,
+                nostrPrivateKey = nostrPrivateKey,
+            )
+            passiveResumed++
+        }
 
-        return running.size
+        if (running.isNotEmpty() || passiveResumed > 0) {
+            logger.i("Resumed ${running.size} running ritual(s) and $passiveResumed passive observer(s)")
+        }
+
+        return running.size + passiveResumed
     }
 
     /**
@@ -534,7 +569,10 @@ object ChillDkgRitualManager {
     ): DkgSession? {
         val userPublicKey = userPublicKey.lowercase()
         val coordinatorPublicKey = innerEvent.pubKey.lowercase()
-        database.dkgSessionDao().getSessionById(sessionId)?.let { return it }
+        // This profile's row, not the phone's: two profiles in one group are two participants
+        // (docs/two-profiles-in-one-group.md, D3), and finding the other's here is what had the
+        // second run behind the first one's host key and share.
+        database.dkgSessionDao().getSessionById(sessionId, userPublicKey)?.let { return it }
 
         // The receiving half of `proposeRitual`'s refusal. A build from before it
         // can still put a group's own ceremony on the wire in a Marmot room, and
@@ -633,16 +671,20 @@ object ChillDkgRitualManager {
             // signature turns up two steps later, on the birth certificate.
             parentChatRoomId = DkgRitualEvents.parseParentChatRoomId(innerEvent.tags)
         )
+        val isCeremonyLeader = DeviceCeremonyLeadership.pinDkgLeaderIfUnset(database, userPublicKey, sessionId).isLeader
         val (storedSession, inserted) = database.withWriteTransaction {
-            database.dkgSessionDao().getSessionById(sessionId)?.let { return@withWriteTransaction it to false }
+            database.dkgSessionDao().getSessionById(sessionId, userPublicKey)?.let { return@withWriteTransaction it to false }
             database.dkgSessionDao().upsert(session)
-            announceStarted(database, session)
+            // The proposal's time, not this device's: it may be hearing of it days late.
+            announceStarted(database, session, MessageTime.claimed(innerEvent.createdAt))
             // Deliberately publishes nothing. This used to put the device's host key on
             // the wire, which meant a relay delivering an event was enough to enrol its
             // owner in the group's permanent signing quorum. The session is recorded so
             // the ritual can be shown and stored messages replayed; [advance] sends
             // nothing until [approve] has been called.
-            announceApprovalNeeded(database, session, DkgApprovalStep.HOST_KEY)
+            if (isCeremonyLeader) {
+                announceApprovalNeeded(database, session, DkgApprovalStep.HOST_KEY)
+            }
             session to true
         }
         if (!inserted) return storedSession
@@ -751,7 +793,8 @@ object ChillDkgRitualManager {
                 if (
                     innerEvent.kind == DkgRitualEvents.HOST_KEY &&
                     authorPublicKey == session.userPublicKey.lowercase() &&
-                    !innerEvent.content.equals(session.hostPublicKey, ignoreCase = true)
+                    !innerEvent.content.equals(session.hostPublicKey, ignoreCase = true) &&
+                    DeviceCeremonyLeadership.resolveForDkg(database, session.userPublicKey, session.id).isLeader
                 ) {
                     logger.w("Ritual ${session.id}: local HOST_KEY does not match this device's pinned host key; ignoring")
                     return true
@@ -777,7 +820,7 @@ object ChillDkgRitualManager {
                 // upsert below absorbs that, but a chat row has no key to absorb it
                 // with.
                 val knownRow = database.dkgSessionDao()
-                    .getMessage(session.id, innerEvent.kind, authorPublicKey)
+                    .getMessage(session.id, session.userPublicKey, innerEvent.kind, authorPublicKey)
 
                 // Written once, on first arrival. Its `createdAt` is when this
                 // device first heard from that member at that step, and the ritual
@@ -789,6 +832,7 @@ object ChillDkgRitualManager {
                     database.dkgSessionDao().upsert(
                         DkgParticipantMessage(
                             sessionId = session.id,
+                            userPublicKey = session.userPublicKey,
                             participantPublicKey = authorPublicKey,
                             kind = innerEvent.kind,
                             payload = innerEvent.content,
@@ -796,7 +840,7 @@ object ChillDkgRitualManager {
                         )
                     )
 
-                    announceStep(database, session, innerEvent.kind, authorPublicKey)
+                    announceStep(database, session, innerEvent.kind, authorPublicKey, MessageTime.claimed(innerEvent.createdAt))
                 }
 
                 if (
@@ -838,7 +882,7 @@ object ChillDkgRitualManager {
                 }
 
                 if (stored) {
-                    announceStep(database, session, innerEvent.kind, authorPublicKey)
+                    announceStep(database, session, innerEvent.kind, authorPublicKey, MessageTime.claimed(innerEvent.createdAt))
                 }
             }
 
@@ -857,7 +901,7 @@ object ChillDkgRitualManager {
                 }
 
                 if (stored) {
-                    announceStep(database, session, innerEvent.kind, authorPublicKey)
+                    announceStep(database, session, innerEvent.kind, authorPublicKey, MessageTime.claimed(innerEvent.createdAt))
                 }
             }
 
@@ -878,7 +922,8 @@ object ChillDkgRitualManager {
                     database = database,
                     session = session,
                     reason = "Abandoned by ${authorPublicKey.take(8)}: ${innerEvent.content}",
-                    culprit = authorPublicKey
+                    culprit = authorPublicKey,
+                    at = MessageTime.claimed(innerEvent.createdAt),
                 )
                 return false
             }
@@ -909,10 +954,29 @@ object ChillDkgRitualManager {
         database: GizaDatabase,
         localChatRoom: LocalChatRoom,
         sessionId: String,
+        userPublicKey: HexKey,
         nostrPrivateKey: ByteArray
     ) {
-        var session = database.dkgSessionDao().getSessionById(sessionId)?.takeIf { it.origin == KeyOrigin.CEREMONY } ?: return
+        var session = database.dkgSessionDao().getSessionById(sessionId, userPublicKey)?.takeIf { it.origin == KeyOrigin.CEREMONY } ?: return
         if (session.stage == DkgRitualStage.COMPLETE || session.stage == DkgRitualStage.FAILED) return
+
+        if (hasForeignSiblingContribution(database, session)) {
+            observePassiveProgress(database, localChatRoom, session, nostrPrivateKey)
+            return
+        }
+        val committedLocally = isOwnInFlightContribution(database, session)
+        val leadership = if (!committedLocally && ownMessage(database, session, DkgRitualEvents.HOST_KEY) == null) {
+            // Every pre-HOST_KEY advance/resume path MUST durably persist and re-resolve the
+            // session pin (failing closed on storage errors) so a restart after a failed pin write
+            // in proposeRitual/handleProposal/approve can never publish HOST_KEY unpinned.
+            DeviceCeremonyLeadership.pinDkgLeaderIfUnset(database, session.userPublicKey, session.id)
+        } else {
+            DeviceCeremonyLeadership.resolveForDkg(database, session.userPublicKey, session.id)
+        }
+        if (!leadership.isLeader && !committedLocally) {
+            observePassiveProgress(database, localChatRoom, session, nostrPrivateKey)
+            return
+        }
 
         val hostSeckey = deriveHostSecretKey(nostrPrivateKey)
 
@@ -943,9 +1007,14 @@ object ChillDkgRitualManager {
                 threshold = session.threshold,
                 random = ByteVector32(session.round1Random)
             )
+            val step1Hex = step1.message.toHex()
+            if (hasForeignSiblingContribution(database, session, localStep1MessageHex = step1Hex)) {
+                observePassiveProgress(database, localChatRoom, session, nostrPrivateKey)
+                return
+            }
 
             if (ownMessage(database, session, DkgRitualEvents.ROUND_1) == null) {
-                if (!publishOwn(database, localChatRoom, session, DkgRitualEvents.ROUND_1, step1.message.toHex())) return
+                if (!publishOwn(database, localChatRoom, session, DkgRitualEvents.ROUND_1, step1Hex)) return
             }
             session = moveTo(database, session, DkgRitualStage.COLLECTING_ROUND_1)
             if (session.isTerminal()) return
@@ -956,7 +1025,7 @@ object ChillDkgRitualManager {
 
                 beforeNonterminalUpdateForTest?.invoke(session)
                 session = database.withWriteTransaction {
-                    val current = database.dkgSessionDao().getSessionById(session.id) ?: session
+                    val current = database.dkgSessionDao().getSessionById(session.id, session.userPublicKey) ?: session
                     if (current.isTerminal()) return@withWriteTransaction current
                     if (current.coordinatorRound1 == null) {
                         val stamped = current.copy(coordinatorRound1 = cmsg1, updatedAt = Clock.System.now())
@@ -966,7 +1035,8 @@ object ChillDkgRitualManager {
                             database,
                             stamped,
                             DkgRitualEvents.COORDINATOR_ROUND_1,
-                            stamped.userPublicKey
+                            stamped.userPublicKey,
+                            Clock.System.now(),
                         )
                         stamped
                     } else {
@@ -1022,13 +1092,13 @@ object ChillDkgRitualManager {
 
                 beforeNonterminalUpdateForTest?.invoke(session)
                 session = database.withWriteTransaction {
-                    val current = database.dkgSessionDao().getSessionById(session.id) ?: session
+                    val current = database.dkgSessionDao().getSessionById(session.id, session.userPublicKey) ?: session
                     if (current.isTerminal()) return@withWriteTransaction current
                     if (current.certificate == null) {
                         val stamped = current.copy(certificate = cmsg2, updatedAt = Clock.System.now())
                         database.dkgSessionDao().upsert(stamped)
                         broadcast(database, localChatRoom, stamped, DkgRitualEvents.CERTIFICATE, cmsg2)
-                        announceStep(database, stamped, DkgRitualEvents.CERTIFICATE, stamped.userPublicKey)
+                        announceStep(database, stamped, DkgRitualEvents.CERTIFICATE, stamped.userPublicKey, Clock.System.now())
                         stamped
                     } else {
                         current
@@ -1054,6 +1124,7 @@ object ChillDkgRitualManager {
             beforeCompleteCommitForTest?.invoke(session)
             val completed = database.dkgSessionDao().completeIfRunning(
                 sessionId = session.id,
+                userPublicKey = session.userPublicKey,
                 thresholdPublicKey = output.thresholdPublicKey?.value?.toHex(),
                 secretShare = output.secretShare?.value?.toHex(),
                 publicShares = publicShares,
@@ -1062,13 +1133,17 @@ object ChillDkgRitualManager {
             ) == 1
             if (!completed) return
 
+            DeviceCeremonyLeadership.notifyLocalShareHoldingsChanged(database, session.userPublicKey)
+
             announce(
                 database = database,
                 session = session,
                 messageType = ChatMessage.TYPE_DKG_COMPLETE,
                 content = "${session.subject ?: "The group"} has a shared key. It takes " +
                     "${session.threshold} of ${session.participantCount} members to sign with it.",
-                actor = session.coordinatorPublicKey
+                actor = session.coordinatorPublicKey,
+                // This device's conclusion, written when it reached it.
+                at = Clock.System.now(),
             )
 
             logger.i("DKG ritual $sessionId complete")
@@ -1097,6 +1172,86 @@ object ChillDkgRitualManager {
     }
 
     /**
+     * Passive sibling observer path: advances public stage labels and, once all public protocol
+     * messages (`HOST_KEY`, `ROUND_1`, `ROUND_2`) and the coordinator's `CERTIFICATE` are present,
+     * cryptographically verifies the ceremony via [ChillDKG.coordinatorStep1] +
+     * [ChillDKG.coordinatorFinalize] (requiring no secret key) and marks the session [DkgRitualStage.COMPLETE]
+     * with `secretShare = null` so subsequent ShareRefresh / ShareRepair flows can observe cleanly.
+     */
+    private suspend fun observePassiveProgress(
+        database: GizaDatabase,
+        localChatRoom: LocalChatRoom,
+        session: DkgSession,
+        nostrPrivateKey: ByteArray,
+    ) {
+        val certificate = session.certificate
+        if (certificate != null) {
+            val hostPublicKeys = hostPublicKeys(database, session)
+            val pmsgs1 = if (hostPublicKeys != null) orderedPayloads(database, session, DkgRitualEvents.ROUND_1) else null
+            val pmsgs2 = if (hostPublicKeys != null) orderedPayloads(database, session, DkgRitualEvents.ROUND_2) else null
+            if (hostPublicKeys != null && pmsgs1 != null && pmsgs2 != null) {
+                val verified = runCatching {
+                    val step1 = coordinatorStep1(pmsgs1, hostPublicKeys, session)
+                    val certified = ChillDKG.coordinatorFinalize(
+                        state = step1.state,
+                        certEqSignatures = pmsgs2.map { ByteVector64(it) },
+                        threshold = session.threshold,
+                    )
+                    certified.takeIf {
+                        it.fault.isOk &&
+                            it.thresholdPublicKey != null &&
+                            it.publicShares.size == hostPublicKeys.size &&
+                            it.certificate.toHex().equals(certificate, ignoreCase = true)
+                    }
+                }.getOrElse { e ->
+                    if (e is CancellationException) throw e
+                    logger.w("Passive DKG ${session.id}: certificate verification failed; not completing", e)
+                    null
+                }
+                if (verified != null) {
+                    val publicShares = verified.publicShares
+                        .joinToString(",") { share -> share.value.toHex() }
+                        .takeIf { verified.publicShares.isNotEmpty() }
+                    val completed = database.dkgSessionDao().completeIfRunning(
+                        sessionId = session.id,
+                        userPublicKey = session.userPublicKey,
+                        thresholdPublicKey = verified.thresholdPublicKey?.value?.toHex(),
+                        secretShare = null,
+                        publicShares = publicShares,
+                        recoveryData = verified.recovery?.toHex(),
+                        updatedAt = Clock.System.now(),
+                    ) == 1
+                    if (completed) {
+                        announce(
+                            database = database,
+                            session = session,
+                            messageType = ChatMessage.TYPE_DKG_COMPLETE,
+                            content = "${session.subject ?: "The group"} has a shared key. It takes " +
+                                "${session.threshold} of ${session.participantCount} members to sign with it.",
+                            actor = session.coordinatorPublicKey,
+                            at = Clock.System.now(),
+                        )
+                        logger.i("Passive DKG ritual ${session.id} observed to completion (public shares only)")
+                        ShareRefreshManager.replayDeferredPassiveProposals(
+                            database = database,
+                            dkgSessionId = session.id,
+                            expectedBaseGeneration = 0,
+                            userPublicKey = session.userPublicKey,
+                            nostrPrivateKey = nostrPrivateKey,
+                        )
+                    }
+                    return
+                }
+            }
+        }
+        if (session.coordinatorRound1 != null) {
+            moveTo(database, session, DkgRitualStage.COLLECTING_ROUND_2)
+        } else if (database.dkgSessionDao().getMessagesByKind(session.id, session.userPublicKey, DkgRitualEvents.ROUND_1).isNotEmpty()) {
+            moveTo(database, session, DkgRitualStage.COLLECTING_ROUND_1)
+        }
+    }
+
+    /**
      * The agreed participant set, or null while host keys are still outstanding.
      * Ordering is a bytewise sort of the host public keys: ChillDKG fails outright
      * if the participants disagree on the order, and sorting is the only ordering
@@ -1110,7 +1265,7 @@ object ChillDkgRitualManager {
         session: DkgSession
     ): List<PublicKey>? {
         val allowed = session.participantPublicKeySet()?.normalized()
-        val hostKeys = database.dkgSessionDao().getMessagesByKind(session.id, DkgRitualEvents.HOST_KEY)
+        val hostKeys = database.dkgSessionDao().getMessagesByKind(session.id, session.userPublicKey, DkgRitualEvents.HOST_KEY)
             .let { rows ->
                 if (allowed != null) rows.filter { it.participantPublicKey.lowercase() in allowed } else rows
             }
@@ -1191,7 +1346,7 @@ object ChillDkgRitualManager {
     ): List<ByteArray>? {
         val allowedParticipants = session.participantPublicKeySet()?.normalized()
         val hostKeyByParticipant = database.dkgSessionDao()
-            .getMessagesByKind(session.id, DkgRitualEvents.HOST_KEY)
+            .getMessagesByKind(session.id, session.userPublicKey, DkgRitualEvents.HOST_KEY)
             .let { rows ->
                 if (allowedParticipants != null) {
                     rows.filter { it.participantPublicKey.lowercase() in allowedParticipants }
@@ -1202,7 +1357,7 @@ object ChillDkgRitualManager {
             .associate { it.participantPublicKey.lowercase() to it.payload }
 
         val messages = database.dkgSessionDao()
-            .getMessagesByKind(session.id, kind)
+            .getMessagesByKind(session.id, session.userPublicKey, kind)
             .let { rows ->
                 if (allowedParticipants != null) {
                     rows.filter { it.participantPublicKey.lowercase() in allowedParticipants }
@@ -1233,6 +1388,52 @@ object ChillDkgRitualManager {
             .map { (_, payload) -> payload.hexToByteArray() }
     }
 
+    /**
+     * True when THIS device has already approved and committed its own `HOST_KEY` (matching
+     * `session.hostPublicKey`) into this ceremony. Once a device has published its own
+     * contribution on the wire, it must finish its local ChillDKG steps and persist its real
+     * secret share even if leadership shifts mid-ceremony or the roster is transiently
+     * unavailable — routing it through `observePassiveProgress` would overwrite `secretShare`
+     * with `null` while any newly promoted sibling stays passive via [hasForeignSiblingContribution].
+     */
+    private suspend fun isOwnInFlightContribution(
+        database: GizaDatabase,
+        session: DkgSession,
+    ): Boolean {
+        if (session.hostKeyApprovedAt == null) return false
+        val recordedHostKey = ownMessage(database, session, DkgRitualEvents.HOST_KEY) ?: return false
+        return recordedHostKey.payload.equals(session.hostPublicKey, ignoreCase = true)
+    }
+
+    /**
+     * True when another linked device for the same account has already emitted `HOST_KEY` or
+     * `ROUND_1` into this session on the wire. Even if leadership shifts mid-ceremony (e.g.
+     * anchor change or custodian removal/unlink), this device must NOT reuse those account-wide
+     * rows with its own `hostKeySeed`/`round1Random` — doing so would fault `participantStep2`
+     * and broadcast `FAILURE` to abort a viable ceremony.
+     */
+    private suspend fun hasForeignSiblingContribution(
+        database: GizaDatabase,
+        session: DkgSession,
+        localStep1MessageHex: String? = null,
+    ): Boolean {
+        val recordedHostKey = ownMessage(database, session, DkgRitualEvents.HOST_KEY)
+        if (recordedHostKey != null && !recordedHostKey.payload.equals(session.hostPublicKey, ignoreCase = true)) {
+            return true
+        }
+        val recordedRound1 = ownMessage(database, session, DkgRitualEvents.ROUND_1)
+        if (recordedRound1 != null) {
+            if (session.hostKeyApprovedAt == null) return true
+            if (localStep1MessageHex != null && !recordedRound1.payload.equals(localStep1MessageHex, ignoreCase = true)) {
+                return true
+            }
+        }
+        if (session.hostKeyApprovedAt == null && recordedHostKey != null) {
+            return true
+        }
+        return false
+    }
+
     /** This device's own message of [kind], if it has published one. */
     private suspend fun ownMessage(
         database: GizaDatabase,
@@ -1240,6 +1441,7 @@ object ChillDkgRitualManager {
         kind: Kind
     ): DkgParticipantMessage? = database.dkgSessionDao().getMessage(
         sessionId = session.id,
+        userPublicKey = session.userPublicKey,
         kind = kind,
         participantPublicKey = session.userPublicKey.lowercase()
     )
@@ -1261,7 +1463,7 @@ object ChillDkgRitualManager {
     ): DkgSession {
         beforeNonterminalUpdateForTest?.invoke(session)
         return database.withWriteTransaction {
-            val current = database.dkgSessionDao().getSessionById(session.id) ?: session
+            val current = database.dkgSessionDao().getSessionById(session.id, session.userPublicKey) ?: session
             if (current.isTerminal()) return@withWriteTransaction current
 
             val updated = transform(current)
@@ -1295,15 +1497,18 @@ object ChillDkgRitualManager {
         // Whoever ended it. A member who sent FAILURE, or this device when it hit a
         // fault of its own -- which amounts to the same thing from the group's side,
         // since hitting one makes this device broadcast FAILURE in turn.
-        culprit: HexKey = session.userPublicKey
+        culprit: HexKey = session.userPublicKey,
+        // A member's FAILURE is dated by their message; a fault of this device's, now.
+        at: Instant = Clock.System.now(),
     ): Boolean {
-        val current = database.dkgSessionDao().getSessionById(session.id) ?: session
+        val current = database.dkgSessionDao().getSessionById(session.id, session.userPublicKey) ?: session
         if (current.stage == DkgRitualStage.FAILED || current.stage == DkgRitualStage.COMPLETE) return false
         if (current.origin != KeyOrigin.CEREMONY) return false
 
         beforeFailCommitForTest?.invoke(current)
         val failed = database.dkgSessionDao().failIfRunning(
             sessionId = current.id,
+            userPublicKey = current.userPublicKey,
             reason = reason,
             updatedAt = Clock.System.now(),
         ) == 1
@@ -1319,12 +1524,13 @@ object ChillDkgRitualManager {
             // sentence about who walked away.
             content = "abandoned ${ceremonyPhrase(current)}. No key was created, " +
                 "and it is safe to run it again.",
-            actor = culprit
+            actor = culprit,
+            at = at,
         )
         return true
     }
 
-    private suspend fun announceStarted(database: GizaDatabase, session: DkgSession) = announce(
+    private suspend fun announceStarted(database: GizaDatabase, session: DkgSession, at: Instant) = announce(
         database = database,
         session = session,
         messageType = ChatMessage.TYPE_DKG_STARTED,
@@ -1356,7 +1562,8 @@ object ChillDkgRitualManager {
                 "${session.participantCount} members to sign with the key, and it finishes " +
                 "once everyone has taken part."
         },
-        actor = session.coordinatorPublicKey
+        actor = session.coordinatorPublicKey,
+        at = at,
     )
 
     /**
@@ -1373,9 +1580,10 @@ object ChillDkgRitualManager {
      * neither, so a gate that does need them can come back without every caller
      * changing shape.
      */
-    @Suppress("UNUSED_PARAMETER", "RedundantSuspendModifier")
     suspend fun pendingApproval(database: GizaDatabase, session: DkgSession): DkgApprovalStep? {
         if (session.stage == DkgRitualStage.COMPLETE || session.stage == DkgRitualStage.FAILED) return null
+        if (!DeviceCeremonyLeadership.resolveForDkg(database, session.userPublicKey, session.id).isLeader) return null
+        if (hasForeignSiblingContribution(database, session)) return null
 
         return if (session.hostKeyApprovedAt == null) DkgApprovalStep.HOST_KEY else null
     }
@@ -1396,8 +1604,10 @@ object ChillDkgRitualManager {
         database: GizaDatabase,
         localChatRoom: LocalChatRoom,
         sessionId: String,
+        /** Whose part in it to abandon: a ceremony id names no row on its own. */
+        userPublicKey: HexKey,
     ): Boolean {
-        val session = database.dkgSessionDao().getSessionById(sessionId)?.takeIf { it.origin == KeyOrigin.CEREMONY } ?: return false
+        val session = database.dkgSessionDao().getSessionById(sessionId, userPublicKey)?.takeIf { it.origin == KeyOrigin.CEREMONY } ?: return false
 
         if (session.stage == DkgRitualStage.COMPLETE || session.stage == DkgRitualStage.FAILED) {
             logger.i("Ritual $sessionId is already over; nothing to abandon")
@@ -1406,6 +1616,11 @@ object ChillDkgRitualManager {
 
         if (session.userPublicKey.lowercase() !in participantsOf(session, localChatRoom)) {
             logger.w("Ritual $sessionId does not include this device; not abandoning it")
+            return false
+        }
+
+        if (!DeviceCeremonyLeadership.canAbandonDkg(database, session.userPublicKey, session.id)) {
+            logger.i("Ritual $sessionId is handled on another linked device; not abandoning from passive device")
             return false
         }
 
@@ -1440,10 +1655,15 @@ object ChillDkgRitualManager {
         database: GizaDatabase,
         localChatRoom: LocalChatRoom,
         sessionId: String,
+        /**
+         * Whose approval it is. A ceremony id alone names no row, and approving on behalf of the
+         * other profile on the phone would publish its host key.
+         */
+        userPublicKey: HexKey,
         step: DkgApprovalStep,
         nostrPrivateKey: ByteArray
     ) {
-        val session = database.dkgSessionDao().getSessionById(sessionId)?.takeIf { it.origin == KeyOrigin.CEREMONY } ?: return
+        val session = database.dkgSessionDao().getSessionById(sessionId, userPublicKey)?.takeIf { it.origin == KeyOrigin.CEREMONY } ?: return
 
         if (pendingApproval(database, session) != step) {
             logger.i("Ritual $sessionId is not waiting on $step; ignoring the approval")
@@ -1456,6 +1676,11 @@ object ChillDkgRitualManager {
         // button; this is the backstop.
         if (step == DkgApprovalStep.HOST_KEY && session.isGuardedSubgroup) {
             logger.w("Ritual $sessionId makes a guarded subgroup; not joining")
+            return
+        }
+
+        if (!DeviceCeremonyLeadership.pinDkgLeaderIfUnset(database, session.userPublicKey, session.id).isLeader) {
+            logger.i("Ritual $sessionId is pinned to another linked device; ignoring the approval")
             return
         }
 
@@ -1474,6 +1699,7 @@ object ChillDkgRitualManager {
             database = database,
             localChatRoom = localChatRoom,
             sessionId = sessionId,
+            userPublicKey = session.userPublicKey,
             nostrPrivateKey = nostrPrivateKey
         )
     }
@@ -1530,7 +1756,8 @@ object ChillDkgRitualManager {
             session = session,
             messageType = messageType,
             content = content,
-            actor = session.userPublicKey
+            actor = session.userPublicKey,
+            at = Clock.System.now(),
         )
     }
 
@@ -1557,7 +1784,8 @@ object ChillDkgRitualManager {
         database: GizaDatabase,
         session: DkgSession,
         kind: Kind,
-        actor: HexKey
+        actor: HexKey,
+        at: Instant,
     ) {
         val (messageType, content) = when (kind) {
             DkgRitualEvents.HOST_KEY -> ChatMessage.TYPE_DKG_HOST_KEY to
@@ -1589,7 +1817,8 @@ object ChillDkgRitualManager {
             session = session,
             messageType = messageType,
             content = content,
-            actor = actor
+            actor = actor,
+            at = at,
         )
     }
 
@@ -1624,7 +1853,10 @@ object ChillDkgRitualManager {
         session: DkgSession,
         messageType: String,
         content: String,
-        actor: HexKey
+        actor: HexKey,
+        // When it happened: the member's message for a step they took, this device's clock
+        // for what this device did or concluded (docs/message-timestamps.md, Phase 2).
+        at: Instant,
     ) {
         val actorPublicKey = actor.lowercase()
         database.chatMessageDao().upsert(
@@ -1640,7 +1872,8 @@ object ChillDkgRitualManager {
                 // Which ceremony this line is about. A room can hold more than
                 // one -- see `ChatMessage.dkgSessionId` -- and the transcript is
                 // what a member taps to reach the one that wants them.
-                dkgSessionId = session.id
+                dkgSessionId = session.id,
+                createdAt = at,
             )
         )
     }
@@ -1723,7 +1956,7 @@ object ChillDkgRitualManager {
     ): Boolean {
         beforePublishOwnForTest?.invoke(session, kind)
         return database.withWriteTransaction {
-            val current = database.dkgSessionDao().getSessionById(session.id) ?: return@withWriteTransaction false
+            val current = database.dkgSessionDao().getSessionById(session.id, session.userPublicKey) ?: return@withWriteTransaction false
             if (current.isTerminal()) return@withWriteTransaction false
             if (ownMessage(database, current, kind) != null) return@withWriteTransaction true
 
@@ -1738,13 +1971,14 @@ object ChillDkgRitualManager {
             database.dkgSessionDao().upsert(
                 DkgParticipantMessage(
                     sessionId = current.id,
+                    userPublicKey = current.userPublicKey,
                     participantPublicKey = current.userPublicKey.lowercase(),
                     kind = kind,
                     payload = content,
                     keyPackageEventId = keyPackageEventId,
                 )
             )
-            announceStep(database, current, kind, current.userPublicKey)
+            announceStep(database, current, kind, current.userPublicKey, Clock.System.now())
             true
         }
     }

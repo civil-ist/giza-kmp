@@ -11,8 +11,10 @@ import co.touchlab.kermit.Logger
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import com.vitorpamplona.marmot.GroupEventResult
+import com.vitorpamplona.marmot.appComponents.AccountDevicesV1
 import com.vitorpamplona.marmot.groups.MarmotGroupPolicy
 import com.vitorpamplona.marmot.groups.currentAdminIdentities
+import mobi.giza.compose.managers.GIZA_ORDINARY_SUPPORTED_COMPONENTS
 import mobi.giza.compose.managers.GovernanceGate
 import mobi.giza.compose.managers.MarmotGroupName
 import mobi.giza.compose.nostr.frost.GovernanceEvents
@@ -23,7 +25,9 @@ import com.vitorpamplona.marmot.groups.currentGroupState
 import com.vitorpamplona.marmot.groups.currentMarmotData
 import com.vitorpamplona.marmot.groups.currentNostrGroupId
 import com.vitorpamplona.marmot.mip00KeyPackages.KeyPackageUtils
+import com.vitorpamplona.mls.codec.TlsReader
 import com.vitorpamplona.mls.group.MlsGroup
+import com.vitorpamplona.mls.group.MlsGroupState
 import com.vitorpamplona.mls.messages.KeyPackageBundle
 import com.vitorpamplona.mls.tree.Credential
 import com.vitorpamplona.quartz.marmot.mip00KeyPackages.KeyPackageEvent
@@ -53,6 +57,7 @@ import kotlin.io.encoding.Base64
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
+import mobi.giza.compose.nostr.MessageTime
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.withLock
 import mobi.giza.compose.database.GENESIS_AT
@@ -86,6 +91,7 @@ import mobi.giza.compose.exceptions.MarmotMissingChatGroupException
 import mobi.giza.compose.exceptions.MarmotMissingNostrGroupDataExtension
 import mobi.giza.compose.exceptions.MarmotNotMemberOfChatGroupException
 import mobi.giza.compose.extensions.toHex
+import mobi.giza.compose.extensions.shortened
 import mobi.giza.compose.managers.AdminFlags
 import mobi.giza.compose.managers.ChillDkgRitualManager
 import mobi.giza.compose.managers.ShareRefreshManager
@@ -502,6 +508,17 @@ abstract class NostrDao(
         signer = signer,
     )
 
+    private suspend fun recordMeshArrival(nostrEventId: String, peerId: String) {
+        database.nostrEventArrivalDao().insert(
+            mobi.giza.compose.database.model.NostrEventArrival(
+                nostrEventId = nostrEventId,
+                transport = mobi.giza.compose.database.model.NostrEventArrival.MESH,
+                peerId = peerId,
+                arrivedAt = kotlin.time.Clock.System.now(),
+            )
+        )
+    }
+
     private suspend fun storeNostrEventInternal(
         nostrEvent: NostrEvent,
         relayURL: String,
@@ -530,6 +547,7 @@ abstract class NostrDao(
         }
 
         val storedNostrEvent = database.nostrEventDao().getNostrEventById(nostrEvent.id)
+        val meshPeer = mobi.giza.compose.mesh.carrier.MeshSource.peerOf(relayURL)
 
         if (storedNostrEvent == null) {
             // Add new nostr event
@@ -553,16 +571,24 @@ abstract class NostrDao(
                 // Setup the sync here...
             } else {
                 // TODO: Check if event got indexed...
+                // Already here from a relay: the mesh copy is still worth recording, so the line can
+                // say it came over Bluetooth too (docs/bluetooth-mesh.md, D7).
+                meshPeer?.let { recordMeshArrival(nostrEvent.id, it) }
                 return StoreNostrEventOutcome()
             }
         }
 
-        database.nostrEventRelayDao().upsert(
-            NostrEventRelay(
-                relayURL = relayURL,
-                nostrEventId = nostrEvent.id
+        if (meshPeer != null) {
+            // Not a relay row: sync reads those as the relays an event is on, and the mesh is none.
+            recordMeshArrival(nostrEvent.id, meshPeer)
+        } else {
+            database.nostrEventRelayDao().upsert(
+                NostrEventRelay(
+                    relayURL = relayURL,
+                    nostrEventId = nostrEvent.id
+                )
             )
-        )
+        }
 
         // Index nostrEvent
         logger.i("Index Nostr Event: ${nostrEvent.id}")
@@ -1202,8 +1228,26 @@ abstract class NostrDao(
                                         logger.w("Refusing a welcome to ${nostrGroupId.take(12)}: it is a confederation's id, and a confederation has no room")
                                     }
 
+                                    // A room another of this device's profiles holds, deleted or not:
+                                    // `ChatRoom` is keyed by the group id, so letting a second local
+                                    // member in would overwrite the holder's row and MLS state with the
+                                    // joiner's. Refused out loud, in the holder's room, until the
+                                    // membership row (docs/two-profiles-in-one-group.md, slice 0). A
+                                    // deleted room is still the holder's row, and the upsert below
+                                    // would take it over, history and all.
+                                    val heldByAnother = (localChatRoom?.chatRoom
+                                        ?: database.chatRoomDao().getChatRoomByIdIncludingDeleted(nostrGroupId))
+                                        ?.takeIf { !it.userPublicKey.equals(activeKeyPair.pubKey.toHex(), ignoreCase = true) }
+
+                                    if (heldByAnother != null && !confederationsId) {
+                                        refuseWelcomeForOtherProfile(
+                                            chatRoomId = nostrGroupId,
+                                            holderPublicKey = heldByAnother.userPublicKey,
+                                            inviteePublicKey = activeKeyPair.pubKey.toHex(),
+                                            inviterPublicKey = decryptedGiftWrapPayload.publicKey,
+                                        )
                                     // A room this device holds already ignores a welcome.
-                                    if (localChatRoom == null && !confederationsId) {
+                                    } else if (localChatRoom == null && !confederationsId) {
                                         logger.d("processWelcome: welcomeBytes=${welcomeBytes.size}B profile=${if (group.currentGroupState() != null) "current" else "legacy"} epoch=${group.epoch}")
 
 
@@ -1333,6 +1377,17 @@ abstract class NostrDao(
                                             database = database,
                                             chatRoomId = nostrGroupId
                                         )
+
+                                        val joinedState = group.currentGroupState()
+                                        val ownLeaf = group.members().firstOrNull { it.first == group.leafIndex }?.second
+                                        if (joinedState != null &&
+                                            joinedState.isCurrentProfile &&
+                                            !joinedState.isDisbanded &&
+                                            ownLeaf != null &&
+                                            !AccountDevicesV1.advertised(ownLeaf.extensions).containsAll(GIZA_ORDINARY_SUPPORTED_COMPONENTS)
+                                        ) {
+                                            database.marmotEngine.rearmLeafCapabilityRefreshOnRoomJoin(userPublicKey)
+                                        }
 
                                         // Where is the decoded welcome message...
                                         // TODO: Sync GroupEvents/Messages...
@@ -1841,7 +1896,10 @@ abstract class NostrDao(
                 // Filed, so its line is replaced rather than repeated when a relay
                 // hands it over again.
                 upsertMarmotGroupEvent(groupEvent, chatRoomId, activeKeyPair)
-                announceChangeNotApplied(chatRoomId, activeKeyPair, groupEvent.id, "A change arrived without the group's signature, so it was not applied")
+                announceChangeNotApplied(
+                    chatRoomId, activeKeyPair, groupEvent.id, "A change arrived without the group's signature, so it was not applied",
+                    MessageTime.claimed(groupEvent.createdAt),
+                )
                 return IndexGroupEventOutcome()
             }
         }
@@ -2090,6 +2148,8 @@ abstract class NostrDao(
                     priorIncarnations = priorIncarnations,
                     commitMembershipDelta = commitMembershipDelta,
                     accountInternalDeviceChange = accountInternalDeviceChange,
+                    // A commit carries no inner event: the kind:445's time is the only one it has.
+                    commitCreatedAt = Instant.fromEpochSeconds(groupEvent.createdAt),
                 )
             }
             // A member's standalone proposal -- their SelfRemove -- sits in the
@@ -2247,7 +2307,7 @@ abstract class NostrDao(
                                         giftWrapPayloadId = null,
                                         marmotGroupEventId = groupEvent.id,
                                         marmotInnerEventId = innerEvent.id,
-                                        createdAt = Instant.fromEpochSeconds(groupEvent.createdAt),
+                                        createdAt = MessageTime.claimed(groupEvent.createdAt),
                                     )
                                 )
                             }
@@ -2506,7 +2566,36 @@ abstract class NostrDao(
             if (!wasUnapplied) return
         }
 
-        GovernanceGate.admit(group, localChatRoom.chatRoom.id, envelope).fold(
+        val liveResult = GovernanceGate.admit(group, localChatRoom.chatRoom.id, envelope)
+        val admittedResult = if (liveResult.isSuccess) {
+            liveResult
+        } else {
+            val targetEpoch = GovernanceEvents.epochOf(envelope)
+            val retainedResult = if (targetEpoch != null && targetEpoch < group.epoch) {
+                val windowBytes = engine.groupManager.loadConvergenceWindow(localChatRoom.routingId)
+                val matchingStates = windowBytes?.let { bytes ->
+                    runCatching {
+                        val reader = TlsReader(bytes)
+                        val version = reader.readUint8()
+                        if (version !in 1..4) return@runCatching emptyList<MlsGroupState>()
+                        val stateCount = reader.readUint16()
+                        List(stateCount) { MlsGroupState.decodeTls(reader.readOpaqueVarInt()) }
+                    }.getOrDefault(emptyList())
+                }.orEmpty().filter { it.groupContext.epoch == targetEpoch }
+                matchingStates.firstNotNullOfOrNull { state ->
+                    val parentGroup = runCatching { MlsGroup.restore(state, MarmotGroupPolicy) }.getOrNull()
+                        ?: return@firstNotNullOfOrNull null
+                    if (!GovernanceGate.isGoverned(parentGroup)) return@firstNotNullOfOrNull null
+                    GovernanceGate.admit(parentGroup, localChatRoom.chatRoom.id, envelope)
+                        .takeIf { it.isSuccess }
+                }
+            } else {
+                null
+            }
+            retainedResult ?: liveResult
+        }
+
+        admittedResult.fold(
             onSuccess = { commit ->
                 val fresh = database.chatRoomDao().findChatRoomById(localChatRoom.chatRoom.id) ?: return
                 // Stored as the event it is, as if a relay had handed it over: the
@@ -2533,7 +2622,10 @@ abstract class NostrDao(
             },
             onFailure = { refusal ->
                 logger.w("Refused envelope ${envelope.id.take(8)}…: ${refusal.message}")
-                announceChangeNotApplied(localChatRoom.chatRoom.id, activeKeyPair, null, "A change was not applied: ${refusal.message}")
+                announceChangeNotApplied(
+                    localChatRoom.chatRoom.id, activeKeyPair, null, "A change was not applied: ${refusal.message}",
+                    MessageTime.claimed(envelope.createdAt),
+                )
             },
         )
     }
@@ -2542,7 +2634,14 @@ abstract class NostrDao(
      * A line saying a change to the room was refused -- once per group event, when
      * [eventId] names the one that carried it.
      */
-    private suspend fun announceChangeNotApplied(chatRoomId: String, activeKeyPair: KeyPair, eventId: HexKey?, content: String) {
+    private suspend fun announceChangeNotApplied(
+        chatRoomId: String,
+        activeKeyPair: KeyPair,
+        eventId: HexKey?,
+        content: String,
+        // The refused change's own time (docs/message-timestamps.md, F3).
+        at: Instant,
+    ) {
         persistMarmotChatMessage(
             ChatMessage(
                 content = content,
@@ -2553,6 +2652,7 @@ abstract class NostrDao(
                 giftWrapPayloadId = null,
                 marmotGroupEventId = eventId,
                 marmotInnerEventId = null,
+                createdAt = at,
             )
         )
     }
@@ -3121,6 +3221,7 @@ abstract class NostrDao(
                                             announceAdditions = true,
                                             priorAdmins = priorAdmins,
                                             commitMembershipDelta = commitMembershipDelta,
+                                            commitCreatedAt = Instant.fromEpochSeconds(innerCommit.createdAt),
                                         )
                                     }
                                     if (database.marmotGroupEventDao().getMarmotGroupEventById(innerCommit.id) != null &&
@@ -3135,7 +3236,7 @@ abstract class NostrDao(
                                                 senderPublicKey = innerCommit.pubKey,
                                                 isUserMessage = false,
                                                 chatRoomId = chatRoomId,
-                                                createdAt = Instant.fromEpochSeconds(innerCommit.createdAt),
+                                                createdAt = MessageTime.claimed(innerCommit.createdAt),
                                                 content = "Processed Commit in epoch ${liveGroup.epoch}",
                                             )
                                         )
@@ -3218,7 +3319,7 @@ abstract class NostrDao(
                                     giftWrapPayloadId = null,
                                     marmotGroupEventId = gid,
                                     marmotInnerEventId = innerRow.id,
-                                    createdAt = groupEventRow.createdAt,
+                                    createdAt = MessageTime.claimed(groupEventRow.createdAt),
                                 )
                             )
                         }
@@ -3407,8 +3508,9 @@ abstract class NostrDao(
                 content = if (decryptedGiftWrapPayload.kind == FILE_MESSAGE_KIND) "" else decryptedGiftWrapPayload.content,
                 // The rumor's own timestamp, not the wrap's -- NIP-17 fuzzes the
                 // wrap and the seal by up to two days to frustrate correlation, and
-                // ordering the feed by that would shuffle the conversation.
-                createdAt = decryptedGiftWrapPayload.createdAt,
+                // ordering the feed by that would shuffle the conversation. Held
+                // back from the future (docs/message-timestamps.md, F5).
+                createdAt = MessageTime.claimed(decryptedGiftWrapPayload.createdAt),
                 expiresAt = decryptedGiftWrapPayload.expiresAt,
             )
         )
@@ -3438,6 +3540,48 @@ abstract class NostrDao(
      * room needs. Creating a group locally sends nothing to anyone, which is why the
      * first arrival for a group is just as likely to be a key ceremony as a message.
      */
+    /**
+     * A Welcome for a group this device holds under another of its profiles, refused, with a line in
+     * the holder's room (docs/two-profiles-in-one-group.md, slice 0; Mantra's 679d5249).
+     *
+     * The line goes in the room that exists, because it is the only place on this device the group
+     * has, and its holder is the one who can act: leave, or tell the inviter which profile to invite.
+     * The inviter's device sees nothing of this and believes the invite landed, so the line names all
+     * three. The invitee's key package is left unconsumed, as the branch always left it; another
+     * Welcome for it arrives here again and writes another line.
+     */
+    private suspend fun refuseWelcomeForOtherProfile(
+        chatRoomId: String,
+        holderPublicKey: HexKey,
+        inviteePublicKey: HexKey,
+        inviterPublicKey: HexKey,
+    ) {
+        logger.w(
+            "Refusing a welcome to ${chatRoomId.take(12)} for ${inviteePublicKey.take(8)}: this device holds " +
+                "the group as ${holderPublicKey.take(8)}, another of its profiles"
+        )
+
+        suspend fun nameOf(publicKey: HexKey): String =
+            database.profileDao().getProfileByPublicKey(publicKey)?.humanReadableNameOrPubkey()
+                ?: publicKey.shortened()
+
+        database.chatMessageDao().upsert(
+            ChatMessage(
+                content = "${nameOf(inviterPublicKey)} invited ${nameOf(inviteePublicKey)}, another profile on this " +
+                    "device, to this group. The invitation was not taken up: this device already holds the group " +
+                    "as ${nameOf(holderPublicKey)}, and holds a group once.",
+                messageType = ChatMessage.TYPE_WELCOME_REFUSED_OTHER_PROFILE,
+                chatRoomId = chatRoomId,
+                senderPublicKey = holderPublicKey,
+                isUserMessage = true,
+                giftWrapPayloadId = null,
+                marmotGroupEventId = null,
+                marmotInnerEventId = null,
+                createdAt = Clock.System.now(),
+            )
+        )
+    }
+
     private suspend fun getOrCreateNip17ChatRoom(
         decryptedGiftWrapPayload: GiftWrapPayload,
         activeKeyPair: KeyPair,

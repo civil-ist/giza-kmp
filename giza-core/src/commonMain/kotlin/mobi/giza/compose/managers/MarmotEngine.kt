@@ -6,6 +6,7 @@ import co.touchlab.kermit.Logger
 import com.vitorpamplona.marmot.GroupEventResult
 import com.vitorpamplona.marmot.MarmotInboundProcessor
 import com.vitorpamplona.marmot.MarmotOutboundProcessor
+import com.vitorpamplona.marmot.appComponents.DeviceRosterRules
 import com.vitorpamplona.marmot.client.MarmotIngestResult
 import com.vitorpamplona.marmot.client.MarmotManager
 import com.vitorpamplona.marmot.client.ingestWelcome
@@ -61,6 +62,8 @@ import mobi.giza.compose.exceptions.MarmotCommitPendingException
 import mobi.giza.compose.exceptions.MarmotConvergencePendingException
 import mobi.giza.compose.exceptions.MarmotMissingChatGroupException
 import mobi.giza.compose.extensions.exporterSecret
+import mobi.giza.compose.nostr.MarmotProfile
+import mobi.giza.compose.nostr.Relays
 import mobi.giza.compose.security.DatabaseStateRollbackException
 
 /**
@@ -127,8 +130,20 @@ class MarmotEngine(
     private var historyRecoveryJob: Job? = null
     private var historyRecoveryRescheduleRequested = false
     internal var historyRecoveryBaseDelayMsForTest: Long = HISTORY_RECOVERY_BASE_DELAY_MS
+    private var remoteSignerRetryJob: Job? = null
+    private var remoteSignerRetryNextDelayMs: Long? = null
+    private var remoteSignerRetryTargetDelayMs: Long = Long.MAX_VALUE
+    private var remoteSignerRetrySleeping = false
+    internal var remoteSignerRetryDelayOverrideMsForTest: Long? = null
     private var deviceGroupRoomSyncJob: Job? = null
     private var deviceGroupRoomSyncRescheduleRequested = false
+    private var leafCapabilityRefreshJob: Job? = null
+    private var leafCapabilityRefreshRescheduleRequested = false
+    private var leafCapabilityRefreshOwner: HexKey? = null
+    internal var leafCapabilityRefreshBaseDelayMsForTest: Long = LEAF_CAPABILITY_REFRESH_BASE_DELAY_MS
+
+    internal fun isLeafCapabilityRefreshPumpActiveForTest(): Boolean =
+        lifecycleLock.withLock { leafCapabilityRefreshJob?.isActive == true }
     private val knownOrdinaryRoomIds = hashSetOf<HexKey>()
     private val pendingPostTxRoomRearms = hashMapOf<HexKey, Long>()
     private var postTxRoomRearmSeq = 0L
@@ -923,9 +938,18 @@ class MarmotEngine(
             historyRecoveryRescheduleRequested = false
             historyRecoveryJob?.cancel()
             historyRecoveryJob = null
+            remoteSignerRetryNextDelayMs = null
+            remoteSignerRetryTargetDelayMs = Long.MAX_VALUE
+            remoteSignerRetrySleeping = false
+            remoteSignerRetryJob?.cancel()
+            remoteSignerRetryJob = null
             deviceGroupRoomSyncRescheduleRequested = false
             deviceGroupRoomSyncJob?.cancel()
             deviceGroupRoomSyncJob = null
+            leafCapabilityRefreshRescheduleRequested = false
+            leafCapabilityRefreshOwner = null
+            leafCapabilityRefreshJob?.cancel()
+            leafCapabilityRefreshJob = null
             knownOrdinaryRoomIds.clear()
             pendingPostTxRoomRearms.clear()
             roomForgetGenerations.clear()
@@ -956,9 +980,18 @@ class MarmotEngine(
             historyRecoveryRescheduleRequested = false
             historyRecoveryJob?.cancel()
             historyRecoveryJob = null
+            remoteSignerRetryNextDelayMs = null
+            remoteSignerRetryTargetDelayMs = Long.MAX_VALUE
+            remoteSignerRetrySleeping = false
+            remoteSignerRetryJob?.cancel()
+            remoteSignerRetryJob = null
             deviceGroupRoomSyncRescheduleRequested = false
             deviceGroupRoomSyncJob?.cancel()
             deviceGroupRoomSyncJob = null
+            leafCapabilityRefreshRescheduleRequested = false
+            leafCapabilityRefreshOwner = null
+            leafCapabilityRefreshJob?.cancel()
+            leafCapabilityRefreshJob = null
             knownOrdinaryRoomIds.clear()
             pendingPostTxRoomRearms.clear()
             roomForgetGenerations.clear()
@@ -1155,10 +1188,14 @@ class MarmotEngine(
                     }
                     deviceGroupRouter?.flushPendingInboundLinkWelcomes(flushOutbox = false)
                     deviceGroupRouter?.flushPendingWelcomes()
-                    deviceGroupRouter?.flushPendingAppEvents()
+                    val hasDeferredKpAfterRestore = deviceGroupRouter?.flushPendingAppEventsForRestore() == true
+                    val hasDeferredPairingAfterRestore = deviceGroupRouter?.restorePendingPairingContinuationsForRestore() == true
                     deviceGroupRouter?.flushPendingSiblingWelcomes()
                     deviceGroupRouter?.completePendingFirstCommit(flushOutbox = false)
                     deviceGroupRouter?.flushDeviceGroupOutbox()
+                    if (deviceGroupRouter != null && (hasDeferredKpAfterRestore || hasDeferredPairingAfterRestore)) {
+                        scheduleRemoteSignerRetryPump(deviceGroupRouter, 1_000L)
+                    }
                     val needsDisbandRetry = withStateTransitionLock {
                         recoverPendingDisbandRequestsLocked()
                     }
@@ -1307,6 +1344,96 @@ class MarmotEngine(
         }
     }
 
+    /**
+     * Launches a single-flight, engine-owned background retry pump for deferred remote-signer
+     * device-group work (pairing wraps, pending approvals, pending inbound Welcomes, and private
+     * KeyPackage issuance) armed at the earliest backoff deadline, independent of whether the
+     * Devices UI is open.
+     */
+    internal fun scheduleRemoteSignerRetryPump(
+        targetRouter: DeviceGroupRouter? = null,
+        delayMs: Long,
+    ) {
+        val router = targetRouter ?: initializedRouter ?: deviceGroupRouter ?: return
+        val effectiveDelayMs = (remoteSignerRetryDelayOverrideMsForTest ?: delayMs).coerceAtLeast(1L)
+        lifecycleLock.withLock {
+            if (!active) return@withLock
+            if (remoteSignerRetryJob?.isActive == true) {
+                val existingNext = remoteSignerRetryNextDelayMs
+                remoteSignerRetryNextDelayMs = if (existingNext == null) {
+                    effectiveDelayMs
+                } else {
+                    minOf(existingNext, effectiveDelayMs)
+                }
+                if (remoteSignerRetrySleeping && effectiveDelayMs < remoteSignerRetryTargetDelayMs) {
+                    // An earlier deadline arrived while sleeping; cancel current sleeper so finally restarts sooner.
+                    remoteSignerRetryJob?.cancel()
+                }
+                return@withLock
+            }
+            remoteSignerRetryNextDelayMs = null
+            remoteSignerRetryTargetDelayMs = effectiveDelayMs
+            remoteSignerRetrySleeping = false
+            remoteSignerRetryJob = scope.launch {
+                var currentDelayMs = effectiveDelayMs
+                try {
+                    while (active) {
+                        lifecycleLock.withLock { remoteSignerRetrySleeping = true }
+                        try {
+                            delay(currentDelayMs)
+                        } finally {
+                            lifecycleLock.withLock { remoteSignerRetrySleeping = false }
+                        }
+                        if (!active) break
+                        val nextDelayMs = try {
+                            router.runRemoteSignerRetryPass()
+                        } catch (e: CancellationException) {
+                            if (!active || coroutineContext[Job]?.isCancelled == true) {
+                                throw e
+                            }
+                            logger.w("Remote-signer retry pump hit dependency cancellation while active; retrying: ${e.message}", e)
+                            currentDelayMs.coerceAtMost(300_000L)
+                        } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
+                            logger.w("Remote-signer retry pump stopping after rollback exception: ${e.message}", e)
+                            null
+                        } catch (t: Throwable) {
+                            logger.w("Remote-signer retry pump pass failed; retrying: ${t.message}", t)
+                            (currentDelayMs * 2L).coerceAtMost(300_000L)
+                        }
+                        val scheduledNext = lifecycleLock.withLock {
+                            val pending = remoteSignerRetryNextDelayMs
+                            remoteSignerRetryNextDelayMs = null
+                            val resolved = when {
+                                !active -> null
+                                nextDelayMs != null && pending != null -> minOf(nextDelayMs, pending)
+                                nextDelayMs != null -> nextDelayMs
+                                else -> pending
+                            }
+                            val effectiveNext = resolved?.let { (remoteSignerRetryDelayOverrideMsForTest ?: it).coerceAtLeast(1L) }
+                            remoteSignerRetryTargetDelayMs = effectiveNext ?: Long.MAX_VALUE
+                            effectiveNext
+                        }
+                        if (scheduledNext == null) break
+                        currentDelayMs = scheduledNext
+                    }
+                } finally {
+                    val restartDelay = lifecycleLock.withLock {
+                        if (remoteSignerRetryJob === coroutineContext[Job]) {
+                            remoteSignerRetryJob = null
+                        }
+                        remoteSignerRetryTargetDelayMs = Long.MAX_VALUE
+                        val pending = remoteSignerRetryNextDelayMs
+                        remoteSignerRetryNextDelayMs = null
+                        if (active) pending else null
+                    }
+                    if (restartDelay != null) {
+                        scheduleRemoteSignerRetryPump(router, restartDelay)
+                    }
+                }
+            }
+        }
+    }
+
     internal data class DeviceGroupRoomSyncPassResult(
         val needsMoreWork: Boolean,
         val madeProgress: Boolean = false,
@@ -1371,7 +1498,7 @@ class MarmotEngine(
             return
         }
         if (!inOuterTx) {
-            val shouldArm = lifecycleLock.withLock {
+            val (armRoomSync, leafRefreshOwner) = lifecycleLock.withLock {
                 val remaining = (inFlightOrdinaryRoomSaves[normalized] ?: 0) - 1
                 if (remaining > 0) {
                     inFlightOrdinaryRoomSaves[normalized] = remaining
@@ -1379,17 +1506,22 @@ class MarmotEngine(
                     inFlightOrdinaryRoomSaves.remove(normalized)
                 }
                 val currentGen = roomForgetGenerations[normalized] ?: 0L
-                val arm = if (currentGen != preSaveForgetGen) {
-                    false
+                val result = if (currentGen != preSaveForgetGen) {
+                    false to null
                 } else {
                     val isNew = knownOrdinaryRoomIds.add(normalized)
-                    isNew && postRestoreComplete && active && initializedRouter != null
+                    val shouldArmAny = isNew && postRestoreComplete && active
+                    (shouldArmAny && initializedRouter != null) to
+                        (if (shouldArmAny) leafCapabilityRefreshOwner else null)
                 }
                 pruneRoomForgetGenerationIfIdleLocked(normalized)
-                arm
+                result
             }
-            if (shouldArm) {
+            if (armRoomSync) {
                 scheduleDeviceGroupRoomSyncPump()
+            }
+            if (leafRefreshOwner != null) {
+                scheduleLeafCapabilityRefreshPump(leafRefreshOwner)
             }
             return
         }
@@ -1403,7 +1535,7 @@ class MarmotEngine(
             }
             val currentGen = roomForgetGenerations[normalized] ?: 0L
             if (currentGen != preSaveForgetGen ||
-                !postRestoreComplete || !active || initializedRouter == null ||
+                !postRestoreComplete || !active || (initializedRouter == null && leafCapabilityRefreshOwner == null) ||
                 normalized in knownOrdinaryRoomIds || normalized in pendingPostTxRoomRearms
             ) {
                 pruneRoomForgetGenerationIfIdleLocked(normalized)
@@ -1432,7 +1564,7 @@ class MarmotEngine(
                 checkFailed = true
                 logger.w("Post-tx room-sync rearm check failed for ${routingId.take(8)}…: ${t.message}", t)
             } finally {
-                val shouldArm = lifecycleLock.withLock {
+                val (armRoomSync, leafRefreshOwner) = lifecycleLock.withLock {
                     val tokenMatches = pendingPostTxRoomRearms[normalized] == token
                     if (tokenMatches) {
                         pendingPostTxRoomRearms.remove(normalized)
@@ -1440,20 +1572,23 @@ class MarmotEngine(
                     val genMatches = (roomForgetGenerations[normalized] ?: 0L) == preSaveForgetGen
                     pruneRoomForgetGenerationIfIdleLocked(normalized)
                     when {
-                        !tokenMatches || !genMatches || !postRestoreComplete || !active || initializedRouter == null -> false
+                        !tokenMatches || !genMatches || !postRestoreComplete || !active -> false to null
                         committed -> {
                             knownOrdinaryRoomIds.add(normalized)
-                            true
+                            (initializedRouter != null) to leafCapabilityRefreshOwner
                         }
                         checkFailed -> {
                             // Transient barrier/DB failure: schedule a fallback pump pass without latching.
-                            true
+                            (initializedRouter != null) to leafCapabilityRefreshOwner
                         }
-                        else -> false
+                        else -> false to null
                     }
                 }
-                if (shouldArm) {
+                if (armRoomSync) {
                     scheduleDeviceGroupRoomSyncPump()
+                }
+                if (leafRefreshOwner != null) {
+                    scheduleLeafCapabilityRefreshPump(leafRefreshOwner)
                 }
             }
         }
@@ -1464,6 +1599,177 @@ class MarmotEngine(
                 }
                 pruneRoomForgetGenerationIfIdleLocked(normalized)
             }
+        }
+    }
+
+    internal data class LeafCapabilityRefreshResult(
+        val refreshedCount: Int = 0,
+        val needsMoreWork: Boolean = false,
+    )
+
+    /**
+     * Scans active current-profile ordinary rooms owned by [ownerPublicKey] and stages up to
+     * [MAX_LEAF_REFRESHES_PER_PASS] exempt self-update commits for any room whose own leaf is
+     * missing components in [GIZA_ORDINARY_SUPPORTED_COMPONENTS] (e.g., `0x800d`).
+     *
+     * Runs independently of Device Groups so single-device accounts also upgrade their leaves.
+     */
+    internal suspend fun refreshOwnLeafCapabilitiesOnce(
+        ownerPublicKey: HexKey,
+    ): LeafCapabilityRefreshResult {
+        if (!active) return LeafCapabilityRefreshResult()
+        ensureRestored()
+        val normalizedOwner = ownerPublicKey.lowercase()
+        val rooms = database.chatRoomDao().getChatRoomListByUserPublicKey(normalizedOwner)
+        val fallbackRelays = Relays.DefaultDMRelayList.map { it.url }
+        var refreshed = 0
+        var needsMoreWork = false
+        for (local in rooms) {
+            if (!active) break
+            val room = local.chatRoom
+            if (!room.userPublicKey.equals(normalizedOwner, ignoreCase = true)) continue
+            if (room.leftGroupAt != null || room.deletedAt != null) continue
+            if (room.marmotProfile() != MarmotProfile.CURRENT) continue
+            val routingId = local.routingId
+            val group = groupFor(routingId) ?: continue
+            if (!group.isLocalMember()) continue
+            val state = group.currentGroupState()
+            if (!state.isCurrentProfile || state.isDisbanded) continue
+            if (DeviceRosterRules.rosterOf(group.view().extensions) != null) continue
+            if (groupManager.ownLeafMissingComponents(routingId).isEmpty()) continue
+            if (refreshed >= MAX_LEAF_REFRESHES_PER_PASS) {
+                needsMoreWork = true
+                break
+            }
+            if (!canPrepareLocalCommit(routingId) || !inbound.convergenceStatus(routingId).allowsOutboundWork) {
+                needsMoreWork = true
+                continue
+            }
+            val targetRelays = (
+                group.roomRelays()
+                    .ifEmpty { room.announcedRoomRelays() }
+                    .ifEmpty { fallbackRelays }
+                ).distinct()
+            if (targetRelays.isEmpty()) continue
+            val staged = try {
+                database.marmotOutboundDao().refreshOwnLeafCapabilities(local, targetRelays)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: DatabaseStateRollbackException) {
+                throw e
+            } catch (t: Throwable) {
+                logger.w("Leaf capability refresh failed for ${room.id.take(8)}…: ${t.message}", t)
+                false
+            }
+            if (staged) {
+                refreshed++
+            } else {
+                needsMoreWork = true
+            }
+        }
+        return LeafCapabilityRefreshResult(refreshedCount = refreshed, needsMoreWork = needsMoreWork)
+    }
+
+    /**
+     * Starts a bounded, single-flight background pump refreshing this account's own MLS leaves
+     * in pre-`0x800d` current-profile rooms.
+     */
+    internal fun scheduleLeafCapabilityRefreshPump(ownerPublicKey: HexKey) {
+        val normalizedOwner = ownerPublicKey.trim().lowercase()
+        if (normalizedOwner.isEmpty()) return
+        lifecycleLock.withLock {
+            if (!active) return@withLock
+            leafCapabilityRefreshOwner = normalizedOwner
+            if (leafCapabilityRefreshJob?.isActive == true) {
+                leafCapabilityRefreshRescheduleRequested = true
+                return@withLock
+            }
+            leafCapabilityRefreshRescheduleRequested = false
+            leafCapabilityRefreshJob = scope.launch {
+                var delayMs = leafCapabilityRefreshBaseDelayMsForTest.coerceAtLeast(1L)
+                var idlePasses = 0
+                var exitedCleanly = false
+                try {
+                    while (active) {
+                        delay(delayMs)
+                        if (!active) {
+                            exitedCleanly = true
+                            break
+                        }
+                        val owner = lifecycleLock.withLock { leafCapabilityRefreshOwner } ?: run {
+                            exitedCleanly = true
+                            break
+                        }
+                        val passResult = try {
+                            refreshOwnLeafCapabilitiesOnce(owner)
+                        } catch (e: CancellationException) {
+                            if (!active || coroutineContext[Job]?.isCancelled == true) {
+                                throw e
+                            }
+                            logger.w("Leaf capability refresh pump hit dependency cancellation: ${e.message}", e)
+                            LeafCapabilityRefreshResult(needsMoreWork = true)
+                        } catch (e: DatabaseStateRollbackException) {
+                            logger.w("Leaf capability refresh pump stopping after rollback: ${e.message}", e)
+                            exitedCleanly = true
+                            break
+                        } catch (t: Throwable) {
+                            logger.w("Leaf capability refresh pump pass failed: ${t.message}", t)
+                            LeafCapabilityRefreshResult(needsMoreWork = true)
+                        }
+                        if (!passResult.needsMoreWork) {
+                            val shouldContinue = lifecycleLock.withLock {
+                                if (leafCapabilityRefreshRescheduleRequested && active) {
+                                    leafCapabilityRefreshRescheduleRequested = false
+                                    delayMs = leafCapabilityRefreshBaseDelayMsForTest.coerceAtLeast(1L)
+                                    idlePasses = 0
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                            if (!shouldContinue) {
+                                exitedCleanly = true
+                                break
+                            }
+                        } else if (passResult.refreshedCount > 0) {
+                            idlePasses = 0
+                            delayMs = leafCapabilityRefreshBaseDelayMsForTest.coerceAtLeast(1L)
+                        } else {
+                            idlePasses++
+                            if (idlePasses >= MAX_LEAF_CAPABILITY_REFRESH_IDLE_PASSES) {
+                                exitedCleanly = true
+                                break
+                            }
+                            delayMs = (delayMs * 2L).coerceAtMost(LEAF_CAPABILITY_REFRESH_MAX_DELAY_MS)
+                        }
+                    }
+                    exitedCleanly = true
+                } finally {
+                    val restartOwner = lifecycleLock.withLock {
+                        if (leafCapabilityRefreshJob === coroutineContext[Job]) {
+                            leafCapabilityRefreshJob = null
+                        }
+                        val workerCancelled = coroutineContext[Job]?.isCancelled == true
+                        val requested = !workerCancelled && (leafCapabilityRefreshRescheduleRequested || !exitedCleanly) && active
+                        leafCapabilityRefreshRescheduleRequested = false
+                        if (requested) leafCapabilityRefreshOwner else null
+                    }
+                    if (restartOwner != null) {
+                        scheduleLeafCapabilityRefreshPump(restartOwner)
+                    }
+                }
+            }
+        }
+    }
+
+    internal fun rearmLeafCapabilityRefreshOnRoomJoin(ownerPublicKey: HexKey) {
+        val normalized = ownerPublicKey.trim().lowercase()
+        if (normalized.isEmpty()) return
+        val shouldRearm = lifecycleLock.withLock {
+            active && leafCapabilityRefreshOwner == normalized
+        }
+        if (shouldRearm) {
+            scheduleLeafCapabilityRefreshPump(normalized)
         }
     }
 
@@ -2713,8 +3019,28 @@ class MarmotEngine(
         if (confirmedObligation != null && (outcome == CommitApplyOutcome.APPLIED || outcome == CommitApplyOutcome.ALREADY_APPLIED)) {
             applyConfirmedCommitSideEffects(confirmedObligation, allowFollowUp = true)
             rearmRoomSyncIfPendingSiblingAdd(confirmedObligation.obligationId)
+            rearmLeafCapabilityRefreshIfNeeded()
         }
         return outcome
+    }
+
+    private suspend fun rearmLeafCapabilityRefreshIfNeeded() {
+        val owner = lifecycleLock.withLock { if (active) leafCapabilityRefreshOwner else null } ?: return
+        val hasMissing = try {
+            withStateTransitionLock {
+                groupManager.activeGroupIds().any { groupManager.ownLeafMissingComponents(it).isNotEmpty() }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: DatabaseStateRollbackException) {
+            throw e
+        } catch (t: Throwable) {
+            logger.w("Failed checking missing leaf components for refresh rearm: ${t.message}", t)
+            false
+        }
+        if (hasMissing) {
+            scheduleLeafCapabilityRefreshPump(owner)
+        }
     }
 
     private suspend fun rearmRoomSyncIfPendingSiblingAdd(obligationId: HexKey) {
@@ -2943,6 +3269,7 @@ class MarmotEngine(
         if (sanitizedObligation != null && (outcome == CommitApplyOutcome.APPLIED || outcome == CommitApplyOutcome.ALREADY_APPLIED)) {
             applyConfirmedCommitSideEffects(sanitizedObligation, allowFollowUp = true)
             rearmRoomSyncIfPendingSiblingAdd(sanitizedObligation.obligationId)
+            rearmLeafCapabilityRefreshIfNeeded()
         }
         return outcome
     }
@@ -3015,6 +3342,8 @@ class MarmotEngine(
             priorIncarnations = priorIncarnations,
             commitMembershipDelta = commitMembershipDelta,
             accountInternalDeviceChange = accountInternalDeviceChange,
+            // This device's own commit, dated now.
+            commitCreatedAt = null,
         )
         check(active) { "The profile's Marmot engine has been retired" }
         database.marmotOutboundDao().continueDisband(localChatRoom)
@@ -3778,6 +4107,11 @@ class MarmotEngine(
 
         /** Maximum backoff delay for engine-owned multi-device room sync retries. */
         internal const val DEVICE_GROUP_ROOM_SYNC_MAX_DELAY_MS = 60_000L
+
+        internal const val LEAF_CAPABILITY_REFRESH_BASE_DELAY_MS = 3_000L
+        internal const val LEAF_CAPABILITY_REFRESH_MAX_DELAY_MS = 60_000L
+        internal const val MAX_LEAF_REFRESHES_PER_PASS = 2
+        internal const val MAX_LEAF_CAPABILITY_REFRESH_IDLE_PASSES = 6
 
         private const val DEVICE_GROUP_CONTINUATION_RETRY_MS = 15_000L
 

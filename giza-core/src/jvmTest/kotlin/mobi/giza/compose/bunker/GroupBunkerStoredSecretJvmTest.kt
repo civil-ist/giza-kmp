@@ -34,7 +34,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
@@ -42,6 +41,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
+import mobi.giza.compose.database.cancelAndJoin
 import mobi.giza.compose.database.model.DkgSession
 import mobi.giza.compose.database.model.FrostSigningItem
 import mobi.giza.compose.database.model.FrostSigningSession
@@ -55,6 +55,7 @@ import mobi.giza.compose.database.model.types.KeyOrigin
 import mobi.giza.compose.database.model.types.StoredSecretState
 import mobi.giza.compose.database.repository.DatabaseFrostSigningRepository
 import mobi.giza.compose.extensions.toHex
+import mobi.giza.compose.identity.readingAs
 import mobi.giza.compose.managers.ShareRefreshManager
 import mobi.giza.compose.managers.StoredSecretManager
 import mobi.giza.compose.managers.StoredSecretNetwork
@@ -135,7 +136,7 @@ class GroupBunkerStoredSecretJvmTest {
         val (dealt, storedNpub) = dealAndHold(StoredSecretType.NSEC, "Treasury")
 
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        val aliceFrost = DatabaseFrostSigningRepository(alice.db, scope)
+        val aliceFrost = DatabaseFrostSigningRepository(alice.db, scope, readingAs(alice.publicKey))
         val client = LoopbackClient()
         val manager = GroupBunkerManager(
             chatRepository = chatRepoFor(alice),
@@ -200,7 +201,7 @@ class GroupBunkerStoredSecretJvmTest {
                 }
             }
             val sessionId = pending.getValue(bunkerKey).pendingSessionIds.single()
-            val session = assertNotNull(alice.db.frostSigningSessionDao().getSessionById(sessionId))
+            val session = assertNotNull(alice.db.frostSigningSessionDao().getSessionById(sessionId, alice.publicKey))
             assertEquals(dealt.id, session.dkgSessionId)
 
             // Holders approve 2-of-3 signing
@@ -215,7 +216,7 @@ class GroupBunkerStoredSecretJvmTest {
             assertTrue(signed.verify())
         } finally {
             manager.stopAll()
-            scope.cancel()
+            scope.cancelAndJoin()
         }
     }
 
@@ -227,7 +228,7 @@ class GroupBunkerStoredSecretJvmTest {
         val (secretB, pubB) = dealAndHold(StoredSecretType.NSEC, "KeyB")
 
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        val aliceFrost = DatabaseFrostSigningRepository(alice.db, scope)
+        val aliceFrost = DatabaseFrostSigningRepository(alice.db, scope, readingAs(alice.publicKey))
         val manager = GroupBunkerManager(
             chatRepository = chatRepoFor(alice),
             frostSigningRepository = aliceFrost,
@@ -254,7 +255,7 @@ class GroupBunkerStoredSecretJvmTest {
             assertNotNull(manager.activeBunkers.value[GroupBunkerManager.bunkerKey(network.roomId, secretB.id)])
         } finally {
             manager.stopAll()
-            scope.cancel()
+            scope.cancelAndJoin()
         }
     }
 
@@ -268,8 +269,8 @@ class GroupBunkerStoredSecretJvmTest {
         val (nsec, _) = dealAndHold(StoredSecretType.NSEC, "Treasury")
 
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        val aliceFrost = DatabaseFrostSigningRepository(alice.db, scope)
-        val daveFrost = DatabaseFrostSigningRepository(dave.db, scope)
+        val aliceFrost = DatabaseFrostSigningRepository(alice.db, scope, readingAs(alice.publicKey))
+        val daveFrost = DatabaseFrostSigningRepository(dave.db, scope, readingAs(dave.publicKey))
         val aliceManager = GroupBunkerManager(
             chatRepository = chatRepoFor(alice),
             frostSigningRepository = aliceFrost,
@@ -303,7 +304,7 @@ class GroupBunkerStoredSecretJvmTest {
         } finally {
             aliceManager.stopAll()
             daveManager.stopAll()
-            scope.cancel()
+            scope.cancelAndJoin()
         }
     }
 
@@ -402,7 +403,7 @@ class GroupBunkerStoredSecretJvmTest {
             }
         } finally {
             manager.stopAll()
-            scope.cancel()
+            scope.cancelAndJoin()
         }
     }
 
@@ -505,7 +506,7 @@ class GroupBunkerStoredSecretJvmTest {
             }
         } finally {
             manager.stopAll()
-            scope.cancel()
+            scope.cancelAndJoin()
         }
     }
 
@@ -607,7 +608,7 @@ class GroupBunkerStoredSecretJvmTest {
             }
         } finally {
             manager.stopAll()
-            scope.cancel()
+            scope.cancelAndJoin()
         }
     }
 

@@ -39,6 +39,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
@@ -57,6 +59,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import mobi.giza.compose.database.cancelAndJoin
 import okio.Path.Companion.toPath
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.LinkPreviewRevokedException
@@ -822,6 +825,7 @@ class LinkPreviewSendJvmTest {
                     giftWrapPayloadId = id,
                     marmotGroupEventId = null,
                     marmotInnerEventId = null,
+                    createdAt = kotlin.time.Clock.System.now(),
                 ),
             )
             return payload
@@ -857,7 +861,7 @@ class LinkPreviewSendJvmTest {
         val plainSentId = EventHasher.hashId(pubKey = senderHex, createdAt = sentSecond, kind = 14, tags = baseTags, content = text)
         val plainSent = GiftWrapPayload(id = plainSentId, kind = 14, tags = baseTags, createdAt = Instant.fromEpochSeconds(sentSecond), content = text, chatRoomId = roomB, publicKey = senderHex)
         db.giftWrapPayloadDao().upsert(plainSent)
-        db.chatMessageDao().upsert(ChatMessage(content = text, chatRoomId = roomB, senderPublicKey = senderHex, isUserMessage = true, giftWrapPayloadId = plainSentId, marmotGroupEventId = null, marmotInnerEventId = null))
+        db.chatMessageDao().upsert(ChatMessage(content = text, chatRoomId = roomB, senderPublicKey = senderHex, isUserMessage = true, giftWrapPayloadId = plainSentId, marmotGroupEventId = null, marmotInnerEventId = null, createdAt = kotlin.time.Clock.System.now()))
         assertTrue(repository.sealGiftWrapPayload(plainSent, NostrSignerInternal(senderKeys)))
         assertNotNull(db.giftWrapPayloadDao().getById(plainSentId)?.giftWrapSealId)
 
@@ -865,7 +869,7 @@ class LinkPreviewSendJvmTest {
         val previewCollisionId = EventHasher.hashId(pubKey = senderHex, createdAt = sentSecond, kind = 14, tags = previewTagsB, content = text)
         val previewCollision = GiftWrapPayload(id = previewCollisionId, kind = 14, tags = previewTagsB, createdAt = Instant.fromEpochSeconds(sentSecond), content = text, chatRoomId = roomB, publicKey = senderHex)
         db.giftWrapPayloadDao().upsert(previewCollision)
-        db.chatMessageDao().upsert(ChatMessage(content = text, chatRoomId = roomB, senderPublicKey = senderHex, isUserMessage = true, giftWrapPayloadId = previewCollisionId, marmotGroupEventId = null, marmotInnerEventId = null))
+        db.chatMessageDao().upsert(ChatMessage(content = text, chatRoomId = roomB, senderPublicKey = senderHex, isUserMessage = true, giftWrapPayloadId = previewCollisionId, marmotGroupEventId = null, marmotInnerEventId = null, createdAt = kotlin.time.Clock.System.now()))
 
         store.setGenerate(senderHex, false)
         val roomBLines = db.chatMessageDao().getChatMessagesByChatRoomId(roomB)
@@ -917,6 +921,7 @@ class LinkPreviewSendJvmTest {
                     giftWrapPayloadId = null,
                     marmotGroupEventId = null,
                     marmotInnerEventId = id,
+                    createdAt = kotlin.time.Clock.System.now(),
                 ),
             )
             return inner
@@ -1165,8 +1170,82 @@ class LinkPreviewSendJvmTest {
             val marmotEventRowB = assertNotNull(db.nostrEventDao().getNostrEventById(marmotEventIdB))
             assertOptOutDrainsInFlightHandoff(marmotEventRowB, "Marmot")
         } finally {
-            poolScope.cancel()
-            repoScope.cancel()
+            poolScope.cancelAndJoin()
+            repoScope.cancelAndJoin()
+        }
+    }
+
+    @Test
+    fun `a mesh send is guarded as a socket send is, refused after an opt-out, and an opt-out waits for one under way`() = runBlocking<Unit> {
+        val senderKeys = KeyPair()
+        val senderHex = senderKeys.pubKey.toHexKey()
+        val peerHex = KeyPair().pubKey.toHexKey()
+        val store = LinkPreviewSettingsStore(db)
+        val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val nostrRepo = DatabaseNostrRepository(db, repoScope, MutableStateFlow(null))
+            MarmotStandIn.seedProfile(db, senderHex, "sender")
+            MarmotStandIn.seedProfile(db, peerHex, "peer")
+            val dmRoomId = "8b".repeat(32)
+            db.chatRoomDao().upsert(ChatRoom(id = dmRoomId, userPublicKey = senderHex, subject = null, description = null, mlsGroupState = null))
+            db.participantDao().upsert(listOf(Participant(participantPublicKey = peerHex, chatRoomId = dmRoomId, relayHint = "wss://mesh-guard.example/")))
+            suspend fun sealedPreview(text: String): String {
+                repository.sendChatMessage(
+                    text = "$text $url",
+                    localChatRoom = LocalChatRoom(
+                        chatRoom = db.chatRoomDao().findChatRoomById(dmRoomId)!!.chatRoom,
+                        localParticipants = db.chatRoomDao().findChatRoomById(dmRoomId)!!.localParticipants,
+                    ),
+                    replyToEventId = null,
+                    replyToMessageId = null,
+                    linkPreview = LinkPreviews.LinkPreview(url = url, title = "Mesh Preview"),
+                )
+                val payload = db.giftWrapPayloadDao().getUnsealedByPublicKey(senderHex).single()
+                assertTrue(repository.sealGiftWrapPayload(payload, NostrSignerInternal(senderKeys)))
+                return db.giftWrapPayloadDao().getWrapNostrEventIdsByPayloadIds(listOf(payload.id)).single()
+            }
+
+            // Allowed while previews are on.
+            val first = sealedPreview("first")
+            var sends = 0
+            assertTrue(nostrRepo.guardMeshSend(first) { sends++ })
+            assertEquals(1, sends)
+
+            // The check passes, then the opt-out commits: the guarded send does not run.
+            val second = sealedPreview("second")
+            assertTrue(nostrRepo.isMeshSendAuthorized(second))
+            store.setGenerate(senderHex, false)
+            assertFalse(nostrRepo.guardMeshSend(second) { sends++ })
+            assertEquals(1, sends)
+
+            // One under way when the opt-out begins: the opt-out waits for it and cancels it, and the
+            // caller, the carrier's work loop, carries on.
+            store.setGenerate(senderHex, true)
+            val third = sealedPreview("third")
+            val inSend = CompletableDeferred<Unit>()
+            val awaitingHandoffs = CompletableDeferred<Unit>()
+            db.linkPreviewDispatchRegistry.onOptOutAwaitingHandoffsForTest = { awaitingHandoffs.complete(Unit) }
+            try {
+                val guarded = async {
+                    val ran = nostrRepo.guardMeshSend(third) {
+                        inSend.complete(Unit)
+                        awaitCancellation()
+                    }
+                    ran to isActive
+                }
+                withTimeout(5_000) { inSend.await() }
+                val optOut = launch { store.setGenerate(senderHex, false) }
+                withTimeout(5_000) { awaitingHandoffs.await() }
+                val (ran, callerActive) = withTimeout(5_000) { guarded.await() }
+                withTimeout(5_000) { optOut.join() }
+                assertFalse(ran, "a send the opt-out cancelled did not go")
+                assertTrue(callerActive, "the opt-out cancels the send, never the loop that asked for it")
+                assertFalse(store.get(senderHex).generateLinkPreviews)
+            } finally {
+                db.linkPreviewDispatchRegistry.onOptOutAwaitingHandoffsForTest = null
+            }
+        } finally {
+            repoScope.cancelAndJoin()
         }
     }
 
@@ -1290,8 +1369,8 @@ class LinkPreviewSendJvmTest {
             assertEquals(emptyList(), sentIds, "Opt-out must prevent preview-bearing NIP-17 and Marmot events from reaching sendEVENT")
             assertEquals(emptyList(), db.broadcastNostrEventRequestDao().getAllBroadcastNostrEventRequests())
         } finally {
-            vmScope.cancel()
-            repoScope.cancel()
+            vmScope.cancelAndJoin()
+            repoScope.cancelAndJoin()
             tempDir.deleteRecursively()
         }
     }
@@ -1455,7 +1534,7 @@ class LinkPreviewSendJvmTest {
 
             // Stop the live pump before exercising static DB status controls so the pump does not
             // re-claim the PENDING control row back into PROCESSING underneath the assertion.
-            vmScope.cancel()
+            vmScope.cancelAndJoin()
 
             // A previously revoked preview event stays blocked even if a fresh PROCESSING row appears.
             val revokedReinsertReqId = db.broadcastNostrEventRequestDao().upsert(
@@ -1519,8 +1598,8 @@ class LinkPreviewSendJvmTest {
             }
             assertEquals(emptyList(), sentIds)
         } finally {
-            vmScope.cancel()
-            repoScope.cancel()
+            vmScope.cancelAndJoin()
+            repoScope.cancelAndJoin()
             tempDir.deleteRecursively()
         }
     }
@@ -1710,7 +1789,7 @@ class LinkPreviewSendJvmTest {
                 )
             }
         } finally {
-            scope.cancel()
+            scope.cancelAndJoin()
         }
     }
 
@@ -1933,7 +2012,7 @@ class LinkPreviewSendJvmTest {
         assertEquals(newMReactionId.lowercase(), mReactionRow.eventId)
         assertEquals(newMIdA.lowercase(), mReactionRow.targetEventId)
         } finally {
-            scope.cancel()
+            scope.cancelAndJoin()
         }
     }
 
@@ -2095,7 +2174,7 @@ class LinkPreviewSendJvmTest {
             assertEquals("reply.jpg", db.chatAttachmentDao().getByMessage(newMReplyId.lowercase()).single().filename)
             assertEquals(2, db.chatAttachmentDao().getByChatRoomId(marmotRoomId).size)
         } finally {
-            scope.cancel()
+            scope.cancelAndJoin()
         }
     }
 }

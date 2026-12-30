@@ -110,9 +110,26 @@ object DisappearingMessages {
      */
     private val CALL_SIGNAL_KINDS: Set<Kind> = mobi.giza.compose.nostr.call.CallSignals.KINDS
 
+    /**
+     * Who is in a group's call (docs/p2p-group-calls.md, Phase 7), an application message in the
+     * group's room, which the group's own retention already governs; this floor only covers a copy
+     * that somehow lacks it. A presence says nothing after [mobi.giza.compose.nostr.call.CallPresence.MAX_AGE_SECONDS].
+     */
+    private val CALL_PRESENCE_KINDS: Set<Kind> = setOf(mobi.giza.compose.nostr.call.CallPresence.KIND)
+
     /** Hidden pairing and coordination expires on relays; confirmed-link trust stays in encrypted local storage. */
     private val DEVICE_PROTOCOL_KINDS: Set<Kind> =
-        (MarmotDevicePairingKinds.ALL + MarmotDeviceGroupKinds.ALL + GroupEvent.KIND + DeliveryReceipt.KIND).toSet()
+        (
+            MarmotDevicePairingKinds.ALL +
+                MarmotDeviceGroupKinds.ALL +
+                mobi.giza.compose.managers.DeviceGroupSignedStateBridge.ALL_KINDS +
+                mobi.giza.compose.managers.DeviceCeremonyLeadership.CUSTODY_SYNC_KIND +
+                GroupEvent.KIND +
+                DeliveryReceipt.KIND +
+                // Never published, never wrapped: it travels inside a mesh Noise session and carries
+                // its own expiration (docs/bluetooth-mesh.md, D4). Classified so nobody wonders.
+                mobi.giza.compose.mesh.identity.MeshBinding.KIND
+            ).toSet()
 
     sealed interface ExpiryClass {
         /** Something a person wrote: it follows their policy, Off included. */
@@ -142,6 +159,7 @@ object DisappearingMessages {
         in ConfederationKinds.CHANGE_KINDS -> ExpiryClass.Protocol(ConfederationKinds.MAX_CHANGE_EXPIRY_SECONDS)
         in PEER_SIGNAL_KINDS -> ExpiryClass.Protocol(PeerSignals.LIFETIME_SECONDS)
         in CALL_SIGNAL_KINDS -> ExpiryClass.Protocol(mobi.giza.compose.nostr.call.CallSignals.LIFETIME_SECONDS)
+        in CALL_PRESENCE_KINDS -> ExpiryClass.Protocol(mobi.giza.compose.nostr.call.CallPresence.MAX_AGE_SECONDS)
         else -> extensions.kinds[kind]?.expiry ?: ExpiryClass.Protocol(UNCLASSIFIED_FLOOR, classified = false)
     }
 

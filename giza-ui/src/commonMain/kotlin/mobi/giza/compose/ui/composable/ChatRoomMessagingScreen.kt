@@ -322,15 +322,17 @@ fun ChatRoomMessagingScreen(
                     }
                 }
 
-                val loadedMessages = (chatMessageListViewModel.chatMessageListUIState as? ChatMessageListUIState.Loaded)
-                    ?.chatMessageList
-                val activeThread = remember(loadedMessages, chatMessageListViewModel.activeThreadRootEventId) {
-                    if (loadedMessages == null || chatMessageListViewModel.activeThreadRootEventId == null) {
+                val loadedState = chatMessageListViewModel.chatMessageListUIState as? ChatMessageListUIState.Loaded
+                val loadedMessages = loadedState?.chatMessageList
+                val activeThread = remember(
+                    loadedState,
+                    chatMessageListViewModel.activeThreadRootEventId,
+                    chatMessageListViewModel.threadLookup,
+                ) {
+                    if (loadedState == null || chatMessageListViewModel.activeThreadRootEventId == null) {
                         null
                     } else {
-                        chatMessageListViewModel.resolveActiveThread(
-                            ChatThreads.partitionTranscript(loadedMessages)
-                        )
+                        chatMessageListViewModel.resolveActiveThread(loadedState.partitioned)
                     }
                 }
 
@@ -353,13 +355,20 @@ fun ChatRoomMessagingScreen(
                 // here -- pruned, or not synced yet -- leaves the room showing and says so.
                 val threadNotFound = stringResource(Res.string.thread_not_found)
                 val threadNotice = rememberNotifier(rememberCoroutineScope())
-                LaunchedEffect(loadedMessages != null) {
-                    val messages = loadedMessages ?: return@LaunchedEffect
+                // A thread is read on its own (docs/android-performance.md, Phase 2.2), so a root
+                // older than the channel's window is found by its thread's query; the room says it is
+                // not there only once that query has answered without it.
+                val threadLookup = chatMessageListViewModel.threadLookup
+                LaunchedEffect(loadedState != null, threadLookup) {
+                    val loaded = loadedState ?: return@LaunchedEffect
                     val root = initialThreadRootEventId
                     if (initialThreadOpened || root == null) return@LaunchedEffect
-                    initialThreadOpened = true
-                    chatMessageListViewModel.openThread(root)
-                    if (chatMessageListViewModel.resolveActiveThread(ChatThreads.partitionTranscript(messages)) == null) {
+                    if (chatMessageListViewModel.activeThreadRootEventId == null) chatMessageListViewModel.openThread(root)
+                    val answered = threadLookup?.rootId == ChatThreads.normalizeEventIdOrNull(root)
+                    if (chatMessageListViewModel.resolveActiveThread(loaded.partitioned) != null) {
+                        initialThreadOpened = true
+                    } else if (answered) {
+                        initialThreadOpened = true
                         chatMessageListViewModel.closeThread()
                         threadNotice(threadNotFound)
                     }
@@ -468,12 +477,10 @@ fun ChatRoomMessagingScreen(
                                 }
                             }
 
-                            val roomMessages = (chatMessageListViewModel.chatMessageListUIState as? ChatMessageListUIState.Loaded)
-                                ?.chatMessageList
-                                .orEmpty()
-                            val roomApprovalDecisions = remember(roomMessages) {
-                                AgentApprovals.resolveDecisions(roomMessages)
-                            }
+                            val roomState = chatMessageListViewModel.chatMessageListUIState as? ChatMessageListUIState.Loaded
+                            // The channel's prompts and the threads' (docs/android-performance.md, 2.2).
+                            val roomMessages = roomState?.roomApprovalLines.orEmpty()
+                            val roomApprovalDecisions = roomState?.approvalDecisions.orEmpty()
                             var approvalClockEpochSec by remember { mutableLongStateOf(Clock.System.now().epochSeconds) }
                             val pendingRoomApprovals = remember(roomMessages, roomApprovalDecisions, approvalClockEpochSec) {
                                 AgentApprovals.pendingApprovals(
@@ -570,12 +577,12 @@ fun ChatRoomMessagingScreen(
                                         }
                                     },
                                     actions = {
-                                        // A one-to-one NIP-17 conversation can be called (D6), by
-                                        // the same rule that lets the other side's offer ring.
+                                        // Every conversation with people in it can be called --
+                                        // one to one or a group -- by the same rules that let an
+                                        // offer ring there (docs/p2p-group-calls.md, Phase 5).
                                         val room = chatRoomDetailUIState.localChatRoom
-                                        val callPeer = remember(room) { mobi.giza.compose.calls.CallLines.peerOf(room) }
-                                        if (calls != null && callPeer != null) {
-                                            mobi.giza.compose.ui.composable.calls.CallButton(calls, callPeer)
+                                        if (calls != null) {
+                                            mobi.giza.compose.ui.composable.calls.CallButton(calls, room)
                                         }
                                         IconButton(
                                             onClick = {
@@ -644,6 +651,14 @@ fun ChatRoomMessagingScreen(
                                 }
                             } else {
                                 renderMainChannel(Modifier.readableContent().fillMaxSize())
+                            }
+                            // A group's call going on without this person, to join (docs/p2p-group-calls.md, Phase 7).
+                            if (calls != null) {
+                                mobi.giza.compose.ui.composable.calls.CallInProgressBanner(
+                                    calls,
+                                    chatRoomDetailUIState.localChatRoom,
+                                    Modifier.align(Alignment.TopCenter),
+                                )
                             }
                         }
                         }

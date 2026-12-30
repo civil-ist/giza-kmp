@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -51,6 +52,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import mobi.giza.compose.ui.extension.supportingTextFor
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -74,6 +77,8 @@ import com.vitorpamplona.quartz.nip01Core.metadata.MetadataEvent
 import mobi.giza.compose.ui.composable.widgets.LocalCanSign
 import mobi.giza.compose.ui.theme.spacing
 import mobi.giza.compose.resources.Res
+import mobi.giza.compose.resources.nearby_settings
+import androidx.compose.material.icons.filled.Bluetooth
 import mobi.giza.compose.resources.call_settings
 import mobi.giza.compose.resources.notifications
 import androidx.compose.material.icons.filled.Notifications
@@ -111,6 +116,37 @@ import mobi.giza.compose.ui.composable.widgets.ScreenStateTransition
 import mobi.giza.compose.ui.composable.widgets.NavigateBackButton
 import mobi.giza.compose.ui.theme.ConformancePreviews
 
+/** The signature from before the Nearby row, for code built against it (D13). */
+@Deprecated("Kept for binary compatibility", level = DeprecationLevel.HIDDEN)
+@Composable
+fun ActiveProfileScreen(
+    initialActiveProfileUIState: ActiveProfileUIState = ActiveProfileUIState.Loading,
+    activeUserPublicKey: HexKey,
+    nostrEventId: HexKey,
+    onNavigateBack: () -> Unit,
+    onNavigateToRoute: (Route) -> Unit,
+    nostrRepository: NostrRepository,
+    supportsDeviceGroups: Boolean = true,
+    pendingDeviceLinks: Int = 0,
+    hostProfileActions: List<HostProfileAction> = emptyList(),
+    onNavigateToHostRoute: (Any) -> Unit = {},
+    signOut: SignOutDependencies? = null,
+) = ActiveProfileScreen(
+    initialActiveProfileUIState = initialActiveProfileUIState,
+    activeUserPublicKey = activeUserPublicKey,
+    nostrEventId = nostrEventId,
+    onNavigateBack = onNavigateBack,
+    onNavigateToRoute = onNavigateToRoute,
+    nostrRepository = nostrRepository,
+    supportsDeviceGroups = supportsDeviceGroups,
+    pendingDeviceLinks = pendingDeviceLinks,
+    hostProfileActions = hostProfileActions,
+    onNavigateToHostRoute = onNavigateToHostRoute,
+    signOut = signOut,
+    nearbyAvailable = false,
+)
+
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun ActiveProfileScreen(
@@ -120,7 +156,7 @@ fun ActiveProfileScreen(
     onNavigateBack: () -> Unit,
     onNavigateToRoute: (Route) -> Unit,
     nostrRepository: NostrRepository,
-    hasLocalSecret: Boolean = true,
+    supportsDeviceGroups: Boolean = true,
     pendingDeviceLinks: Int = 0,
     hostProfileActions: List<HostProfileAction> = emptyList(),
     onNavigateToHostRoute: (Any) -> Unit = {},
@@ -129,6 +165,8 @@ fun ActiveProfileScreen(
     // an identity to sign out of (previews, tests), in which case the button keeps its
     // pending route for every kind.
     signOut: SignOutDependencies? = null,
+    /** Whether this platform has a Bluetooth radio for nearby messaging (docs/bluetooth-mesh.md, D9). */
+    nearbyAvailable: Boolean = false,
 ) {
 
     // Whether this identity can sign, which decides which rows below exist.
@@ -401,7 +439,24 @@ fun ActiveProfileScreen(
                                                 modifier = Modifier.width(MaterialTheme.spacing.space125)
                                             )
 
-                                            Text(action.label())
+                                            val supportingText = remember(action, activeUserPublicKey) {
+                                                action.supportingTextFor(activeUserPublicKey)
+                                            }.collectAsState(null).value
+                                            if (supportingText.isNullOrBlank()) {
+                                                Text(action.label())
+                                            } else {
+                                                Column {
+                                                    Text(action.label())
+                                                    Text(
+                                                        text = supportingText,
+                                                        modifier = Modifier.testTag("host_profile_action_${action.key}_supporting"),
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -426,6 +481,31 @@ fun ActiveProfileScreen(
                                     )
 
                                     Text(stringResource(Res.string.notifications))
+                                }
+                            }
+
+                            // Nearby messaging over Bluetooth (docs/bluetooth-mesh.md, Phase 7):
+                            // absent where the platform has no radio.
+                            if (nearbyAvailable) item {
+                                TextButton(
+                                    onClick = {
+                                        onNavigateToRoute.invoke(
+                                            mobi.giza.compose.ui.composable.navigation.routes.NearbySettingsRoute(
+                                                activeUserPublicKey = activeUserPublicKey,
+                                            )
+                                        )
+                                    }
+                                ) {
+                                    Icon(
+                                        androidx.compose.material.icons.Icons.Default.Bluetooth,
+                                        contentDescription = Decorative
+                                    )
+
+                                    Spacer(
+                                        modifier = Modifier.width(MaterialTheme.spacing.space125)
+                                    )
+
+                                    Text(stringResource(Res.string.nearby_settings))
                                 }
                             }
 
@@ -523,7 +603,7 @@ fun ActiveProfileScreen(
                                 }
                             }
 
-                            if (canSign && hasLocalSecret) item {
+                            if (canSign && supportsDeviceGroups) item {
                                 TextButton(
                                     onClick = {
                                         onNavigateToRoute.invoke(

@@ -240,6 +240,7 @@ class DatabaseSecretEncryptionJvmTest {
         db.keyShareDao().upsert(
             KeyShareGeneration(
                 dkgSessionId = "dkg-1",
+                userPublicKey = f.user,
                 generation = 1,
                 secretShare = f.gen1Share,
                 publicShares = "02" + "aa".repeat(32),
@@ -311,6 +312,7 @@ class DatabaseSecretEncryptionJvmTest {
         db.frostSigningSessionDao().upsert(
             FrostSigningItem(
                 sessionId = "frost-1",
+                userPublicKey = f.user,
                 itemIndex = 0,
                 unsignedEventJson = "{}",
                 eventId = "ee".repeat(32),
@@ -386,25 +388,25 @@ class DatabaseSecretEncryptionJvmTest {
         val ratchet = requireNotNull(db.marmotSenderRatchetDao().forChatRoomId(f.roomId))
         assertContentEquals(f.ratchetRecord, ratchet.record)
 
-        val dkg = requireNotNull(db.dkgSessionDao().getSessionById("dkg-1"))
+        val dkg = requireNotNull(db.dkgSessionDao().getSessionById("dkg-1", f.user))
         assertEquals(f.dkgRound1, dkg.round1Random)
         assertEquals(f.dkgRound2, dkg.round2AuxRandom)
         assertEquals(f.dkgShare, dkg.secretShare)
 
-        assertEquals(f.gen1Share, db.keyShareDao().getGeneration("dkg-1", 1)?.secretShare)
+        assertEquals(f.gen1Share, db.keyShareDao().getGeneration("dkg-1", f.user, 1)?.secretShare)
 
-        val refresh = requireNotNull(db.shareRefreshDao().getSessionById("refresh-1"))
+        val refresh = requireNotNull(db.shareRefreshDao().getSessionById("refresh-1", f.user))
         assertEquals(f.refreshRound1, refresh.round1Random)
         assertEquals(f.refreshAux, refresh.auxRandom)
 
-        assertEquals(f.repairRandom, db.shareRepairDao().getSessionById("repair-1")?.sessionRandom)
+        assertEquals(f.repairRandom, db.shareRepairDao().getSessionById("repair-1", f.user)?.sessionRandom)
 
-        val inboxCeremony = requireNotNull(db.inboxKeyDao().getCeremony("inbox-ceremony-1"))
+        val inboxCeremony = requireNotNull(db.inboxKeyDao().getCeremony("inbox-ceremony-1", f.user))
         assertEquals(f.inboxRound1, inboxCeremony.round1Random)
         assertEquals(f.inboxRound2, inboxCeremony.round2AuxRandom)
 
         assertEquals(f.inboxSecret, db.inboxKeyDao().getKey(f.roomId, f.user, 1)?.secretKey)
-        assertEquals(f.frostNonce, db.frostSigningSessionDao().getItem("frost-1", 0)?.nonceRandom)
+        assertEquals(f.frostNonce, db.frostSigningSessionDao().getItem("frost-1", f.user, 0)?.nonceRandom)
         assertEquals(f.groupConvKey, db.groupDmDao().getConversationKey(f.roomId, f.peer)?.conversationKey)
 
         val confed = requireNotNull(db.confederationCeremonyDao().getCeremony("confed-1"))
@@ -537,6 +539,7 @@ class DatabaseSecretEncryptionJvmTest {
             legacyDb.rawKeyShareDao().upsert(
                 KeyShareGeneration(
                     dkgSessionId = "dkg-1",
+                    userPublicKey = f.user,
                     generation = 1,
                     secretShare = f.gen1Share,
                     publicShares = "02" + "aa".repeat(32),
@@ -608,6 +611,7 @@ class DatabaseSecretEncryptionJvmTest {
             legacyDb.rawFrostSigningSessionDao().upsert(
                 FrostSigningItem(
                     sessionId = "frost-1",
+                    userPublicKey = f.user,
                     itemIndex = 0,
                     unsignedEventJson = "{}",
                     eventId = "ee".repeat(32),
@@ -729,11 +733,11 @@ class DatabaseSecretEncryptionJvmTest {
             writeAllSecretsThroughPublicDaos(db, f)
 
             // 1. Cross-column transplant: copy authentic ciphertext from DkgSession.round1Random into secretShare.
-            val rawDkg = requireNotNull(db.rawDkgSessionDao().getSessionById("dkg-1"))
+            val rawDkg = requireNotNull(db.rawDkgSessionDao().getSessionById("dkg-1", f.user))
             assertNotEquals(rawDkg.round1Random, rawDkg.secretShare)
             db.rawDkgSessionDao().upsert(rawDkg.copy(secretShare = rawDkg.round1Random))
             assertFailsWith<DatabaseSecretDecryptionException> {
-                db.dkgSessionDao().getSessionById("dkg-1")
+                db.dkgSessionDao().getSessionById("dkg-1", f.user)
             }
 
             // 2. Cross-row transplant: copy authentic ChatRoom.mlsGroupState ciphertext from room1 into room2.
@@ -915,12 +919,14 @@ class DatabaseSecretEncryptionJvmTest {
             val winner = db.shareRefreshDao().confirmAndStore(
                 confirmation = ShareRefreshConfirmation(
                     dkgSessionId = "dkg-1",
+                    userPublicKey = f.user,
                     baseGeneration = 1,
                     refreshSessionId = "refresh-1",
                     confirmedAt = Instant.fromEpochSeconds(2000),
                 ),
                 generation = KeyShareGeneration(
                     dkgSessionId = "dkg-1",
+                    userPublicKey = f.user,
                     generation = 2,
                     secretShare = refreshedSecret,
                     publicShares = "02" + "bb".repeat(32),
@@ -929,9 +935,9 @@ class DatabaseSecretEncryptionJvmTest {
                 members = emptyList(),
             )
             assertEquals("refresh-1", winner)
-            val rawRow = requireNotNull(db.rawKeyShareDao().getGeneration("dkg-1", 2))
+            val rawRow = requireNotNull(db.rawKeyShareDao().getGeneration("dkg-1", f.user, 2))
             assertTrue(DatabaseSecretCipher.isEncryptedText(requireNotNull(rawRow.secretShare)))
-            assertEquals(refreshedSecret, db.keyShareDao().getGeneration("dkg-1", 2)?.secretShare)
+            assertEquals(refreshedSecret, db.keyShareDao().getGeneration("dkg-1", f.user, 2)?.secretShare)
         } finally {
             db.close()
         }

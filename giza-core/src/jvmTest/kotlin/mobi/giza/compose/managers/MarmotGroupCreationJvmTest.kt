@@ -29,7 +29,7 @@ import com.vitorpamplona.marmot.mip00KeyPackages.KeyPackageUtils
 import com.vitorpamplona.mls.components.AppDataDictionary
 import com.vitorpamplona.mls.components.ComponentsList
 import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerInternal
-import kotlinx.coroutines.cancel
+import mobi.giza.compose.database.cancelAndJoin
 import mobi.giza.compose.database.model.ChatRoom
 import mobi.giza.compose.database.model.DkgSession
 import mobi.giza.compose.database.model.MarmotKeyPackage
@@ -490,6 +490,7 @@ class MarmotGroupCreationJvmTest {
         db.dkgSessionDao().upsert(
             mobi.giza.compose.database.model.DkgParticipantMessage(
                 sessionId = session.id,
+                userPublicKey = session.userPublicKey,
                 participantPublicKey = peerHex,
                 kind = mobi.giza.compose.nostr.dkg.DkgRitualEvents.HOST_KEY,
                 payload = peerHex,
@@ -575,6 +576,7 @@ class MarmotGroupCreationJvmTest {
         db.dkgSessionDao().upsert(
             mobi.giza.compose.database.model.DkgParticipantMessage(
                 sessionId = session.id,
+                userPublicKey = session.userPublicKey,
                 participantPublicKey = peerHex,
                 kind = mobi.giza.compose.nostr.dkg.DkgRitualEvents.HOST_KEY,
                 payload = peerHex,
@@ -651,6 +653,7 @@ class MarmotGroupCreationJvmTest {
         db.dkgSessionDao().upsert(
             mobi.giza.compose.database.model.DkgParticipantMessage(
                 sessionId = session.id,
+                userPublicKey = session.userPublicKey,
                 participantPublicKey = peerHex,
                 kind = mobi.giza.compose.nostr.dkg.DkgRitualEvents.HOST_KEY,
                 payload = peerHex,
@@ -712,7 +715,7 @@ class MarmotGroupCreationJvmTest {
             val publishedDict = assertNotNull(AppDataDictionary.fromExtensions(publishedKp.leafNode.extensions))
             assertTrue(AppComponentIds.NOSTR_WELCOME_WRAP_KEY_V1 !in ComponentsList.supportedOrRequired(publishedDict))
         } finally {
-            repoScope.cancel()
+            repoScope.cancelAndJoin()
         }
     }
 }

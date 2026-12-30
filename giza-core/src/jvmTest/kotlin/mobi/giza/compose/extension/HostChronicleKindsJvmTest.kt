@@ -5,6 +5,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import mobi.giza.compose.nostr.RetiredKinds
 import mobi.giza.compose.nostr.chronicle.ChronicleEvent
 
 /**
@@ -55,6 +56,29 @@ class HostChronicleKindsJvmTest {
     fun `a kind is chronicled once`() {
         assertFailsWith<IllegalArgumentException> {
             GizaExtensions(kinds = listOf(HostKind(dialect)), chronicle = listOf(dialect, dialect))
+        }
+    }
+
+    /**
+     * A chronicle page travels as kind:30327, and every localOnly guard on the way out reads the outer
+     * kind. A localOnly kind named here would leave the device inside a page that no guard opens.
+     */
+    @Test
+    fun `a host chronicles no kind it keeps on the device`() {
+        assertFailsWith<IllegalArgumentException> {
+            GizaExtensions(
+                kinds = listOf(HostKind(dialect), HostKind(artifact, localOnly = true)),
+                chronicle = listOf(dialect, artifact),
+            )
+        }
+    }
+
+    /** A wallet statement has its own way to a member who joins late (`ChronicleEvent.KINDS`). */
+    @Test
+    fun `a host chronicles no retired wallet kind, even one it signs itself`() {
+        val wallet = RetiredKinds.WALLET.first
+        assertFailsWith<IllegalArgumentException> {
+            GizaExtensions(kinds = listOf(HostKind(wallet)), chronicle = listOf(wallet))
         }
     }
 }

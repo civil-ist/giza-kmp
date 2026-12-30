@@ -6,9 +6,13 @@ import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.Kind
 import com.vitorpamplona.quartz.nip01Core.signers.EventTemplate
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import mobi.giza.compose.bunker.GroupBunkerPolicy
 import mobi.giza.compose.database.GizaDatabase
@@ -29,15 +33,29 @@ import mobi.giza.compose.repository.FrostSigningRepository
 class DatabaseFrostSigningRepository(
     private val database: GizaDatabase,
     private val scope: CoroutineScope,
-    /** The identity the app runs as, whose key opens a stored proposal's manifest on resume. */
+    /**
+     * The identity the app runs as, whose key opens a stored proposal's manifest on resume, and
+     * whose rows a screen reads: a signing session is one row per profile taking part
+     * (docs/two-profiles-in-one-group.md, D3).
+     */
     private val activeIdentity: StateFlow<Identity?> = MutableStateFlow(null),
 ): FrostSigningRepository {
     private val logger = Logger.withTag(TAG)
 
+    /** [read] as the active profile, again whenever it changes; [none] while nobody is signed in. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun <T> asActive(none: T, read: (HexKey) -> Flow<T>): Flow<T> =
+        activeIdentity.map { it?.nostrPublicKey }.distinctUntilChanged().flatMapLatest { me -> me?.let(read) ?: flowOf(none) }
+
+    private val activePublicKey: HexKey? get() = activeIdentity.value?.nostrPublicKey
+
     override suspend fun proposalNotes(chatRoomId: String, sessionId: String, events: List<Event>): List<String> =
-        runCatching { ConfederationRefusal.notes(database, chatRoomId, sessionId, events) }.getOrDefault(emptyList()) +
+        runCatching {
+            ConfederationRefusal.notes(database, chatRoomId, sessionId, activePublicKey ?: return@runCatching emptyList(), events)
+        }.getOrDefault(emptyList()) +
             runCatching {
-                val user = database.frostSigningSessionDao().getSessionById(sessionId)?.userPublicKey ?: return@runCatching emptyList()
+                val user = activePublicKey?.let { database.frostSigningSessionDao().getSessionById(sessionId, it) }?.userPublicKey
+                    ?: return@runCatching emptyList()
                 mobi.giza.compose.managers.InboxRefusal.notes(database, chatRoomId, user, sessionId, events)
             }.getOrDefault(emptyList()) +
             runCatching { groupDmNotes(sessionId, events) }.getOrDefault(emptyList())
@@ -66,35 +84,38 @@ class DatabaseFrostSigningRepository(
     }
 
     override fun observeSessionById(sessionId: String): Flow<FrostSigningSession?> =
-        database.frostSigningSessionDao().observeSessionById(sessionId)
+        asActive(null) { database.frostSigningSessionDao().observeSessionById(sessionId, it) }
 
     override fun observeSessionsForChatRoom(chatRoomId: String): Flow<List<LocalFrostSigningSession>> =
-        database.frostSigningSessionDao().observeSessionsForChatRoom(chatRoomId)
+        asActive(emptyList()) { database.frostSigningSessionDao().observeSessionsForChatRoom(chatRoomId, it) }
 
     override fun observeSignerTalliesForChatRoom(
         chatRoomId: String
     ): Flow<List<FrostSignerTally>> =
+        asActive(emptyList()) { me ->
         database.frostSigningSessionDao().observeSignerTalliesForChatRoom(
             chatRoomId = chatRoomId,
+            userPublicKey = me,
             // The two kinds a proposal's progress is counted in. Asked for by
             // name so the query carries no opinion about which kinds exist.
             kinds = listOf(FrostSigningEvents.NONCE, FrostSigningEvents.PARTIAL_SIGNATURE),
             hostKeyKind = DkgRitualEvents.HOST_KEY,
         )
+        }
 
     override fun observeMessages(sessionId: String): Flow<List<FrostSignerMessage>> =
-        database.frostSigningSessionDao().observeMessages(sessionId)
+        asActive(emptyList()) { database.frostSigningSessionDao().observeMessages(sessionId, it) }
 
     override fun observeShareHolders(dkgSessionId: String, generation: Int?): Flow<Set<HexKey>> =
         if (generation != null && generation > 0) {
-            database.keyShareDao().observeMembers(dkgSessionId, generation).map { members ->
+            asActive(emptyList()) { database.keyShareDao().observeMembers(dkgSessionId, it, generation) }.map { members ->
                 members
                     .filter { it.standing == ShareStanding.LIVE }
                     .map { it.memberPublicKey }
                     .toSet()
             }
         } else {
-            database.dkgSessionDao().observeMessages(dkgSessionId).map { messages ->
+            asActive(emptyList()) { database.dkgSessionDao().observeMessages(dkgSessionId, it) }.map { messages ->
                 messages
                     .filter { it.kind == DkgRitualEvents.HOST_KEY }
                     .map { it.participantPublicKey }
@@ -103,19 +124,19 @@ class DatabaseFrostSigningRepository(
         }
 
     override fun observeItems(sessionId: String): Flow<List<FrostSigningItem>> =
-        database.frostSigningSessionDao().observeItems(sessionId)
+        asActive(emptyList()) { database.frostSigningSessionDao().observeItems(sessionId, it) }
 
     override suspend fun getItems(sessionId: String): List<FrostSigningItem> =
-        database.frostSigningSessionDao().getItems(sessionId)
+        activePublicKey?.let { database.frostSigningSessionDao().getItems(sessionId, it) }.orEmpty()
 
     override suspend fun getSessionById(sessionId: String): FrostSigningSession? =
-        database.frostSigningSessionDao().getSessionById(sessionId)
+        activePublicKey?.let { database.frostSigningSessionDao().getSessionById(sessionId, it) }
 
     override suspend fun signedEventsByKind(chatRoomId: String, kind: Kind): List<Event> =
         database.groupSignedEventDao().getByChatRoomIdAndKind(chatRoomId, kind).map { it.toEvent() }
 
     override suspend fun canSign(chatRoomId: String): Boolean =
-        FrostSigningManager.canSign(database, chatRoomId)
+        activePublicKey?.let { FrostSigningManager.canSign(database, chatRoomId, it) } ?: false
 
     override suspend fun storedKeyLabels(chatRoomId: String): Map<String, String> =
         database.storedSecretDao().getForChatRoom(chatRoomId).associate { it.id to it.label }
@@ -132,7 +153,7 @@ class DatabaseFrostSigningRepository(
     override suspend fun canSignAs(chatRoomId: String, keyId: String): Boolean {
         val secret = database.storedSecretDao().getById(keyId) ?: return false
         if (secret.chatRoomId != chatRoomId || !secret.isHeld || secret.type != mobi.giza.compose.nostr.storedsecret.StoredSecretType.NSEC) return false
-        val key = database.dkgSessionDao().getSessionById(keyId) ?: return false
+        val key = database.dkgSessionDao().getSessionById(keyId, secret.userPublicKey) ?: return false
         return mobi.giza.compose.managers.ShareGenerations.canSign(database, key)
     }
 
@@ -145,7 +166,7 @@ class DatabaseFrostSigningRepository(
         signAs: String?,
     ): FrostSigningSession? = proposing(localChatRoom) {
         val key = signAs?.let { id ->
-            database.dkgSessionDao().getSessionById(id)
+            database.dkgSessionDao().getSessionById(id, userPublicKey)
                 ?.takeIf { it.origin == mobi.giza.compose.database.model.types.KeyOrigin.DEALT && it.chatRoomId == localChatRoom.chatRoom.id }
                 ?: throw IllegalStateException("This group holds no stored key $id")
         }
@@ -175,7 +196,7 @@ class DatabaseFrostSigningRepository(
             null
         } else {
             if (!canSignAs(localChatRoom.chatRoom.id, signAs)) return null
-            database.dkgSessionDao().getSessionById(signAs)
+            database.dkgSessionDao().getSessionById(signAs, userPublicKey)
                 ?.takeIf { it.origin == mobi.giza.compose.database.model.types.KeyOrigin.DEALT && it.chatRoomId == localChatRoom.chatRoom.id }
                 ?: return null
         }
@@ -202,6 +223,7 @@ class DatabaseFrostSigningRepository(
         database = database,
         localChatRoom = localChatRoom,
         sessionId = sessionId,
+        userPublicKey = activePublicKey ?: return false,
         reason = reason,
     )
 
@@ -253,7 +275,8 @@ class DatabaseFrostSigningRepository(
         FrostSigningManager.resend(
             database = database,
             localChatRoom = localChatRoom,
-            sessionId = sessionId
+            sessionId = sessionId,
+            userPublicKey = activePublicKey ?: return false,
         )
     } catch (e: Throwable) {
         // False rather than rethrown, for the reason `approve` swallows: a
@@ -270,7 +293,8 @@ class DatabaseFrostSigningRepository(
         FrostSigningManager.resendAll(
             database = database,
             localChatRoom = localChatRoom,
-            sessionIds = sessionIds
+            sessionIds = sessionIds,
+            userPublicKey = activePublicKey ?: return 0,
         )
     } catch (e: Throwable) {
         // Zero rather than rethrown, as a single resend swallows and for the
@@ -298,7 +322,14 @@ class DatabaseFrostSigningRepository(
             val hostKeySeed = activeIdentity.value
                 ?.takeIf { it.nostrPublicKey.equals(localChatRoom.chatRoom.userPublicKey, ignoreCase = true) }
                 ?.hostKeySeed
-            FrostSigningManager.resumeAnswered(database = database, localChatRoom = localChatRoom, nostrPrivateKey = hostKeySeed)
+            // The room's holder's sessions: one profile holds a room until rooms are memberships
+            // (docs/two-profiles-in-one-group.md, slices 2-3).
+            FrostSigningManager.resumeAnswered(
+                database = database,
+                localChatRoom = localChatRoom,
+                userPublicKey = localChatRoom.chatRoom.userPublicKey,
+                nostrPrivateKey = hostKeySeed,
+            )
         } catch (e: Throwable) {
             // Each session already settles its own failure inside `advance`, so
             // anything reaching here is the sweep itself, and a repair that
@@ -312,7 +343,8 @@ class DatabaseFrostSigningRepository(
             FrostSigningManager.approve(
                 database = database,
                 localChatRoom = localChatRoom,
-                sessionId = sessionId
+                sessionId = sessionId,
+                userPublicKey = activePublicKey ?: return,
             )
         } catch (e: Throwable) {
             // The session fails itself and tells the group; swallowing here keeps a
@@ -326,7 +358,8 @@ class DatabaseFrostSigningRepository(
             FrostSigningManager.decline(
                 database = database,
                 localChatRoom = localChatRoom,
-                sessionId = sessionId
+                sessionId = sessionId,
+                userPublicKey = activePublicKey ?: return,
             )
         } catch (e: Throwable) {
             logger.e("Error declining signing session $sessionId", e)

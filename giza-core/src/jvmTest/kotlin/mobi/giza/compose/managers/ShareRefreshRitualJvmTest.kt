@@ -30,6 +30,7 @@ import mobi.giza.compose.bunker.GroupBunkerManager
 import mobi.giza.compose.bunker.GroupBunkerResponseGate
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
+import mobi.giza.compose.database.cancelAndJoin
 import mobi.giza.compose.database.model.ChatMessage
 import mobi.giza.compose.database.model.ChatRoom
 import mobi.giza.compose.database.model.DkgParticipantMessage
@@ -94,8 +95,8 @@ class ShareRefreshRitualJvmTest {
         val publicKey: HexKey get() = keyPair.pubKey.toHexKey()
         val privateKey: ByteArray get() = keyPair.privKey!!
         val received = mutableSetOf<String>()
-        suspend fun key(): DkgSession = db.dkgSessionDao().getSessionById(ceremonyId)!!
-        suspend fun refresh(id: String) = db.shareRefreshDao().getSessionById(id)
+        suspend fun key(): DkgSession = db.dkgSessionDao().getSessionById(ceremonyId, publicKey)!!
+        suspend fun refresh(id: String) = db.shareRefreshDao().getSessionById(id, publicKey)
         suspend fun active() = ShareGenerations.active(db, key())
     }
 
@@ -128,7 +129,7 @@ class ShareRefreshRitualJvmTest {
             )
         )
         group.members.forEachIndexed { i, member ->
-            db.dkgSessionDao().upsert(DkgParticipantMessage(sessionId = ceremonyId, participantPublicKey = member, kind = DkgRitualEvents.HOST_KEY, payload = group.hostKeys[i]))
+            db.dkgSessionDao().upsert(DkgParticipantMessage(sessionId = ceremonyId, userPublicKey = publicKey, participantPublicKey = member, kind = DkgRitualEvents.HOST_KEY, payload = group.hostKeys[i]))
         }
         return Device(group, index, db, LocalChatRoom(chatRoom = chatRoom)).also { devices += it }
     }
@@ -182,7 +183,7 @@ class ShareRefreshRitualJvmTest {
             for (device in between) {
                 val session = device.refresh(refreshId) ?: continue
                 if (ShareRefreshManager.pendingApproval(device.db, session) != null) {
-                    ShareRefreshManager.approve(device.db, device.room, refreshId, device.privateKey)
+                    ShareRefreshManager.approve(device.db, device.room, refreshId, device.publicKey, device.privateKey)
                     asked = true
                 }
             }
@@ -215,17 +216,17 @@ class ShareRefreshRitualJvmTest {
                 device.refresh(refreshId)?.let { session ->
                     ShareRefreshManager.pendingApproval(device.db, session)?.let { step ->
                         asks.getValue(device.index) += Ask.Rotation(step)
-                        ShareRefreshManager.approve(device.db, device.room, refreshId, device.privateKey)
+                        ShareRefreshManager.approve(device.db, device.room, refreshId, device.publicKey, device.privateKey)
                         asked = true
                     }
                 }
                 val signing = device.db.frostSigningSessionDao()
-                signing.getSessionsForChatRoom(device.group.roomId)
-                    .filter { FrostSigningManager.isAwaitingApproval(it, signing.getItems(it.id)) }
+                signing.getSessionsForChatRoom(device.group.roomId, device.publicKey)
+                    .filter { FrostSigningManager.isAwaitingApproval(it, signing.getItems(it.id, it.userPublicKey)) }
                     .forEach { session ->
-                        val kind = Event.fromJsonOrNull(signing.getItems(session.id).single().unsignedEventJson)!!.kind
+                        val kind = Event.fromJsonOrNull(signing.getItems(session.id, session.userPublicKey).single().unsignedEventJson)!!.kind
                         asks.getValue(device.index) += if (kind == mobi.giza.compose.nostr.frost.GroupKeyStateEvent.KIND) Ask.KeyState else Ask.Signature(kind)
-                        FrostSigningManager.approve(device.db, device.room, session.id)
+                        FrostSigningManager.approve(device.db, device.room, session.id, device.publicKey)
                         asked = true
                     }
             }
@@ -263,10 +264,10 @@ class ShareRefreshRitualJvmTest {
         val session = FrostSigningManager.proposeSigning(alice.db, alice.room, alice.publicKey, kind = 1, tags = arrayOf(), content = "After the rotation")
         assertEquals(1, session.generation)
         pump(all)
-        FrostSigningManager.approve(bob.db, bob.room, session.id)
+        FrostSigningManager.approve(bob.db, bob.room, session.id, bob.publicKey)
         pump(all)
-        val item = alice.db.frostSigningSessionDao().getItems(session.id).single()
-        assertEquals(FrostSigningStage.COMPLETE, alice.db.frostSigningSessionDao().getSessionById(session.id)?.stage)
+        val item = alice.db.frostSigningSessionDao().getItems(session.id, alice.publicKey).single()
+        assertEquals(FrostSigningStage.COMPLETE, alice.db.frostSigningSessionDao().getSessionById(session.id, alice.publicKey)?.stage)
         assertTrue(Nip01Crypto.verify(assertNotNull(item.signature).hexToByteArray(), item.eventId.hexToByteArray(), group.roomId.hexToByteArray()))
     }
 
@@ -336,7 +337,7 @@ class ShareRefreshRitualJvmTest {
         val preview = assertNotNull(ShareRefreshManager.preview(alice.db, alice.room, alice.publicKey, without = bob.publicKey))
         assertTrue(preview.refusal!!.contains("fewer than the 2 it takes to sign"), preview.refusal)
         assertTrue(outbox(alice).isEmpty())
-        assertNull(alice.db.shareRefreshDao().getSessionsForKey(ceremonyId).firstOrNull())
+        assertNull(alice.db.shareRefreshDao().getSessionsForKey(ceremonyId, alice.publicKey).firstOrNull())
     }
 
     // ---- the approvals, counted (docs/rotate-shares-single-approval.md) ---------------------------------------------
@@ -352,7 +353,7 @@ class ShareRefreshRitualJvmTest {
         val all = devicesFor(group)
         val refresh = propose(all[0])
         pump(all)
-        all.forEach { ShareRefreshManager.approve(it.db, it.room, refresh.id, it.privateKey) }
+        all.forEach { ShareRefreshManager.approve(it.db, it.room, refresh.id, it.publicKey, it.privateKey) }
         pump(all)
 
         all.forEach { device ->
@@ -360,7 +361,7 @@ class ShareRefreshRitualJvmTest {
             assertEquals(ShareRefreshStage.COMPLETE, session.stage, "device ${device.index}")
             assertNull(ShareRefreshManager.pendingApproval(device.db, session), "device ${device.index}")
             assertNull(session.confirmApprovedAt, "nothing writes the old second approval")
-            assertEquals(ShareGenerationState.ACTIVE, device.db.keyShareDao().getGeneration(ceremonyId, 1)?.state, "device ${device.index}")
+            assertEquals(ShareGenerationState.ACTIVE, device.db.keyShareDao().getGeneration(ceremonyId, device.publicKey, 1)?.state, "device ${device.index}")
             assertTrue(outbox(device).any { it.kind == ShareRefreshEvents.ROUND_2 }, "device ${device.index} did not confirm")
             val lines = device.db.chatMessageDao().getChatMessagesByChatRoomId(group.roomId)
                 .filter { it.chatMessage.messageType == ChatMessage.TYPE_SHARE_REFRESH_APPROVAL_NEEDED }
@@ -378,12 +379,12 @@ class ShareRefreshRitualJvmTest {
         val all = devicesFor(group)
         val refresh = propose(all[0])
         pump(all)
-        all.dropLast(1).forEach { ShareRefreshManager.approve(it.db, it.room, refresh.id, it.privateKey) }
+        all.dropLast(1).forEach { ShareRefreshManager.approve(it.db, it.room, refresh.id, it.publicKey, it.privateKey) }
         pump(all)
         val last = all.last()
         assertTrue(outbox(last).none { it.kind == ShareRefreshEvents.ROUND_1 })
 
-        ShareRefreshManager.approve(last.db, last.room, refresh.id, last.privateKey)
+        ShareRefreshManager.approve(last.db, last.room, refresh.id, last.publicKey, last.privateKey)
         assertTrue(outbox(last).any { it.kind == ShareRefreshEvents.ROUND_1 }, "it deals in the approve call")
         pump(all)
         assertTrue(outbox(last).any { it.kind == ShareRefreshEvents.ROUND_2 }, "and confirms when the sum arrives")
@@ -401,7 +402,7 @@ class ShareRefreshRitualJvmTest {
         val all = devicesFor(group)
         val refresh = propose(all[0])
         pump(all)
-        all.forEach { ShareRefreshManager.approve(it.db, it.room, refresh.id, it.privateKey) }
+        all.forEach { ShareRefreshManager.approve(it.db, it.room, refresh.id, it.publicKey, it.privateKey) }
         pump(all, tamper = { event ->
             if (event.kind != ShareRefreshEvents.COORDINATOR_ROUND_1) event
             else event.copy(content = event.content.dropLast(2) + if (event.content.endsWith("00")) "01" else "00")
@@ -428,7 +429,7 @@ class ShareRefreshRitualJvmTest {
         val (coordinator, others) = all.first() to all.drop(1)
         val refresh = propose(coordinator)
         pump(all)
-        all.forEach { ShareRefreshManager.approve(it.db, it.room, refresh.id, it.privateKey) }
+        all.forEach { ShareRefreshManager.approve(it.db, it.room, refresh.id, it.publicKey, it.privateKey) }
         // The sum goes out, but the others' build files it and stops.
         pump(all, hold = { it.kind == ShareRefreshEvents.COORDINATOR_ROUND_1 })
         val sum = outbox(coordinator).single { it.kind == ShareRefreshEvents.COORDINATOR_ROUND_1 }
@@ -507,7 +508,7 @@ class ShareRefreshRitualJvmTest {
         val all = devicesFor(group)
         val refresh = propose(all[0])
         pump(all)
-        all.forEach { ShareRefreshManager.approve(it.db, it.room, refresh.id, it.privateKey) }
+        all.forEach { ShareRefreshManager.approve(it.db, it.room, refresh.id, it.publicKey, it.privateKey) }
         pump(all)
 
         all.forEach { device ->
@@ -515,7 +516,7 @@ class ShareRefreshRitualJvmTest {
             assertEquals(1, device.db.groupKeyStateDao().getByChatRoomId(group.roomId)?.generation, "device ${device.index}")
             assertNull(device.key().secretShare, "device ${device.index} kept the old share")
             val signing = device.db.frostSigningSessionDao()
-            assertTrue(signing.getSessionsForChatRoom(group.roomId).none { FrostSigningManager.isAwaitingApproval(it, signing.getItems(it.id)) }, "device ${device.index} was asked")
+            assertTrue(signing.getSessionsForChatRoom(group.roomId, device.publicKey).none { FrostSigningManager.isAwaitingApproval(it, signing.getItems(it.id, it.userPublicKey)) }, "device ${device.index} was asked")
         }
     }
 
@@ -531,18 +532,18 @@ class ShareRefreshRitualJvmTest {
         val all = devicesFor(group)
         val refresh = propose(all[0])
         pump(all)
-        all.forEach { ShareRefreshManager.approve(it.db, it.room, refresh.id, it.privateKey) }
+        all.forEach { ShareRefreshManager.approve(it.db, it.room, refresh.id, it.publicKey, it.privateKey) }
         pump(all, hold = { it.kind == ShareRefreshEvents.CERTIFICATE })
 
         val member = all[1]
         val signing = member.db.frostSigningSessionDao()
-        val keyState = signing.getSessionsForChatRoom(group.roomId).single()
+        val keyState = signing.getSessionsForChatRoom(group.roomId, member.publicKey).single()
         assertEquals(1, keyState.generation)
         assertNull(keyState.signApprovedAt, "not vouched for before the rotation completes here")
         assertTrue(member.refresh(refresh.id)!!.stage != ShareRefreshStage.COMPLETE)
 
         pump(all)
-        assertNotNull(signing.getSessionById(keyState.id)?.signApprovedAt, "vouched for once it completes")
+        assertNotNull(signing.getSessionById(keyState.id, member.publicKey)?.signApprovedAt, "vouched for once it completes")
         all.forEach { device ->
             assertEquals(1, device.db.groupKeyStateDao().getByChatRoomId(group.roomId)?.generation, "device ${device.index}")
             assertNull(device.key().secretShare, "device ${device.index}")
@@ -557,14 +558,14 @@ class ShareRefreshRitualJvmTest {
         val refresh = propose(all[0])
         pump(all)
         // Every device completes the rotation; the key state is proposed, and held.
-        all.forEach { ShareRefreshManager.approve(it.db, it.room, refresh.id, it.privateKey) }
+        all.forEach { ShareRefreshManager.approve(it.db, it.room, refresh.id, it.publicKey, it.privateKey) }
         pump(all, hold = { FrostSigningEvents.isProposal(it.kind) })
         val (coordinator, member) = all
         assertEquals(ShareRefreshStage.COMPLETE, member.refresh(refresh.id)?.stage)
 
-        val proposed = coordinator.db.frostSigningSessionDao().getSessionsForChatRoom(group.roomId).single()
+        val proposed = coordinator.db.frostSigningSessionDao().getSessionsForChatRoom(group.roomId, coordinator.publicKey).single()
         val session = proposed.copy(userPublicKey = member.publicKey, signApprovedAt = null)
-        val item = coordinator.db.frostSigningSessionDao().getItems(proposed.id).single()
+        val item = coordinator.db.frostSigningSessionDao().getItems(proposed.id, coordinator.publicKey).single()
         val event = Event.fromJson(item.unsignedEventJson)
         fun with(tags: Array<Array<String>>) = listOf(item.copy(unsignedEventJson = Event(event.id, event.pubKey, event.createdAt, event.kind, tags, event.content, event.sig).toJson()))
         fun replacing(name: String, value: String) = with(event.tags.map { if (it.firstOrNull() == name) arrayOf(name, value) else it }.toTypedArray())
@@ -601,12 +602,12 @@ class ShareRefreshRitualJvmTest {
         val withheld = all[2]
         val refresh = propose(all[0], mapOf(group.idOf[2] to ShareStanding.STALE))
         pump(all)
-        all.forEach { ShareRefreshManager.approve(it.db, it.room, refresh.id, it.privateKey) }
+        all.forEach { ShareRefreshManager.approve(it.db, it.room, refresh.id, it.publicKey, it.privateKey) }
         pump(all, hold = { FrostSigningEvents.isProposal(it.kind) })
         assertEquals(ShareRefreshStage.COMPLETE, withheld.refresh(refresh.id)?.stage)
 
-        val proposed = all[0].db.frostSigningSessionDao().getSessionsForChatRoom(group.roomId).single()
-        val items = all[0].db.frostSigningSessionDao().getItems(proposed.id)
+        val proposed = all[0].db.frostSigningSessionDao().getSessionsForChatRoom(group.roomId, all[0].publicKey).single()
+        val items = all[0].db.frostSigningSessionDao().getItems(proposed.id, proposed.userPublicKey)
         assertTrue(GroupKeyStateManager.vouchesFor(all[1].db, proposed.copy(userPublicKey = all[1].publicKey), items), "a recipient does")
         assertTrue(!GroupKeyStateManager.vouchesFor(withheld.db, proposed.copy(userPublicKey = withheld.publicKey), items), "the withheld member does not")
     }
@@ -618,7 +619,7 @@ class ShareRefreshRitualJvmTest {
         val all = devicesFor(group)
         val refresh = propose(all[0])
         pump(all)
-        all.forEach { ShareRefreshManager.approve(it.db, it.room, refresh.id, it.privateKey) }
+        all.forEach { ShareRefreshManager.approve(it.db, it.room, refresh.id, it.publicKey, it.privateKey) }
         pump(all, hold = { FrostSigningEvents.isProposal(it.kind) })
 
         // The proposal arrives at a member as an older build filed it: stored, asked, not vouched for.
@@ -630,11 +631,11 @@ class ShareRefreshRitualJvmTest {
         member.db.shareRefreshDao().upsert(shareRefresh.copy(stage = ShareRefreshStage.COLLECTING_ROUND_2))
         FrostSigningManager.processSigningPayload(member.db, member.room, Event(proposal.id, proposal.publicKey, proposal.createdAt.epochSeconds, proposal.kind, proposal.tags, proposal.content, ""), member.publicKey)
         member.db.shareRefreshDao().upsert(shareRefresh)
-        val filed = member.db.frostSigningSessionDao().getSessionsForChatRoom(group.roomId).single()
+        val filed = member.db.frostSigningSessionDao().getSessionsForChatRoom(group.roomId, member.publicKey).single()
         assertNull(filed.signApprovedAt, "filed and asked, as the older build left it")
 
         assertEquals(1, FrostSigningManager.resumeVouched(member.db, member.publicKey))
-        assertNotNull(member.db.frostSigningSessionDao().getSessionById(filed.id)?.signApprovedAt)
+        assertNotNull(member.db.frostSigningSessionDao().getSessionById(filed.id, member.publicKey)?.signApprovedAt)
         assertEquals(0, FrostSigningManager.resumeVouched(member.db, member.publicKey), "once")
     }
 
@@ -645,7 +646,7 @@ class ShareRefreshRitualJvmTest {
         return try {
             assertNotNull(mobi.giza.compose.database.repository.DatabaseChatRepository(device.db, scope).sharesSummary(device.room), "device ${device.index}")
         } finally {
-            scope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+            scope.cancelAndJoin()
         }
     }
 
@@ -691,7 +692,7 @@ class ShareRefreshRitualJvmTest {
         val (alice, bob, carol) = all
         val refresh = propose(alice)
         pump(all)
-        ShareRefreshManager.approve(bob.db, bob.room, refresh.id, bob.privateKey)
+        ShareRefreshManager.approve(bob.db, bob.room, refresh.id, bob.publicKey, bob.privateKey)
         pump(all)
 
         val dealing = assertNotNull(summaryOn(bob).running)
@@ -702,7 +703,7 @@ class ShareRefreshRitualJvmTest {
         assertTrue(summaryOn(bob).rotation is mobi.giza.compose.repository.model.SharesSummary.Rotation.Held)
 
         // Carol takes part; her confirmation is slow to arrive.
-        ShareRefreshManager.approve(carol.db, carol.room, refresh.id, carol.privateKey)
+        ShareRefreshManager.approve(carol.db, carol.room, refresh.id, carol.publicKey, carol.privateKey)
         pump(all, hold = { it.kind == ShareRefreshEvents.ROUND_2 && it.publicKey == carol.publicKey })
         val storing = assertNotNull(summaryOn(bob).running)
         assertEquals(mobi.giza.compose.repository.model.SharesSummary.Running.Step.STORING, storing.step)
@@ -712,7 +713,7 @@ class ShareRefreshRitualJvmTest {
         // redelivery that rewrote a row would show, whatever the clock's precision.
         val dao = bob.db.shareRefreshDao()
         val dayAgo = kotlin.time.Clock.System.now() - kotlin.time.Duration.parse("1d")
-        dao.getMessagesForSession(refresh.id).forEach { dao.upsert(it.copy(createdAt = dayAgo, updatedAt = dayAgo, savedAt = dayAgo)) }
+        dao.getMessagesForSession(refresh.id, bob.publicKey).forEach { dao.upsert(it.copy(createdAt = dayAgo, updatedAt = dayAgo, savedAt = dayAgo)) }
         val since = assertNotNull(summaryOn(bob).running).since
         assertTrue(kotlin.time.Clock.System.now() - since > kotlin.time.Duration.parse("23h"))
         bob.received.clear()
@@ -726,7 +727,7 @@ class ShareRefreshRitualJvmTest {
         val all = devicesFor(group)
         val refresh = propose(all[0])
         pump(all)
-        all.forEach { ShareRefreshManager.approve(it.db, it.room, refresh.id, it.privateKey) }
+        all.forEach { ShareRefreshManager.approve(it.db, it.room, refresh.id, it.publicKey, it.privateKey) }
         pump(all, hold = { FrostSigningEvents.isProposal(it.kind) })
 
         val signing = assertNotNull(summaryOn(all[0]).running, "the coordinator's own key state is open")
@@ -743,8 +744,8 @@ class ShareRefreshRitualJvmTest {
         val all = devicesFor(group)
         val refresh = propose(all[0])
         pump(all)
-        ShareRefreshManager.approve(all[1].db, all[1].room, refresh.id, all[1].privateKey)
-        ShareRefreshManager.abandon(all[1].db, all[1].room, refresh.id)
+        ShareRefreshManager.approve(all[1].db, all[1].room, refresh.id, all[1].publicKey, all[1].privateKey)
+        ShareRefreshManager.abandon(all[1].db, all[1].room, refresh.id, all[1].publicKey)
         pump(all)
 
         all.forEach { device ->
@@ -810,7 +811,7 @@ class ShareRefreshRitualJvmTest {
         assertNull(onWithheld.secretShare)
         assertEquals(ShareStanding.STALE, onWithheld.roster.single { it.participantId == withheldId }.standing)
         assertEquals(all[0].active().publicShares, onWithheld.publicShares)
-        assertNull(FrostSigningManager.completedKey(withheldDevice.db, group.roomId))
+        assertNull(FrostSigningManager.completedKey(withheldDevice.db, group.roomId, withheldDevice.publicKey))
         assertEquals(1, bunkerRevocations, "Production activation must revoke the withheld device's bunker")
         assertFalse(bunkerRegistration.isKeyAlive())
 
@@ -828,7 +829,7 @@ class ShareRefreshRitualJvmTest {
         val others = (0 until 4).filter { it != group.idOf[0] }.take(2)
         val error = assertFailsWith<IllegalStateException> { propose(proposer, others.associateWith { ShareStanding.RETIRED }) }
         assertTrue(error.message!!.contains("not a majority"), error.message)
-        assertNull(proposer.db.shareRefreshDao().getSessionsForKey(ceremonyId).firstOrNull())
+        assertNull(proposer.db.shareRefreshDao().getSessionsForKey(ceremonyId, proposer.publicKey).firstOrNull())
     }
 
     /**
@@ -841,11 +842,11 @@ class ShareRefreshRitualJvmTest {
         val group = Group(3, 2)
         val device = devicesFor(group).first()
         val dao = device.db.shareRefreshDao()
-        fun generation(refresh: String) = KeyShareGeneration(ceremonyId, 1, "ab".repeat(32), "02".padEnd(66, '0'), ShareGenerationState.PENDING, refreshSessionId = refresh)
+        fun generation(refresh: String) = KeyShareGeneration(ceremonyId, device.publicKey, 1, "ab".repeat(32), "02".padEnd(66, '0'), ShareGenerationState.PENDING, refreshSessionId = refresh)
 
-        assertEquals("a".repeat(64), dao.confirmAndStore(ShareRefreshConfirmation(ceremonyId, 0, "a".repeat(64)), generation("a".repeat(64)), emptyList()))
-        assertEquals("a".repeat(64), dao.confirmAndStore(ShareRefreshConfirmation(ceremonyId, 0, "b".repeat(64)), generation("b".repeat(64)), emptyList()))
-        assertEquals("a".repeat(64), device.db.keyShareDao().getGeneration(ceremonyId, 1)?.refreshSessionId, "the second refresh must have written nothing")
+        assertEquals("a".repeat(64), dao.confirmAndStore(ShareRefreshConfirmation(ceremonyId, device.publicKey, 0, "a".repeat(64)), generation("a".repeat(64)), emptyList()))
+        assertEquals("a".repeat(64), dao.confirmAndStore(ShareRefreshConfirmation(ceremonyId, device.publicKey, 0, "b".repeat(64)), generation("b".repeat(64)), emptyList()))
+        assertEquals("a".repeat(64), device.db.keyShareDao().getGeneration(ceremonyId, device.publicKey, 1)?.refreshSessionId, "the second refresh must have written nothing")
     }
 
     @Test
@@ -883,9 +884,9 @@ class ShareRefreshRitualJvmTest {
         while (asked) {
             asked = false
             for (device in between) {
-                device.db.frostSigningSessionDao().getSessionsForChatRoom(device.group.roomId)
+                device.db.frostSigningSessionDao().getSessionsForChatRoom(device.group.roomId, device.publicKey)
                     .filter { it.signApprovedAt == null && it.signDeclinedAt == null && it.stage != FrostSigningStage.COMPLETE && it.stage != FrostSigningStage.FAILED }
-                    .forEach { FrostSigningManager.approve(device.db, device.room, it.id); asked = true }
+                    .forEach { FrostSigningManager.approve(device.db, device.room, it.id, device.publicKey); asked = true }
             }
             pump(between)
         }
@@ -904,7 +905,7 @@ class ShareRefreshRitualJvmTest {
         val refresh = propose(all[0])
         pump(all)
         // The key state is held on its way, so the rotation completes with nothing signed yet.
-        all.forEach { ShareRefreshManager.approve(it.db, it.room, refresh.id, it.privateKey) }
+        all.forEach { ShareRefreshManager.approve(it.db, it.room, refresh.id, it.publicKey, it.privateKey) }
         pump(all, hold = { FrostSigningEvents.isProposal(it.kind) })
         all.forEach { assertEquals(ShareRefreshStage.COMPLETE, it.refresh(refresh.id)?.stage) }
 
@@ -930,7 +931,7 @@ class ShareRefreshRitualJvmTest {
         val session = FrostSigningManager.proposeSigning(all[1].db, all[1].room, all[1].publicKey, kind = 1, tags = arrayOf(), content = "Still the room")
         pump(all)
         approveSigning(all)
-        assertEquals(FrostSigningStage.COMPLETE, all[1].db.frostSigningSessionDao().getSessionById(session.id)?.stage)
+        assertEquals(FrostSigningStage.COMPLETE, all[1].db.frostSigningSessionDao().getSessionById(session.id, session.userPublicKey)?.stage)
     }
 
     @Test
@@ -946,13 +947,13 @@ class ShareRefreshRitualJvmTest {
         approveAll(all, refresh.id)
         // Approve only the key state's session, not the old one.
         all.forEach { device ->
-            device.db.frostSigningSessionDao().getSessionsForChatRoom(group.roomId)
+            device.db.frostSigningSessionDao().getSessionsForChatRoom(group.roomId, device.publicKey)
                 .filter { it.id != old.id && it.signApprovedAt == null && it.signDeclinedAt == null }
-                .forEach { FrostSigningManager.approve(device.db, device.room, it.id) }
+                .forEach { FrostSigningManager.approve(device.db, device.room, it.id, device.publicKey) }
         }
         pump(all)
 
-        val failed = all[0].db.frostSigningSessionDao().getSessionById(old.id)!!
+        val failed = all[0].db.frostSigningSessionDao().getSessionById(old.id, old.userPublicKey)!!
         assertEquals(FrostSigningStage.FAILED, failed.stage)
         assertEquals("This share was rotated before the session finished", failed.failureReason)
     }
@@ -969,7 +970,7 @@ class ShareRefreshRitualJvmTest {
         )
         dao.replace(base)
         val older = base.copy(announcedAt = kotlin.time.Instant.fromEpochSeconds(9_000), generation = null, publicSharesHash = null)
-        assertEquals(1, dao.replace(older).generation)
+        assertEquals(1, dao.replace(older).keyState.generation)
         assertEquals(1, dao.getByChatRoomId(group.roomId)?.generation)
     }
 
@@ -987,7 +988,7 @@ class ShareRefreshRitualJvmTest {
         val all = devicesFor(group)
         val (alice, bob, carol) = all
         val carolId = group.idOf[2]
-        assertEquals(carolId, ShareRefreshManager.liveIdOf(alice.db, alice.room, carol.publicKey))
+        assertEquals(carolId, ShareRefreshManager.liveIdOf(alice.db, alice.room, alice.publicKey, carol.publicKey))
 
         val refresh = ShareRefreshManager.proposeWithout(alice.db, alice.room, alice.publicKey, alice.privateKey, carol.publicKey)
         assertEquals(mapOf(carolId to ShareStanding.RETIRED), refresh.withheldStandings())
@@ -1000,7 +1001,7 @@ class ShareRefreshRitualJvmTest {
             assertEquals(1, active.generation)
             assertEquals(ShareStanding.RETIRED, active.roster.single { it.participantId == carolId }.standing)
             assertNull(active.signerIds[carol.publicKey], "carol must not be a signer")
-            assertNull(ShareRefreshManager.liveIdOf(device.db, device.room, carol.publicKey))
+            assertNull(ShareRefreshManager.liveIdOf(device.db, device.room, device.publicKey, carol.publicKey))
         }
         // Retired is not stale: carol's id is gone from the ids that count.
         assertNull(alice.active().participantIds[carol.publicKey])
@@ -1010,7 +1011,7 @@ class ShareRefreshRitualJvmTest {
         assertEquals(1, session.generation)
         pump(all)
         approveSigning(all)
-        assertEquals(FrostSigningStage.COMPLETE, alice.db.frostSigningSessionDao().getSessionById(session.id)?.stage)
+        assertEquals(FrostSigningStage.COMPLETE, alice.db.frostSigningSessionDao().getSessionById(session.id, alice.publicKey)?.stage)
 
         // Carol's old share and Alice's new one: no signature.
         val table = alice.active().publicShares!!
@@ -1057,7 +1058,7 @@ class ShareRefreshRitualJvmTest {
 
     /** Every recipient takes part and the rotation completes; its key state is proposed and left open. */
     private suspend fun takePart(all: List<Device>, refreshId: String) {
-        all.forEach { ShareRefreshManager.approve(it.db, it.room, refreshId, it.privateKey) }
+        all.forEach { ShareRefreshManager.approve(it.db, it.room, refreshId, it.publicKey, it.privateKey) }
         pump(all, hold = signingHeldOpen)
     }
 
@@ -1080,7 +1081,7 @@ class ShareRefreshRitualJvmTest {
         }
         val refused = assertFailsWith<IllegalStateException> { propose(bob) }
         assertTrue(refused.message!!.contains("generation 1"), refused.message)
-        assertEquals(listOf(first.id), bob.db.shareRefreshDao().getSessionsForKey(ceremonyId).map { it.id }, "nothing new was opened")
+        assertEquals(listOf(first.id), bob.db.shareRefreshDao().getSessionsForKey(ceremonyId, bob.publicKey).map { it.id }, "nothing new was opened")
 
         approveSigning(all)
         all.forEach { assertNull(ShareRefreshManager.rotationHold(it.db, it.room, it.key()), "device ${it.index}") }
@@ -1111,7 +1112,7 @@ class ShareRefreshRitualJvmTest {
         takePart(all, first.id)
         // The coordinator's key-state proposal failed, or its device went away.
         all.forEach { device ->
-            device.db.frostSigningSessionDao().getSessionsForChatRoom(group.roomId).forEach {
+            device.db.frostSigningSessionDao().getSessionsForChatRoom(group.roomId, device.publicKey).forEach {
                 device.db.frostSigningSessionDao().upsert(it.copy(stage = FrostSigningStage.FAILED))
             }
         }
@@ -1143,9 +1144,9 @@ class ShareRefreshRitualJvmTest {
         }
 
         // One refusal does not end it, so it sits open; it no longer holds Bob, who refused it.
-        FrostSigningManager.decline(bob.db, bob.room, rebind.id)
+        FrostSigningManager.decline(bob.db, bob.room, rebind.id, bob.publicKey)
         pump(all)
-        assertNotEquals(FrostSigningStage.FAILED, bob.db.frostSigningSessionDao().getSessionById(rebind.id)!!.stage)
+        assertNotEquals(FrostSigningStage.FAILED, bob.db.frostSigningSessionDao().getSessionById(rebind.id, bob.publicKey)!!.stage)
         assertNull(ShareRefreshManager.rotationHold(bob.db, bob.room, bob.key()))
         assertEquals(RotationHold.AwaitingKeyState(1, rebind.id), ShareRefreshManager.rotationHold(carol.db, carol.room, carol.key()))
     }
@@ -1190,7 +1191,7 @@ class ShareRefreshRitualJvmTest {
 
         // The coordinator's proposal fails: nobody is asking, so Bob may.
         all.forEach { device ->
-            device.db.frostSigningSessionDao().getSessionsForChatRoom(group.roomId).forEach {
+            device.db.frostSigningSessionDao().getSessionsForChatRoom(group.roomId, device.publicKey).forEach {
                 device.db.frostSigningSessionDao().upsert(it.copy(stage = FrostSigningStage.FAILED))
             }
         }
@@ -1203,9 +1204,9 @@ class ShareRefreshRitualJvmTest {
         }
 
         approveSigning(all)
-        assertEquals(FrostSigningStage.COMPLETE, bob.db.frostSigningSessionDao().getSessionById(asked.id)?.stage)
+        assertEquals(FrostSigningStage.COMPLETE, bob.db.frostSigningSessionDao().getSessionById(asked.id, bob.publicKey)?.stage)
         all.forEach { assertEquals(SharesSummary.Rotation.Available, rotation(it), "device ${it.index}") }
-        val stated = Event.fromJson(bob.db.frostSigningSessionDao().getItems(asked.id).single().unsignedEventJson)
+        val stated = Event.fromJson(bob.db.frostSigningSessionDao().getItems(asked.id, bob.publicKey).single().unsignedEventJson)
         assertTrue(stated.tags.any { it.contains(refresh.id) }, "the refresh is named as the coordinator would have named it")
     }
 
@@ -1224,9 +1225,9 @@ class ShareRefreshRitualJvmTest {
         while (asked) {
             asked = false
             for (device in between) {
-                device.db.shareRepairDao().getSessionsForKey(ceremonyId)
+                device.db.shareRepairDao().getSessionsForKey(ceremonyId, device.publicKey)
                     .filter { ShareRepairManager.isAwaitingApproval(device.db, it) }
-                    .forEach { ShareRepairManager.approve(device.db, device.room, it.id, device.privateKey); asked = true }
+                    .forEach { ShareRepairManager.approve(device.db, device.room, it.id, device.publicKey, device.privateKey); asked = true }
             }
             pump(between)
         }
@@ -1272,11 +1273,11 @@ class ShareRefreshRitualJvmTest {
         // Carol signs, with Alice; Bob stays out.
         val session = FrostSigningManager.proposeSigning(alice.db, alice.room, alice.publicKey, kind = 1, tags = arrayOf(), content = "Carol is back")
         pump(all)
-        FrostSigningManager.approve(carol.db, carol.room, session.id)
+        FrostSigningManager.approve(carol.db, carol.room, session.id, carol.publicKey)
         pump(all)
-        assertEquals(FrostSigningStage.COMPLETE, alice.db.frostSigningSessionDao().getSessionById(session.id)?.stage)
-        assertTrue(alice.db.frostSigningSessionDao().getSessionById(session.id)!!.signerIdList()!!.contains(carolId))
-        assertNull(bob.db.frostSigningSessionDao().getSessionById(session.id)?.signApprovedAt)
+        assertEquals(FrostSigningStage.COMPLETE, alice.db.frostSigningSessionDao().getSessionById(session.id, alice.publicKey)?.stage)
+        assertTrue(alice.db.frostSigningSessionDao().getSessionById(session.id, alice.publicKey)!!.signerIdList()!!.contains(carolId))
+        assertNull(bob.db.frostSigningSessionDao().getSessionById(session.id, bob.publicKey)?.signApprovedAt)
     }
 
     /** A repair whose expected public share is not the one the group signed fails at round 2, not at signing. */
@@ -1286,7 +1287,7 @@ class ShareRefreshRitualJvmTest {
         val carol = all[2]
         val carolId = group.idOf[2]
         // Carol's table says something else at her id.
-        val row = carol.db.keyShareDao().getGeneration(ceremonyId, 1)!!
+        val row = carol.db.keyShareDao().getGeneration(ceremonyId, carol.publicKey, 1)!!
         val table = row.publicShareList()!!.toMutableList().also { it[carolId] = it[(carolId + 1) % 3] }
         carol.db.keyShareDao().upsert(row.copy(publicShares = table.joinToString(",") { it.value.toHex() }))
 
@@ -1294,7 +1295,7 @@ class ShareRefreshRitualJvmTest {
         pump(all)
         approveRepairs(all)
 
-        assertEquals(mobi.giza.compose.database.model.types.ShareRepairStage.FAILED, carol.db.shareRepairDao().getSessionById(repair.id)?.stage)
+        assertEquals(mobi.giza.compose.database.model.types.ShareRepairStage.FAILED, carol.db.shareRepairDao().getSessionById(repair.id, carol.publicKey)?.stage)
         assertNull(carol.active().secretShare)
         assertEquals(ShareStanding.STALE, all[0].active().roster.single { it.participantId == carolId }.standing, "nobody marks her live without a proof")
     }
@@ -1319,8 +1320,8 @@ class ShareRefreshRitualJvmTest {
         assertEquals(mobi.giza.compose.database.model.types.ShareRepairStage.AWAITING_BINDING, repair.stage)
         pump(everyone)
         listOf(alice, bob).forEach {
-            assertEquals(mobi.giza.compose.database.model.types.ShareRepairStage.AWAITING_BINDING, it.db.shareRepairDao().getSessionById(repair.id)?.stage)
-            assertTrue(!ShareRepairManager.isAwaitingApproval(it.db, it.db.shareRepairDao().getSessionById(repair.id)!!))
+            assertEquals(mobi.giza.compose.database.model.types.ShareRepairStage.AWAITING_BINDING, it.db.shareRepairDao().getSessionById(repair.id, it.publicKey)?.stage)
+            assertTrue(!ShareRepairManager.isAwaitingApproval(it.db, it.db.shareRepairDao().getSessionById(repair.id, it.publicKey)!!))
         }
 
         // The group binds Carol's id to Dave, and Dave's device learns it as the chronicle would hand it over.
@@ -1359,10 +1360,10 @@ class ShareRefreshRitualJvmTest {
         db.chatRoomDao().upsert(chatRoom)
         val key = from.key()
         db.dkgSessionDao().upsert(key.copy(userPublicKey = publicKey, secretShare = null, round1Random = "", round2AuxRandom = "", hostPublicKey = ChillDkgRitualManager.deriveHostPublicKey(keyPair.privKey!!).value.toHex()))
-        from.db.dkgSessionDao().getMessagesByKind(ceremonyId, DkgRitualEvents.HOST_KEY).forEach { db.dkgSessionDao().upsert(it) }
-        from.db.keyShareDao().getGenerations(ceremonyId).forEach { generation ->
-            db.keyShareDao().upsert(generation.copy(secretShare = null))
-            db.keyShareDao().upsert(from.db.keyShareDao().getMembers(ceremonyId, generation.generation))
+        from.db.dkgSessionDao().getMessagesByKind(ceremonyId, from.publicKey, DkgRitualEvents.HOST_KEY).forEach { db.dkgSessionDao().upsert(it.copy(userPublicKey = publicKey)) }
+        from.db.keyShareDao().getGenerations(ceremonyId, from.publicKey).forEach { generation ->
+            db.keyShareDao().upsert(generation.copy(userPublicKey = publicKey, secretShare = null))
+            db.keyShareDao().upsert(from.db.keyShareDao().getMembers(ceremonyId, from.publicKey, generation.generation).map { it.copy(userPublicKey = publicKey) })
         }
         return Device(group, -1, db, LocalChatRoom(chatRoom = chatRoom), keyPair).also { devices += it }
     }
@@ -1414,7 +1415,7 @@ class ShareRefreshRitualJvmTest {
         MarmotInnerEvent(
             id = "f".repeat(64), publicKey = from.publicKey, kind = mobi.giza.compose.nostr.frost.PromotionEvents.HANDOVER,
             tags = mobi.giza.compose.nostr.frost.PromotionEvents.handoverTags(from.group.roomId, to),
-            content = assertNotNull(PromotionManager.handoverContent(from.db, from.group.roomId)),
+            content = assertNotNull(PromotionManager.handoverContent(from.db, from.group.roomId, from.publicKey)),
             chatRoomId = from.group.roomId,
         )
 
@@ -1455,11 +1456,11 @@ class ShareRefreshRitualJvmTest {
         val session = FrostSigningManager.proposeSigning(alice.db, alice.room, alice.publicKey, kind = 1, tags = arrayOf(), content = "Erin signs")
         assertEquals(4, session.participantCount, "n is the table's, which grew")
         pump(everyone)
-        FrostSigningManager.approve(erin.db, erin.room, session.id)
+        FrostSigningManager.approve(erin.db, erin.room, session.id, erin.publicKey)
         pump(everyone)
-        assertEquals(FrostSigningStage.COMPLETE, alice.db.frostSigningSessionDao().getSessionById(session.id)?.stage)
-        assertTrue(alice.db.frostSigningSessionDao().getSessionById(session.id)!!.signerIdList()!!.contains(3))
-        listOf(bob, carol).forEach { assertNull(it.db.frostSigningSessionDao().getSessionById(session.id)?.signApprovedAt) }
+        assertEquals(FrostSigningStage.COMPLETE, alice.db.frostSigningSessionDao().getSessionById(session.id, alice.publicKey)?.stage)
+        assertTrue(alice.db.frostSigningSessionDao().getSessionById(session.id, alice.publicKey)!!.signerIdList()!!.contains(3))
+        listOf(bob, carol).forEach { assertNull(it.db.frostSigningSessionDao().getSessionById(session.id, it.publicKey)?.signApprovedAt) }
     }
 
     /** A handover that does not match what the group signed is refused, and nothing is asked for. */
@@ -1479,8 +1480,8 @@ class ShareRefreshRitualJvmTest {
         RoomAdmins.override = { RoomAdmins(all[0].group.members.toSet() + erin.publicKey, true) }
         PromotionManager.takeHandover(erin.db, erin.room, erin.publicKey, erin.privateKey, forged)
 
-        assertNull(erin.db.dkgSessionDao().getSessionById(ceremonyId), "a key was filed from a forged handover")
-        assertTrue(erin.db.shareRepairDao().getSessionsForKey(ceremonyId).isEmpty())
+        assertNull(erin.db.dkgSessionDao().getSessionById(ceremonyId, erin.publicKey), "a key was filed from a forged handover")
+        assertTrue(erin.db.shareRepairDao().getSessionsForKey(ceremonyId, erin.publicKey).isEmpty())
     }
 
     /** A binding of the next id whose table this device cannot extend to is not applied. */
@@ -1492,7 +1493,7 @@ class ShareRefreshRitualJvmTest {
         val state = assertNotNull(GroupKeyStateManager.keyStateFor(alice.db, alice.group.roomId))
         // The next id, but a hash over some other fourth share.
         val wrong = state.copy(publicSharesHash = ShareGenerations.publicSharesHash(table + table[0]))
-        PromotionManager.enrollNewId(alice.db, wrong, mobi.giza.compose.nostr.frost.GroupKeyStateEvent.MemberBinding(3, "a".repeat(64), "02" + "b".repeat(64)))
+        PromotionManager.enrollNewId(alice.db, wrong, alice.publicKey, mobi.giza.compose.nostr.frost.GroupKeyStateEvent.MemberBinding(3, "a".repeat(64), "02" + "b".repeat(64)))
 
         assertEquals(3, alice.active().publicShares!!.size)
         assertTrue(alice.active().roster.none { it.participantId == 3 })
@@ -1609,7 +1610,7 @@ class ShareRefreshRitualJvmTest {
         // Carol abandons the copy she was asked about, on her device alone, before anything is delivered.
         val carolsDb = carol.db
         admins(group, dave.publicKey)
-        ShareRefreshManager.abandon(carolsDb, carol.room, refresh.id)
+        ShareRefreshManager.abandon(carolsDb, carol.room, refresh.id, carol.publicKey)
         assertEquals(0, ShareRefreshManager.resumeRunning(carolsDb, carol.publicKey, carol.privateKey))
         assertEquals(ShareRefreshStage.FAILED, carol.refresh(refresh.id)?.stage)
 
@@ -1695,7 +1696,7 @@ class ShareRefreshRitualJvmTest {
             all.forEach { device ->
                 val session = device.refresh(refresh.id) ?: return@forEach
                 if (ShareRefreshManager.pendingApproval(device.db, session) != null) {
-                    ShareRefreshManager.approve(device.db, device.room, refresh.id, device.privateKey)
+                    ShareRefreshManager.approve(device.db, device.room, refresh.id, device.publicKey, device.privateKey)
                     asked = true
                 }
             }
@@ -1703,7 +1704,7 @@ class ShareRefreshRitualJvmTest {
         pump(all, hold = holdStatement)
 
         assertEquals(1, alice.active().generation)
-        assertEquals(FrostSigningStage.FAILED, alice.db.frostSigningSessionDao().getSessionById(statement.id)?.stage)
+        assertEquals(FrostSigningStage.FAILED, alice.db.frostSigningSessionDao().getSessionById(statement.id, alice.publicKey)?.stage)
     }
 
     // ---- docs/admin-change-rotation.md, Phase 2: what waits on what -------------------------------------------------
@@ -1728,10 +1729,10 @@ class ShareRefreshRitualJvmTest {
         val hold = ShareRefreshManager.rotationHold(alice.db, alice.room, alice.key())
         assertEquals(RotationHold.AdminChangeInFlight(statement.id), hold)
         assertFailsWith<IllegalStateException> { propose(alice) }
-        assertNull(AdminGovernance.adminChangeHold(alice.db, alice.room), "an admin change waited on itself")
+        assertNull(AdminGovernance.adminChangeHold(alice.db, alice.room, alice.publicKey), "an admin change waited on itself")
 
         // The statement fails -- declined, or its epoch passed: nothing is in flight.
-        alice.db.frostSigningSessionDao().upsert(alice.db.frostSigningSessionDao().getSessionById(statement.id)!!.copy(stage = FrostSigningStage.FAILED))
+        alice.db.frostSigningSessionDao().upsert(alice.db.frostSigningSessionDao().getSessionById(statement.id, alice.publicKey)!!.copy(stage = FrostSigningStage.FAILED))
         assertNull(ShareRefreshManager.rotationHold(alice.db, alice.room, alice.key()))
     }
 
@@ -1742,7 +1743,7 @@ class ShareRefreshRitualJvmTest {
         val alice = all[0]
         val statement = statementOpened(alice, admins = setOf(alice.publicKey))
         // Signed and sent: the session is over, the proposal is not.
-        alice.db.frostSigningSessionDao().upsert(alice.db.frostSigningSessionDao().getSessionById(statement.id)!!.copy(stage = FrostSigningStage.COMPLETE))
+        alice.db.frostSigningSessionDao().upsert(alice.db.frostSigningSessionDao().getSessionById(statement.id, alice.publicKey)!!.copy(stage = FrostSigningStage.COMPLETE))
         val proposal = mobi.giza.compose.database.model.GovernanceProposal(
             id = "d".repeat(64), chatRoomId = group.roomId, routingId = group.roomId, epoch = 1, frostSigningSessionId = statement.id,
             commitEventId = "e".repeat(64), commitEventJson = "{}", priorStateHex = "", pendingStateHex = "",
@@ -1768,7 +1769,7 @@ class ShareRefreshRitualJvmTest {
         all.forEach { device ->
             assertEquals(RotationHold.Enrolling(erin.publicKey), ShareRefreshManager.rotationHold(device.db, device.room, device.key()), "device ${device.index}")
         }
-        assertNull(AdminGovernance.adminChangeHold(alice.db, alice.room), "an admin change waited on an enrollment")
+        assertNull(AdminGovernance.adminChangeHold(alice.db, alice.room, alice.publicKey), "an admin change waited on an enrollment")
 
         // A failed enrollment releases it.
         val bob = all[1]
@@ -1795,12 +1796,12 @@ class ShareRefreshRitualJvmTest {
         val all = devicesFor(group)
         val alice = all[0]
         val refresh = propose(alice)
-        assertEquals(RotationHold.Running(refresh.id), AdminGovernance.adminChangeHold(alice.db, alice.room))
+        assertEquals(RotationHold.Running(refresh.id), AdminGovernance.adminChangeHold(alice.db, alice.room, alice.publicKey))
         pump(all)
         approveAll(all, refresh.id)
         // The key state signs itself as the rotation completes; then nothing is pending.
         pump(all)
-        assertNull(AdminGovernance.adminChangeHold(alice.db, alice.room))
+        assertNull(AdminGovernance.adminChangeHold(alice.db, alice.room, alice.publicKey))
     }
 
     // ---- docs/admin-change-rotation.md, Phases 3 and 4 ---------------------------------------------------------------
@@ -1901,7 +1902,7 @@ class ShareRefreshRitualJvmTest {
             assertEquals((0..3).toList(), walked.keys.toList(), "on device ${device.index}")
             assertEquals(device.active().secretShare, walked[3])
             (1..3).forEach { g ->
-                val table = device.db.keyShareDao().getGeneration(ceremonyId, g)!!.publicShareList()!!
+                val table = device.db.keyShareDao().getGeneration(ceremonyId, device.publicKey, g)!!.publicShareList()!!
                 assertEquals(table[id], walked.getValue(g).publicKey(), "generation $g on device ${device.index}")
             }
         }

@@ -22,6 +22,7 @@ import mobi.giza.compose.database.model.MarmotKeyPackage
 import mobi.giza.compose.database.model.Participant
 import mobi.giza.compose.database.model.intermdiate.LocalChatMessage
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.database.model.intermdiate.LocalGroupKeyState
 import mobi.giza.compose.database.model.types.MarmotReindexReport
 import mobi.giza.compose.managers.AccountDevicesActivationResult
 import mobi.giza.compose.managers.MarmotGroupCreation
@@ -39,6 +40,19 @@ import mobi.giza.compose.repository.model.RotationPreview
 
 interface ChatRepository {
     suspend fun observeChatRoomListByPublicKey(publicKey: String): Flow<List<LocalChatRoom>>
+
+    /**
+     * The chat list for display and for anything that only asks which rooms are groups: every
+     * room as [observeChatRoomListByPublicKey] gives it, but with `mlsGroupState` elided to
+     * [mobi.giza.compose.database.model.ChatRoom.MLS_STATE_ELIDED] -- not loaded, not decrypted.
+     * Never restore a group from these rows (docs/android-performance.md, Phase 1.3).
+     */
+    suspend fun observeChatRoomSummaryListByPublicKey(publicKey: String): Flow<List<LocalChatRoom>> =
+        observeChatRoomListByPublicKey(publicKey)
+
+    /** [observeChatRoomSummaryListByPublicKey], once. */
+    suspend fun getChatRoomSummaryListByPublicKey(publicKey: String): List<LocalChatRoom> =
+        getChatRoomListByPublicKey(publicKey)
 
     /**
      * Marks [chatRoomId] read up to its newest line. A no-op where nothing stores read state.
@@ -94,9 +108,11 @@ interface ChatRepository {
      * The row the app resolves a signing request against -- see
      * `FrostSigningManager.completedKey` -- and the thing the group detail screen
      * puts at the top, because which key a room signs as is the one fact about a
-     * room that decides whether anything it signs will be believed.
+     * room that decides whether anything it signs will be believed. With the
+     * groups that certified the room as their subgroup, since the two are one
+     * signed statement.
      */
-    suspend fun groupKeyState(chatRoomId: String): GroupKeyState?
+    suspend fun groupKeyState(chatRoomId: String): LocalGroupKeyState?
 
     /**
      * The event the group signed to say it, as the group signed it.
@@ -173,14 +189,14 @@ interface ChatRepository {
     suspend fun subgroupsOf(chatRoomId: String): List<SubgroupManager.Subgroup>
 
     /**
-     * The group this room is a subgroup of, verified, or null if it is nobody's
-     * child.
+     * The groups this room is a subgroup of, verified, in canonical order --
+     * empty if it is nobody's child.
      *
-     * Off the room's `GroupKeyState`, which only carries a parent whose
-     * certificate was checked. A member welcomed in after the founding holds no
-     * state and gets null here even when the room really is a subgroup.
+     * Off the room's lineage, which only carries parents whose certificates
+     * were checked. A member welcomed in after the founding holds no state and
+     * gets none here even when the room really is a subgroup.
      */
-    suspend fun parentOf(chatRoomId: String): HexKey?
+    suspend fun parentsOf(chatRoomId: String): List<HexKey>
 
 
     /**
@@ -276,7 +292,34 @@ interface ChatRepository {
 
     suspend fun getChatMessageListByChatRoomId(chatRoomId: String): List<LocalChatMessage>
 
-    suspend fun observeChatMessageListByChatRoomId(chatRoomId: String): Flow<List<LocalChatMessage>>
+    /**
+     * A window of [chatRoomId]'s channel, newest first, as it changes: its newest [limit] lines,
+     * without the replies attached to its threads -- [observeThreadSummaries] counts those and
+     * [observeThread] reads one (docs/android-performance.md, Phases 2.1 and 2.2). The window a
+     * transcript shows, widened as its reader scrolls back. [Int.MAX_VALUE] is the whole channel.
+     */
+    suspend fun observeChatMessageListByChatRoomId(chatRoomId: String, limit: Int): Flow<List<LocalChatMessage>>
+
+    /** Every thread of [chatRoomId], counted, by lowercase root id, as it changes. */
+    fun observeThreadSummaries(chatRoomId: String): Flow<Map<HexKey, mobi.giza.compose.nostr.ChatThreads.ThreadSummary>> =
+        kotlinx.coroutines.flow.flowOf(emptyMap())
+
+    /** One thread of [chatRoomId]: its root and its replies, oldest first, as it changes. */
+    fun observeThread(chatRoomId: String, rootId: HexKey): Flow<List<LocalChatMessage>> =
+        kotlinx.coroutines.flow.flowOf(emptyList())
+
+    /**
+     * Every agent approval prompt and answer in [chatRoomId] -- its channel's, however old, and its
+     * threads' -- as they change.
+     */
+    fun observeApprovalLines(chatRoomId: String): Flow<List<LocalChatMessage>> =
+        kotlinx.coroutines.flow.flowOf(emptyList())
+
+    /**
+     * A line a reply quotes that is older than the transcript's window: by its row when the reply
+     * names one, else by the event the reply names. Null where nothing stores lines.
+     */
+    suspend fun findQuotedMessage(chatRoomId: String, rowId: Long?, eventIds: List<HexKey>): LocalChatMessage? = null
 
     /** Live `kind:7` reactions stored for [chatRoomId], oldest first. */
     fun observeChatReactionsByChatRoomId(chatRoomId: String): Flow<List<ChatReaction>> =
@@ -425,7 +468,6 @@ interface ChatRepository {
         ceremony: DkgSession,
         ceremonyRoom: LocalChatRoom,
         keyPair: KeyPair,
-        parentChatRoomId: HexKey? = null,
     ): MarmotGroupCreation.Outcome
 
     /**
@@ -778,7 +820,7 @@ interface ChatRepository {
                 userPublicKey: HexKey
             ): Boolean = false
 
-            override suspend fun groupKeyState(chatRoomId: String): GroupKeyState? = null
+            override suspend fun groupKeyState(chatRoomId: String): LocalGroupKeyState? = null
 
             override suspend fun signedGroupKeyStateEvent(
                 chatRoomId: String
@@ -793,7 +835,7 @@ interface ChatRepository {
             override suspend fun subgroupsOf(chatRoomId: String): List<SubgroupManager.Subgroup> =
                 emptyList()
 
-            override suspend fun parentOf(chatRoomId: String): HexKey? = null
+            override suspend fun parentsOf(chatRoomId: String): List<HexKey> = emptyList()
 
             override suspend fun canSign(chatRoomId: String): Boolean = false
 
@@ -827,7 +869,7 @@ interface ChatRepository {
                 return emptyList()
             }
 
-            override suspend fun observeChatMessageListByChatRoomId(chatRoomId: String): Flow<List<LocalChatMessage>> {
+            override suspend fun observeChatMessageListByChatRoomId(chatRoomId: String, limit: Int): Flow<List<LocalChatMessage>> {
                 return flow {
                 }
             }
@@ -893,7 +935,6 @@ interface ChatRepository {
                 ceremony: DkgSession,
                 ceremonyRoom: LocalChatRoom,
                 keyPair: KeyPair,
-                parentChatRoomId: HexKey?,
             ): MarmotGroupCreation.Outcome =
                 MarmotGroupCreation.Outcome.Failed("No database")
 

@@ -30,7 +30,9 @@ import mobi.giza.compose.nostr.DisappearingMessages
             onDelete = ForeignKey.CASCADE,
         )
     ],
-    indices = [Index("expiresAt")],
+    // A room's reactions and aliases read its payloads by kind (docs/android-performance.md,
+    // Phase 1.2).
+    indices = [Index("expiresAt"), Index("chatRoomId", "kind")],
 )
 data class GiftWrapPayload(
     @PrimaryKey
@@ -75,9 +77,10 @@ data class GiftWrapPayload(
     val giftWrapSealId: String? = null,
 
     /**
-     * Current time
+     * The rumor's `created_at`, and no default: it is part of the rumor's id
+     * (docs/message-timestamps.md).
      */
-    override val createdAt: Instant = Clock.System.now(),
+    override val createdAt: Instant,
     override val updatedAt: Instant = createdAt,
     override val savedAt: Instant = Clock.System.now(),
     override val viewedAt: Instant? = null,

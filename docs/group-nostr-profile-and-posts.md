@@ -269,7 +269,8 @@ saved.
 
 ### D8. Late members get nothing. Chronicle stays as it is
 
-`ChronicleEvent.KINDS` is `ChronicleKinds.NONE`. Curare does not chronicle kinds 0 or 1
+`ChronicleEvent.KINDS` carries none of the library's kinds, only those a host names in
+`GizaExtensions.chronicle` (Mantra's documents). Curare does not chronicle kinds 0 or 1
 either. A member who joins after the group signed its profile does not hold it, and their
 profile screen says the group has not described itself.
 

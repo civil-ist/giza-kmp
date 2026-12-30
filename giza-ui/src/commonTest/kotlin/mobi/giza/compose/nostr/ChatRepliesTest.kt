@@ -237,15 +237,28 @@ class ChatRepliesTest {
     fun `countUnreadSinceBaseline handles notice runs deletions and backfill`() {
         val m1 = LocalChatMessage(chatMessage = message(id = 1L, createdAtEpochSec = 100), profile = null)
         val m2 = LocalChatMessage(chatMessage = message(id = 2L, createdAtEpochSec = 200), profile = null)
-        val baselineIds = setOf(1L, 2L)
-        val floor = Instant.fromEpochSeconds(200)
+        val baselineIds = setOf(10L, 20L)
+        val floor = 20L
 
-        val newerNotice1 = LocalChatMessage(chatMessage = message(id = 3L, createdAtEpochSec = 210, messageType = ChatMessage.TYPE_AGENT_PROGRESS), profile = null)
-        val newerNotice2 = LocalChatMessage(chatMessage = message(id = 4L, createdAtEpochSec = 220, messageType = ChatMessage.TYPE_AGENT_PROGRESS), profile = null)
-        val olderBackfill = LocalChatMessage(chatMessage = message(id = 99L, createdAtEpochSec = 50), profile = null)
+        val newerNotice1 = LocalChatMessage(chatMessage = message(id = 30L, createdAtEpochSec = 210, messageType = ChatMessage.TYPE_AGENT_PROGRESS), profile = null)
+        val newerNotice2 = LocalChatMessage(chatMessage = message(id = 40L, createdAtEpochSec = 220, messageType = ChatMessage.TYPE_AGENT_PROGRESS), profile = null)
+        // An older page of history, filed before the reader scrolled up: a lower id.
+        val olderPage = LocalChatMessage(chatMessage = message(id = 5L, createdAtEpochSec = 50), profile = null)
 
-        // Even if baseline m2 expires/leaves the list and older backfill arrives, only id 3 and 4 count.
-        val visible = listOf(newerNotice2, newerNotice1, m1, olderBackfill)
+        // Even if baseline m2 expires/leaves the list and an older page loads, only 30 and 40 count.
+        val visible = listOf(newerNotice2, newerNotice1, m1.copy(chatMessage = m1.chatMessage.copy(id = 10L)), olderPage)
         assertEquals(2, ChatReplies.countUnreadSinceBaseline(visible, baselineIds, floor))
+    }
+
+    /**
+     * A message that arrives late is dated when it was sent, so it lands above the reader with an
+     * older time than anything they have seen -- and is still new to them (docs/message-timestamps.md, F6).
+     */
+    @Test
+    fun `countUnreadSinceBaseline counts a late arrival dated before the baseline`() {
+        val seen = LocalChatMessage(chatMessage = message(id = 10L, createdAtEpochSec = 1_000), profile = null)
+        val late = LocalChatMessage(chatMessage = message(id = 11L, createdAtEpochSec = 400), profile = null)
+
+        assertEquals(1, ChatReplies.countUnreadSinceBaseline(listOf(late, seen), setOf(10L), baselineNewestId = 10L))
     }
 }

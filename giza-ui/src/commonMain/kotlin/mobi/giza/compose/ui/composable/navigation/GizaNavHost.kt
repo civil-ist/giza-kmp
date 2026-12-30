@@ -65,6 +65,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import mobi.giza.compose.ui.composable.widgets.LoadingDataIndicator
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -91,7 +93,6 @@ import mobi.giza.compose.GizaRuntime
 import mobi.giza.compose.bunker.GroupBunkerNostrConnectUri
 import mobi.giza.compose.bunker.NostrConnectDeepLinks
 import mobi.giza.compose.bunker.PendingNostrConnectLink
-import mobi.giza.compose.notifications.NotificationTaps
 import mobi.giza.compose.resources.Res
 import mobi.giza.compose.resources.group_bunker_paste_invalid
 import mobi.giza.compose.ui.composable.widgets.dialogs.InvalidNostrConnectDialog
@@ -212,6 +213,7 @@ import fr.acinq.phoenix.PhoenixGlobal
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
@@ -232,10 +234,21 @@ fun GizaNavHost(
 ) {
     val logger = Logger.withTag("GizaNavHost")
 
-    val initStorageError = remember(runtime) {
-        runCatching { runtime.auxDatabaseManager.auxDatabase }.exceptionOrNull()?.let { err ->
-            classifyStorageIntegrityFailure(err) ?: throw err
+    // Off the main thread: building the database unwraps its key through the platform key store
+    // and takes the key directory's lock, which on a phone is long enough to stop the loading
+    // animation it would otherwise run beneath (docs/android-performance.md, Phase 1.0).
+    val storageOpen by produceState<StorageOpen?>(null, runtime) {
+        value = withContext(Dispatchers.IO) {
+            StorageOpen(runCatching { runtime.auxDatabaseManager.auxDatabase }.exceptionOrNull())
         }
+    }
+    val opened = storageOpen
+    if (opened == null) {
+        LoadingDataIndicator()
+        return
+    }
+    val initStorageError = opened.error?.let { err ->
+        classifyStorageIntegrityFailure(err) ?: throw err
     }
     if (initStorageError != null) {
         StorageIntegrityErrorScreen(failure = initStorageError)
@@ -272,6 +285,9 @@ fun GizaNavHost(
     val databaseGroupInboxRepository = runtime.groupInboxRepository
     val databaseMarmotRepository = runtime.marmotRepository
     val searchRepository = runtime.searchRepository
+    val deviceGroupGateway = remember(runtime) {
+        mobi.giza.compose.ui.view.state.RuntimeDeviceGroupGateway(runtime)
+    }
 
     val navigationViewModel: NavigationViewModel =  viewModel (
         factory = NavigationViewModel.factory(
@@ -287,8 +303,10 @@ fun GizaNavHost(
     val synchronizationViewModel: SynchronizationEngine = runtime.synchronization
     remember(runtime) { runtime.notifications }
     remember(runtime) { runtime.disappearing }
+    remember(runtime) { runtime.reminders }
     remember(runtime) { runtime.files }
     remember(runtime) { runtime.calling }
+    remember(runtime) { runtime.mesh }
 
     // TODO: Produce a synchronization UI element...
 
@@ -493,18 +511,9 @@ fun GizaNavHost(
             ?: flowOf(0)
     }.collectAsState(0)
 
-    // A tapped notification's room, opened once the identity it is for is the one running.
-    // One for another profile waits for that profile. docs/notifications-and-background-sync.md, Phase 6.
-    LaunchedEffect(activeUserPublicKey) {
-        val publicKey = activeUserPublicKey ?: return@LaunchedEffect
-        NotificationTaps.pending.collect { tap ->
-            if (tap == null || tap.userPublicKey != publicKey) return@collect
-            NotificationTaps.consumed(tap)
-            navController.navigate(
-                ChatRoomMessagingRoute(activeUserPublicKey = publicKey, chatRoomId = tap.chatRoomId, relayHint = null)
-            )
-        }
-    }
+    // A tapped notification's room, or a host's route, opened over whatever is showing once the
+    // identity it is for is signed in -- the runtime's, and the screens'.
+    OpenNotificationTaps(navController, runtime.activeIdentity, { it?.nostrPublicKey }, ui.notificationRoute)
 
     // Incoming `nostrconnect://` deep links from Android/iOS OS intent handling wait until an
     // active signing identity is unlocked, then prompt for explicit group selection and approval.
@@ -1022,8 +1031,9 @@ fun GizaNavHost(
                     activeUserPublicKey = route.activeUserPublicKey,
                     nostrEventId = route.nostrEventId,
                     nostrRepository = databaseNostrRepository,
-                    hasLocalSecret = activeIdentityState?.supportsDeviceGroups == true,
+                    supportsDeviceGroups = activeIdentityState?.supportsDeviceGroups == true,
                     pendingDeviceLinks = pendingDeviceLinks,
+                    nearbyAvailable = runtime.mesh.status.collectAsState().value != mobi.giza.compose.mesh.MeshStatus.Unavailable,
                     hostProfileActions = ui.profileActions,
                     onNavigateToHostRoute = { navController.navigate(it) },
                     onNavigateBack = {
@@ -1117,6 +1127,50 @@ fun GizaNavHost(
                     activeUserPublicKey = route.activeUserPublicKey,
                     store = remember(runtime) { DeliveryReceiptSettingsStore(runtime.auxDatabaseManager.auxDatabase) },
                     onNavigateBack = { navController.popBackStack() },
+                )
+            }
+            composable<mobi.giza.compose.ui.composable.navigation.routes.NearbySettingsRoute> { backStackEntry ->
+                val route = backStackEntry.toRoute<mobi.giza.compose.ui.composable.navigation.routes.NearbySettingsRoute>()
+                val identity by runtime.activeIdentity.collectAsState()
+                mobi.giza.compose.ui.composable.nearby.NearbySettingsScreen(
+                    activeUserPublicKey = route.activeUserPublicKey,
+                    store = runtime.meshSettings,
+                    status = runtime.mesh.status,
+                    remoteSigner = identity?.let { !it.hasLocalSecret } ?: false,
+                    onNavigateBack = { navController.popBackStack() },
+                    onOpenPeople = { navController.navigate(mobi.giza.compose.ui.composable.navigation.routes.NearbyPeopleRoute(route.activeUserPublicKey)) },
+                    persistenceScope = runtime.ioScope,
+                )
+            }
+            composable<mobi.giza.compose.ui.composable.navigation.routes.NearbyPeopleRoute> { backStackEntry ->
+                val route = backStackEntry.toRoute<mobi.giza.compose.ui.composable.navigation.routes.NearbyPeopleRoute>()
+                mobi.giza.compose.ui.composable.nearby.NearbyPeopleScreen(
+                    activeUserPublicKey = route.activeUserPublicKey,
+                    mesh = runtime.mesh,
+                    onOpenConversation = { fingerprint ->
+                        navController.navigate(mobi.giza.compose.ui.composable.navigation.routes.BitchatConversationRoute(route.activeUserPublicKey, fingerprint))
+                    },
+                    onOpenPublicRoom = { navController.navigate(mobi.giza.compose.ui.composable.navigation.routes.NearbyRoomRoute(route.activeUserPublicKey)) },
+                    onNavigateBack = { navController.popBackStack() },
+                )
+            }
+            composable<mobi.giza.compose.ui.composable.navigation.routes.BitchatConversationRoute> { backStackEntry ->
+                val route = backStackEntry.toRoute<mobi.giza.compose.ui.composable.navigation.routes.BitchatConversationRoute>()
+                mobi.giza.compose.ui.composable.nearby.BitchatConversationScreen(
+                    activeUserPublicKey = route.activeUserPublicKey,
+                    fingerprint = route.fingerprint,
+                    mesh = runtime.mesh,
+                    onNavigateBack = { navController.popBackStack() },
+                    persistenceScope = runtime.ioScope,
+                )
+            }
+            composable<mobi.giza.compose.ui.composable.navigation.routes.NearbyRoomRoute> { backStackEntry ->
+                val route = backStackEntry.toRoute<mobi.giza.compose.ui.composable.navigation.routes.NearbyRoomRoute>()
+                mobi.giza.compose.ui.composable.nearby.NearbyRoomScreen(
+                    activeUserPublicKey = route.activeUserPublicKey,
+                    mesh = runtime.mesh,
+                    onNavigateBack = { navController.popBackStack() },
+                    persistenceScope = runtime.ioScope,
                 )
             }
             composable<CallSettingsRoute> { backStackEntry ->
@@ -1383,6 +1437,10 @@ fun GizaNavHost(
             }
             composable<FrostSigningRoute> { backStackEntry ->
                 val route = backStackEntry.toRoute<FrostSigningRoute>()
+                val authorizer = rememberPlatformLocalAuthorizer(
+                    platformContext = runtime.gizaGlobal.platformContext,
+                    currentAccountPublicKey = { runtime.activeIdentity.value?.nostrPublicKey },
+                )
 
                 FrostSigningScreen(
                     activeUserPublicKey = route.activeUserPublicKey,
@@ -1391,6 +1449,8 @@ fun GizaNavHost(
                     chatRepository = databaseChatRepository,
                     frostSigningRepository = databaseFrostSigningRepository,
                     confederationRepository = databaseConfederationRepository,
+                    deviceGroupGateway = deviceGroupGateway,
+                    authorizer = authorizer,
                     onNavigateBack = {
                         navController.popBackStack()
                     }
@@ -1964,6 +2024,24 @@ fun GizaNavHost(
                             ),
                         )
                     },
+                    onOpenRotateRoomShares = { chatRoomId ->
+                        navController.navigate(
+                            GroupSharesRoute(
+                                activeUserPublicKey = route.activeUserPublicKey,
+                                chatRoomId = chatRoomId,
+                                relayHint = null,
+                            ),
+                        )
+                    },
+                    onOpenReviewRemoteSigning = { chatRoomId, sessionId ->
+                        navController.navigate(
+                            FrostSigningRoute(
+                                activeUserPublicKey = route.activeUserPublicKey,
+                                chatRoomId = chatRoomId,
+                                sessionId = sessionId,
+                            ),
+                        )
+                    },
                     onNavigateBack = { navController.popBackStack() },
                 )
             }
@@ -2023,7 +2101,15 @@ fun GizaNavHost(
     }
     }
     // A call, over whatever is showing (docs/p2p-voice-calls.md, Phase 5).
-    mobi.giza.compose.ui.composable.calls.CallOverlay(runtime.calls, nameOf = runtime::callerName)
+    mobi.giza.compose.ui.composable.calls.CallOverlay(
+        runtime.calls,
+        nameOf = runtime::callerName,
+        roomTitle = runtime::roomTitle,
+        inviteesOf = runtime::callInvitees,
+    )
     }
 
 }
+
+/** Whether the database could be built, read once off the main thread; [error] is null when it could. */
+private class StorageOpen(val error: Throwable?)

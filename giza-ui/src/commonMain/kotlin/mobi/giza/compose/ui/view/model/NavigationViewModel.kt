@@ -15,7 +15,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -23,7 +22,6 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.launch
-import kotlin.time.Duration.Companion.milliseconds
 
 class NavigationViewModel(
     val activeIdentityStateFlow: StateFlow<Identity?>,
@@ -215,8 +213,6 @@ class NavigationViewModel(
     private fun observeProfile() {
         logger.i("observeProfile")
         scope.launch(Dispatchers.IO) {
-            delay(2_100.milliseconds) // Looking busy...
-
             activeIdentityStateFlow.collectLatest { identity ->
                 if (_navigationUIState.value is NavigationUIState.StorageIntegrityError) {
                     return@collectLatest

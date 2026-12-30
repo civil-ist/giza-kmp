@@ -2,13 +2,24 @@ package mobi.giza.compose.managers
 
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.marmot.foundation.appEvents.MarmotAppEvent
+import com.vitorpamplona.marmot.groups.MarmotGroupPolicy
 import com.vitorpamplona.marmot.groups.MlsGroupManager
 import com.vitorpamplona.marmot.groups.currentGroupState
 import com.vitorpamplona.marmot.mip03GroupMessages.GroupEventEncryption
+import com.vitorpamplona.mls.codec.TlsReader
+import com.vitorpamplona.mls.framing.ContentType
+import com.vitorpamplona.mls.framing.MlsMessage
+import com.vitorpamplona.mls.framing.PrivateMessage
+import com.vitorpamplona.mls.framing.PrivateMessageCodec
+import com.vitorpamplona.mls.framing.PublicMessage
+import com.vitorpamplona.mls.framing.SenderType
+import com.vitorpamplona.mls.framing.WireFormat
 import com.vitorpamplona.mls.group.MlsGroup
 import com.vitorpamplona.mls.group.MlsGroupState
 import com.vitorpamplona.mls.group.PendingProposal
+import com.vitorpamplona.mls.messages.Commit
 import com.vitorpamplona.mls.messages.CommitResult
+import com.vitorpamplona.mls.schedule.SecretTree
 import com.vitorpamplona.quartz.marmot.mip03GroupMessages.GroupEvent
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
@@ -39,6 +50,7 @@ import mobi.giza.compose.nostr.frost.GovernanceChange
 import mobi.giza.compose.nostr.frost.GovernanceStatementEvent
 import mobi.giza.compose.nostr.frost.OwnCommitEvent
 import com.vitorpamplona.marmot.appComponents.AccountDevicesV1
+import com.vitorpamplona.marmot.appComponents.DeviceRosterRules
 import com.vitorpamplona.marmot.appComponents.GroupLifecycleV1
 import com.vitorpamplona.marmot.appComponents.AdminPolicyV1
 import com.vitorpamplona.marmot.appComponents.EncryptedMediaPolicyV2
@@ -175,7 +187,7 @@ object GovernanceManager {
             }
             // Admin changes and rotations take turns, and a change that owes a rotation
             // has to owe one the group can run. docs/admin-change-rotation.md, Phase 3.
-            AdminGovernance.sharesRefusal(database, localChatRoom, prepared.change, live.currentAdminIdentitiesSet())
+            AdminGovernance.sharesRefusal(database, localChatRoom, prepared.change, live.currentAdminIdentitiesSet(), userPublicKey)
                 ?.let { throw IllegalStateException(it) }
         }
 
@@ -193,7 +205,7 @@ object GovernanceManager {
             userPublicKey = userPublicKey,
             events = listOf(statement) + alsoSign,
         )
-        val statementId = database.frostSigningSessionDao().getItems(session.id)
+        val statementId = database.frostSigningSessionDao().getItems(session.id, session.userPublicKey)
             .first { Event.fromJsonOrNull(it.unsignedEventJson)?.kind == GovernanceStatementEvent.KIND }
             .eventId
         record(database, localChatRoom, userPublicKey, prepared, statementId, session.id, peerKeyPackageEventId, thenRotateWithout, promotionOfferId)
@@ -331,7 +343,7 @@ object GovernanceManager {
                         proposal = proposal,
                         signed = signed,
                         onCommitConfirmed = {
-                            FrostSigningManager.broadcastCompletedSignatureIfMissing(
+                            FrostSigningManager.broadcastCompletedSignaturesIfMissing(
                                 database = database,
                                 sessionId = proposal.frostSigningSessionId,
                             )
@@ -711,6 +723,154 @@ object GovernanceManager {
     }
 
     /**
+     * Prepares and durably stages an exempt leaf-capability refresh commit (`stageLeafRefresh`)
+     * inside an [OwnCommitEvent] (`kind:30371`) envelope for a governed current-profile room
+     * whose own leaf is missing one or more components in [GIZA_ORDINARY_SUPPORTED_COMPONENTS].
+     *
+     * Does NOT require `AccountDevicesV1` to already be enabled on the room, because advertising
+     * `0x800d` on every member's leaf is a prerequisite for enabling it.
+     */
+    internal suspend fun prepareExemptLeafRefreshCommit(
+        database: GizaDatabase,
+        localChatRoom: LocalChatRoom,
+        relays: List<String>,
+        onConfirmed: (suspend () -> Unit)? = null,
+    ): PreparedOwnDeviceCommit? {
+        if (relays.isEmpty()) return null
+        val engine = database.marmotEngine
+        val routingId = localChatRoom.routingId
+        val me = localChatRoom.chatRoom.userPublicKey
+        engine.ensureRestored()
+        val (staged, commitEvent, epoch) = engine.withStateTransition(allowDuringDeferredConvergenceReset = false) {
+            if (!engine.canPrepareLocalCommit(routingId)) return@withStateTransition null
+            if (!engine.inbound.convergenceStatus(routingId).allowsOutboundWork) return@withStateTransition null
+            val live = engine.groupFor(routingId) ?: return@withStateTransition null
+            if (!GovernanceGate.isGoverned(live)) return@withStateTransition null
+            if (!live.isLocalMember()) return@withStateTransition null
+            val state = live.currentGroupState()
+            if (!state.isCurrentProfile || state.isDisbanded) return@withStateTransition null
+            if (DeviceRosterRules.rosterOf(live.view().extensions) != null) return@withStateTransition null
+            if (engine.groupManager.ownLeafMissingComponents(routingId).isEmpty()) return@withStateTransition null
+            if (live.saveState().pendingProposals.isNotEmpty()) {
+                logger.w(
+                    "Skipping exempt leaf refresh for ${localChatRoom.chatRoom.id.take(8)}…: " +
+                        "pending proposal pool is non-empty",
+                )
+                return@withStateTransition null
+            }
+
+            val candidate = try {
+                engine.groupManager.stageLeafRefresh(routingId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: IllegalStateException) {
+                logger.w("Skipping leaf refresh for ${localChatRoom.chatRoom.id.take(8)}…: ${e.message}")
+                return@withStateTransition null
+            }
+            if (!isValidExemptLeafRefresh(live, candidate)) {
+                logger.w(
+                    "Refusing local exempt leaf refresh for ${localChatRoom.chatRoom.id.take(8)}…: " +
+                        "staged commit failed exempt invariant validation",
+                )
+                return@withStateTransition null
+            }
+            val innerCommitEvent: GroupEvent = NostrSignerInternal(KeyPair()).sign(
+                GroupEvent.build(
+                    encryptedContentBase64 = GroupEventEncryption.encrypt(
+                        candidate.result.framedCommitBytes,
+                        candidate.result.preCommitExporterSecret,
+                    ),
+                    nostrGroupId = routingId,
+                ),
+            )
+            Triple(candidate, innerCommitEvent, live.epoch)
+        } ?: return null
+
+        val commitRow = MarmotCommitResult.from(
+            commitEventId = commitEvent.id,
+            commitResult = staged.result,
+            chatRoomId = localChatRoom.chatRoom.id,
+            userPublicKey = me,
+            peerKeyPackageEventId = MarmotCommitResult.NO_INVITEE,
+            isOneMemberInitialGroupCreation = false,
+            createdAt = Instant.fromEpochSeconds(commitEvent.createdAt),
+        )
+        val payload = MarmotAppEvent.build(
+            pubKey = me,
+            kind = OwnCommitEvent.KIND,
+            content = commitEvent.toJson(),
+            createdAt = Clock.System.now().epochSeconds,
+            tags = OwnCommitEvent.assembleTags(localChatRoom.chatRoom.id, epoch),
+        ).encodeToPayload()
+
+        var result: PreparedOwnDeviceCommit? = null
+        try {
+            engine.prepareEnvelopeObligation(
+                routingId = routingId,
+                staged = staged,
+                payload = payload,
+                relays = relays,
+                onConfirmed = onConfirmed,
+                persistInTransaction = { carrier, obligation ->
+                    listOf(commitEvent, carrier).forEach { event ->
+                        database.nostrEventDao().upsert(
+                            NostrEvent(
+                                id = event.id,
+                                createdAt = Instant.fromEpochSeconds(event.createdAt),
+                                content = event.content,
+                                sig = event.sig,
+                                tags = event.tags,
+                                kind = event.kind,
+                                pubKey = event.pubKey,
+                            ),
+                        )
+                        database.marmotGroupEventDao().upsert(
+                            MarmotGroupEvent(
+                                id = event.id,
+                                createdAt = Instant.fromEpochSeconds(event.createdAt),
+                                encryptedContent = event.encryptedContent(),
+                                publicKey = event.pubKey,
+                                userPublicKey = me,
+                                expiresAt = null,
+                                chatRoomId = localChatRoom.chatRoom.id,
+                                signature = event.sig,
+                            ),
+                        )
+                    }
+                    database.marmotCommitResultDao().upsert(
+                        commitRow.copy(
+                            id = carrier.id,
+                            obligationId = obligation.obligationId,
+                            createdAt = Instant.fromEpochSeconds(carrier.createdAt),
+                        ),
+                    )
+                    database.broadcastNostrEventRequestDao().insert(
+                        relays.map { BroadcastNostrEventRequest(nostrEventId = carrier.id, relayURL = it) },
+                    )
+                    result = PreparedOwnDeviceCommit(
+                        carrier = carrier,
+                        obligationId = obligation.obligationId,
+                        welcomeBytes = staged.result.welcomeBytes,
+                        commitEventId = commitEvent.id,
+                    )
+                },
+            )
+        } catch (_: MarmotCommitPendingException) {
+            return null
+        } catch (_: MarmotConvergencePendingException) {
+            return null
+        } catch (_: MarmotMissingChatGroupException) {
+            return null
+        } catch (e: IllegalStateException) {
+            if (e.message?.contains("Live group state changed") == true) {
+                return null
+            }
+            throw e
+        }
+        return result
+    }
+
+    /**
      * Puts a commit on the wire inside an envelope: the envelope as an application
      * message at the commit's epoch, then the publish gate raised with the staged
      * state, the commit filed as the event it is -- so the envelope coming back is
@@ -844,9 +1004,79 @@ object GovernanceManager {
                 giftWrapPayloadId = null,
                 marmotGroupEventId = null,
                 marmotInnerEventId = null,
+                createdAt = Clock.System.now(),
             )
         )
     }
+
+    private fun isValidExemptLeafRefresh(
+        live: MlsGroup,
+        staged: MlsGroupManager.StagedCommit,
+    ): Boolean {
+        if (staged.priorState.pendingProposals.isNotEmpty()) return false
+        if (staged.result.welcomeBytes != null) return false
+        if (!GovernanceGate.isValidFramedCommit(
+                priorState = staged.priorState,
+                framedCommitBytes = staged.result.framedCommitBytes,
+                preCommitExporterSecret = staged.result.preCommitExporterSecret,
+                pendingState = staged.pendingState,
+            )
+        ) {
+            return false
+        }
+        if (!hasEmptyCommitProposals(staged.priorState, staged.result.framedCommitBytes)) {
+            return false
+        }
+        val afterGroup = runCatching { MlsGroup.restore(staged.pendingState, MarmotGroupPolicy) }.getOrNull() ?: return false
+        if (afterGroup.epoch != live.epoch + 1L) return false
+        if (afterGroup.view().extensions != live.view().extensions) return false
+        val beforeMembers = live.currentMemberIdentities().map { it.lowercase() }.toSet()
+        val postMembers = afterGroup.currentMemberIdentities().map { it.lowercase() }.toSet()
+        if (beforeMembers != postMembers) return false
+        val beforeAdmins = live.currentAdminIdentitiesSet().map { it.lowercase() }.toSet()
+        val postAdmins = afterGroup.currentAdminIdentitiesSet().map { it.lowercase() }.toSet()
+        if (beforeAdmins != postAdmins) return false
+        if (!postMembers.containsAll(postAdmins)) return false
+        val floor = GovernanceGate.minimumAdmins(live) ?: 1
+        return postAdmins.size >= floor
+    }
+
+    private fun hasEmptyCommitProposals(
+        priorState: MlsGroupState,
+        framedCommitBytes: ByteArray,
+    ): Boolean = runCatching {
+        val topReader = TlsReader(framedCommitBytes)
+        val message = MlsMessage.decodeTls(topReader)
+        if (topReader.hasRemaining) return@runCatching false
+        val commit = when (message.wireFormat) {
+            WireFormat.PUBLIC_MESSAGE -> {
+                val pubReader = TlsReader(message.payload)
+                val pub = PublicMessage.decodeTls(pubReader)
+                if (pubReader.hasRemaining || pub.contentType != ContentType.COMMIT) return@runCatching false
+                if (pub.sender.senderType != SenderType.MEMBER) return@runCatching false
+                val commitReader = TlsReader(pub.content)
+                Commit.decodeTls(commitReader).also {
+                    if (commitReader.hasRemaining) return@runCatching false
+                }
+            }
+            WireFormat.PRIVATE_MESSAGE -> {
+                val privReader = TlsReader(message.payload)
+                val priv = PrivateMessage.decodeTls(privReader)
+                if (privReader.hasRemaining || priv.contentType != ContentType.COMMIT) return@runCatching false
+                val beforeGroup = MlsGroup.restore(priorState, MarmotGroupPolicy)
+                val suite = beforeGroup.cipherSuite
+                val senderData = PrivateMessageCodec.openSenderData(priv, priorState.epochSecrets.senderDataSecret, suite)
+                val secretTree = SecretTree(priorState.encryptionSecret, beforeGroup.view().leafCount, suite = suite)
+                val keyNonce = secretTree.handshakeKeyNonceForGeneration(senderData.leafIndex, senderData.generation)
+                val opened = PrivateMessageCodec.openContent(priv, senderData, keyNonce, suite)
+                if (opened.content.contentType != ContentType.COMMIT) return@runCatching false
+                if (opened.content.sender.senderType != SenderType.MEMBER) return@runCatching false
+                opened.content.commit()
+            }
+            else -> return@runCatching false
+        }
+        commit.proposals.isEmpty()
+    }.getOrDefault(false)
 
     private fun MlsGroup.currentAdminIdentitiesSet(): Set<HexKey> =
         com.vitorpamplona.marmot.groups.MarmotGroupPolicy.adminIdentitiesIn(extensions)

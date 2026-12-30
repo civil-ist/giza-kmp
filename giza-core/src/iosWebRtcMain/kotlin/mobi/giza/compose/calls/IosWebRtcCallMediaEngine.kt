@@ -33,6 +33,7 @@ import WebRTC.RTCPeerConnectionDelegateProtocol
 import WebRTC.RTCPeerConnectionFactory
 import WebRTC.RTCPeerConnectionState
 import WebRTC.RTCPeerConnectionStateConnected
+import WebRTC.RTCPeerConnectionStateDisconnected
 import WebRTC.RTCPeerConnectionStateFailed
 import WebRTC.RTCRtpReceiver
 import WebRTC.RTCSdpSemanticsUnifiedPlan
@@ -191,7 +192,6 @@ class IosWebRtcCallMediaEngine : CallMediaEngine {
 
 /** The peer connection's delegate, held strongly here: the connection holds it weakly. */
 private class PeerDelegate(private val listener: RtcPeerListener) : NSObject(), RTCPeerConnectionDelegateProtocol {
-    private var reported = false
 
     @ObjCSignatureOverride
     override fun peerConnection(peerConnection: RTCPeerConnection, didGenerateIceCandidate: RTCIceCandidate) {
@@ -203,11 +203,9 @@ private class PeerDelegate(private val listener: RtcPeerListener) : NSObject(), 
     @ObjCSignatureOverride
     override fun peerConnection(peerConnection: RTCPeerConnection, didChangeConnectionState: RTCPeerConnectionState) {
         when (didChangeConnectionState) {
-            RTCPeerConnectionStateConnected -> if (!reported) {
-                reported = true
-                listener.onConnected()
-            }
+            RTCPeerConnectionStateConnected -> listener.onConnected()
             RTCPeerConnectionStateFailed -> listener.onFailed()
+            RTCPeerConnectionStateDisconnected -> listener.onDisconnected()
             else -> Unit
         }
     }

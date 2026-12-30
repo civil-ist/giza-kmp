@@ -103,14 +103,14 @@ class StoredProposalRecoveryJvmTest {
             .single { FrostSigningEvents.parseSessionId(it.tags) == sessionId }
         b.db.marmotInnerEventDao().upsert(proposal.copy(chatRoomId = net.roomId))
         b.received += proposal.id
-        assertNull(b.db.frostSigningSessionDao().getSessionById(sessionId))
+        assertNull(b.db.frostSigningSessionDao().getSessionById(sessionId, b.publicKey))
         return sessionId to proposal
     }
 
     private suspend fun assertPutToB(sessionId: String, text: String) {
-        val session = assertNotNull(b.db.frostSigningSessionDao().getSessionById(sessionId), "filed on B")
+        val session = assertNotNull(b.db.frostSigningSessionDao().getSessionById(sessionId, b.publicKey), "filed on B")
         assertNull(session.signDeclinedAt, "and not declined")
-        assertTrue(FrostSigningManager.isAwaitingApproval(session, b.db.frostSigningSessionDao().getItems(sessionId)))
+        assertTrue(FrostSigningManager.isAwaitingApproval(session, b.db.frostSigningSessionDao().getItems(sessionId, b.publicKey)))
         assertEquals(text, Event.fromJson(assertNotNull(b.db.groupDmDao().getMessageBySigningSession(sessionId)).rumorJson).content)
     }
 
@@ -118,7 +118,7 @@ class StoredProposalRecoveryJvmTest {
     fun `a stored message from the group is put to its signer when the room is opened again`(): Unit = runBlocking {
         val (sessionId, _) = storedOnB("hello from the group")
 
-        FrostSigningManager.resumeAnswered(b.db, b.room, nostrPrivateKey = b.privateKey)
+        FrostSigningManager.resumeAnswered(b.db, b.room, b.publicKey, nostrPrivateKey = b.privateKey)
 
         assertPutToB(sessionId, "hello from the group")
     }
@@ -183,7 +183,7 @@ class StoredProposalRecoveryJvmTest {
 
         // A bound, not a wait: the hooks hand off to each other, and a hung suite says less than a failure.
         withTimeout(30.seconds) {
-            FrostSigningManager.resumeAnswered(b.db, b.room, nostrPrivateKey = b.privateKey)
+            FrostSigningManager.resumeAnswered(b.db, b.room, b.publicKey, nostrPrivateKey = b.privateKey)
             live.await().await()
         }
 
@@ -205,7 +205,7 @@ class StoredProposalRecoveryJvmTest {
     fun `a duplicate proposal arriving during the session's own work does not wedge either`(): Unit = runBlocking {
         val (sessionId, proposal) = storedOnB("then stopped")
         FrostSigningManager.processSigningPayload(b.db, b.room, eventOf(proposal), b.publicKey, b.privateKey)
-        assertNotNull(b.db.frostSigningSessionDao().getSessionById(sessionId), "filed on B")
+        assertNotNull(b.db.frostSigningSessionDao().getSessionById(sessionId, b.publicKey), "filed on B")
 
         val scope = CoroutineScope(Dispatchers.Default)
         val liveHoldsWriter = CompletableDeferred<Unit>()
@@ -228,12 +228,12 @@ class StoredProposalRecoveryJvmTest {
         // and a hung suite says less than a failure.
         val aborted = withTimeout(20.seconds) {
             liveHoldsWriter.await()
-            val abort = scope.async { FrostSigningManager.abortExternal(b.db, b.room, sessionId, "stopped") }
+            val abort = scope.async { FrostSigningManager.abortExternal(b.db, b.room, sessionId, b.publicKey, "stopped") }
             live.await()
             abort.await()
         }
 
         assertTrue(aborted, "the abort went out")
-        assertEquals(FrostSigningStage.FAILED, b.db.frostSigningSessionDao().getSessionById(sessionId)?.stage)
+        assertEquals(FrostSigningStage.FAILED, b.db.frostSigningSessionDao().getSessionById(sessionId, b.publicKey)?.stage)
     }
 }

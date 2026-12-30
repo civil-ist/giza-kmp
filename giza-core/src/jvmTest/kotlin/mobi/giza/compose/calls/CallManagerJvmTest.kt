@@ -201,7 +201,7 @@ class CallManagerJvmTest {
     }
 
     @Test
-    fun `a group offer is not rung in this slice (D6)`() = runTest {
+    fun `a group offer with no room is not rung (docs-p2p-group-calls G4)`() = runTest {
         val h = harness()
         h.manager.onSignal(signal(CallSignal.Type.OFFER, to = setOf(me, other)))
         assertEquals(CallState.Idle, h.state)
@@ -478,6 +478,40 @@ class CallManagerJvmTest {
         h.engine.candidateGate = null
         h.manager.accept()
         assertEquals(2, h.engine.last.added.size)
+    }
+
+    // ---- docs/p2p-group-calls.md, Phase 1: a call with legs ---------------------------------------
+
+    @Test
+    fun `a call's one leg is its participant, and its state follows the leg`() = runTest {
+        val h = harness()
+        h.manager.startCall(peer)
+        runCurrent()
+        assertEquals(mapOf(peer to ParticipantState.RINGING), (h.state as CallState.Offering).participants)
+        val id = h.sentOf(CallSignal.Type.OFFER).single().callId
+        h.manager.onSignal(signal(CallSignal.Type.ANSWER, id = id, content = "remote-answer"))
+        assertEquals(mapOf(peer to ParticipantState.CONNECTING), (h.state as CallState.Connecting).participants)
+        h.engine.last.listener.onConnected()
+        runCurrent()
+        val connected = h.state as CallState.Connected
+        assertEquals(mapOf(peer to ParticipantState.CONNECTED), connected.participants)
+        assertFalse(connected.group)
+        h.manager.hangup()
+        runCurrent()
+        assertEquals(setOf(peer), h.records.single().joined)
+        assertEquals(me, h.records.single().caller)
+    }
+
+    @Test
+    fun `the engine is released once, when the call ends`() = runTest {
+        val h = harness()
+        connectedIncoming(h)
+        assertEquals(0, h.engine.disposed)
+        h.manager.onSignal(signal(CallSignal.Type.HANGUP))
+        runCurrent()
+        assertEquals(EndReason.PEER_HANGUP, (h.state as CallState.Ended).reason)
+        assertEquals(1, h.engine.disposed)
+        assertTrue(h.engine.last.closed)
     }
 
     @Test

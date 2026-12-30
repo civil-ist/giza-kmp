@@ -36,7 +36,6 @@ class TwoGroupsFromTheSamePeopleJvmTest {
             ceremony: DkgSession,
             ceremonyRoom: LocalChatRoom,
             keyPair: KeyPair,
-            parentChatRoomId: HexKey?,
         ): MarmotGroupCreation.Outcome {
             created += Triple(
                 SharedKeyDerivation.marmotGroupId(ceremony.thresholdPublicKey!!),
@@ -78,7 +77,7 @@ class TwoGroupsFromTheSamePeopleJvmTest {
                 GroupKeyStateManager.stateAmong(
                     device.db.groupSignedEventDao().getByKind(GroupKeyStateEvent.KIND),
                     roomId,
-                ),
+                )?.keyState,
                 "$device holds $roomId's signed key state",
             )
             assertEquals(sessionId, state.dkgSessionId, "$device: $roomId's state names its own ceremony")
@@ -140,16 +139,16 @@ class TwoGroupsFromTheSamePeopleJvmTest {
             network.devices.forEach { device ->
                 assertEquals(
                     setOf(ekklesia.id, agora.id),
-                    device.db.dkgSessionDao().getOwnSessionsForChatRoom(network.roomId).map { it.id }.toSet(),
+                    device.db.dkgSessionDao().getOwnSessionsForChatRoom(network.roomId, device.publicKey).map { it.id }.toSet(),
                 )
                 assertEquals(3, network.session(device, agora.id)?.threshold)
                 assertEquals("Ekklesia", network.room(device).chatRoom.subject, "$device: the room keeps its name")
 
                 // Each room signs with its own group's key, and the NIP-17 room with
                 // neither: it holds two.
-                assertEquals(ekklesia.id, FrostSigningManager.completedKey(device.db, ekklesiaRoom)?.id)
-                assertEquals(agora.id, FrostSigningManager.completedKey(device.db, agoraRoom)?.id)
-                assertNull(FrostSigningManager.completedKey(device.db, network.roomId))
+                assertEquals(ekklesia.id, FrostSigningManager.completedKey(device.db, ekklesiaRoom, device.publicKey)?.id)
+                assertEquals(agora.id, FrostSigningManager.completedKey(device.db, agoraRoom, device.publicKey)?.id)
+                assertNull(FrostSigningManager.completedKey(device.db, network.roomId, device.publicKey))
             }
         }
     }
@@ -189,7 +188,7 @@ class TwoGroupsFromTheSamePeopleJvmTest {
             val agora = network.propose(threshold = 3, subject = "Agora")
             network.deliverUntilQuiet()
 
-            assertTrue(ChillDkgRitualManager.abandon(network.coordinator.db, network.room(network.coordinator), agora.id))
+            assertTrue(ChillDkgRitualManager.abandon(network.coordinator.db, network.room(network.coordinator), agora.id, network.coordinator.publicKey))
             joinAll(network, ekklesia.id)
             joinAll(network, agora.id)
             network.deliverUntilQuiet()

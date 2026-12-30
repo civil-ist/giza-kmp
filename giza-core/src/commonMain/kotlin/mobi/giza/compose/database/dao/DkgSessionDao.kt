@@ -9,23 +9,46 @@ import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.Kind
 import kotlinx.coroutines.flow.Flow
 
+/**
+ * A ceremony's rows, one per profile taking part (docs/two-profiles-in-one-group.md, D3).
+ *
+ * Every read names the profile. A ceremony id or a room identifies no row any more: two
+ * profiles on one phone each have one, and a read without the owner would hand back whichever
+ * the database ordered first -- that profile's host key, randomness and share.
+ * [getCeremonyThresholdPublicKey] is the one exception, and says why.
+ */
 @Dao
 interface DkgSessionDao {
-    @Query("SELECT * FROM DkgSession WHERE id = :sessionId")
-    suspend fun getSessionById(sessionId: String): DkgSession?
+    @Query("SELECT * FROM DkgSession WHERE id = :sessionId AND userPublicKey = :userPublicKey")
+    suspend fun getSessionById(sessionId: String, userPublicKey: HexKey): DkgSession?
 
-    @Query("SELECT * FROM DkgSession WHERE id = :sessionId")
-    fun observeSessionById(sessionId: String): Flow<DkgSession?>
+    @Query("SELECT * FROM DkgSession WHERE id = :sessionId AND userPublicKey = :userPublicKey")
+    fun observeSessionById(sessionId: String, userPublicKey: HexKey): Flow<DkgSession?>
+
+    /**
+     * The key a ceremony made, read without a profile. It is the one value that is the same
+     * on every participant's row -- public, and the ceremony's rather than anybody's -- for
+     * callers that want the room a key derives, which does not depend on who is asking.
+     */
+    /**
+     * The profiles on this phone holding a row of [sessionId], for what the group decides about
+     * the key as a whole -- a signed key state -- which each then applies to its own rows.
+     */
+    @Query("SELECT userPublicKey FROM DkgSession WHERE id = :sessionId ORDER BY userPublicKey")
+    suspend fun getOwnersOf(sessionId: String): List<HexKey>
+
+    @Query("SELECT thresholdPublicKey FROM DkgSession WHERE id = :sessionId AND thresholdPublicKey IS NOT NULL LIMIT 1")
+    suspend fun getCeremonyThresholdPublicKey(sessionId: String): HexKey?
 
     /**
      * The ritual a room is currently running, newest first. A group may have
      * abandoned earlier attempts; the live one is the most recent.
      */
-    @Query("SELECT * FROM DkgSession WHERE origin = 'CEREMONY' AND chatRoomId = :chatRoomId ORDER BY createdAt DESC LIMIT 1")
-    fun observeLatestSessionForChatRoom(chatRoomId: String): Flow<DkgSession?>
+    @Query("SELECT * FROM DkgSession WHERE origin = 'CEREMONY' AND chatRoomId = :chatRoomId AND userPublicKey = :userPublicKey ORDER BY createdAt DESC LIMIT 1")
+    fun observeLatestSessionForChatRoom(chatRoomId: String, userPublicKey: HexKey): Flow<DkgSession?>
 
-    @Query("SELECT * FROM DkgSession WHERE origin = 'CEREMONY' AND chatRoomId = :chatRoomId ORDER BY createdAt DESC LIMIT 1")
-    suspend fun getLatestSessionForChatRoom(chatRoomId: String): DkgSession?
+    @Query("SELECT * FROM DkgSession WHERE origin = 'CEREMONY' AND chatRoomId = :chatRoomId AND userPublicKey = :userPublicKey ORDER BY createdAt DESC LIMIT 1")
+    suspend fun getLatestSessionForChatRoom(chatRoomId: String, userPublicKey: HexKey): DkgSession?
 
     /**
      * Every ceremony the room holds **of its own**, newest first -- never one it is
@@ -38,15 +61,15 @@ interface DkgSessionDao {
      */
     @Query(
         "SELECT * FROM DkgSession WHERE origin = 'CEREMONY' AND chatRoomId = :chatRoomId AND parentChatRoomId IS NULL " +
-            "ORDER BY createdAt DESC"
+            "AND userPublicKey = :userPublicKey ORDER BY createdAt DESC"
     )
-    suspend fun getOwnSessionsForChatRoom(chatRoomId: String): List<DkgSession>
+    suspend fun getOwnSessionsForChatRoom(chatRoomId: String, userPublicKey: HexKey): List<DkgSession>
 
     @Query(
         "SELECT * FROM DkgSession WHERE origin = 'CEREMONY' AND chatRoomId = :chatRoomId AND parentChatRoomId IS NULL " +
-            "ORDER BY createdAt DESC"
+            "AND userPublicKey = :userPublicKey ORDER BY createdAt DESC"
     )
-    fun observeOwnSessionsForChatRoom(chatRoomId: String): Flow<List<DkgSession>>
+    fun observeOwnSessionsForChatRoom(chatRoomId: String, userPublicKey: HexKey): Flow<List<DkgSession>>
 
     /**
      * The room's own ceremonies that have not finished either way, newest first:
@@ -54,9 +77,9 @@ interface DkgSessionDao {
      */
     @Query(
         "SELECT * FROM DkgSession WHERE origin = 'CEREMONY' AND chatRoomId = :chatRoomId AND parentChatRoomId IS NULL " +
-            "AND stage NOT IN ('COMPLETE', 'FAILED') ORDER BY createdAt DESC"
+            "AND userPublicKey = :userPublicKey AND stage NOT IN ('COMPLETE', 'FAILED') ORDER BY createdAt DESC"
     )
-    suspend fun getRunningOwnSessionsFor(chatRoomId: String): List<DkgSession>
+    suspend fun getRunningOwnSessionsFor(chatRoomId: String, userPublicKey: HexKey): List<DkgSession>
 
     /**
      * The room's newest ceremony *for one purpose*: the group's own when
@@ -79,10 +102,10 @@ interface DkgSessionDao {
     @Query(
         "SELECT * FROM DkgSession WHERE origin = 'CEREMONY' AND chatRoomId = :chatRoomId AND " +
             "(parentChatRoomId = :parentChatRoomId OR " +
-            "(:parentChatRoomId IS NULL AND parentChatRoomId IS NULL)) " +
+            "(:parentChatRoomId IS NULL AND parentChatRoomId IS NULL)) AND userPublicKey = :userPublicKey " +
             "ORDER BY createdAt DESC LIMIT 1"
     )
-    suspend fun getLatestSessionFor(chatRoomId: String, parentChatRoomId: String?): DkgSession?
+    suspend fun getLatestSessionFor(chatRoomId: String, parentChatRoomId: String?, userPublicKey: HexKey): DkgSession?
 
     /**
      * The newest ceremony making a subgroup of [parentChatRoomId] over exactly
@@ -109,13 +132,14 @@ interface DkgSessionDao {
     @Query(
         "SELECT * FROM DkgSession WHERE origin = 'CEREMONY' AND chatRoomId = :chatRoomId AND " +
             "parentChatRoomId = :parentChatRoomId AND " +
-            "participantPublicKeys = :participantPublicKeys " +
+            "participantPublicKeys = :participantPublicKeys AND userPublicKey = :userPublicKey " +
             "ORDER BY createdAt DESC LIMIT 1"
     )
     suspend fun getLatestSubgroupSessionFor(
         chatRoomId: String,
         parentChatRoomId: String,
-        participantPublicKeys: String
+        participantPublicKeys: String,
+        userPublicKey: HexKey,
     ): DkgSession?
 
     /**
@@ -125,8 +149,8 @@ interface DkgSessionDao {
      * group, so the standing "this needs you" notice in the transcript cannot ask
      * about "the room's ceremony" -- it has to look at all of them and say which.
      */
-    @Query("SELECT * FROM DkgSession WHERE origin = 'CEREMONY' AND chatRoomId = :chatRoomId ORDER BY createdAt DESC")
-    fun observeSessionsForChatRoom(chatRoomId: String): Flow<List<DkgSession>>
+    @Query("SELECT * FROM DkgSession WHERE origin = 'CEREMONY' AND chatRoomId = :chatRoomId AND userPublicKey = :userPublicKey ORDER BY createdAt DESC")
+    fun observeSessionsForChatRoom(chatRoomId: String, userPublicKey: HexKey): Flow<List<DkgSession>>
 
     /**
      * Every ceremony this device came out of holding a share, newest first.
@@ -141,12 +165,24 @@ interface DkgSessionDao {
      * say, not this query's.
      */
     @Query(
-        "SELECT * FROM DkgSession WHERE origin = 'CEREMONY' AND thresholdPublicKey IS NOT NULL AND (" +
+        "SELECT * FROM DkgSession WHERE origin = 'CEREMONY' AND thresholdPublicKey IS NOT NULL AND " +
+            "userPublicKey = :userPublicKey AND (" +
             "secretShare IS NOT NULL OR " +
-            "id IN (SELECT dkgSessionId FROM KeyShareGeneration WHERE secretShare IS NOT NULL)" +
+            "id IN (SELECT dkgSessionId FROM KeyShareGeneration WHERE secretShare IS NOT NULL AND userPublicKey = :userPublicKey)" +
             ") ORDER BY createdAt DESC"
     )
-    suspend fun getKeyHoldingSessions(): List<DkgSession>
+    suspend fun getKeyHoldingSessions(userPublicKey: HexKey): List<DkgSession>
+
+    /**
+     * Every completed ceremony row for [userPublicKey] with a derived threshold key (whether or
+     * not this device holds a local secret share), newest first. Used by multi-device ceremony
+     * leadership to compute generation-pinned active share holdings and non-holder attestations.
+     */
+    @Query(
+        "SELECT * FROM DkgSession WHERE origin = 'CEREMONY' AND userPublicKey = :userPublicKey " +
+            "AND stage = 'COMPLETE' AND thresholdPublicKey IS NOT NULL ORDER BY createdAt DESC"
+    )
+    suspend fun getCompletedSessionsForUser(userPublicKey: HexKey): List<DkgSession>
 
     /**
      * Ceremonies opened to make a subgroup of [parentChatRoomId], newest first.
@@ -161,8 +197,8 @@ interface DkgSessionDao {
      * of appearing in this list. It decides which screen to offer, not who may
      * do what.
      */
-    @Query("SELECT * FROM DkgSession WHERE origin = 'CEREMONY' AND parentChatRoomId = :parentChatRoomId ORDER BY createdAt DESC")
-    suspend fun getByParentChatRoomId(parentChatRoomId: String): List<DkgSession>
+    @Query("SELECT * FROM DkgSession WHERE origin = 'CEREMONY' AND parentChatRoomId = :parentChatRoomId AND userPublicKey = :userPublicKey ORDER BY createdAt DESC")
+    suspend fun getByParentChatRoomId(parentChatRoomId: String, userPublicKey: HexKey): List<DkgSession>
 
     /**
      * Every ceremony [userPublicKey] has joined that has not finished either way,
@@ -177,6 +213,19 @@ interface DkgSessionDao {
             "ORDER BY createdAt ASC"
     )
     suspend fun getRunningSessionsFor(userPublicKey: HexKey): List<DkgSession>
+
+    /**
+     * Nonterminal ceremonies for [userPublicKey] where this device has not locally approved
+     * (`hostKeyApprovedAt IS NULL`), oldest first. Used by `ChillDkgRitualManager.resumeRunning`
+     * to recover passive linked-device observers across crashes between `CERTIFICATE` ingest and
+     * passive completion.
+     */
+    @Query(
+        "SELECT * FROM DkgSession WHERE origin = 'CEREMONY' AND userPublicKey = :userPublicKey AND " +
+            "hostKeyApprovedAt IS NULL AND stage NOT IN ('COMPLETE', 'FAILED') " +
+            "ORDER BY createdAt ASC"
+    )
+    suspend fun getUnapprovedRunningSessionsFor(userPublicKey: HexKey): List<DkgSession>
 
     /**
      * Every ceremony [userPublicKey] opened that has finished with a key: what
@@ -198,11 +247,12 @@ interface DkgSessionDao {
     @Query(
         "UPDATE DkgSession SET stage = 'COMPLETE', thresholdPublicKey = :thresholdPublicKey, " +
             "secretShare = :secretShare, publicShares = :publicShares, recoveryData = :recoveryData, " +
-            "updatedAt = :updatedAt WHERE id = :sessionId AND origin = 'CEREMONY' AND " +
+            "updatedAt = :updatedAt WHERE id = :sessionId AND userPublicKey = :userPublicKey AND origin = 'CEREMONY' AND " +
             "stage NOT IN ('COMPLETE', 'FAILED')"
     )
     suspend fun completeIfRunning(
         sessionId: String,
+        userPublicKey: HexKey,
         thresholdPublicKey: HexKey?,
         secretShare: HexKey?,
         publicShares: String?,
@@ -212,19 +262,21 @@ interface DkgSessionDao {
 
     @Query(
         "UPDATE DkgSession SET stage = 'FAILED', failureReason = :reason, updatedAt = :updatedAt " +
-            "WHERE id = :sessionId AND origin = 'CEREMONY' AND stage NOT IN ('COMPLETE', 'FAILED')"
+            "WHERE id = :sessionId AND userPublicKey = :userPublicKey AND origin = 'CEREMONY' AND stage NOT IN ('COMPLETE', 'FAILED')"
     )
-    suspend fun failIfRunning(sessionId: String, reason: String, updatedAt: kotlin.time.Instant): Int
+    suspend fun failIfRunning(sessionId: String, userPublicKey: HexKey, reason: String, updatedAt: kotlin.time.Instant): Int
 
-    @Query("SELECT * FROM DkgParticipantMessage WHERE sessionId = :sessionId AND kind = :kind ORDER BY participantPublicKey ASC")
-    suspend fun getMessagesByKind(sessionId: String, kind: Kind): List<DkgParticipantMessage>
+    /** The messages of [kind] in [userPublicKey]'s view of the ritual: what that profile received. */
+    @Query("SELECT * FROM DkgParticipantMessage WHERE sessionId = :sessionId AND userPublicKey = :userPublicKey AND kind = :kind ORDER BY participantPublicKey ASC")
+    suspend fun getMessagesByKind(sessionId: String, userPublicKey: HexKey, kind: Kind): List<DkgParticipantMessage>
 
-    @Query("SELECT * FROM DkgParticipantMessage WHERE sessionId = :sessionId ORDER BY createdAt ASC")
-    fun observeMessages(sessionId: String): Flow<List<DkgParticipantMessage>>
+    @Query("SELECT * FROM DkgParticipantMessage WHERE sessionId = :sessionId AND userPublicKey = :userPublicKey ORDER BY createdAt ASC")
+    fun observeMessages(sessionId: String, userPublicKey: HexKey): Flow<List<DkgParticipantMessage>>
 
-    @Query("SELECT COUNT(*) FROM DkgParticipantMessage WHERE sessionId = :sessionId AND kind = :kind")
-    suspend fun countMessagesByKind(sessionId: String, kind: Kind): Int
+    @Query("SELECT COUNT(*) FROM DkgParticipantMessage WHERE sessionId = :sessionId AND userPublicKey = :userPublicKey AND kind = :kind")
+    suspend fun countMessagesByKind(sessionId: String, userPublicKey: HexKey, kind: Kind): Int
 
-    @Query("SELECT * FROM DkgParticipantMessage WHERE sessionId = :sessionId AND kind = :kind AND participantPublicKey = :participantPublicKey")
-    suspend fun getMessage(sessionId: String, kind: Kind, participantPublicKey: HexKey): DkgParticipantMessage?
+    /** [participantPublicKey]'s message of [kind], as [userPublicKey] received it. */
+    @Query("SELECT * FROM DkgParticipantMessage WHERE sessionId = :sessionId AND userPublicKey = :userPublicKey AND kind = :kind AND participantPublicKey = :participantPublicKey")
+    suspend fun getMessage(sessionId: String, userPublicKey: HexKey, kind: Kind, participantPublicKey: HexKey): DkgParticipantMessage?
 }

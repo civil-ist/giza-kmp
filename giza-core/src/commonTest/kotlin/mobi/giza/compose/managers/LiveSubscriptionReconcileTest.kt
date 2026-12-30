@@ -997,7 +997,11 @@ private class FakeChatRepository(
     private val dmRelays: StateFlow<List<NormalizedRelayUrl>>,
 ) : ChatRepository by ChatRepository.NO_OP_CHAT_REPOSITORY {
 
+    override suspend fun observeChatRoomSummaryListByPublicKey(publicKey: String): Flow<List<LocalChatRoom>> = observeChatRoomListByPublicKey(publicKey)
+
     override suspend fun observeChatRoomListByPublicKey(publicKey: String): Flow<List<LocalChatRoom>> = rooms
+
+    override suspend fun getChatRoomSummaryListByPublicKey(publicKey: String): List<LocalChatRoom> = getChatRoomListByPublicKey(publicKey)
 
     override suspend fun getChatRoomListByPublicKey(publicKey: String): List<LocalChatRoom> = rooms.value
 

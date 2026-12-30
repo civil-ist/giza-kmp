@@ -32,6 +32,7 @@ import com.vitorpamplona.quartz.nip65RelayList.AdvertisedRelayListEvent
 import com.vitorpamplona.quartz.nipC7Chats.ChatEvent
 import kotlin.time.Clock
 import kotlin.time.Instant
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.extension.GizaExtensions
@@ -49,6 +50,7 @@ import mobi.giza.compose.managers.GroupKeyStateManager
 import mobi.giza.compose.managers.SubgroupManager
 import mobi.giza.compose.managers.MarmotGroupName
 import mobi.giza.compose.nostr.MarmotDirectMessage
+import mobi.giza.compose.nostr.MessageTime
 import mobi.giza.compose.nostr.chronicle.ChronicleEvent
 import mobi.giza.compose.nostr.chronicle.ChronicleRequestEvent
 import mobi.giza.compose.nostr.dkg.DkgRitualEvents
@@ -100,10 +102,19 @@ internal val deferredRemoteDirectMessageMutex = Mutex()
         ),
     ],
     // The chat list reads the newest line of every room the user is in, once per
-    // room, and re-reads all of them each time a message lands anywhere. Without
-    // this that is a scan of every message this device holds, per room, per
-    // arrival -- work that grows with the whole history rather than with the room.
-    indices = [Index("chatRoomId"), Index("expiresAt"), Index("threadRootEventId")],
+    // room, and re-reads all of them each time a message lands anywhere; a transcript
+    // reads a room in the same order. `(chatRoomId, createdAt, id)` answers both from
+    // the index, without sorting the room's history each time, and serves a lookup
+    // by room alone as well (docs/android-performance.md, Phase 1.2). The three event
+    // columns are how ingestion finds a message, and how a cascading delete does.
+    indices = [
+        Index("chatRoomId", "createdAt", "id"),
+        Index("expiresAt"),
+        Index("threadRootEventId"),
+        Index("giftWrapPayloadId"),
+        Index("marmotGroupEventId"),
+        Index("marmotInnerEventId"),
+    ],
 )
 data class ChatMessage(
     @PrimaryKey(autoGenerate = true)
@@ -183,7 +194,12 @@ data class ChatMessage(
      */
     val dkgSessionId: String? = null,
 
-    override val createdAt: Instant = Clock.System.now(),
+    /**
+     * When this line happened, and no default: its author's claim for somebody's message or a
+     * caption about their event, this device's clock for what it did or concluded. A default of
+     * now is how captions came to be dated when they were received (docs/message-timestamps.md).
+     */
+    override val createdAt: Instant,
     override val updatedAt: Instant = createdAt,
     override val savedAt: Instant = Clock.System.now(),
     override val viewedAt: Instant? = null,
@@ -885,6 +901,15 @@ data class ChatMessage(
         const val TYPE_FOUNDING_ADMINS_MISSING = "foundingAdminsMissing"
 
         /**
+         * A Welcome for a group this device already holds under another of its profiles, refused
+         * (docs/two-profiles-in-one-group.md, slice 0). Written into the room the other profile
+         * holds, the only room the device has for the group. The inviter's device sees nothing of
+         * this and believes the invite landed, so the line names the inviter, the invitee and the
+         * holder. Mantra's value, so its imported lines keep rendering as notices.
+         */
+        const val TYPE_WELCOME_REFUSED_OTHER_PROFILE = "welcomeRefusedOtherProfile"
+
+        /**
          * Every membership line, for the one check the transcript dispatches on.
          *
          * A type missing from here renders as a chat bubble -- silently, and looking
@@ -903,6 +928,7 @@ data class ChatMessage(
             TYPE_CHANGE_NOT_APPLIED,
             TYPE_CHANGE_REJECTED,
             TYPE_FOUNDING_ADMINS_MISSING,
+            TYPE_WELCOME_REFUSED_OTHER_PROFILE,
             TYPE_HOST_RECEIVED,
         )
 
@@ -1057,6 +1083,7 @@ data class ChatMessage(
             wrap: Event,
             filedAs: HexKey,
             senderIdentity: HexKey?,
+            publishedAt: Long?,
         ): ChatMessage = ChatMessage(
             giftWrapPayloadId = null,
             messageType = TYPE_UNDECRYPTABLE_OUTER_LAYER,
@@ -1066,7 +1093,7 @@ data class ChatMessage(
             directMessageRecipientPublicKey = wrap.tags.firstTagValue("p"),
             isUserMessage = false,
             chatRoomId = chatRoomId,
-            createdAt = Instant.fromEpochSeconds(wrap.createdAt),
+            createdAt = MessageTime.fromWrap(wrap.createdAt, publishedAt),
             content = "",
         )
 
@@ -1078,6 +1105,8 @@ data class ChatMessage(
             wrap: Event,
             filedAs: HexKey,
             senderIdentity: HexKey?,
+            // The kind:445's time, which a wrap this device cannot open is checked against.
+            publishedAt: Long?,
             signer: NostrSigner? = null,
             preClassified: MarmotDirectMessage.Delivery? = null,
         ): ChatMessage? {
@@ -1090,7 +1119,7 @@ data class ChatMessage(
                     return null
                 }
                 if (recipientPublicKey == null || recipientPublicKey.equals(activeHex, ignoreCase = true)) {
-                    return deferredDirectMessage(groupEventId, chatRoomId, wrap, filedAs, senderIdentity)
+                    return deferredDirectMessage(groupEventId, chatRoomId, wrap, filedAs, senderIdentity, publishedAt)
                 }
             }
 
@@ -1129,7 +1158,7 @@ data class ChatMessage(
                             directMessageRecipientPublicKey = recipientPublicKey,
                             isUserMessage = false,
                             chatRoomId = chatRoomId,
-                            createdAt = Instant.fromEpochSeconds(wrap.createdAt),
+                            createdAt = MessageTime.fromWrap(wrap.createdAt, publishedAt),
                             content = "",
                         )
                     } else {
@@ -1157,7 +1186,7 @@ data class ChatMessage(
                         directMessageRecipientPublicKey = recipientPublicKey,
                         isUserMessage = false,
                         chatRoomId = chatRoomId,
-                        createdAt = Instant.fromEpochSeconds(wrap.createdAt),
+                        createdAt = MessageTime.fromWrap(wrap.createdAt, publishedAt),
                         content = ""
                     )
                 }
@@ -1194,7 +1223,7 @@ data class ChatMessage(
                         directMessageRecipientPublicKey = recipientPublicKey,
                         isUserMessage = false,
                         chatRoomId = chatRoomId,
-                        createdAt = Instant.fromEpochSeconds(opened.rumor.createdAt),
+                        createdAt = MessageTime.claimed(opened.rumor.createdAt),
                         content = opened.rumor.content
                     )
                 }
@@ -1215,6 +1244,7 @@ data class ChatMessage(
             wrap = pending.wrap,
             filedAs = pending.filedAs,
             senderIdentity = pending.senderIdentity,
+            publishedAt = database.marmotGroupEventDao().getMarmotGroupEventById(pending.groupEventId)?.createdAt?.epochSeconds,
             preClassified = delivery,
         )
 
@@ -1257,7 +1287,12 @@ data class ChatMessage(
                         )
 
                     // Device-group coordination is never an ordinary-room inner row or bubble.
-                    if (MarmotDeviceGroupKinds.isDeviceGroupKind(event.kind)) return null
+                    if (MarmotDeviceGroupKinds.isDeviceGroupKind(event.kind) ||
+                        mobi.giza.compose.managers.DeviceGroupSignedStateBridge.isSignedStateKind(event.kind) ||
+                        event.kind == mobi.giza.compose.managers.DeviceCeremonyLeadership.CUSTODY_SYNC_KIND
+                    ) {
+                        return null
+                    }
 
                     // A key ceremony's or a signing session's own message. Decided
                     // first: 30310-30312 were nip30303 document kinds too, and round
@@ -1326,7 +1361,7 @@ data class ChatMessage(
                     // that is the id the line for a message we cannot read hangs off.
                     if (event.kind == GiftWrapEvent.KIND) {
                         if (deferDirectMessage) {
-                            return deferredDirectMessage(groupEvent.id, groupEventResult.groupId, event, event.id, senderIdentity)
+                            return deferredDirectMessage(groupEvent.id, groupEventResult.groupId, event, event.id, senderIdentity, groupEvent.createdAt)
                         }
                         return directMessage(
                             database = database,
@@ -1336,6 +1371,7 @@ data class ChatMessage(
                             wrap = event,
                             filedAs = event.id,
                             senderIdentity = senderIdentity,
+                            publishedAt = groupEvent.createdAt,
                             signer = signer,
                         )
                     }
@@ -1347,7 +1383,7 @@ data class ChatMessage(
                             return null
                         }
                         if (deferDirectMessage) {
-                            return deferredDirectMessage(groupEvent.id, groupEventResult.groupId, wrap, event.id, senderIdentity)
+                            return deferredDirectMessage(groupEvent.id, groupEventResult.groupId, wrap, event.id, senderIdentity, groupEvent.createdAt)
                         }
                         return directMessage(
                             database = database,
@@ -1357,6 +1393,7 @@ data class ChatMessage(
                             wrap = wrap,
                             filedAs = event.id,
                             senderIdentity = senderIdentity,
+                            publishedAt = groupEvent.createdAt,
                             signer = signer,
                         )
                     }
@@ -1411,7 +1448,7 @@ data class ChatMessage(
                         marmotInnerEventId = event.id,
                         senderPublicKey = event.pubKey,
                         isUserMessage = senderIdentity == activeKeyPair.pubKey.toHex(),
-                        createdAt = Instant.fromEpochSeconds(event.createdAt),
+                        createdAt = MessageTime.claimed(event.createdAt),
                         authenticatedSender = senderIdentity ?: event.pubKey,
                     )
                 }
@@ -1424,7 +1461,7 @@ data class ChatMessage(
                         senderPublicKey = groupEvent.pubKey,
                         isUserMessage = senderIdentity == activeKeyPair.pubKey.toHex(),
                         chatRoomId = groupEventResult.groupId,
-                        createdAt = Instant.fromEpochSeconds(groupEvent.createdAt),
+                        createdAt = MessageTime.claimed(groupEvent.createdAt),
                         content = "Pending Commit in epoch ${groupEventResult.epoch}", // TODO: Figure out what to do here...
                     )
                 }
@@ -1437,7 +1474,7 @@ data class ChatMessage(
                         senderPublicKey = groupEvent.pubKey,
                         isUserMessage = senderIdentity == activeKeyPair.pubKey.toHex(),
                         chatRoomId = groupEventResult.groupId,
-                        createdAt = Instant.fromEpochSeconds(groupEvent.createdAt),
+                        createdAt = MessageTime.claimed(groupEvent.createdAt),
                         content = "Processed Commit in epoch ${groupEventResult.newEpoch}", // TODO: Figure out what to do here...
                     )
                 }
@@ -1477,7 +1514,7 @@ data class ChatMessage(
                         senderPublicKey = groupEvent.pubKey,
                         isUserMessage = senderIdentity == activeKeyPair.pubKey.toHex(),
                         chatRoomId = groupEventResult.groupId,
-                        createdAt = Instant.fromEpochSeconds(groupEvent.createdAt),
+                        createdAt = MessageTime.claimed(groupEvent.createdAt),
                         content = "Proposal staged: ${groupEventResult.senderLeafIndex}", // TODO: Figure out what to do here...
                     )
                 }
@@ -1490,7 +1527,7 @@ data class ChatMessage(
                         senderPublicKey = groupEvent.pubKey,
                         isUserMessage = senderIdentity == activeKeyPair.pubKey.toHex(),
                         chatRoomId = groupEventResult.groupId,
-                        createdAt = Instant.fromEpochSeconds(groupEvent.createdAt),
+                        createdAt = MessageTime.claimed(groupEvent.createdAt),
                         content = "Undecryptable Message", // TODO: Figure out what to do here...
                     )
                 }
@@ -1556,9 +1593,16 @@ data class ChatMessage(
             // A kind a host claims and has a line for (`HostKind.line`). Above the library's arms:
             // a host claims nothing in the library's bands but a retired wallet kind it signs
             // itself, which it can say better than the library's refusal. Verified as the group's
-            // post is, so no member can put a line in the group's mouth; an event that fails is
-            // not the group signing anything, and shows as unsupported.
+            // post is, so no member can put a line in the group's mouth. An event that fails is
+            // not the group signing anything, and goes on to the library's arms as it did before
+            // the host claimed the kind -- a member's wallet event is still refused as one, and a
+            // kind the library has no arm for is still unsupported.
+            //
+            // A host whose line throws is treated as one with no line, for the same arms: this runs
+            // inside the transaction that files the group's event, and an exception out of here
+            // would undo the filing and fail again on every retry, for one line's sake.
             val hostKind = extensions.kinds[event.kind]
+            val groupSigned = hostKind != null && GroupSignedEvent.fromEvent(event, chatRoomId = groupId).verifies()
             val hostRoom = object : HostChatRoom {
                 override val chatRoomId: String = groupId
 
@@ -1569,27 +1613,33 @@ data class ChatMessage(
             // A member's own event of a host's kind, not the group's signature on one (`HostKind.received`):
             // Mantra's submissions. From the sender the room authenticated, and never an event the
             // group's key verifies, which is the group speaking and `line`'s to say.
-            hostKind?.received?.let { hostReceived ->
-                if (!GroupSignedEvent.fromEvent(event, chatRoomId = groupId).verifies()) {
-                    val content = hostReceived.received(event, hostRoom, authenticatedSender) ?: return null
-                    return ChatMessage(
-                        giftWrapPayloadId = null,
-                        messageType = TYPE_HOST_RECEIVED,
-                        marmotGroupEventId = marmotGroupEventId,
-                        marmotInnerEventId = marmotInnerEventId,
-                        senderPublicKey = authenticatedSender,
-                        isUserMessage = isUserMessage,
-                        chatRoomId = groupId,
-                        createdAt = createdAt,
-                        content = content,
-                    )
-                }
+            hostKind?.received?.takeIf { !groupSigned }?.let { hostReceived ->
+                val content = hostReceived.received(event, hostRoom, authenticatedSender) ?: return null
+                return ChatMessage(
+                    giftWrapPayloadId = null,
+                    messageType = TYPE_HOST_RECEIVED,
+                    marmotGroupEventId = marmotGroupEventId,
+                    marmotInnerEventId = marmotInnerEventId,
+                    senderPublicKey = authenticatedSender,
+                    isUserMessage = isUserMessage,
+                    chatRoomId = groupId,
+                    createdAt = createdAt,
+                    content = content,
+                )
             }
 
-            hostKind?.line?.let { hostLine ->
-                if (!GroupSignedEvent.fromEvent(event, chatRoomId = groupId).verifies()) return unsupported()
-                val room = hostRoom
-                val content = hostLine.line(event, room) ?: return null
+            hostKind?.line?.takeIf { groupSigned }?.let { hostLine ->
+                // Wrapped, so a host's null (no line) is told apart from its failure (no answer).
+                val answer = try {
+                    Result.success(hostLine.line(event, hostRoom))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    logger.e("The host couldn't say a line for ${event.id} of kind ${event.kind}", e)
+                    null
+                }
+                if (answer == null) return@let
+                val content = answer.getOrNull() ?: return null
                 return ChatMessage(
                     giftWrapPayloadId = null,
                     messageType = TYPE_GROUP_HOST_SIGNED,
@@ -1899,6 +1949,18 @@ data class ChatMessage(
                 // A member's delivery receipt. It is evidence, recorded by DeliveryEvidence,
                 // and never a line (docs/delivery-receipts.md, R7).
                 mobi.giza.compose.nostr.DeliveryReceipt.KIND -> null
+
+                // A member saying they joined or left the group's call (docs/p2p-group-calls.md,
+                // Phase 7): recorded for the room's "call in progress", never a line. Only one the
+                // group delivered, in the name of the member who sent it.
+                mobi.giza.compose.nostr.call.CallPresence.KIND -> {
+                    if (marmotGroupEventId != null && event.pubKey.equals(authenticatedSender, ignoreCase = true)) {
+                        mobi.giza.compose.nostr.call.CallPresence.parse(event.tags)?.let { notice ->
+                            mobi.giza.compose.calls.CallPresenceStore.shared.record(groupId, authenticatedSender, notice, event.createdAt)
+                        }
+                    }
+                    null
+                }
 
                 // A member's reaction to a message, and NIP-09 reaction retractions.
                 // DeliveryEvidence has already recorded the reaction citation before this runs.

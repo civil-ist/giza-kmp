@@ -1,5 +1,6 @@
 package mobi.giza.compose.database.dao
 
+import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import androidx.room3.Dao
 import androidx.room3.Insert
 import androidx.room3.OnConflictStrategy
@@ -16,21 +17,21 @@ import mobi.giza.compose.database.model.KeyShareMember
  */
 @Dao
 interface KeyShareDao {
-    @Query("SELECT * FROM KeyShareGeneration WHERE dkgSessionId = :dkgSessionId AND generation = :generation")
-    suspend fun getGeneration(dkgSessionId: String, generation: Int): KeyShareGeneration?
+    @Query("SELECT * FROM KeyShareGeneration WHERE dkgSessionId = :dkgSessionId AND userPublicKey = :userPublicKey AND generation = :generation")
+    suspend fun getGeneration(dkgSessionId: String, userPublicKey: HexKey, generation: Int): KeyShareGeneration?
 
     /** The generation the group signs with, by this device's account, or null while that is still 0. */
-    @Query("SELECT * FROM KeyShareGeneration WHERE dkgSessionId = :dkgSessionId AND state = 'ACTIVE' ORDER BY generation DESC LIMIT 1")
-    suspend fun getActive(dkgSessionId: String): KeyShareGeneration?
+    @Query("SELECT * FROM KeyShareGeneration WHERE dkgSessionId = :dkgSessionId AND userPublicKey = :userPublicKey AND state = 'ACTIVE' ORDER BY generation DESC LIMIT 1")
+    suspend fun getActive(dkgSessionId: String, userPublicKey: HexKey): KeyShareGeneration?
 
-    @Query("SELECT * FROM KeyShareGeneration WHERE dkgSessionId = :dkgSessionId ORDER BY generation ASC")
-    suspend fun getGenerations(dkgSessionId: String): List<KeyShareGeneration>
+    @Query("SELECT * FROM KeyShareGeneration WHERE dkgSessionId = :dkgSessionId AND userPublicKey = :userPublicKey ORDER BY generation ASC")
+    suspend fun getGenerations(dkgSessionId: String, userPublicKey: HexKey): List<KeyShareGeneration>
 
-    @Query("SELECT * FROM KeyShareMember WHERE dkgSessionId = :dkgSessionId AND generation = :generation ORDER BY participantId ASC")
-    suspend fun getMembers(dkgSessionId: String, generation: Int): List<KeyShareMember>
+    @Query("SELECT * FROM KeyShareMember WHERE dkgSessionId = :dkgSessionId AND userPublicKey = :userPublicKey AND generation = :generation ORDER BY participantId ASC")
+    suspend fun getMembers(dkgSessionId: String, userPublicKey: HexKey, generation: Int): List<KeyShareMember>
 
-    @Query("SELECT * FROM KeyShareMember WHERE dkgSessionId = :dkgSessionId AND generation = :generation ORDER BY participantId ASC")
-    fun observeMembers(dkgSessionId: String, generation: Int): Flow<List<KeyShareMember>>
+    @Query("SELECT * FROM KeyShareMember WHERE dkgSessionId = :dkgSessionId AND userPublicKey = :userPublicKey AND generation = :generation ORDER BY participantId ASC")
+    fun observeMembers(dkgSessionId: String, userPublicKey: HexKey, generation: Int): Flow<List<KeyShareMember>>
 
     @Upsert
     suspend fun upsert(generation: KeyShareGeneration)

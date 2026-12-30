@@ -503,7 +503,7 @@ class LiveSubscriptionManager(
     @OptIn(FlowPreview::class)
     private suspend fun followConfederations(publicKey: HexKey, keyPair: KeyPair, repository: ConfederationRepository) {
         combine(
-            chatRepository.observeChatRoomListByPublicKey(publicKey).map(::confederationRoomIdsFrom).distinctUntilChanged(),
+            chatRepository.observeChatRoomSummaryListByPublicKey(publicKey).map(::confederationRoomIdsFrom).distinctUntilChanged(),
             repository.observeKnownConfederations(),
         ) { roomIds, confederationIds -> confederationFilters(roomIds, confederationIds) }
             .distinctUntilChanged()
@@ -871,7 +871,7 @@ class LiveSubscriptionManager(
         syncState: ForegroundSyncState,
     ): Unit = coroutineScope {
         combine(
-            chatRepository.observeChatRoomListByPublicKey(publicKey),
+            chatRepository.observeChatRoomSummaryListByPublicKey(publicKey),
             chatRepository.observeDmRelaysForPublicKey(publicKey),
         ) { rooms, dmRelays ->
             MemberProfileSync.unresolvedMemberPublicKeys(rooms, publicKey) to dmRelays

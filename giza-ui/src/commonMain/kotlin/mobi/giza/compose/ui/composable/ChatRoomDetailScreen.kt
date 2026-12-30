@@ -164,6 +164,9 @@ import mobi.giza.compose.resources.every_member_of_this_group_administers_it_the
 import mobi.giza.compose.resources.founding_members_have_no_key_package
 import mobi.giza.compose.resources.founding_members_invited
 import mobi.giza.compose.resources.frost_governed_badge
+import mobi.giza.compose.resources.read_only_signing_device_badge
+import mobi.giza.compose.resources.read_only_signing_device_body
+import mobi.giza.compose.resources.read_only_signing_device_title
 import mobi.giza.compose.resources.group_disbanded
 import mobi.giza.compose.resources.group_messages
 import mobi.giza.compose.resources.groups
@@ -919,6 +922,7 @@ fun ChatRoomDetailScreen(
                             GroupKeyStateSheet(
                                 groupKeyState = groupKeyState,
                                 signedEvent = chatRoomDetailUIState.signedGroupKeyStateEvent,
+                                isReadOnlyDevice = chatRoomDetailUIState.isReadOnlySigningDevice,
                                 onDismiss = { isShowingGroupKeyState = false }
                             )
                         }
@@ -963,7 +967,11 @@ private fun GroupHeaderAndStatus(
     modifier: Modifier = Modifier,
 ) {
     val description = uiState.localChatRoom.chatRoom.description?.takeIf { it.isNotBlank() }
-    val hasBadges = uiState.governance != null || uiState.shares != null || uiState.soleAdminName != null || uiState.isDisbanded
+    val hasBadges = uiState.governance != null ||
+        uiState.shares != null ||
+        uiState.isReadOnlySigningDevice ||
+        uiState.soleAdminName != null ||
+        uiState.isDisbanded
     if (description == null && !hasBadges) return
 
     Column(
@@ -994,6 +1002,13 @@ private fun GroupHeaderAndStatus(
                 uiState.shares?.let { shares ->
                     StatusPill(
                         text = stringResource(Res.string.share_generation, shares.generation),
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (uiState.isReadOnlySigningDevice) {
+                    StatusPill(
+                        text = stringResource(Res.string.read_only_signing_device_badge),
                         containerColor = MaterialTheme.colorScheme.surfaceVariant,
                         contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1388,6 +1403,33 @@ private fun LazyListScope.hubSections(
                         onClick = onShowSigningKey,
                     )
                     needsDivider = true
+                    if (uiState.isReadOnlySigningDevice) {
+                        SectionDivider()
+                        ListItem(
+                            modifier = Modifier.testTag("read_only_signing_device_notice"),
+                            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                            leadingContent = {
+                                Icon(
+                                    imageVector = Icons.Default.Devices,
+                                    contentDescription = Decorative,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            },
+                            headlineContent = {
+                                Text(
+                                    text = stringResource(Res.string.read_only_signing_device_title),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                            },
+                            supportingContent = {
+                                Text(
+                                    text = stringResource(Res.string.read_only_signing_device_body),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            },
+                        )
+                    }
                 }
 
                 uiState.shares?.let { shares ->
@@ -1442,7 +1484,7 @@ private fun LazyListScope.hubSections(
                     needsDivider = true
                 }
 
-                uiState.parentChatRoomId?.let { parentChatRoomId ->
+                uiState.parentChatRoomIds.forEach { parentChatRoomId ->
                     if (needsDivider) SectionDivider()
                     DetailNavRow(
                         icon = Icons.Default.AccountTree,
@@ -2300,10 +2342,15 @@ private fun ResyncMarmotGroupEventsRow(
 private fun GroupKeyStateSheet(
     groupKeyState: GroupKeyState,
     signedEvent: GroupSignedEvent?,
+    isReadOnlyDevice: Boolean = false,
     onDismiss: () -> Unit
 ) {
     ModalBottomSheet(onDismiss = onDismiss) {
-        GroupKeyStateSheetContent(groupKeyState = groupKeyState, signedEvent = signedEvent)
+        GroupKeyStateSheetContent(
+            groupKeyState = groupKeyState,
+            signedEvent = signedEvent,
+            isReadOnlyDevice = isReadOnlyDevice,
+        )
     }
 }
 
@@ -2316,7 +2363,8 @@ private fun GroupKeyStateSheet(
 @Composable
 internal fun GroupKeyStateSheetContent(
     groupKeyState: GroupKeyState,
-    signedEvent: GroupSignedEvent?
+    signedEvent: GroupSignedEvent?,
+    isReadOnlyDevice: Boolean = false,
 ) {
     val clipboardManager = LocalClipboardManager.current
     val notify = rememberNotifier(rememberCoroutineScope())
@@ -2335,6 +2383,22 @@ internal fun GroupKeyStateSheetContent(
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+
+        if (isReadOnlyDevice) {
+            Spacer(modifier = Modifier.height(MaterialTheme.spacing.relatedGap))
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                shape = MaterialTheme.shapes.small,
+            ) {
+                Text(
+                    text = stringResource(Res.string.read_only_signing_device_body),
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(MaterialTheme.spacing.containerPadding),
+                )
+            }
+        }
 
         Spacer(modifier = Modifier.height(MaterialTheme.spacing.sectionGap))
 

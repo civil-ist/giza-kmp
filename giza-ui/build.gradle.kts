@@ -14,6 +14,13 @@ plugins {
     alias(libs.plugins.kotlinPluginSerialization)
 }
 
+
+// The engine's immutable models are stable to this module's composables, so unchanged rows skip
+// (docs/android-performance.md, Phase 3.2).
+composeCompiler {
+    stabilityConfigurationFiles.add(project.layout.projectDirectory.file("compose-stability.conf"))
+}
+
 kotlin {
     compilerOptions {
         freeCompilerArgs.add("-Xexpect-actual-classes")

@@ -38,6 +38,7 @@ import mobi.giza.compose.database.model.ChatRoom
 import mobi.giza.compose.database.model.DkgParticipantMessage
 import mobi.giza.compose.database.model.DkgSession
 import mobi.giza.compose.database.model.GroupKeyState
+import mobi.giza.compose.database.model.GroupKeyStateParent
 import mobi.giza.compose.database.model.GroupSignedEvent
 import mobi.giza.compose.database.model.MarmotGroupEvent
 import mobi.giza.compose.database.model.NostrEvent
@@ -311,6 +312,24 @@ class SubgroupManagerJvmTest {
         assertNotNull(SubgroupManager.record(db, parentRoomId, certificate().also { record(it) }))
     }
 
+    /**
+     * A group cannot be its own subgroup (giza-library.md Phase 9a; Mantra found the same gap). The
+     * certificate is otherwise sound -- signed by the room, its id derived from the key it names --
+     * so nothing but the loop can be what refuses it. Listed, it would put the group under itself in
+     * its own subgroups, and a key state carrying it would make the group its own parent.
+     */
+    @Test
+    fun `a group certifying itself as its own subgroup is refused`(): Unit = runBlocking {
+        seedRoom(parentRoomId)
+
+        val itself = certificate(subgroupMaterial = parentMaterial)
+        record(itself)
+
+        assertNull(SubgroupManager.record(db, parentRoomId, itself))
+        assertTrue(SubgroupManager.subgroupsOf(db, parentRoomId).isEmpty())
+        assertFalse(SubgroupBirthCertificateEvent.certifies(itself, parentRoomId, parentRoomId))
+    }
+
     @Test
     fun `record refuses a certificate that names no subgroup`(): Unit = runBlocking {
         seedRoom(parentRoomId)
@@ -532,7 +551,7 @@ class SubgroupManagerJvmTest {
             )
 
             val proposed = Event.fromJson(
-                assertNotNull(db.frostSigningSessionDao().getItems(session.id).firstOrNull())
+                assertNotNull(db.frostSigningSessionDao().getItems(session.id, session.userPublicKey).firstOrNull())
                     .unsignedEventJson
             )
 
@@ -610,7 +629,7 @@ class SubgroupManagerJvmTest {
 
         assertTrue(refused.exceptionOrNull() is IllegalStateException)
         assertTrue("guarded wallets" in refused.exceptionOrNull()?.message.orEmpty(), "the reason says why")
-        assertTrue(db.frostSigningSessionDao().getSessionsForChatRoom(parentRoomId).isEmpty())
+        assertTrue(db.frostSigningSessionDao().getSessionsForChatRoom(parentRoomId, user).isEmpty())
     }
 
     // ---- fixtures ----------------------------------------------------------
@@ -628,7 +647,7 @@ class SubgroupManagerJvmTest {
             adminPublicKeys = listOf(user, alice, bob),
             name = "Translation team",
         )
-        return Event.fromJson(assertNotNull(db.frostSigningSessionDao().getItems(session.id).firstOrNull()).unsignedEventJson)
+        return Event.fromJson(assertNotNull(db.frostSigningSessionDao().getItems(session.id, session.userPublicKey).firstOrNull()).unsignedEventJson)
     }
 
     /**
@@ -647,7 +666,7 @@ class SubgroupManagerJvmTest {
             path = path,
         ) + extraTags
         val parentCertificate = certificate(subgroupMaterial = parentMaterial, tags = tags, author = strangerMaterial)
-        db.groupKeyStateDao().upsert(
+        db.groupKeyStateDao().replace(
             GroupKeyState(
                 chatRoomId = parentRoomId,
                 dkgSessionId = "parent-ceremony",
@@ -655,9 +674,8 @@ class SubgroupManagerJvmTest {
                 derivationPath = SharedKeyDerivation.formatPath(path),
                 announcedBy = parentRoomId,
                 announcedAt = Instant.fromEpochSeconds(1_700_000_000),
-                parentChatRoomId = grandparentRoomId,
-                birthCertificateJson = parentCertificate.toJson(),
-            )
+            ),
+            listOf(GroupKeyStateParent(parentRoomId, grandparentRoomId, parentCertificate.toJson())),
         )
     }
 
@@ -820,6 +838,7 @@ class SubgroupManagerJvmTest {
                 db.dkgSessionDao().upsert(
                     DkgParticipantMessage(
                         sessionId = "parent-ceremony",
+                        userPublicKey = user,
                         participantPublicKey = member,
                         kind = DkgRitualEvents.HOST_KEY,
                         payload = "0${index + 1}".repeat(33)

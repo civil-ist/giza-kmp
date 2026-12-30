@@ -115,7 +115,7 @@ class GroupStatementDeclineJvmTest {
         )
         members.forEachIndexed { i, member ->
             db.dkgSessionDao().upsert(
-                DkgParticipantMessage(sessionId = ceremonyId, participantPublicKey = member, kind = DkgRitualEvents.HOST_KEY, payload = hostKeys[i])
+                DkgParticipantMessage(sessionId = ceremonyId, userPublicKey = owner, participantPublicKey = member, kind = DkgRitualEvents.HOST_KEY, payload = hostKeys[i])
             )
         }
 
@@ -147,7 +147,7 @@ class GroupStatementDeclineJvmTest {
             tags = emptyArray(),
             content = "A placeholder this build would propose"
         )
-        val placeholder = Event.fromJson(db.frostSigningSessionDao().getItems(session.id).single().unsignedEventJson)
+        val placeholder = Event.fromJson(db.frostSigningSessionDao().getItems(session.id, session.userPublicKey).single().unsignedEventJson)
         val proposal = FrostSigningEvents.encodeProposal(
             listOf(
                 Event(
@@ -181,11 +181,11 @@ class GroupStatementDeclineJvmTest {
     }
 
     private suspend fun assertDeclinedAsUnshowable(sessionId: String, reason: String = GroupStatementRefusal.REASON) {
-        val session = db.frostSigningSessionDao().getSessionById(sessionId)
+        val session = db.frostSigningSessionDao().getSessionById(sessionId, bob)
         assertNotNull(session, "declined, not dropped: the session is filed so the decline can go out")
         assertNotNull(session.signDeclinedAt)
         assertNull(session.signApprovedAt)
-        assertFalse(FrostSigningManager.isAwaitingApproval(session, db.frostSigningSessionDao().getItems(sessionId)), "and nobody is asked")
+        assertFalse(FrostSigningManager.isAwaitingApproval(session, db.frostSigningSessionDao().getItems(sessionId, bob)), "and nobody is asked")
 
         val declines = queued(FrostSigningEvents.DECLINE)
         assertEquals(1, declines.size, "the decline is published, so the group counts it")
@@ -296,7 +296,7 @@ class GroupStatementDeclineJvmTest {
             }
         }
 
-        assertEquals(emptyList(), db.frostSigningSessionDao().getSessionsForChatRoom(roomId), "no session was filed")
+        assertEquals(emptyList(), db.frostSigningSessionDao().getSessionsForChatRoom(roomId, alice), "no session was filed")
         assertEquals(emptyList(), queued(FrostSigningEvents.PROPOSAL), "no proposal went out")
         assertEquals(emptyList(), queued(FrostSigningEvents.NONCE), "and no nonce")
     }
@@ -327,19 +327,19 @@ class GroupStatementDeclineJvmTest {
         )
         db.frostSigningSessionDao().upsert(session)
         db.frostSigningSessionDao().upsertItems(
-            listOf(FrostSigningItem(sessionId = session.id, itemIndex = 0, unsignedEventJson = blank.toJson(), eventId = blank.id, nonceRandom = "f".repeat(64)))
+            listOf(FrostSigningItem(sessionId = session.id, userPublicKey = bob, itemIndex = 0, unsignedEventJson = blank.toJson(), eventId = blank.id, nonceRandom = "f".repeat(64)))
         )
 
-        FrostSigningManager.approve(db, room, session.id)
+        FrostSigningManager.approve(db, room, session.id, bob)
 
         assertDeclinedAsUnshowable(session.id)
     }
 
     private suspend fun assertAsked(sessionId: String) {
-        val session = db.frostSigningSessionDao().getSessionById(sessionId)
+        val session = db.frostSigningSessionDao().getSessionById(sessionId, bob)
         assertNotNull(session)
         assertNull(session.signDeclinedAt)
-        assertTrue(FrostSigningManager.isAwaitingApproval(session, db.frostSigningSessionDao().getItems(sessionId)))
+        assertTrue(FrostSigningManager.isAwaitingApproval(session, db.frostSigningSessionDao().getItems(sessionId, bob)))
         assertEquals(emptyList(), queued(FrostSigningEvents.DECLINE))
     }
 }

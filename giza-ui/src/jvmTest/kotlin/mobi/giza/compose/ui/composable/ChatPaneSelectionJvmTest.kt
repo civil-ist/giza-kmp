@@ -175,6 +175,7 @@ class ChatPaneSelectionJvmTest {
             marmotInnerEventId = null,
             chatRoomId = room.chatRoom.id,
             content = content,
+            createdAt = kotlin.time.Clock.System.now(),
         ),
         profile = profile.profile,
     )
@@ -199,6 +200,8 @@ class ChatPaneSelectionJvmTest {
      * cancellation is something the test can see.
      */
     private val TwoRooms = object : ChatRepository by ChatRepository.NO_OP_CHAT_REPOSITORY {
+        override suspend fun observeChatRoomSummaryListByPublicKey(publicKey: String): Flow<List<LocalChatRoom>> = observeChatRoomListByPublicKey(publicKey)
+
         override suspend fun observeChatRoomListByPublicKey(
             publicKey: String,
         ): Flow<List<LocalChatRoom>> = flowOf(listOf(alpha, beta))
@@ -208,6 +211,7 @@ class ChatPaneSelectionJvmTest {
 
         override suspend fun observeChatMessageListByChatRoomId(
             chatRoomId: String,
+            limit: Int,
         ): Flow<List<LocalChatMessage>> = flow {
             listening += chatRoomId
             emit(

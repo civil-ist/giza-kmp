@@ -20,6 +20,9 @@ import mobi.giza.compose.database.model.intermdiate.LocalChatMessage
 import mobi.giza.compose.ui.theme.GizaTheme
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Instant
 
 /**
  * UI tests for [MessageInfoSheetContent] verifying **Send again** visibility/clicks for
@@ -31,6 +34,7 @@ class MessageInfoSheetJvmTest {
     private val alice = "a".repeat(64)
     private val aliceWrap = "1".repeat(64)
     private val roomId = "r".repeat(64)
+    private val sentAt = Instant.fromEpochSeconds(1_800_000_000)
 
     private fun baseMessage(
         requests: List<BroadcastNostrEventRequest>,
@@ -42,16 +46,21 @@ class MessageInfoSheetJvmTest {
                 wrapNostrEventId = aliceWrap,
             ),
         ),
+        isUserMessage: Boolean = true,
+        createdAt: Instant = sentAt,
+        savedAt: Instant = createdAt,
     ) = LocalChatMessage(
         chatMessage = ChatMessage(
             id = 1L,
             senderPublicKey = sender,
-            isUserMessage = true,
+            isUserMessage = isUserMessage,
             giftWrapPayloadId = "p".repeat(64),
             marmotGroupEventId = null,
             marmotInnerEventId = null,
             chatRoomId = roomId,
             content = "hello",
+            createdAt = createdAt,
+            savedAt = savedAt,
         ),
         profile = null,
         broadcastNostrEventReceipts = receipts,
@@ -90,6 +99,50 @@ class MessageInfoSheetJvmTest {
             onAllNodesWithText("Not sent").onFirst().assertExists()
             onNodeWithText("Send again").assertExists().performClick()
             assertEquals(1, sendAgainClicks)
+        }
+
+    /** docs/message-timestamps.md, Phase 4: somebody else's message, heard late, says when it arrived. */
+    @Test
+    fun `a received message that arrived late says when, and shows no delivery`() =
+        runDesktopComposeUiTest(width = 500, height = 700) {
+            val late = baseMessage(
+                requests = emptyList(),
+                recipients = emptyList(),
+                isUserMessage = false,
+                savedAt = sentAt + 3.hours,
+            )
+
+            setHostedContent {
+                GizaTheme {
+                    Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                        MessageInfoSheetContent(message = late, nameFor = { "Alice" }, onSendAgain = {})
+                    }
+                }
+            }
+
+            waitForIdle()
+            onNodeWithText("Sent ", substring = true).assertExists()
+            onNodeWithText("Received ", substring = true).assertExists()
+            onNodeWithText("Recipients").assertDoesNotExist()
+            onNodeWithText("Send again").assertDoesNotExist()
+        }
+
+    @Test
+    fun `a message that arrived within the minute says only when it was sent`() =
+        runDesktopComposeUiTest(width = 500, height = 700) {
+            val onTime = baseMessage(requests = emptyList(), recipients = emptyList(), isUserMessage = false, savedAt = sentAt + 60.seconds)
+
+            setHostedContent {
+                GizaTheme {
+                    Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                        MessageInfoSheetContent(message = onTime, nameFor = { "Alice" }, onSendAgain = {})
+                    }
+                }
+            }
+
+            waitForIdle()
+            onNodeWithText("Sent ", substring = true).assertExists()
+            onNodeWithText("Received ", substring = true).assertDoesNotExist()
         }
 
     @Test

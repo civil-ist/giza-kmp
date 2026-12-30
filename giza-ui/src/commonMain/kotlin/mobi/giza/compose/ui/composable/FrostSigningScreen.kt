@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -74,10 +75,29 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import mobi.giza.compose.resources.asked_again_to_sign
 import mobi.giza.compose.resources.declined_to_sign
+import mobi.giza.compose.resources.device_auth_confirm_remote_subtitle
+import mobi.giza.compose.resources.device_auth_confirm_remote_title
+import mobi.giza.compose.resources.device_remote_signing_status_approved
+import mobi.giza.compose.resources.device_remote_signing_status_awaiting_confirm
+import mobi.giza.compose.resources.device_remote_signing_status_declined
+import mobi.giza.compose.resources.device_remote_signing_status_expired
+import mobi.giza.compose.resources.device_remote_signing_status_offline
+import mobi.giza.compose.resources.device_remote_signing_status_rejected
+import mobi.giza.compose.resources.device_remote_signing_status_sent
 import mobi.giza.compose.resources.don_t_sign
 import mobi.giza.compose.resources.events_signed_together
 import mobi.giza.compose.resources.everyone_has_answered_this_session
 import mobi.giza.compose.resources.everyone_has_signed_this_session
+import mobi.giza.compose.resources.frost_anchor_confirm_remote_approve
+import mobi.giza.compose.resources.frost_anchor_confirm_remote_decline
+import mobi.giza.compose.resources.frost_anchor_pending_approve_body
+import mobi.giza.compose.resources.frost_anchor_pending_decline_body
+import mobi.giza.compose.resources.frost_anchor_pending_request_title
+import mobi.giza.compose.resources.frost_anchor_reject_remote_request
+import mobi.giza.compose.resources.frost_remote_action_failed
+import mobi.giza.compose.resources.frost_remote_approve_via_anchor
+import mobi.giza.compose.resources.frost_remote_custody_held_on
+import mobi.giza.compose.resources.frost_remote_decline_via_anchor
 import mobi.giza.compose.resources.has_not_taken_part_yet
 import mobi.giza.compose.resources.members
 import mobi.giza.compose.resources.members_have_not_answered
@@ -124,9 +144,12 @@ import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.database.model.types.FrostSigningStage
 import mobi.giza.compose.database.model.types.FrostSigningSubject
 import mobi.giza.compose.managers.FrostSigningManager
+import mobi.giza.compose.managers.RemoteFrostSigningDecision
+import mobi.giza.compose.managers.RemoteFrostSigningStatus
 import mobi.giza.compose.repository.ChatRepository
 import mobi.giza.compose.repository.ConfederationRepository
 import mobi.giza.compose.repository.FrostSigningRepository
+import mobi.giza.compose.security.LocalDeviceAuthorizer
 import mobi.giza.compose.text.ProposedEvent
 import mobi.giza.compose.ui.composable.widgets.Decorative
 import mobi.giza.compose.ui.composable.widgets.LocalSnackbarHostState
@@ -138,6 +161,7 @@ import mobi.giza.compose.ui.theme.ConformancePreviews
 import mobi.giza.compose.ui.theme.readableContent
 import mobi.giza.compose.ui.theme.spacing
 import mobi.giza.compose.ui.view.model.FrostSigningViewModel
+import mobi.giza.compose.ui.view.state.DeviceGroupGateway
 import mobi.giza.compose.ui.view.state.FrostSigningUIState
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.marmot.groups.currentGroupState
@@ -166,6 +190,8 @@ fun FrostSigningScreen(
     chatRepository: ChatRepository,
     frostSigningRepository: FrostSigningRepository,
     confederationRepository: ConfederationRepository,
+    deviceGroupGateway: DeviceGroupGateway? = null,
+    authorizer: LocalDeviceAuthorizer? = null,
     onNavigateBack: () -> Unit,
 ) {
     val frostSigningViewModel: FrostSigningViewModel = viewModel(
@@ -177,6 +203,7 @@ fun FrostSigningScreen(
             chatRepository = chatRepository,
             frostSigningRepository = frostSigningRepository,
             confederationRepository = confederationRepository,
+            deviceGroupGateway = deviceGroupGateway,
         )
     )
 
@@ -492,37 +519,252 @@ fun FrostSigningScreen(
                             )
                         }
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.space125),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Button(
-                                enabled = readable && seenEverything && allRequiredRawVisible &&
-                                    !frostSigningViewModel.isActionPending.value,
-                                onClick = { frostSigningViewModel.approve(onNavigateBack) },
-                                modifier = Modifier.testTag(UiTestTags.FROST_APPROVE_BUTTON),
-                            ) {
-                                Icon(Icons.Default.Draw, contentDescription = Decorative)
-                                Spacer(modifier = Modifier.width(MaterialTheme.spacing.space125))
-                                Text(stringResource(Res.string.sign))
-                            }
-
-                            // Declining stays available whatever the screen could
-                            // not show. A member who cannot check what they are
-                            // being asked to sign should still be able to say no,
-                            // and saying nothing is indistinguishable from a phone
-                            // in a pocket -- which leaves the group waiting.
-                            TextButton(
-                                colors = ButtonDefaults.textButtonColors(
-                                    contentColor = MaterialTheme.colorScheme.error
+                        val remoteFailureMessage = stringResource(Res.string.frost_remote_action_failed)
+                        val pendingRemoteRequest = state.pendingAnchorRemoteRequest
+                        if (pendingRemoteRequest != null) {
+                            val confirmAuthTitle = stringResource(Res.string.device_auth_confirm_remote_title)
+                            val confirmAuthSubtitle = stringResource(
+                                Res.string.device_auth_confirm_remote_subtitle,
+                                pendingRemoteRequest.senderLabel,
+                            )
+                            val isRemoteApprove = pendingRemoteRequest.decision == RemoteFrostSigningDecision.APPROVE
+                            val canConfirmRemote = authorizer != null &&
+                                !frostSigningViewModel.isActionPending.value &&
+                                (!isRemoteApprove || (readable && seenEverything && allRequiredRawVisible))
+                            Card(
+                                colors = CardDefaults.cardColors(
+                                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
                                 ),
-                                enabled = !frostSigningViewModel.isActionPending.value,
-                                onClick = { frostSigningViewModel.decline(onNavigateBack) },
-                                modifier = Modifier.testTag(UiTestTags.FROST_DECLINE_BUTTON),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag(UiTestTags.FROST_ANCHOR_PENDING_REMOTE_CARD),
                             ) {
-                                Text(stringResource(Res.string.don_t_sign))
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(MaterialTheme.spacing.containerPadding),
+                                    verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.itemGap),
+                                ) {
+                                    Text(
+                                        text = stringResource(Res.string.frost_anchor_pending_request_title),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    )
+                                    Text(
+                                        text = if (isRemoteApprove) {
+                                            stringResource(
+                                                Res.string.frost_anchor_pending_approve_body,
+                                                pendingRemoteRequest.senderLabel,
+                                            )
+                                        } else {
+                                            stringResource(
+                                                Res.string.frost_anchor_pending_decline_body,
+                                                pendingRemoteRequest.senderLabel,
+                                            )
+                                        },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    )
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.itemGap),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Button(
+                                            enabled = canConfirmRemote,
+                                            onClick = {
+                                                frostSigningViewModel.confirmPendingRemoteRequest(
+                                                    requestId = pendingRemoteRequest.requestId,
+                                                    authorizer = authorizer,
+                                                    authTitle = confirmAuthTitle,
+                                                    authSubtitle = confirmAuthSubtitle,
+                                                    failureMessage = remoteFailureMessage,
+                                                    onResult = { ok -> if (ok) onNavigateBack() },
+                                                )
+                                            },
+                                            modifier = Modifier.testTag(UiTestTags.FROST_ANCHOR_CONFIRM_REMOTE_BUTTON),
+                                        ) {
+                                            Text(
+                                                text = if (isRemoteApprove) {
+                                                    stringResource(Res.string.frost_anchor_confirm_remote_approve)
+                                                } else {
+                                                    stringResource(Res.string.frost_anchor_confirm_remote_decline)
+                                                },
+                                            )
+                                        }
+                                        OutlinedButton(
+                                            enabled = !frostSigningViewModel.isActionPending.value,
+                                            onClick = {
+                                                frostSigningViewModel.rejectPendingRemoteRequest(
+                                                    requestId = pendingRemoteRequest.requestId,
+                                                    failureMessage = remoteFailureMessage,
+                                                )
+                                            },
+                                            modifier = Modifier.testTag(UiTestTags.FROST_ANCHOR_REJECT_REMOTE_BUTTON),
+                                        ) {
+                                            Text(stringResource(Res.string.frost_anchor_reject_remote_request))
+                                        }
+                                    }
+                                }
                             }
+                        }
+
+                        val remoteCustodian = state.remoteCustodianLabel
+                        if (remoteCustodian != null) {
+                            val outbound = state.outboundRemoteSigningRequest
+                            val canSubmitRemote = outbound == null || (
+                                outbound.status.isTerminal &&
+                                    outbound.status != RemoteFrostSigningStatus.EXECUTED_APPROVED &&
+                                    outbound.status != RemoteFrostSigningStatus.EXECUTED_DECLINED
+                                )
+                            Card(
+                                colors = CardDefaults.cardColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag(UiTestTags.FROST_REMOTE_SIGNING_CARD),
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(MaterialTheme.spacing.containerPadding),
+                                    verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.itemGap),
+                                ) {
+                                    Text(
+                                        text = stringResource(Res.string.frost_remote_custody_held_on, remoteCustodian),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                    )
+                                    if (outbound != null) {
+                                        val statusLabel = when (outbound.status) {
+                                            RemoteFrostSigningStatus.SENT_AWAITING_ANCHOR -> stringResource(
+                                                Res.string.device_remote_signing_status_sent,
+                                                outbound.targetDeviceLabel,
+                                            )
+                                            RemoteFrostSigningStatus.ANCHOR_OFFLINE -> stringResource(
+                                                Res.string.device_remote_signing_status_offline,
+                                                outbound.targetDeviceLabel,
+                                            )
+                                            RemoteFrostSigningStatus.AWAITING_ANCHOR_CONFIRMATION -> stringResource(
+                                                Res.string.device_remote_signing_status_awaiting_confirm,
+                                                outbound.targetDeviceLabel,
+                                            )
+                                            RemoteFrostSigningStatus.EXECUTED_APPROVED -> stringResource(
+                                                Res.string.device_remote_signing_status_approved,
+                                                outbound.targetDeviceLabel,
+                                            )
+                                            RemoteFrostSigningStatus.EXECUTED_DECLINED -> stringResource(
+                                                Res.string.device_remote_signing_status_declined,
+                                                outbound.targetDeviceLabel,
+                                            )
+                                            RemoteFrostSigningStatus.REJECTED_EXPIRED,
+                                            RemoteFrostSigningStatus.EXPIRED -> stringResource(
+                                                Res.string.device_remote_signing_status_expired,
+                                                outbound.targetDeviceLabel,
+                                            )
+                                            RemoteFrostSigningStatus.REJECTED_POLICY,
+                                            RemoteFrostSigningStatus.REJECTED_BY_ANCHOR_USER,
+                                            RemoteFrostSigningStatus.REJECTED_UNTRUSTED_SENDER,
+                                            RemoteFrostSigningStatus.REJECTED_UNKNOWN_SESSION,
+                                            RemoteFrostSigningStatus.REJECTED_NOT_CUSTODIAN,
+                                            RemoteFrostSigningStatus.REJECTED_DIGEST_MISMATCH,
+                                            RemoteFrostSigningStatus.REJECTED_ALREADY_DECIDED,
+                                            RemoteFrostSigningStatus.REJECTED_REPLAY -> stringResource(
+                                                Res.string.device_remote_signing_status_rejected,
+                                                outbound.targetDeviceLabel,
+                                            )
+                                        }
+                                        Text(
+                                            text = statusLabel,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.primary,
+                                        )
+                                        outbound.statusDetail?.takeIf { it.isNotBlank() }?.let { detail ->
+                                            Text(
+                                                text = detail,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.space125),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Button(
+                                            enabled = readable && seenEverything && allRequiredRawVisible &&
+                                                canSubmitRemote && !frostSigningViewModel.isActionPending.value,
+                                            onClick = {
+                                                frostSigningViewModel.requestRemoteDecision(
+                                                    decision = RemoteFrostSigningDecision.APPROVE,
+                                                    failureMessage = remoteFailureMessage,
+                                                )
+                                            },
+                                            modifier = Modifier.testTag(UiTestTags.FROST_REMOTE_APPROVE_BUTTON),
+                                        ) {
+                                            Icon(Icons.Default.Draw, contentDescription = Decorative)
+                                            Spacer(modifier = Modifier.width(MaterialTheme.spacing.space125))
+                                            Text(stringResource(Res.string.frost_remote_approve_via_anchor, remoteCustodian))
+                                        }
+                                        TextButton(
+                                            colors = ButtonDefaults.textButtonColors(
+                                                contentColor = MaterialTheme.colorScheme.error,
+                                            ),
+                                            enabled = canSubmitRemote && !frostSigningViewModel.isActionPending.value,
+                                            onClick = {
+                                                frostSigningViewModel.requestRemoteDecision(
+                                                    decision = RemoteFrostSigningDecision.DECLINE,
+                                                    failureMessage = remoteFailureMessage,
+                                                )
+                                            },
+                                            modifier = Modifier.testTag(UiTestTags.FROST_REMOTE_DECLINE_BUTTON),
+                                        ) {
+                                            Text(stringResource(Res.string.frost_remote_decline_via_anchor, remoteCustodian))
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.space125),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Button(
+                                    enabled = readable && seenEverything && allRequiredRawVisible &&
+                                        !frostSigningViewModel.isActionPending.value,
+                                    onClick = { frostSigningViewModel.approve(onNavigateBack) },
+                                    modifier = Modifier.testTag(UiTestTags.FROST_APPROVE_BUTTON),
+                                ) {
+                                    Icon(Icons.Default.Draw, contentDescription = Decorative)
+                                    Spacer(modifier = Modifier.width(MaterialTheme.spacing.space125))
+                                    Text(stringResource(Res.string.sign))
+                                }
+
+                                // Declining stays available whatever the screen could
+                                // not show. A member who cannot check what they are
+                                // being asked to sign should still be able to say no,
+                                // and saying nothing is indistinguishable from a phone
+                                // in a pocket -- which leaves the group waiting.
+                                TextButton(
+                                    colors = ButtonDefaults.textButtonColors(
+                                        contentColor = MaterialTheme.colorScheme.error
+                                    ),
+                                    enabled = !frostSigningViewModel.isActionPending.value,
+                                    onClick = { frostSigningViewModel.decline(onNavigateBack) },
+                                    modifier = Modifier.testTag(UiTestTags.FROST_DECLINE_BUTTON),
+                                ) {
+                                    Text(stringResource(Res.string.don_t_sign))
+                                }
+                            }
+                        }
+
+                        state.remoteActionFeedback?.takeIf { it.isNotBlank() }?.let { feedback ->
+                            Text(
+                                text = feedback,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
                         }
                     }
                 }

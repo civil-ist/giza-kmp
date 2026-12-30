@@ -104,8 +104,8 @@ class ShareGenerationsJvmTest {
 
     private inner class Device(val publicKey: HexKey, val db: GizaDatabase, val room: LocalChatRoom) {
         val received = mutableSetOf<String>()
-        suspend fun session(id: String) = db.frostSigningSessionDao().getSessionById(id)
-        suspend fun key() = db.dkgSessionDao().getSessionById(ceremonyId)!!
+        suspend fun session(id: String) = db.frostSigningSessionDao().getSessionById(id, publicKey)
+        suspend fun key() = db.dkgSessionDao().getSessionById(ceremonyId, publicKey)!!
     }
 
     private suspend fun device(index: Int): Device {
@@ -148,7 +148,7 @@ class ShareGenerationsJvmTest {
         )
         members.forEachIndexed { i, member ->
             db.dkgSessionDao().upsert(
-                DkgParticipantMessage(sessionId = ceremonyId, participantPublicKey = member, kind = DkgRitualEvents.HOST_KEY, payload = hostKeys[i])
+                DkgParticipantMessage(sessionId = ceremonyId, userPublicKey = publicKey, participantPublicKey = member, kind = DkgRitualEvents.HOST_KEY, payload = hostKeys[i])
             )
         }
 
@@ -169,6 +169,7 @@ class ShareGenerationsJvmTest {
         device.db.keyShareDao().upsert(
             KeyShareGeneration(
                 dkgSessionId = ceremonyId,
+                userPublicKey = device.publicKey,
                 generation = 1,
                 secretShare = refreshedSecretShares[index].value.toHex().takeIf { index !in withheld },
                 publicShares = refreshedPublicShares.joinToString(",") { it.value.toHex() },
@@ -179,6 +180,7 @@ class ShareGenerationsJvmTest {
             members.mapIndexed { i, member ->
                 KeyShareMember(
                     dkgSessionId = ceremonyId,
+                    userPublicKey = device.publicKey,
                     generation = 1,
                     participantId = i,
                     memberPublicKey = member,
@@ -292,12 +294,12 @@ class ShareGenerationsJvmTest {
 
         pump(alice, bob)
         assertEquals(1, bob.session(session.id)?.generation)
-        FrostSigningManager.approve(bob.db, bob.room, session.id)
+        FrostSigningManager.approve(bob.db, bob.room, session.id, bob.publicKey)
         pump(alice, bob)
 
         listOf(alice, bob).forEach { device ->
             assertEquals(FrostSigningStage.COMPLETE, device.session(session.id)?.stage)
-            val item = device.db.frostSigningSessionDao().getItems(session.id).single()
+            val item = device.db.frostSigningSessionDao().getItems(session.id, device.publicKey).single()
             assertTrue(
                 Nip01Crypto.verify(
                     signature = assertNotNull(item.signature).hexToByteArray(),
@@ -329,7 +331,7 @@ class ShareGenerationsJvmTest {
         val decline = outbox(bob).single { it.kind == FrostSigningEvents.DECLINE }
         assertEquals(FrostSigningManager.GENERATION_REFUSAL, decline.content)
         assertNotNull(
-            alice.db.frostSigningSessionDao().getMessage(session.id, FrostSigningEvents.DECLINE, bob.publicKey),
+            alice.db.frostSigningSessionDao().getMessage(session.id, alice.publicKey, FrostSigningEvents.DECLINE, bob.publicKey),
             "and Alice's device counts it"
         )
     }
@@ -353,7 +355,7 @@ class ShareGenerationsJvmTest {
         assertEquals(1, onCarol.generation)
         assertNull(onCarol.secretShare)
         assertEquals(false, ShareGenerations.canSign(carol.db, carol.key()))
-        assertNull(FrostSigningManager.completedKey(carol.db, adminRoomId), "Carol's device must offer nothing it would fail at")
+        assertNull(FrostSigningManager.completedKey(carol.db, adminRoomId, carol.publicKey), "Carol's device must offer nothing it would fail at")
 
         val session = propose(alice)
         pump(alice, carol)
@@ -377,6 +379,7 @@ class ShareGenerationsJvmTest {
         alice.db.keyShareDao().upsert(
             KeyShareGeneration(
                 dkgSessionId = ceremonyId,
+                userPublicKey = alice.publicKey,
                 generation = 1,
                 secretShare = refreshedSecretShares[0].value.toHex(),
                 publicShares = refreshedPublicShares.joinToString(",") { it.value.toHex() },
@@ -385,9 +388,9 @@ class ShareGenerationsJvmTest {
         )
         alice.db.keyShareDao().upsert(
             listOf(
-                KeyShareMember(ceremonyId, 1, 0, members[0], hostKeys[0], ShareStanding.LIVE),
-                KeyShareMember(ceremonyId, 1, 1, members[1], hostKeys[1], ShareStanding.LIVE),
-                KeyShareMember(ceremonyId, 1, 2, members[2], hostKeys[2], ShareStanding.RETIRED),
+                KeyShareMember(ceremonyId, alice.publicKey, 1, 0, members[0], hostKeys[0], ShareStanding.LIVE),
+                KeyShareMember(ceremonyId, alice.publicKey, 1, 1, members[1], hostKeys[1], ShareStanding.LIVE),
+                KeyShareMember(ceremonyId, alice.publicKey, 1, 2, members[2], hostKeys[2], ShareStanding.RETIRED),
             )
         )
 
@@ -440,7 +443,7 @@ class ShareGenerationsJvmTest {
         )
         FrostSigningManager.processSigningPayload(alice.db, alice.room, forgedDecline, alice.publicKey)
         assertNull(
-            alice.db.frostSigningSessionDao().getMessage(sessionId, FrostSigningEvents.DECLINE, carol),
+            alice.db.frostSigningSessionDao().getMessage(sessionId, alice.publicKey, FrostSigningEvents.DECLINE, carol),
             "Retired member in pending generation must not have DECLINE recorded",
         )
         assertEquals(FrostSigningStage.COLLECTING_NONCES, alice.session(sessionId)?.stage)

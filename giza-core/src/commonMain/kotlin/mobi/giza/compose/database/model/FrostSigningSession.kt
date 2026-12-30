@@ -5,7 +5,6 @@ import mobi.giza.compose.database.model.types.FrostSigningSubject
 import androidx.room3.Entity
 import androidx.room3.ForeignKey
 import androidx.room3.Index
-import androidx.room3.PrimaryKey
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import kotlin.time.Clock
 import kotlin.time.Instant
@@ -59,6 +58,9 @@ import mobi.giza.compose.managers.SharedKeyDerivation
  *    ignored, not honoured.
  */
 @Entity(
+    // One row per profile taking part (docs/two-profiles-in-one-group.md, D3): the id is the
+    // proposer's, carried on the wire, so it is the same for two profiles on one phone.
+    primaryKeys = ["id", "userPublicKey"],
     foreignKeys = [
         ForeignKey(
             entity = ChatRoom::class,
@@ -74,7 +76,6 @@ import mobi.giza.compose.managers.SharedKeyDerivation
 )
 data class FrostSigningSession(
     /** Minted by the proposer, carried on every message as `frost_session`. */
-    @PrimaryKey
     val id: String,
 
     val chatRoomId: String,
@@ -82,7 +83,7 @@ data class FrostSigningSession(
     /** The member who proposed the signature, who also aggregates for it. */
     val coordinatorPublicKey: HexKey,
 
-    /** Whose device this row belongs to, for multi-account support. */
+    /** Whose profile this row is, and the other half of the key: every read by [id] names it. */
     val userPublicKey: HexKey,
 
     /** The ceremony whose key this signs with — a group may hold more than one. */

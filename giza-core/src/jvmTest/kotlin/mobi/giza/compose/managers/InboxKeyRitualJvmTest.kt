@@ -143,7 +143,7 @@ class InboxKeyRitualJvmTest {
             )
         }
         val ceremonyOnBob = assertNotNull(bob.db.inboxKeyDao().getLatestCeremony(harness.roomId, bob.publicKey))
-        assertNotNull(bob.db.inboxKeyDao().getMessage(ceremonyOnBob.id, alice.publicKey, InboxKeyRitualEvents.HOST_KEY))
+        assertNotNull(bob.db.inboxKeyDao().getMessage(ceremonyOnBob.id, bob.publicKey, alice.publicKey, InboxKeyRitualEvents.HOST_KEY))
 
         harness.pump()
         assertEquals(alice.keys().single().publicKey, bob.keys().single().publicKey)
@@ -155,8 +155,8 @@ class InboxKeyRitualJvmTest {
         val ceremony = InboxKeyRitualManager.propose(alice.db, alice.room(), alice.publicKey, alice.secret)
         harness.pump(except = setOf(carol))
 
-        assertTrue(!InboxKeyRitualManager.abandon(dineo.db, dineo.room(), ceremony.id), "a member who is not in it cannot end it")
-        assertTrue(InboxKeyRitualManager.abandon(bob.db, bob.room(), ceremony.id))
+        assertTrue(!InboxKeyRitualManager.abandon(dineo.db, dineo.room(), ceremony.id, dineo.publicKey), "a member who is not in it cannot end it")
+        assertTrue(InboxKeyRitualManager.abandon(bob.db, bob.room(), ceremony.id, bob.publicKey))
         harness.pump()
 
         listOf(alice, bob, carol, dineo).forEach {
@@ -220,7 +220,7 @@ class InboxKeyRitualJvmTest {
 
         assertNull(bob.ceremony(ceremony.id))
         assertEquals(emptyList(), bob.keys())
-        assertEquals(emptyList(), bob.db.inboxKeyDao().getMessages(ceremony.id))
+        assertEquals(emptyList(), bob.db.inboxKeyDao().getMessages(ceremony.id, bob.publicKey))
     }
 
     @Test
@@ -275,12 +275,12 @@ class InboxKeyRitualJvmTest {
         )
         FrostSigningManager.processSigningPayload(carol.db, carol.room(), frostProposalEvent, carol.publicKey)
         val sessionId = assertNotNull(FrostSigningEvents.parseSessionId(frostProposalEvent.tags))
-        val session = assertNotNull(carol.db.frostSigningSessionDao().getSessionById(sessionId))
+        val session = assertNotNull(carol.db.frostSigningSessionDao().getSessionById(sessionId, carol.publicKey))
         assertNull(session.approvalRequestedAt)
 
         // Cold resume while still running keeps Pending safely.
-        FrostSigningManager.resumeAnswered(carol.db, carol.room())
-        assertNull(assertNotNull(carol.db.frostSigningSessionDao().getSessionById(session.id)).approvalRequestedAt)
+        FrostSigningManager.resumeAnswered(carol.db, carol.room(), carol.publicKey)
+        assertNull(assertNotNull(carol.db.frostSigningSessionDao().getSessionById(session.id, carol.publicKey)).approvalRequestedAt)
 
         // Delivering CERTIFICATE to watcher Carol marks ceremony COMPLETE AND immediately makes the pending announcement actionable.
         carol.db.marmotInnerEventDao().upsert(certRow.copy())
@@ -290,13 +290,13 @@ class InboxKeyRitualJvmTest {
             carol.publicKey, carol.secret,
         )
         assertEquals(InboxKeyCeremonyStage.COMPLETE, carol.ceremony(ceremony.id)?.stage)
-        val actionable = assertNotNull(carol.db.frostSigningSessionDao().getSessionById(session.id))
+        val actionable = assertNotNull(carol.db.frostSigningSessionDao().getSessionById(session.id, carol.publicKey))
         assertNotNull(actionable.approvalRequestedAt)
 
         // Also verify cold resume recovers a never-requested session (approvalRequestedAt == null) once watched key is COMPLETE.
         carol.db.frostSigningSessionDao().upsert(actionable.copy(approvalRequestedAt = null))
-        FrostSigningManager.resumeAnswered(carol.db, carol.room())
-        val recovered = assertNotNull(carol.db.frostSigningSessionDao().getSessionById(session.id))
+        FrostSigningManager.resumeAnswered(carol.db, carol.room(), carol.publicKey)
+        val recovered = assertNotNull(carol.db.frostSigningSessionDao().getSessionById(session.id, carol.publicKey))
         assertNotNull(recovered.approvalRequestedAt)
         assertEquals(FrostSigningStage.COLLECTING_NONCES, recovered.stage)
     }

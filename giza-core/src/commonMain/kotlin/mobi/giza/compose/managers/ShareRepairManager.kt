@@ -21,6 +21,7 @@ import fr.acinq.bitcoin.crypto.frost.ReducedShareAggregation
 import kotlin.time.Clock
 import kotlin.time.Instant
 import kotlinx.coroutines.CancellationException
+import mobi.giza.compose.nostr.MessageTime
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.model.ChatMessage
 import mobi.giza.compose.database.model.DkgSession
@@ -75,6 +76,16 @@ object ShareRepairManager {
         targetId: Int? = null,
         nParticipants: Int? = null,
     ): ShareRepairSession {
+        val sessionId = RandomInstance.bytes(32).toHex()
+        val leadership = DeviceCeremonyLeadership.pinShareRepairTargetLeaderIfUnset(
+            database = database,
+            userPublicKey = userPublicKey,
+            key = key,
+            repairSessionId = sessionId,
+        )
+        if (!leadership.isLeader) {
+            throw IllegalStateException((leadership as CeremonyLeadership.Passive).passiveMessage())
+        }
         if (nParticipants == null) {
             return requestRepairLocked(
                 database = database,
@@ -84,6 +95,7 @@ object ShareRepairManager {
                 key = key,
                 targetId = targetId,
                 nParticipants = null,
+                sessionId = sessionId,
             )
         }
         PromotionManager.ensureAdminsReady(database)
@@ -100,6 +112,7 @@ object ShareRepairManager {
                     key = key,
                     targetId = targetId,
                     nParticipants = nParticipants,
+                    sessionId = sessionId,
                 )
             }
         }
@@ -113,19 +126,43 @@ object ShareRepairManager {
         key: DkgSession,
         targetId: Int? = null,
         nParticipants: Int? = null,
+        sessionId: HexKey,
     ): ShareRepairSession {
+        val leadership = DeviceCeremonyLeadership.resolveForShareRepairTarget(
+            database = database,
+            userPublicKey = userPublicKey,
+            key = key,
+            repairSessionId = sessionId,
+        )
+        if (!leadership.isLeader) {
+            throw IllegalStateException((leadership as CeremonyLeadership.Passive).passiveMessage())
+        }
+        check(DeviceCeremonyLeadership.hasOwnSessionPin(database, userPublicKey, sessionId)) {
+            "Repair session $sessionId must be durably pinned before emitting REQUEST"
+        }
         require(key.stage == DkgRitualStage.COMPLETE) { "Ceremony ${key.id} has not produced a key" }
         val shares = ShareGenerations.active(database, key)
         val id = targetId ?: shares.roster.firstOrNull { it.memberPublicKey == userPublicKey }?.participantId
             ?: throw IllegalStateException("This identity holds no id in the key; name the id to be repaired")
         val entry = shares.roster.firstOrNull { it.participantId == id } ?: throw IllegalStateException("Id $id is not in the key")
-        check(entry.standing == ShareStanding.STALE) { "Id $id is ${entry.standing.name.lowercase()}, and only a stale id is repaired" }
-        val helpers = shares.roster.filter { it.standing == ShareStanding.LIVE }.map { it.participantId }.sorted().take(key.threshold)
+        val isOwnMissingLiveShare = targetId == null &&
+            entry.standing == ShareStanding.LIVE &&
+            entry.memberPublicKey.equals(userPublicKey, ignoreCase = true) &&
+            shares.secretShare == null &&
+            DeviceCeremonyLeadership.hasNoOtherEligibleCustodianFor(database, userPublicKey, key, shares.generation)
+        check(entry.standing == ShareStanding.STALE || isOwnMissingLiveShare) {
+            "Id $id is ${entry.standing.name.lowercase()}, and only a stale id (or a locally missing live share with no active custodian) is repaired"
+        }
+        val helpers = shares.roster
+            .filter { it.standing == ShareStanding.LIVE && it.participantId != id }
+            .map { it.participantId }
+            .sorted()
+            .take(key.threshold)
         check(helpers.size >= key.threshold) { "Only ${helpers.size} members hold live shares; a repair needs ${key.threshold}" }
         val hostPublicKey = ChillDkgRitualManager.deriveHostPublicKey(nostrPrivateKey).value.toHex()
 
         val session = ShareRepairSession(
-            id = RandomInstance.bytes(32).toHex(),
+            id = sessionId,
             chatRoomId = localChatRoom.chatRoom.id,
             dkgSessionId = key.id,
             generation = shares.generation,
@@ -143,6 +180,7 @@ object ShareRepairManager {
             database, session, ChatMessage.TYPE_SHARE_REPAIR_REQUESTED,
             if (nParticipants != null) "asked to be given a share of the group's key." else "asked to be brought back into the group's signing.",
             userPublicKey,
+            Clock.System.now(),
         )
         broadcast(
             database, localChatRoom, userPublicKey, ShareRepairEvents.REQUEST, "",
@@ -204,14 +242,14 @@ object ShareRepairManager {
         val session = if (isRequest) {
             acceptRequest(database, localChatRoom, innerEvent, sessionId, userPublicKey)
         } else {
-            database.shareRepairDao().getSessionById(sessionId)
+            database.shareRepairDao().getSessionById(sessionId, userPublicKey)
         } ?: return
         if (session.chatRoomId != localChatRoom.chatRoom.id) return
         if (isRequest) replayStoredMessages(database, session)
         if (session.stage == ShareRepairStage.FAILED || session.stage == ShareRepairStage.COMPLETE) return
 
         record(database, session, innerEvent)
-        advance(database, localChatRoom, session.id, nostrPrivateKey)
+        advance(database, localChatRoom, session.id, session.userPublicKey, nostrPrivateKey)
     }
 
     /**
@@ -226,7 +264,7 @@ object ShareRepairManager {
     ) {
         database.marmotInnerEventDao().getByKinds(listOf(ShareRepairEvents.REQUEST)).forEach { request ->
             val sessionId = ShareRepairEvents.parseSessionId(request.tags) ?: return@forEach
-            val existing = database.shareRepairDao().getSessionById(sessionId)
+            val existing = database.shareRepairDao().getSessionById(sessionId, userPublicKey)
             if (existing?.stage == ShareRepairStage.COMPLETE || existing?.stage == ShareRepairStage.FAILED) return@forEach
             val room = database.chatRoomDao().findChatRoomById(request.chatRoomId) ?: return@forEach
             if (room.chatRoom.userPublicKey != userPublicKey) return@forEach
@@ -243,10 +281,10 @@ object ShareRepairManager {
                 processRepairPayload(database, room, event, userPublicKey, nostrPrivateKey)
             } else if (existing.stage == ShareRepairStage.COLLECTING) {
                 if (existing.chatRoomId != room.chatRoom.id) return@forEach
-                val key = database.dkgSessionDao().getSessionById(existing.dkgSessionId) ?: return@forEach
+                val key = database.dkgSessionDao().getSessionById(existing.dkgSessionId, existing.userPublicKey) ?: return@forEach
                 if (!FrostSigningManager.isRoomCeremonyKey(database, room.chatRoom.id, key)) return@forEach
                 replayStoredMessages(database, existing)
-                advance(database, room, existing.id, nostrPrivateKey)
+                advance(database, room, existing.id, existing.userPublicKey, nostrPrivateKey)
             }
         }
     }
@@ -276,9 +314,9 @@ object ShareRepairManager {
     }
 
     private suspend fun acceptRequest(database: GizaDatabase, localChatRoom: LocalChatRoom, event: Event, sessionId: String, userPublicKey: HexKey): ShareRepairSession? {
-        database.shareRepairDao().getSessionById(sessionId)?.let { return it }
+        database.shareRepairDao().getSessionById(sessionId, userPublicKey)?.let { return it }
         val tag = { name: String -> ShareRepairEvents.value(event.tags, name) }
-        val key = tag(ShareRepairEvents.KEY_TAG)?.let { database.dkgSessionDao().getSessionById(it) }
+        val key = tag(ShareRepairEvents.KEY_TAG)?.let { database.dkgSessionDao().getSessionById(it, userPublicKey) }
             ?.takeIf { FrostSigningManager.isRoomCeremonyKey(database, localChatRoom.chatRoom.id, it) } ?: return null
         val generation = tag(ShareRepairEvents.GENERATION_TAG)?.toIntOrNull() ?: return null
         val targetId = tag(ShareRepairEvents.TARGET_TAG)?.toIntOrNull() ?: return null
@@ -314,7 +352,9 @@ object ShareRepairManager {
             nParticipants != null && !isCurrentEnrollmentAdmin(database, localChatRoom.chatRoom.id, event.pubKey) ->
                 "the enrollment target is not a current admin"
             entry == null -> "id $targetId is not in the key"
-            entry.standing != ShareStanding.STALE -> "id $targetId is ${entry.standing.name.lowercase()}"
+            entry.standing != ShareStanding.STALE &&
+                !(entry.standing == ShareStanding.LIVE && nParticipants == null && event.pubKey.equals(entry.memberPublicKey, ignoreCase = true)) ->
+                "id $targetId is ${entry.standing.name.lowercase()}"
             helpers != helpers.sorted() || helpers.toSet().size != helpers.size -> "the helpers are not a set"
             helpers.size < key.threshold -> "${helpers.size} helpers cannot carry a ${key.threshold}-of-${key.participantCount} key"
             targetId in helpers -> "the target cannot help repair itself"
@@ -348,19 +388,19 @@ object ShareRepairManager {
         }
         if (nParticipants == null) {
             database.shareRepairDao().upsert(session)
-            announce(database, session, ChatMessage.TYPE_SHARE_REPAIR_REQUESTED, line, event.pubKey)
+            announce(database, session, ChatMessage.TYPE_SHARE_REPAIR_REQUESTED, line, event.pubKey, MessageTime.claimed(event.createdAt))
             return session
         }
         PromotionManager.ensureAdminsReady(database)
         return database.marmotEngine.withStateTransition {
-            database.shareRepairDao().getSessionById(sessionId)?.let { return@withStateTransition it }
+            database.shareRepairDao().getSessionById(sessionId, userPublicKey)?.let { return@withStateTransition it }
             if (!isCurrentEnrollmentAdmin(database, localChatRoom.chatRoom.id, event.pubKey)) {
                 logger.w("Ignoring repair $sessionId: the enrollment target is not a current admin")
                 return@withStateTransition null
             }
             database.withWriteTransaction {
                 database.shareRepairDao().upsert(session)
-                announce(database, session, ChatMessage.TYPE_SHARE_REPAIR_REQUESTED, line, event.pubKey)
+                announce(database, session, ChatMessage.TYPE_SHARE_REPAIR_REQUESTED, line, event.pubKey, MessageTime.claimed(event.createdAt))
             }
             session
         }
@@ -372,45 +412,46 @@ object ShareRepairManager {
                 val to = ShareRepairEvents.value(event.tags, ShareRepairEvents.TO_TAG) ?: return
                 // Only what is addressed here can be opened here.
                 if (to != session.userPublicKey) return
-                database.shareRepairDao().upsert(ShareRepairMessage(session.id, event.pubKey, event.kind, to, event.content))
+                database.shareRepairDao().upsert(ShareRepairMessage(session.id, session.userPublicKey, event.pubKey, event.kind, to, event.content))
             }
             ShareRepairEvents.DONE -> {
                 if (event.pubKey != session.targetPublicKey) return
-                database.shareRepairDao().upsert(ShareRepairMessage(session.id, event.pubKey, event.kind, "", event.content))
+                database.shareRepairDao().upsert(ShareRepairMessage(session.id, session.userPublicKey, event.pubKey, event.kind, "", event.content))
             }
         }
     }
 
     /** Repairs waiting on a binding the group has now signed. Called when a key state's bindings are applied. */
     suspend fun resumeAwaitingBinding(database: GizaDatabase, dkgSessionId: String) {
-        database.shareRepairDao().getSessionsForKey(dkgSessionId)
-            .filter { it.stage == ShareRepairStage.AWAITING_BINDING }
+        // The group signed the binding, so every profile here waiting on it moves: each row as
+        // its own owner's (docs/two-profiles-in-one-group.md, D3).
+        database.shareRepairDao().getAwaitingBindingForKey(dkgSessionId)
             .forEach { session ->
                 val room = database.chatRoomDao().findChatRoomById(session.chatRoomId) ?: return@forEach
                 bindingCheck(database, session)
                 // No private key here to go further; the next message, or the owner's
                 // approval, takes the next step.
-                logger.i("Repair ${session.id} has its binding: ${database.shareRepairDao().getSessionById(session.id)?.stage} in ${room.chatRoom.id}")
+                logger.i("Repair ${session.id} has its binding: ${database.shareRepairDao().getSessionById(session.id, session.userPublicKey)?.stage} in ${room.chatRoom.id}")
             }
     }
 
     /** Moves an awaiting session on once its target is bound. Returns the session as it now stands. */
     private suspend fun bindingCheck(database: GizaDatabase, session: ShareRepairSession): ShareRepairSession {
         if (session.stage != ShareRepairStage.AWAITING_BINDING) return session
-        val key = database.dkgSessionDao().getSessionById(session.dkgSessionId) ?: return session
+        val key = database.dkgSessionDao().getSessionById(session.dkgSessionId, session.userPublicKey) ?: return session
         val entry = ShareGenerations.at(database, key, session.generation)?.roster?.firstOrNull { it.participantId == session.targetId } ?: return session
         if (!isBound(entry, session.targetPublicKey, session.targetHostPublicKey)) return session
         return update(database, session) { it.copy(stage = ShareRepairStage.COLLECTING) }
     }
 
-    private suspend fun advance(database: GizaDatabase, localChatRoom: LocalChatRoom, sessionId: String, nostrPrivateKey: ByteArray) {
-        var session = database.shareRepairDao().getSessionById(sessionId) ?: return
+    private suspend fun advance(database: GizaDatabase, localChatRoom: LocalChatRoom, sessionId: String, userPublicKey: HexKey, nostrPrivateKey: ByteArray) {
+        var session = database.shareRepairDao().getSessionById(sessionId, userPublicKey) ?: return
         if (session.chatRoomId != localChatRoom.chatRoom.id) return
         session = bindingCheck(database, session)
         if (session.stage != ShareRepairStage.COLLECTING) return
 
         try {
-            val key = database.dkgSessionDao().getSessionById(session.dkgSessionId) ?: return
+            val key = database.dkgSessionDao().getSessionById(session.dkgSessionId, session.userPublicKey) ?: return
             if (!FrostSigningManager.isRoomCeremonyKey(database, localChatRoom.chatRoom.id, key)) return
             val shares = ShareGenerations.at(database, key, session.generation) ?: return
             val table = shares.publicShares ?: return
@@ -427,7 +468,7 @@ object ShareRepairManager {
             val rosterById = shares.roster.associateBy { it.participantId }
 
             // ---- every device: the target's proof makes the id live here ----
-            database.shareRepairDao().getMessagesByKind(session.id, ShareRepairEvents.DONE).firstOrNull()?.let { done ->
+            database.shareRepairDao().getMessagesByKind(session.id, session.userPublicKey, ShareRepairEvents.DONE).firstOrNull()?.let { done ->
                 if (session.nParticipants != null && !isCurrentEnrollmentAdmin(database, localChatRoom.chatRoom.id, session.targetPublicKey)) {
                     throw IllegalStateException("the enrollment target is no longer a current admin")
                 }
@@ -451,6 +492,25 @@ object ShareRepairManager {
 
             // ---- a helper ----
             if (myId != null && myId in helpers && session.userPublicKey != session.targetPublicKey) {
+                val hasExistingContribution = hasOwnRepairContribution(database, session)
+                val helperLeadership = DeviceCeremonyLeadership.pinShareRepairHelperLeaderIfUnset(
+                    database = database,
+                    userPublicKey = session.userPublicKey,
+                    key = key,
+                    generation = session.generation,
+                    repairSessionId = session.id,
+                    allowOrphanTakeover = !hasExistingContribution,
+                )
+                if (!helperLeadership.isLeader) {
+                    if (
+                        hasExistingContribution &&
+                        DeviceCeremonyLeadership.isOrphanedPinnedSession(database, session.userPublicKey, session.id) &&
+                        DeviceCeremonyLeadership.canAbandonShareRepair(database, session.userPublicKey, key, session)
+                    ) {
+                        abandon(database, session.id, session.userPublicKey)
+                    }
+                    return
+                }
                 if (session.nParticipants != null && !isCurrentEnrollmentAdmin(database, localChatRoom.chatRoom.id, session.targetPublicKey)) {
                     throw IllegalStateException("the enrollment target is no longer a current admin")
                 }
@@ -460,7 +520,7 @@ object ShareRepairManager {
                 if (session.helpApprovedAt == null && session.nParticipants == null) {
                     if (!session.approvalRequested) {
                         update(database, session) { it.copy(approvalRequested = true) }
-                        announce(database, session, ChatMessage.TYPE_SHARE_REPAIR_APPROVAL_NEEDED, "Your approval is needed to help bring a member back into the group's signing.", session.userPublicKey)
+                        announce(database, session, ChatMessage.TYPE_SHARE_REPAIR_APPROVAL_NEEDED, "Your approval is needed to help bring a member back into the group's signing.", session.userPublicKey, Clock.System.now())
                     }
                     return
                 }
@@ -484,7 +544,7 @@ object ShareRepairManager {
                     }
                 }
                 if (!sent(database, session, ShareRepairEvents.SIGMA, session.targetPublicKey)) {
-                    val inbox = database.shareRepairDao().getMessagesByKind(session.id, ShareRepairEvents.SHARE)
+                    val inbox = database.shareRepairDao().getMessagesByKind(session.id, session.userPublicKey, ShareRepairEvents.SHARE)
                         .filter { it.recipientPublicKey == session.userPublicKey }
                         .mapNotNull { message ->
                             val sender = shares.roster.firstOrNull { it.memberPublicKey == message.senderPublicKey } ?: return@mapNotNull null
@@ -521,10 +581,20 @@ object ShareRepairManager {
 
             // ---- the target ----
             if (session.userPublicKey == session.targetPublicKey) {
+                if (
+                    !DeviceCeremonyLeadership.pinShareRepairTargetLeaderIfUnset(
+                        database = database,
+                        userPublicKey = session.userPublicKey,
+                        key = key,
+                        repairSessionId = session.id,
+                    ).isLeader
+                ) {
+                    return
+                }
                 if (session.nParticipants != null && !isCurrentEnrollmentAdmin(database, localChatRoom.chatRoom.id, session.targetPublicKey)) {
                     throw IllegalStateException("this device is no longer a current admin")
                 }
-                val sigmas = database.shareRepairDao().getMessagesByKind(session.id, ShareRepairEvents.SIGMA)
+                val sigmas = database.shareRepairDao().getMessagesByKind(session.id, session.userPublicKey, ShareRepairEvents.SIGMA)
                     .filter { it.recipientPublicKey == session.userPublicKey }
                     .mapNotNull { message ->
                         val sender = shares.roster.firstOrNull { it.memberPublicKey == message.senderPublicKey } ?: return@mapNotNull null
@@ -554,13 +624,14 @@ object ShareRepairManager {
                     markLive(database, key, session)
                     complete(database, session, completedLine(session), session.targetPublicKey)
                 }
+                DeviceCeremonyLeadership.notifyLocalShareHoldingsChanged(database, session.userPublicKey)
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
             logger.e("Repair $sessionId failed", e)
             update(database, session) { it.copy(stage = ShareRepairStage.FAILED, failureReason = e.message) }
-            announce(database, session, ChatMessage.TYPE_SHARE_REPAIR_FAILED, "Bringing a member back into the group's signing failed: ${e.message}", session.targetPublicKey)
+            announce(database, session, ChatMessage.TYPE_SHARE_REPAIR_FAILED, "Bringing a member back into the group's signing failed: ${e.message}", session.targetPublicKey, Clock.System.now())
         }
     }
 
@@ -568,47 +639,165 @@ object ShareRepairManager {
         if (session.nParticipants != null) "now holds a share of the group's key." else "was brought back into the group's signing."
 
     /** Approves helping with a repair, and moves on. */
-    suspend fun approve(database: GizaDatabase, localChatRoom: LocalChatRoom, sessionId: String, nostrPrivateKey: ByteArray) {
-        val session = database.shareRepairDao().getSessionById(sessionId) ?: return
+    suspend fun approve(database: GizaDatabase, localChatRoom: LocalChatRoom, sessionId: String, userPublicKey: HexKey, nostrPrivateKey: ByteArray) {
+        val session = database.shareRepairDao().getSessionById(sessionId, userPublicKey) ?: return
         if (session.chatRoomId != localChatRoom.chatRoom.id) return
         if (session.helpApprovedAt != null) return
+        val key = database.dkgSessionDao().getSessionById(session.dkgSessionId, session.userPublicKey) ?: return
+        val hasExistingContribution = hasOwnRepairContribution(database, session)
+        val helperLeadership = DeviceCeremonyLeadership.pinShareRepairHelperLeaderIfUnset(
+            database = database,
+            userPublicKey = session.userPublicKey,
+            key = key,
+            generation = session.generation,
+            repairSessionId = session.id,
+            allowOrphanTakeover = !hasExistingContribution,
+        )
+        if (!helperLeadership.isLeader) {
+            if (
+                hasExistingContribution &&
+                DeviceCeremonyLeadership.isOrphanedPinnedSession(database, session.userPublicKey, session.id) &&
+                DeviceCeremonyLeadership.canAbandonShareRepair(database, session.userPublicKey, key, session)
+            ) {
+                abandon(database, sessionId, session.userPublicKey)
+            }
+            return
+        }
         update(database, session) { it.copy(helpApprovedAt = Clock.System.now()) }
-        advance(database, localChatRoom, sessionId, nostrPrivateKey)
+        advance(database, localChatRoom, sessionId, userPublicKey, nostrPrivateKey)
     }
 
     /** Whether this device's owner is being asked to help with [session]. */
     suspend fun isAwaitingApproval(database: GizaDatabase, session: ShareRepairSession): Boolean {
         if (session.stage != ShareRepairStage.COLLECTING || session.helpApprovedAt != null || session.nParticipants != null) return false
-        val key = database.dkgSessionDao().getSessionById(session.dkgSessionId) ?: return false
+        val key = database.dkgSessionDao().getSessionById(session.dkgSessionId, session.userPublicKey) ?: return false
+        val canHelp = DeviceCeremonyLeadership.resolveForShareRepairHelper(
+            database = database,
+            userPublicKey = session.userPublicKey,
+            key = key,
+            generation = session.generation,
+            repairSessionId = session.id,
+        ).isLeader || (
+            DeviceCeremonyLeadership.canTakeOverOrphanedShareRepairHelper(
+                database = database,
+                userPublicKey = session.userPublicKey,
+                key = key,
+                generation = session.generation,
+                repairSessionId = session.id,
+            ) && !hasOwnRepairContribution(database, session)
+            )
+        if (!canHelp) return false
         val shares = ShareGenerations.at(database, key, session.generation) ?: return false
         val myId = shares.roster.firstOrNull { it.memberPublicKey == session.userPublicKey && it.standing == ShareStanding.LIVE }?.participantId
         return myId != null && myId in session.helperIdList()
     }
 
+    /**
+     * True iff any `SHARE` or `SIGMA` wire contribution from `session.userPublicKey` for
+     * [session] has already been emitted (checked across both `shareRepairDao` and
+     * `marmotInnerEventDao`, since outbound messages addressed to peers are recorded in the room
+     * inner-event log even on passive siblings).
+     */
+    private suspend fun hasOwnRepairContribution(
+        database: GizaDatabase,
+        session: ShareRepairSession,
+    ): Boolean {
+        if (
+            database.shareRepairDao().getMessagesByKind(session.id, session.userPublicKey, ShareRepairEvents.SHARE)
+                .any { it.senderPublicKey.equals(session.userPublicKey, ignoreCase = true) }
+        ) {
+            return true
+        }
+        if (
+            database.shareRepairDao().getMessagesByKind(session.id, session.userPublicKey, ShareRepairEvents.SIGMA)
+                .any { it.senderPublicKey.equals(session.userPublicKey, ignoreCase = true) }
+        ) {
+            return true
+        }
+        return database.marmotInnerEventDao()
+            .getByChatRoomAndKinds(session.chatRoomId, listOf(ShareRepairEvents.SHARE, ShareRepairEvents.SIGMA))
+            .any { stored ->
+                stored.publicKey.equals(session.userPublicKey, ignoreCase = true) &&
+                    ShareRepairEvents.parseSessionId(stored.tags).equals(session.id, ignoreCase = true)
+            }
+    }
+
+    /**
+     * Abandons a running repair session locally when authorized by
+     * [DeviceCeremonyLeadership.canAbandonShareRepair] — either on the pinned leader (e.g. before
+     * retrying a stalled repair) or on a surviving eligible target/helper leader after the pinned
+     * device was unlinked, preventing `replayPending` and `sharesSummary` from wedging on stalled
+     * or orphaned repair sessions.
+     */
+    suspend fun abandon(database: GizaDatabase, sessionId: String, userPublicKey: HexKey): Boolean {
+        val session = database.shareRepairDao().getSessionById(sessionId, userPublicKey) ?: return false
+        if (session.stage == ShareRepairStage.COMPLETE || session.stage == ShareRepairStage.FAILED) return false
+        val key = database.dkgSessionDao().getSessionById(session.dkgSessionId, session.userPublicKey) ?: return false
+        if (!DeviceCeremonyLeadership.canAbandonShareRepair(database, session.userPublicKey, key, session)) {
+            logger.i("Repair $sessionId is handled on another linked device; not abandoning from passive device")
+            return false
+        }
+        val reason = if (DeviceCeremonyLeadership.isOrphanedPinnedSession(database, session.userPublicKey, session.id)) {
+            "Abandoned: original repair leader is no longer active"
+        } else {
+            "Abandoned before retrying share repair"
+        }
+        update(database, session) { it.copy(stage = ShareRepairStage.FAILED, failureReason = reason) }
+        announce(
+            database,
+            session,
+            ChatMessage.TYPE_SHARE_REPAIR_FAILED,
+            "Bringing a member back into the group's signing was abandoned.",
+            session.targetPublicKey,
+            Clock.System.now(),
+        )
+        return true
+    }
+
     // ---- storage ---------------------------------------------------------------------------------------------------
 
     private suspend fun storeShare(database: GizaDatabase, key: DkgSession, session: ShareRepairSession, share: PrivateKey) {
-        val row = database.keyShareDao().getGeneration(key.id, session.generation)
-            ?: throw IllegalStateException("generation ${session.generation} is not on this device")
         val now = Clock.System.now()
+        if (session.generation == 0) {
+            database.dkgSessionDao().upsert(key.copy(secretShare = share.value.toHex(), updatedAt = now))
+            return
+        }
+        val row = database.keyShareDao().getGeneration(key.id, key.userPublicKey, session.generation)
+            ?: throw IllegalStateException("generation ${session.generation} is not on this device")
         database.keyShareDao().upsert(row.copy(secretShare = share.value.toHex(), updatedAt = now))
     }
 
     private suspend fun markLive(database: GizaDatabase, key: DkgSession, session: ShareRepairSession) {
-        val member = database.keyShareDao().getMembers(key.id, session.generation).firstOrNull { it.participantId == session.targetId } ?: return
+        val member = database.keyShareDao().getMembers(key.id, key.userPublicKey, session.generation).firstOrNull { it.participantId == session.targetId } ?: return
         if (member.standing == ShareStanding.LIVE) return
         database.keyShareDao().upsert(listOf(member.copy(standing = ShareStanding.LIVE, updatedAt = Clock.System.now())))
     }
 
     private suspend fun complete(database: GizaDatabase, session: ShareRepairSession, line: String, actor: HexKey) {
-        val now = database.shareRepairDao().getSessionById(session.id) ?: session
+        val now = database.shareRepairDao().getSessionById(session.id, session.userPublicKey) ?: session
         if (now.stage == ShareRepairStage.COMPLETE) return
         update(database, now) { it.copy(stage = ShareRepairStage.COMPLETE) }
-        announce(database, now, ChatMessage.TYPE_SHARE_REPAIRED, line, actor)
+        database.shareRepairDao().getSessionsForKey(now.dkgSessionId, now.userPublicKey)
+            .filter {
+                it.id != now.id &&
+                    it.generation == now.generation &&
+                    it.targetId == now.targetId &&
+                    it.stage != ShareRepairStage.COMPLETE &&
+                    it.stage != ShareRepairStage.FAILED
+            }
+            .forEach { superseded ->
+                update(database, superseded) {
+                    it.copy(
+                        stage = ShareRepairStage.FAILED,
+                        failureReason = "Superseded by completed repair ${now.id}",
+                    )
+                }
+            }
+        announce(database, now, ChatMessage.TYPE_SHARE_REPAIRED, line, actor, Clock.System.now())
     }
 
     private suspend fun update(database: GizaDatabase, session: ShareRepairSession, change: (ShareRepairSession) -> ShareRepairSession): ShareRepairSession {
-        val current = database.shareRepairDao().getSessionById(session.id) ?: session
+        val current = database.shareRepairDao().getSessionById(session.id, session.userPublicKey) ?: session
         val now = Clock.System.now()
         val updated = change(current).copy(updatedAt = now, savedAt = now)
         database.shareRepairDao().upsert(updated)
@@ -616,14 +805,14 @@ object ShareRepairManager {
     }
 
     private suspend fun sent(database: GizaDatabase, session: ShareRepairSession, kind: Kind, to: HexKey): Boolean =
-        database.shareRepairDao().getMessagesByKind(session.id, kind).any { it.senderPublicKey == session.userPublicKey && it.recipientPublicKey == to }
+        database.shareRepairDao().getMessagesByKind(session.id, session.userPublicKey, kind).any { it.senderPublicKey == session.userPublicKey && it.recipientPublicKey == to }
 
     private suspend fun publishOwn(database: GizaDatabase, localChatRoom: LocalChatRoom, session: ShareRepairSession, kind: Kind, to: HexKey, payload: String) {
         broadcast(
             database, localChatRoom, session.userPublicKey, kind, payload,
             arrayOf(arrayOf(ShareRepairEvents.SESSION_TAG, session.id), arrayOf(ShareRepairEvents.TO_TAG, to))
         )
-        database.shareRepairDao().upsert(ShareRepairMessage(session.id, session.userPublicKey, kind, to, payload))
+        database.shareRepairDao().upsert(ShareRepairMessage(session.id, session.userPublicKey, session.userPublicKey, kind, to, payload))
     }
 
     // ---- the pairwise channel ------------------------------------------------------------------------------------
@@ -657,7 +846,16 @@ object ShareRepairManager {
         )
     }
 
-    private suspend fun announce(database: GizaDatabase, session: ShareRepairSession, messageType: String, content: String, actor: HexKey) {
+    private suspend fun announce(
+        database: GizaDatabase,
+        session: ShareRepairSession,
+        messageType: String,
+        content: String,
+        actor: HexKey,
+        // When it happened: the member's message for a step they took, this device's clock
+        // for what this device did or concluded (docs/message-timestamps.md, Phase 2).
+        at: Instant,
+    ) {
         database.chatMessageDao().upsert(
             ChatMessage(
                 senderPublicKey = actor,
@@ -668,6 +866,7 @@ object ShareRepairManager {
                 chatRoomId = session.chatRoomId,
                 content = content,
                 messageType = messageType,
+                createdAt = at,
             )
         )
     }

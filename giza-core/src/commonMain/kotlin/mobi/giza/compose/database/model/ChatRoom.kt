@@ -2,6 +2,7 @@ package mobi.giza.compose.database.model
 
 import androidx.room3.ColumnInfo
 import androidx.room3.Entity
+import androidx.room3.Index
 import androidx.room3.ForeignKey
 import androidx.room3.Ignore
 import androidx.room3.PrimaryKey
@@ -39,6 +40,9 @@ import mobi.giza.compose.nostr.MarmotProfile
             onDelete = ForeignKey.CASCADE,
         ),
     ],
+    // The chat list and the unread counts read rooms by their user (docs/android-performance.md,
+    // Phase 1.2).
+    indices = [Index("userPublicKey"), Index("initialGiftWrapPayloadId")],
 )
 data class ChatRoom(
     /**
@@ -121,29 +125,6 @@ data class ChatRoom(
     val chronicleRequestedAt: Instant? = null,
 
     /**
-     * The group this room is a subgroup of, or null for a room that is nobody's
-     * child.
-     *
-     * A copy of the verified `GroupKeyState.parentChatRoomId`, kept here so the
-     * room list and the room's own screen can answer "whose child is this"
-     * without a second read. It is written as the room is created or adopts its
-     * key state, and only from a state whose certificate passed
-     * `SubgroupBirthCertificateEvent.certifies`.
-     *
-     * **Never a foreign key onto `ChatRoom`.** Every other reference to a room in
-     * this schema cascades, and a self-referential cascade would mean deleting a
-     * parent silently deletes its subgroups -- and then, by their own cascades,
-     * those rooms' messages, participants, key states, signing sessions and
-     * signed events. A user tidying up a group they left would destroy a group
-     * they are still in. `RESTRICT` would be no better: it would make a parent
-     * undeletable while a child row exists, which is a foreign key deciding a
-     * product question. This routinely names a room this device does not have --
-     * see `GroupKeyState.parentChatRoomId` -- so a dangling value is the normal,
-     * expected state.
-     */
-    val parentChatRoomId: HexKey? = null,
-
-    /**
      * The newest line the user has been shown in this room, by [ChatMessage.id], or null for
      * none. A row id rather than a time because a line's time is the sender's claim and lines
      * are written out of order -- "load older messages" files old lines now. Only ever moves
@@ -191,6 +172,14 @@ data class ChatRoom(
 
         const val NOTIFICATIONS_ALL = "all"
         const val NOTIFICATIONS_MUTED = "muted"
+
+        /**
+         * What `mlsGroupState` reads in a chat-list summary row for a room that has state: not
+         * null, so the room still reads as a group, and not hex, so it is never mistaken for state
+         * (an empty string is, in places, a placeholder for state yet to come).
+         * `ChatRoomDao.observeChatRoomSummaryListByUserPublicKey`.
+         */
+        const val MLS_STATE_ELIDED = "elided:summary"
 
         @Ignore
         val logger = Logger.withTag(TAG)
@@ -269,6 +258,7 @@ data class ChatRoom(
     fun predatesMembership(publishedAt: Instant): Boolean = publishedAt < memberSince
 
     fun toMlsGroup(): MlsGroup? {
+        check(mlsGroupState != MLS_STATE_ELIDED) { "A chat-list summary row has no MLS state to restore; read the room by its id" }
         return mlsGroupState?.let {
             return MlsGroup.restore(
                 MlsGroupState.decodeTls(
@@ -289,6 +279,7 @@ data class ChatRoom(
      * The profile picks the room's pipeline -- see `MarmotEngine`.
      */
     fun marmotProfile(): MarmotProfile {
+        check(mlsGroupState != MLS_STATE_ELIDED) { "A chat-list summary row has no MLS state to read; read the room by its id" }
         val state = mlsGroupState ?: return MarmotProfile.LEGACY
         return runCatching {
             val extensions = MlsGroupState.decodeTls(state.hexToByteArray()).groupContext.extensions
@@ -302,6 +293,7 @@ data class ChatRoom(
      * without rebuilding the MLS key schedule or secret tree.
      */
     fun announcedRoomRelays(): List<String> {
+        check(mlsGroupState != MLS_STATE_ELIDED) { "A chat-list summary row has no MLS state to read; read the room by its id" }
         val state = mlsGroupState ?: return emptyList()
         return runCatching {
             val extensions = MlsGroupState.decodeTls(state.hexToByteArray()).groupContext.extensions

@@ -47,6 +47,7 @@ class CeremonyResumeJvmTest {
                 device.db.dkgSessionDao().upsert(
                     DkgParticipantMessage(
                         sessionId = session.id,
+                        userPublicKey = device.publicKey,
                         participantPublicKey = participant,
                         kind = DkgRitualEvents.HOST_KEY,
                         payload = hostKey,
@@ -129,6 +130,7 @@ class CeremonyResumeJvmTest {
                 database = network.coordinator.db,
                 localChatRoom = network.room(network.coordinator),
                 sessionId = session.id,
+                userPublicKey = network.coordinator.publicKey,
             )
 
             assertEquals(0, network.resume(network.coordinator))

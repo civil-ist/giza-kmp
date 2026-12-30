@@ -12,6 +12,7 @@ import com.vitorpamplona.crypto.random.RandomInstance
 import com.vitorpamplona.marmot.appComponents.AccountDevicesV1
 import com.vitorpamplona.marmot.appComponents.AdminPolicyV1
 import com.vitorpamplona.marmot.appComponents.AppComponentIds
+import com.vitorpamplona.marmot.appComponents.DeviceRosterRules
 import com.vitorpamplona.marmot.appComponents.EncryptedMediaPolicyV2
 import com.vitorpamplona.marmot.appComponents.GroupProfileV1
 import com.vitorpamplona.marmot.appComponents.GroupLifecycleV1
@@ -76,6 +77,7 @@ import mobi.giza.compose.database.model.Participant
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.database.model.types.FrostSigningStage
 import mobi.giza.compose.exceptions.MarmotCommitPendingException
+import mobi.giza.compose.exceptions.MarmotConvergencePendingException
 import mobi.giza.compose.exceptions.MarmotKeyPackageProfileException
 import mobi.giza.compose.exceptions.MarmotMissingChatGroupException
 import mobi.giza.compose.extensions.exporterSecret
@@ -638,6 +640,7 @@ abstract class MarmotOutboundDao(
                 giftWrapPayloadId = null,
                 marmotGroupEventId = null,
                 marmotInnerEventId = null,
+                createdAt = Clock.System.now(),
             )
         )
     }
@@ -1110,7 +1113,7 @@ abstract class MarmotOutboundDao(
 
         // A robust group keeps at least two admins, and never fewer than its
         // quorum: they are its share holders. docs/member-admin-promotion.md, R3.
-        val floor = AdminGovernance.adminFloor(database, localChatRoom.chatRoom.id, group)
+        val floor = AdminGovernance.adminFloor(database, localChatRoom.chatRoom.id, group, localChatRoom.chatRoom.userPublicKey)
         if (!AdminGovernance.keepsFloor(group, memberPublicKey, floor)) {
             throw IllegalStateException("A group with a shared key needs at least $floor admins, so ${memberName(memberPublicKey)} can't be removed")
         }
@@ -1213,7 +1216,7 @@ abstract class MarmotOutboundDao(
         // away once it lands (docs/member-admin-promotion.md, Phase 9).
         if (AdminGovernance.isKeyedRoom(group)) {
             check(AdminGovernance.keyedChangesAllowed(group)) { KEYED_ROOM_REFUSAL }
-            val floor = AdminGovernance.adminFloor(database, localChatRoom.chatRoom.id, group)
+            val floor = AdminGovernance.adminFloor(database, localChatRoom.chatRoom.id, group, localChatRoom.chatRoom.userPublicKey)
             if (!AdminGovernance.keepsFloor(group, adminPublicKey, floor)) {
                 throw IllegalStateException("A group with a shared key needs at least $floor admins. Make someone else an admin first")
             }
@@ -1281,7 +1284,7 @@ abstract class MarmotOutboundDao(
 
     /** Whether [memberPublicKey] holds a live share of the room's key. */
     private suspend fun holdsLiveShare(localChatRoom: LocalChatRoom, memberPublicKey: HexKey): Boolean =
-        runCatching { ShareRefreshManager.liveIdOf(database, localChatRoom, memberPublicKey) != null }.getOrDefault(false)
+        runCatching { ShareRefreshManager.liveIdOf(database, localChatRoom, localChatRoom.chatRoom.userPublicKey, memberPublicKey) != null }.getOrDefault(false)
 
     /** The room's live group, when this device may change who administers it. */
     private suspend fun governedGroup(localChatRoom: LocalChatRoom): MlsGroup {
@@ -1321,6 +1324,83 @@ abstract class MarmotOutboundDao(
     }
 
     /**
+     * Stages an exempt self-update commit adding any missing [GIZA_ORDINARY_SUPPORTED_COMPONENTS]
+     * (such as `0x800d` `AccountDevicesV1`) to this account's own MLS leaf in [localChatRoom].
+     *
+     * Governed rooms wrap the commit in an [OwnCommitEvent] (`kind:30371`), validate exempt
+     * invariants locally before staging, and are admitted by peers via [GovernanceGate.admit];
+     * ungoverned rooms stage a standard gated commit. Returns true when a commit obligation was
+     * durably staged for broadcast.
+     */
+    internal suspend fun refreshOwnLeafCapabilities(
+        localChatRoom: LocalChatRoom,
+        relays: List<String>,
+    ): Boolean {
+        if (relays.isEmpty()) return false
+        if (localChatRoom.chatRoom.leftGroupAt != null || localChatRoom.chatRoom.deletedAt != null) return false
+        if (localChatRoom.chatRoom.marmotProfile() != MarmotProfile.CURRENT) return false
+        val engine = database.marmotEngine
+        val routingId = localChatRoom.routingId
+        engine.ensureRestored()
+        val group = engine.groupFor(routingId) ?: return false
+        val isMember = group.members().any {
+            it.first == group.leafIndex &&
+                group.memberIdentityHex(it.first)?.equals(localChatRoom.chatRoom.userPublicKey, ignoreCase = true) == true
+        }
+        if (!isMember) return false
+        val state = group.currentGroupState()
+        if (!state.isCurrentProfile || state.isDisbanded) return false
+        if (DeviceRosterRules.rosterOf(group.view().extensions) != null) return false
+        if (engine.groupManager.ownLeafMissingComponents(routingId).isEmpty()) return false
+        if (!engine.canPrepareLocalCommit(routingId)) return false
+        if (!engine.inbound.convergenceStatus(routingId).allowsOutboundWork) return false
+
+        if (GovernanceGate.isGoverned(group)) {
+            return GovernanceManager.prepareExemptLeafRefreshCommit(
+                database = database,
+                localChatRoom = localChatRoom,
+                relays = relays,
+            ) != null
+        }
+
+        return try {
+            var staged = false
+            engine.prepareGatedCommit(
+                routingId = routingId,
+                relays = relays,
+                persistInTransaction = { commitResult, preparedObligationId ->
+                    publishCommit(
+                        chatRoomId = localChatRoom.chatRoom.id,
+                        routingId = routingId,
+                        userPublicKey = localChatRoom.chatRoom.userPublicKey,
+                        commitResult = commitResult,
+                        peerKeyPackageEventId = MarmotCommitResult.NO_INVITEE,
+                        obligationId = preparedObligationId,
+                        relays = relays,
+                    )
+                    staged = true
+                },
+            ) { mgr, id ->
+                mgr.stageLeafRefresh(id)
+            }
+            staged
+        } catch (_: MarmotCommitPendingException) {
+            false
+        } catch (_: MarmotConvergencePendingException) {
+            false
+        } catch (_: MarmotMissingChatGroupException) {
+            false
+        } catch (e: IllegalStateException) {
+            if (e.message?.contains("Live group state changed") == true) {
+                false
+            } else {
+                logger.w("Skipping leaf capability refresh for ${localChatRoom.chatRoom.id.take(8)}…: ${e.message}")
+                false
+            }
+        }
+    }
+
+    /**
      * Makes an eligible existing current-profile room require `marmot.group.account-devices.v1`
      * (`0x800d`). For governed rooms this opens a governance signing proposal; otherwise it
      * publishes the gated commit directly.
@@ -1349,11 +1429,11 @@ abstract class MarmotOutboundDao(
                 if (proposal.epoch != group.epoch || proposal.stage != GovernanceProposalStage.SIGNING) {
                     return@any false
                 }
-                val session = database.frostSigningSessionDao().getSessionById(proposal.frostSigningSessionId)
+                val session = database.frostSigningSessionDao().getSessionById(proposal.frostSigningSessionId, localChatRoom.chatRoom.userPublicKey)
                 if (session?.stage == FrostSigningStage.FAILED) {
                     return@any false
                 }
-                val isActivationStatement = database.frostSigningSessionDao().getItems(proposal.frostSigningSessionId).any { item ->
+                val isActivationStatement = database.frostSigningSessionDao().getItems(proposal.frostSigningSessionId, localChatRoom.chatRoom.userPublicKey).any { item ->
                     val parsed = Event.fromJsonOrNull(item.unsignedEventJson)?.let { GovernanceStatementEvent.parse(it) }
                     parsed != null &&
                         parsed.change.adds.isEmpty() &&
@@ -1452,7 +1532,7 @@ abstract class MarmotOutboundDao(
         return database.governanceProposalDao().getForRoom(localChatRoom.chatRoom.id)
             .filter { it.stage == GovernanceProposalStage.SIGNING && it.epoch == group.epoch }
             .filter { proposal ->
-                val session = database.frostSigningSessionDao().getSessionById(proposal.frostSigningSessionId)
+                val session = database.frostSigningSessionDao().getSessionById(proposal.frostSigningSessionId, localChatRoom.chatRoom.userPublicKey)
                 val signing = session != null && session.stage != FrostSigningStage.FAILED
                 if (!signing) database.governanceProposalDao().markStaleIfSigning(proposal.id, Clock.System.now())
                 signing
@@ -2256,6 +2336,21 @@ abstract class MarmotOutboundDao(
                     recipients.distinct().filter { it != sender }.map { recipient ->
                         ChatMessageRecipient(chatMessageId = chatMessage.id, recipientPublicKey = recipient)
                     }
+                )
+                // Owed to each member over the Bluetooth mesh as well (docs/bluetooth-mesh.md, D6).
+                // Only here, where a person wrote something: commits and protocol rounds never are.
+                database.meshHandoffDao().insertAll(
+                    mobi.giza.compose.mesh.carrier.MeshHandoffPlanner.plan(
+                        nostrEventId = groupEvent.id,
+                        recipients = recipients,
+                        senderPublicKey = sender,
+                        chatMessageId = chatMessage.id,
+                        isUserMessage = true,
+                        tags = groupEvent.tags,
+                        nowSeconds = kotlin.time.Clock.System.now().epochSeconds,
+                        meshOn = database.meshPreferencesDao().get(sender)?.enabled == true,
+                        eventJsonBytes = groupEvent.toJson().encodeToByteArray().size,
+                    )
                 )
             }
         }

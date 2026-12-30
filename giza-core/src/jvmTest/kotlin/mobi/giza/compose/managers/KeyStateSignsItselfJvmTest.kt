@@ -37,7 +37,6 @@ class KeyStateSignsItselfJvmTest {
             ceremony: DkgSession,
             ceremonyRoom: LocalChatRoom,
             keyPair: KeyPair,
-            parentChatRoomId: HexKey?,
         ): MarmotGroupCreation.Outcome {
             val groupId = SharedKeyDerivation.marmotGroupId(ceremony.thresholdPublicKey!!)
             val adminPublicKeys = ChillDkgRitualManager.participantsOf(ceremony, ceremonyRoom)
@@ -67,7 +66,7 @@ class KeyStateSignsItselfJvmTest {
     }
 
     private suspend fun signingSessionOn(network: CeremonyNetwork, device: CeremonyNetwork.Device): FrostSigningSession =
-        device.db.frostSigningSessionDao().getSessionsForChatRoom(network.roomId).single()
+        device.db.frostSigningSessionDao().getSessionsForChatRoom(network.roomId, device.publicKey).single()
 
     /**
      * The whole of the change, end to end: after the joins nobody is asked
@@ -115,7 +114,7 @@ class KeyStateSignsItselfJvmTest {
             network.deliver()
 
             val session = signingSessionOn(network, member)
-            val items = member.db.frostSigningSessionDao().getItems(session.id)
+            val items = member.db.frostSigningSessionDao().getItems(session.id, member.publicKey)
             val item = items.single()
             val event = Event.fromJson(item.unsignedEventJson)
 
@@ -177,7 +176,7 @@ class KeyStateSignsItselfJvmTest {
             val signing = signingSessionOn(network, member)
             assertEquals(null, signing.signApprovedAt, "nothing signed on the member's behalf")
             assertTrue(
-                FrostSigningManager.isAwaitingApproval(signing, member.db.frostSigningSessionDao().getItems(signing.id)),
+                FrostSigningManager.isAwaitingApproval(signing, member.db.frostSigningSessionDao().getItems(signing.id, member.publicKey)),
                 "the member is asked",
             )
         }

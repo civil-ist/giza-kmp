@@ -108,7 +108,7 @@ object InboxRefusal {
         val completed = database.inboxKeyDao().getCompletedCeremonies(roomId, userPublicKey)
         val maker = completed.firstOrNull { keyOf(database, it) == key }
         if (maker == null) {
-            val running = database.inboxKeyDao().getRunningCeremoniesIn(roomId).any { it.userPublicKey == userPublicKey }
+            val running = database.inboxKeyDao().getRunningCeremoniesIn(roomId, userPublicKey).isNotEmpty()
             return if (running) Verdict.Pending else Verdict.Refuse(KEY_NOT_MADE)
         }
         if (completed.any { it.generation > maker.generation }) return Verdict.Refuse(KEY_NOT_NEWEST)

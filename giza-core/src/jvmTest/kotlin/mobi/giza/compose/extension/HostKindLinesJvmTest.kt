@@ -8,6 +8,7 @@ import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerSync
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -109,6 +110,64 @@ class HostKindLinesJvmTest {
         }
 
         assertEquals("unsupported", apply(forged, lists)?.messageType)
+    }
+
+    @Test
+    fun `a member's event of a kind the host claims is read as the library always read it`(): Unit = runBlocking {
+        val walletKind = RetiredKinds.ANNOUNCEMENTS.first()
+        val claimed = GizaExtensions(
+            kinds = listOf(HostKind(kind = walletKind, line = { _, _ -> "The group's own wallet" })),
+        )
+        val membersOwn = signedBy(member, walletKind, "")
+
+        val asBefore = apply(membersOwn, GizaExtensions.NONE)?.messageType
+        assertNotEquals("unsupported", asBefore)
+        assertEquals(asBefore, apply(membersOwn, claimed)?.messageType)
+        assertEquals(ChatMessage.TYPE_GROUP_HOST_SIGNED, apply(signedBy(room, walletKind, ""), claimed)?.messageType)
+    }
+
+    @Test
+    fun `a host's words for a proposal are cleaned and cut like the library's`() {
+        val loud = GizaExtensions(
+            kinds = listOf(
+                HostKind(
+                    kind = schemaKind,
+                    describe = { event -> ProposedEvent.Summary(label = "Li\u202Est\n", detail = event.content) },
+                ),
+            ),
+        )
+
+        val summary = ProposedEvent.summarize(signedBy(room, schemaKind, "\u202E" + "x".repeat(1_000)), extensions = loud)
+
+        assertEquals("List", summary.label)
+        assertEquals("x".repeat(240), summary.detail)
+        val blank = GizaExtensions(kinds = listOf(HostKind(kind = schemaKind, describe = { ProposedEvent.Summary(" ", "") })))
+        assertEquals("Event of kind $schemaKind", ProposedEvent.summarize(signedBy(room, schemaKind, ""), extensions = blank).label)
+    }
+
+    @Test
+    fun `a host whose words throw is said in the library's, not a crash`() {
+        val throwing = GizaExtensions(
+            kinds = listOf(HostKind(kind = schemaKind, describe = { error("the host's schema did not parse") })),
+        )
+        val event = signedBy(room, schemaKind, "Films")
+
+        assertEquals(
+            ProposedEvent.summarize(event, extensions = GizaExtensions.NONE),
+            ProposedEvent.summarize(event, extensions = throwing),
+        )
+        val walletKind = RetiredKinds.WALLET.first()
+        val throwingWallet = GizaExtensions(kinds = listOf(HostKind(kind = walletKind, describe = { error("bad") })))
+        assertEquals(ProposedEvent.WALLET, ProposedEvent.summarize(signedBy(room, walletKind, ""), extensions = throwingWallet))
+    }
+
+    @Test
+    fun `a host whose line throws is read as one with no line, not a failed filing`(): Unit = runBlocking {
+        val throwing = GizaExtensions(
+            kinds = listOf(HostKind(kind = schemaKind, line = { _, _ -> error("the host's schema did not parse") })),
+        )
+
+        assertEquals("unsupported", apply(signedBy(room, schemaKind, "Films"), throwing)?.messageType)
     }
 
     @Test

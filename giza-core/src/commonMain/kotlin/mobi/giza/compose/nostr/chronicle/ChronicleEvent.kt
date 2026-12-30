@@ -38,7 +38,7 @@ import mobi.giza.compose.nostr.chronicle.tags.ChronicleRecipientTag
  * deliberately does not do: it never carries the chat, and it cannot make its
  * recipient able to *sign* anything.
  *
- * It carries nothing in this app at the moment -- see [KINDS].
+ * It carries none of the library's own kinds, only those a host names -- see [KINDS].
  */
 class ChronicleEvent(
     id: HexKey,

@@ -2,6 +2,7 @@ package mobi.giza.compose.managers
 
 import androidx.room3.withWriteTransaction
 import co.touchlab.kermit.Logger
+import com.vitorpamplona.crypto.random.RandomInstance
 import com.vitorpamplona.marmot.appComponents.AccountDevicesV1
 import com.vitorpamplona.marmot.appComponents.AdminPolicyV1
 import com.vitorpamplona.marmot.groups.currentAdminIdentities
@@ -87,13 +88,13 @@ object PromotionManager {
      * applied; anything else -- an id already there, a table that would hash
      * differently -- is left alone.
      */
-    suspend fun enrollNewId(database: GizaDatabase, state: GroupKeyState, binding: GroupKeyStateEvent.MemberBinding) {
+    suspend fun enrollNewId(database: GizaDatabase, state: GroupKeyState, userPublicKey: HexKey, binding: GroupKeyStateEvent.MemberBinding) {
         val generation = state.generation ?: return
-        val key = database.dkgSessionDao().getSessionById(state.dkgSessionId) ?: return
-        val row = database.keyShareDao().getGeneration(key.id, generation) ?: return
+        val key = database.dkgSessionDao().getSessionById(state.dkgSessionId, userPublicKey) ?: return
+        val row = database.keyShareDao().getGeneration(key.id, key.userPublicKey, generation) ?: return
         val table = row.publicShareList() ?: return
         if (binding.participantId != table.size) return
-        if (database.keyShareDao().getMembers(key.id, generation).any { it.participantId == binding.participantId }) return
+        if (database.keyShareDao().getMembers(key.id, key.userPublicKey, generation).any { it.participantId == binding.participantId }) return
 
         val withNewId = extended(table, key.threshold)
         if (ShareGenerations.publicSharesHash(withNewId) != state.publicSharesHash) {
@@ -106,6 +107,7 @@ object PromotionManager {
             listOf(
                 KeyShareMember(
                     dkgSessionId = key.id,
+                    userPublicKey = key.userPublicKey,
                     generation = generation,
                     participantId = binding.participantId,
                     memberPublicKey = binding.memberPublicKey,
@@ -131,8 +133,8 @@ object PromotionManager {
         require(target in AdminGovernance.members(group)) { "They are not in the group any more" }
         if (target in group.currentAdminIdentities()) return ""
         // An offer the group cannot act on until a rotation ends only asks them to wait.
-        check(AdminGovernance.adminChangeHold(database, localChatRoom) == null) { AdminGovernance.ROTATION_PENDING_REFUSAL }
-        val key = FrostSigningManager.completedKey(database, localChatRoom.chatRoom.id)
+        check(AdminGovernance.adminChangeHold(database, localChatRoom, me) == null) { AdminGovernance.ROTATION_PENDING_REFUSAL }
+        val key = FrostSigningManager.completedKey(database, localChatRoom.chatRoom.id, me)
             ?: throw IllegalStateException("This device holds no share of the group's key")
         // The ceremony's generation has no room for a new id: the first rotation makes
         // the rows an enrollment extends. Rather than send the admin to rotate by hand
@@ -415,7 +417,7 @@ object PromotionManager {
             ?: throw MarmotMissingChatGroupException("No live group for ${localChatRoom.chatRoom.id}")
         check(me in group.currentAdminIdentities()) { "You're not an admin of this group" }
         check(AdminGovernance.stepDownProposer(group, me) != null) { "You're the only admin. Make someone else an admin first" }
-        check(AdminGovernance.adminChangeHold(database, localChatRoom) == null) { AdminGovernance.ROTATION_PENDING_REFUSAL }
+        check(AdminGovernance.adminChangeHold(database, localChatRoom, me) == null) { AdminGovernance.ROTATION_PENDING_REFUSAL }
         val id = send(database, localChatRoom.chatRoom.id, me, PromotionEvents.STEP_DOWN, "", PromotionEvents.stepDownTags(localChatRoom.chatRoom.id))
         announce(database, localChatRoom.chatRoom.id, me, ChatMessage.TYPE_ADMIN_OFFERED, "You asked to step down as admin. The group signs it next")
         return id
@@ -449,7 +451,7 @@ object PromotionManager {
             if (room.chatRoom.userPublicKey != me || proposer == null || proposer.account != me || proposer.leafIndex != group.leafIndex) return@forEach
             // Kept, not used up, while the room's shares are being rotated: taken up by
             // the first pass after the group signs the new ones (docs/admin-change-rotation.md, A7).
-            if (AdminGovernance.adminChangeHold(database, room) != null) return@forEach
+            if (AdminGovernance.adminChangeHold(database, room, me) != null) return@forEach
 
             val failure = runCatching { database.marmotOutboundDao().demote(room, requester) }.exceptionOrNull()
             if (failure is kotlinx.coroutines.CancellationException) throw failure
@@ -496,8 +498,8 @@ object PromotionManager {
             deleteOfferAndAcceptances(database, localChatRoom.chatRoom.id, offer.id)
             return false
         }
-        if (AdminGovernance.adminChangeHold(database, localChatRoom) != null) return false
-        val key = FrostSigningManager.completedKey(database, localChatRoom.chatRoom.id) ?: return true
+        if (AdminGovernance.adminChangeHold(database, localChatRoom, me) != null) return false
+        val key = FrostSigningManager.completedKey(database, localChatRoom.chatRoom.id, me) ?: return true
         if (ShareGenerations.active(database, key).generation >= 1) return true
         announce(
             database, localChatRoom.chatRoom.id, me, ChatMessage.TYPE_CHANGE_NOT_APPLIED,
@@ -596,7 +598,7 @@ object PromotionManager {
             "This promotion acceptance epoch does not match the offer"
         }
         check(target !in group.currentAdminIdentities()) { "They are already an admin" }
-        val key = FrostSigningManager.completedKey(database, localChatRoom.chatRoom.id)
+        val key = FrostSigningManager.completedKey(database, localChatRoom.chatRoom.id, me)
             ?: throw IllegalStateException("This device holds no share of the group's key")
         val shares = ShareGenerations.active(database, key)
         val table = requireNotNull(shares.publicShares) { "Generation ${shares.generation} has no public shares" }
@@ -633,7 +635,7 @@ object PromotionManager {
     suspend fun handover(database: GizaDatabase, proposal: GovernanceProposal, me: HexKey) {
         val offer = database.marmotInnerEventDao().getById(proposal.promotionOfferId ?: return) ?: return
         val target = PromotionEvents.value(offer.tags, PromotionEvents.TARGET_TAG) ?: return
-        val content = handoverContent(database, proposal.chatRoomId) ?: return
+        val content = handoverContent(database, proposal.chatRoomId, me) ?: return
         send(database, proposal.chatRoomId, me, PromotionEvents.HANDOVER, content, PromotionEvents.handoverTags(proposal.chatRoomId, target))
         database.governanceProposalDao().upsert(proposal.copy(stage = GovernanceProposalStage.DONE, updatedAt = Clock.System.now()))
     }
@@ -643,8 +645,8 @@ object PromotionManager {
      * roster of the generation the group signs with, and the key state as the group
      * signed it. Null when this device holds no key for the room or no signed state.
      */
-    suspend fun handoverContent(database: GizaDatabase, chatRoomId: String): String? {
-        val key = FrostSigningManager.completedKey(database, chatRoomId) ?: return null
+    suspend fun handoverContent(database: GizaDatabase, chatRoomId: String, me: HexKey): String? {
+        val key = FrostSigningManager.completedKey(database, chatRoomId, me) ?: return null
         val shares = ShareGenerations.active(database, key)
         val table = shares.publicShares ?: return null
         val signedState = GroupKeyStateManager.signedEventFor(database, chatRoomId)?.toEvent() ?: return null
@@ -701,7 +703,7 @@ object PromotionManager {
                 keyId to (generation to newId)
             }.getOrNull()?.let { (keyId, genAndId) ->
                 val (generation, newId) = genAndId
-                database.shareRepairDao().getSessionsForKey(keyId).none {
+                database.shareRepairDao().getSessionsForKey(keyId, normalizedMe).none {
                     it.targetPublicKey.equals(normalizedMe, ignoreCase = true) &&
                         it.generation == generation &&
                         it.targetId == newId &&
@@ -741,6 +743,7 @@ object PromotionManager {
             val cells = row.jsonArray
             KeyShareMember(
                 dkgSessionId = keyId,
+                userPublicKey = me,
                 generation = generation,
                 participantId = cells[0].jsonPrimitive.int,
                 memberPublicKey = cells[1].jsonPrimitive.content.lowercase(),
@@ -753,12 +756,12 @@ object PromotionManager {
         val newId = table.size - 1
         val newEntry = roster.getOrNull(newId)
 
-        val state = GroupKeyStateManager.stateFrom(localChatRoom.chatRoom.id, keyStateEvent)
+        val state = GroupKeyStateManager.stateFrom(localChatRoom.chatRoom.id, keyStateEvent)?.keyState
         val signedGen = GroupKeyStateEvent.parseShareGeneration(keyStateEvent.tags).getOrNull()
         val signedBindings = signedGen?.bindings.orEmpty().associateBy { it.participantId }
         val signedRetired = signedGen?.retiredIds.orEmpty().toSet()
         val binding = signedBindings[newId]
-        val existingGen = database.keyShareDao().getGeneration(keyId, generation)
+        val existingGen = database.keyShareDao().getGeneration(keyId, me, generation)
         val establishedAuthenticated = existingGen != null || (0 until newId).all { id ->
             val entry = roster.getOrNull(id) ?: return@all false
             val signedBinding = signedBindings[id] ?: return@all false
@@ -792,6 +795,13 @@ object PromotionManager {
         }
 
         val now = Clock.System.now()
+        val repairSessionId = RandomInstance.bytes(32).toHex()
+        val repairTargetLeadership = DeviceCeremonyLeadership.pinShareRepairTargetLeaderIfUnset(
+            database = database,
+            userPublicKey = me,
+            keyId = keyId,
+            repairSessionId = repairSessionId,
+        )
         ensureAdminsReady(database)
         val accepted = database.marmotEngine.withStateTransition {
             val adminsNow = currentAdminsForHandover(database, localChatRoom.chatRoom.id)
@@ -799,7 +809,7 @@ object PromotionManager {
                 return@withStateTransition false
             }
             val key = database.withWriteTransaction {
-                val key = database.dkgSessionDao().getSessionById(keyId) ?: DkgSession(
+                val key = database.dkgSessionDao().getSessionById(keyId, me) ?: DkgSession(
                     id = keyId,
                     chatRoomId = localChatRoom.chatRoom.id,
                     coordinatorPublicKey = handover.publicKey,
@@ -812,11 +822,12 @@ object PromotionManager {
                     round2AuxRandom = "00".repeat(32),
                     thresholdPublicKey = thresholdPublicKey,
                 ).also { database.dkgSessionDao().upsert(it) }
-                val currentGen = database.keyShareDao().getGeneration(keyId, generation)
+                val currentGen = database.keyShareDao().getGeneration(keyId, me, generation)
                 if (currentGen == null) {
                     database.keyShareDao().upsert(
                         KeyShareGeneration(
                             dkgSessionId = keyId,
+                            userPublicKey = me,
                             generation = generation,
                             secretShare = null,
                             publicShares = table.joinToString(",") { it.value.toHex() },
@@ -839,6 +850,7 @@ object PromotionManager {
                         listOf(
                             KeyShareMember(
                                 dkgSessionId = keyId,
+                                userPublicKey = me,
                                 generation = generation,
                                 participantId = newId,
                                 memberPublicKey = me,
@@ -849,7 +861,18 @@ object PromotionManager {
                     )
                 }
                 GroupKeyStateManager.record(database, localChatRoom.chatRoom.id, keyStateEvent)
-                ShareRepairManager.requestRepairLocked(database, localChatRoom, me, nostrPrivateKey, key, targetId = newId, nParticipants = newId)
+                if (repairTargetLeadership.isLeader) {
+                    ShareRepairManager.requestRepairLocked(
+                        database = database,
+                        localChatRoom = localChatRoom,
+                        userPublicKey = me,
+                        nostrPrivateKey = nostrPrivateKey,
+                        key = key,
+                        targetId = newId,
+                        nParticipants = newId,
+                        sessionId = repairSessionId,
+                    )
+                }
                 key
             }
             key != null
@@ -876,7 +899,7 @@ object PromotionManager {
                 Json.parseToJsonElement(handover.content).jsonObject["keyState"]?.jsonPrimitive?.content
             }.getOrNull() ?: return@forEach
             val keyStateEvent = Event.fromJsonOrNull(keyStateJson) ?: return@forEach
-            val candidate = GroupKeyStateManager.stateFrom(handover.chatRoomId, keyStateEvent) ?: return@forEach
+            val candidate = GroupKeyStateManager.stateFrom(handover.chatRoomId, keyStateEvent)?.keyState ?: return@forEach
             val known = database.groupKeyStateDao().getByChatRoomId(handover.chatRoomId)
             if (known != null) {
                 val knownGen = known.generation ?: 0
@@ -909,6 +932,7 @@ object PromotionManager {
             ChatMessage(
                 content = content, messageType = type, chatRoomId = chatRoomId, senderPublicKey = me,
                 isUserMessage = true, giftWrapPayloadId = null, marmotGroupEventId = null, marmotInnerEventId = null,
+                createdAt = Clock.System.now(),
             )
         )
     }

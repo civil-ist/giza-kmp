@@ -42,6 +42,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
+import mobi.giza.compose.database.cancelAndJoin
 import mobi.giza.compose.database.dao.currentProfileKeyPackageEventFor
 import mobi.giza.compose.database.model.ChatMessage
 import mobi.giza.compose.database.model.ChatRoom
@@ -1167,7 +1168,7 @@ class DeviceGroupRouterJvmTest {
             assertTrue(routerC.state.value.isLinked)
             assertEquals(null, dbC.nostrEventDao().getNostrEventById(pqWrapC.id))
         } finally {
-            repoScope.cancel()
+            repoScope.cancelAndJoin()
         }
     }
 

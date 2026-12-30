@@ -74,7 +74,12 @@ fun interface HostReceived {
 
 /** A host's words for a proposal of a kind it claims. */
 fun interface ProposalDescription {
-    /** What [event] is, as [ProposedEvent.Summary]'s label, and which one, as its detail. */
+    /**
+     * What [event] is, as [ProposedEvent.Summary]'s label, and which one, as its detail. Both are
+     * cleaned of control and bidi characters and cut to length before they are shown, as the
+     * library's own summaries are, so the event's content can be passed through as it is. One
+     * that throws is shown as the library would show the event without it.
+     */
     fun summary(event: Event): ProposedEvent.Summary
 }
 
@@ -133,6 +138,8 @@ interface HostLifecycleHooks {
 class GizaExtensions(
     kinds: List<HostKind> = emptyList(),
     val lifecycle: HostLifecycleHooks = HostLifecycleHooks.NONE,
+    /** The daily reminders the host shows, scheduled by the runtime on each platform. Null for none. */
+    val reminders: HostReminders? = null,
     /**
      * The host's kinds a chronicle carries to a member who joins late, in the order they apply: where
      * one kind's rows hang off another's, the one they hang off comes first (`ChronicleKinds`).
@@ -143,9 +150,21 @@ class GizaExtensions(
      * purpose (`ChronicleEvent.KINDS`), since a group-signed statement about the group itself, such
      * as an old key state, replays as validly as the day it was signed. A host names only work it
      * can apply twice. Empty, a chronicle is neither asked for nor sent.
+     *
+     * Never a [HostKind.localOnly] kind: a page travels as kind:30327, and the guards on the way out
+     * read that outer kind, never the payloads inside it. Never a retired wallet kind either, which
+     * has its own way to a member who joins late.
      */
     chronicle: List<Kind> = emptyList(),
 ) {
+    /** The constructor hosts built before [chronicle] call, kept so they link without a rebuild. */
+    @Deprecated("Kept for hosts compiled before chronicle", level = DeprecationLevel.HIDDEN)
+    constructor(
+        kinds: List<HostKind> = emptyList(),
+        lifecycle: HostLifecycleHooks = HostLifecycleHooks.NONE,
+        reminders: HostReminders? = null,
+    ) : this(kinds, lifecycle, reminders, emptyList())
+
     val kinds: Map<Kind, HostKind> = kinds.associateBy { it.kind }
 
     /** [chronicle] as the chronicle machinery reads it. */
@@ -158,6 +177,10 @@ class GizaExtensions(
         require(repeatedInChronicle.isEmpty()) { "kinds chronicled twice: $repeatedInChronicle" }
         val unclaimed = chronicle.filterNot { it in this.kinds }
         require(unclaimed.isEmpty()) { "a host chronicles only kinds it claims, not $unclaimed" }
+        val keptOnDevice = chronicle.filter { this.kinds.getValue(it).localOnly }
+        require(keptOnDevice.isEmpty()) { "a host chronicles no kind it keeps on the device, not $keptOnDevice" }
+        val wallet = chronicle.filter { RetiredKinds.isRetired(it) }
+        require(wallet.isEmpty()) { "a host chronicles no retired wallet kind, not $wallet" }
         kinds.forEach { claimed ->
             require(!KindRegistry.isLibraryKind(claimed.kind) || RetiredKinds.isRetired(claimed.kind)) {
                 "kind ${claimed.kind} is the library's (docs/kind-registry.md): a host claims a kind outside " +

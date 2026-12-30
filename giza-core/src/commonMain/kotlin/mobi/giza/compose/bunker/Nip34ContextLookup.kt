@@ -49,7 +49,7 @@ object Nip34TrustedGroupKeys {
         val current = chatRoomId.lowercase()
         val candidates = linkedSetOf(current)
 
-        localOrNull { chatRepository.parentOf(current) }?.let(candidates::add)
+        candidates += localOrNull { chatRepository.parentsOf(current) }.orEmpty()
         localOrNull { chatRepository.subgroupsOf(current) }.orEmpty()
             .sortedBy { it.chatRoomId }
             .mapTo(candidates) { it.chatRoomId }

@@ -56,7 +56,7 @@ class DeviceGroupOptInAndAuthJvmTest {
     }
 
     @Test
-    fun deviceGroupsExcludeExternalAndReadOnlyIdentities() {
+    fun deviceGroupsAllowLocalAndRemoteSignersAndExcludeReadOnlyIdentities() {
         fun prefs(name: String) = PreferenceDataStoreFactory.createWithPath {
             tempFolder.newFolder().resolve("$name.preferences_pb").path.toPath()
         }
@@ -94,7 +94,9 @@ class DeviceGroupOptInAndAuthJvmTest {
             userPrefs = UserPrefs(prefs("u3")),
             internalPrefs = InternalPrefs(prefs("i3")),
         )
-        assertFalse(remote.supportsDeviceGroups)
+        assertTrue(remote.supportsDeviceGroups)
+        assertFalse(remote.hasLocalSecret)
+        assertTrue(remote.hostKeySeed != null)
     }
 
     @Test

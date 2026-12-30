@@ -12,7 +12,6 @@ import androidx.core.telecom.CallControlResult
 import androidx.core.telecom.CallEndpointCompat
 import androidx.core.telecom.CallsManager
 import co.touchlab.kermit.Logger
-import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChangedBy
@@ -20,6 +19,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import mobi.giza.compose.calls.AudioRoute
 import mobi.giza.compose.calls.CallState
+import mobi.giza.compose.calls.CallTitle
 import mobi.giza.compose.calls.Calls
 import mobi.giza.compose.calls.EndReason
 
@@ -52,7 +52,7 @@ object TelecomCallBridge {
     private var endpoints: List<CallEndpointCompat> = emptyList()
 
     /** Follows [calls] until cancelled, giving each call under way to Telecom. */
-    suspend fun follow(context: Context, calls: Calls, nameOf: suspend (HexKey) -> String) {
+    suspend fun follow(context: Context, calls: Calls, titleOf: suspend (CallState.Active) -> CallTitle) {
         val manager = runCatching {
             CallsManager(context).also { it.registerAppWithTelecom(CallsManager.CAPABILITY_BASELINE) }
         }.onFailure { logger.i(throwable = it) { "Telecom is not available: calls go on without it" } }.getOrNull() ?: return
@@ -63,7 +63,8 @@ object TelecomCallBridge {
             val call = state as? CallState.Active ?: return@collectLatest
             if (call !is CallState.Incoming && call !is CallState.Offering) return@collectLatest
             try {
-                place(manager, context, calls, call, nameOf(call.peer))
+                // A group call goes to Telecom under the group's name (docs/p2p-group-calls.md, Phase 4).
+                place(manager, context, calls, call, titleOf(call).title)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {

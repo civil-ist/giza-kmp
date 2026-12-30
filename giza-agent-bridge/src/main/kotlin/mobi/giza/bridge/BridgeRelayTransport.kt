@@ -184,6 +184,7 @@ interface BridgeNostrTransport {
         onEvent: suspend (Event) -> Unit,
     )
     suspend fun removeSubscription(subscriptionId: String) {}
+    suspend fun awaitSubscriptionCatchUp(subscriptionId: String, timeoutMs: Long = 5_000L): Boolean = true
     suspend fun close()
 }
 
@@ -487,6 +488,33 @@ class KtorBridgeNostrTransport(
         val job: Job,
     )
 
+    private class SubscriptionCatchUpState(
+        initialExpectedRelays: Set<String>,
+    ) {
+        private val lock = Any()
+        private val expectedRelays = initialExpectedRelays.toMutableSet()
+        private val receivedRelays = mutableSetOf<String>()
+        val signal = CompletableDeferred<Unit>().also {
+            if (initialExpectedRelays.isEmpty()) it.complete(Unit)
+        }
+
+        fun recordEose(relayUrl: String) {
+            val complete = synchronized(lock) {
+                if (relayUrl !in expectedRelays) return
+                receivedRelays += relayUrl
+                receivedRelays.containsAll(expectedRelays)
+            }
+            if (complete) signal.complete(Unit)
+        }
+
+        fun markRelayPending(relayUrl: String) {
+            synchronized(lock) {
+                expectedRelays += relayUrl
+                receivedRelays -= relayUrl
+            }
+        }
+    }
+
     private val relayLifecycleMutex = Mutex()
     private val relayGenerationCounter = AtomicLong(0L)
     private val sessions = ConcurrentHashMap<RelayKey, DefaultClientWebSocketSession>()
@@ -497,6 +525,7 @@ class KtorBridgeNostrTransport(
     private val relayLoops = ConcurrentHashMap<RelayKey, RelayLoopHandle>()
     private val subscriptions = ConcurrentHashMap<String, SubscriptionSpec>()
     private val subscriptionDispatchers = ConcurrentHashMap<String, BridgeSubscriptionDispatcher>()
+    private val subscriptionEoseStates = ConcurrentHashMap<String, SubscriptionCatchUpState>()
     private val sendLocks = ConcurrentHashMap<RelayKey, Mutex>()
     private val pendingAuthEvents = ConcurrentHashMap<String, RelayKey>()
     private val pendingPublishAcks = ConcurrentHashMap<Pair<RelayKey, String>, CompletableDeferred<PublishAck>>()
@@ -685,6 +714,7 @@ class KtorBridgeNostrTransport(
         subscriptions.forEach { (subId, spec) ->
             if (sessions[key] !== session) return
             if (key.url in spec.relays && key.authPubkey == spec.authPubkey) {
+                markSubscriptionRelayPending(subId, key.url)
                 sendReq(key, session, subId, spec.filters)
                 spec.onReconnect?.let { reconnectCallbacks += it }
             }
@@ -837,6 +867,11 @@ class KtorBridgeNostrTransport(
             "NOTICE" -> {
                 val msg = array.getOrNull(1)?.jsonPrimitive?.contentOrNull.orEmpty()
                 logger.w("Relay ${key.url} NOTICE: $msg")
+            }
+
+            "EOSE" -> {
+                val subId = array.getOrNull(1)?.jsonPrimitive?.contentOrNull ?: return
+                recordSubscriptionEose(key, subId)
             }
 
             "EVENT" -> {
@@ -1054,6 +1089,7 @@ class KtorBridgeNostrTransport(
         ).toSet()
         val authPub = signer?.pubKey?.lowercase().orEmpty()
         subscriptions[subscriptionId] = SubscriptionSpec(normalized, filters, authPub, onReconnect, onEvent)
+        subscriptionEoseStates[subscriptionId] = SubscriptionCatchUpState(normalized)
         val dispatcher = ensureDispatcher(subscriptionId)
         ensureRelaysFor(normalized, signer = signer)
         // If this subscription is currently latched in overflow recovery, never issue direct REQs
@@ -1080,6 +1116,7 @@ class KtorBridgeNostrTransport(
 
     override suspend fun removeSubscription(subscriptionId: String) {
         val removed = subscriptions.remove(subscriptionId)
+        subscriptionEoseStates.remove(subscriptionId)?.signal?.cancel()
         subscriptionDispatchers.remove(subscriptionId)?.close()
         if (removed == null) return
         val closeWire = buildJsonArray {
@@ -1152,9 +1189,59 @@ class KtorBridgeNostrTransport(
         }
     }
 
+    override suspend fun awaitSubscriptionCatchUp(subscriptionId: String, timeoutMs: Long): Boolean {
+        val state = subscriptionEoseStates[subscriptionId] ?: return true
+        return withTimeoutOrNull(timeoutMs.coerceAtLeast(1L)) {
+            state.signal.await()
+            subscriptionDispatchers[subscriptionId]?.awaitDrainedAndReset()
+            true
+        } ?: false
+    }
+
+    private fun markSubscriptionRelayPending(subscriptionId: String, relayUrl: String) {
+        subscriptionEoseStates.compute(subscriptionId) { _, existing ->
+            if (existing == null || existing.signal.isCompleted || existing.signal.isCancelled) {
+                SubscriptionCatchUpState(setOf(relayUrl))
+            } else {
+                existing.markRelayPending(relayUrl)
+                existing
+            }
+        }
+    }
+
+    private fun recordSubscriptionEose(key: RelayKey, subscriptionId: String) {
+        val spec = subscriptions[subscriptionId] ?: return
+        if (key.url in spec.relays && key.authPubkey == spec.authPubkey) {
+            subscriptionEoseStates[subscriptionId]?.recordEose(key.url)
+        }
+    }
+
+    internal fun registerSubscriptionForTest(
+        subscriptionId: String,
+        relays: Collection<String>,
+        filters: List<BridgeSubscriptionFilter>,
+        authPubkey: String,
+        onEvent: suspend (Event) -> Unit,
+    ) {
+        val normalized = relays.map { it.trim().trimEnd('/') }.toSet()
+        subscriptions[subscriptionId] = SubscriptionSpec(normalized, filters, authPubkey.lowercase(), null, onEvent)
+        subscriptionEoseStates[subscriptionId] = SubscriptionCatchUpState(normalized)
+        ensureDispatcher(subscriptionId)
+    }
+
+    internal fun acceptIncomingEoseForTest(
+        relayUrl: String,
+        authPubkey: String,
+        subId: String,
+    ) {
+        recordSubscriptionEose(RelayKey(relayUrl.trim().trimEnd('/'), authPubkey.lowercase()), subId)
+    }
+
     override suspend fun close() {
         relayLoops.values.forEach { it.job.cancel() }
         relayLoops.clear()
+        subscriptionEoseStates.values.forEach { it.signal.cancel() }
+        subscriptionEoseStates.clear()
         subscriptionDispatchers.values.forEach { it.close() }
         subscriptionDispatchers.clear()
         sessions.values.forEach { runCatching { it.close() } }

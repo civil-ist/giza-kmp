@@ -10,12 +10,19 @@ import mobi.giza.compose.GizaRuntime
 import mobi.giza.compose.identity.Identity
 import mobi.giza.compose.managers.DeviceGroupRouter
 import mobi.giza.compose.managers.DeviceGroupSnapshot
+import mobi.giza.compose.managers.DeviceUnlinkReason
+import mobi.giza.compose.managers.RemoteFrostSigningDecision
+import mobi.giza.compose.managers.RemoteFrostSigningStatus
+import mobi.giza.compose.managers.RemoteSigningRequestItem
 
 enum class DeviceActionFeedback {
     AUTH_CANCELLED,
     AUTH_UNAVAILABLE,
     AUTH_CONTEXT_CHANGED,
     AUTH_FAILED,
+    SIGNER_TIMED_OUT,
+    SIGNER_REJECTED,
+    SIGNER_UNAVAILABLE,
     ACTION_FAILED,
 }
 
@@ -48,6 +55,19 @@ interface DeviceGroupOperations {
     suspend fun setKeepWhileInactive(slot: HexKey, keepWhileInactive: Boolean): Boolean
     suspend fun setBringHistory(slot: HexKey, bringHistory: Boolean): Boolean
     suspend fun removeDevice(slot: HexKey): Boolean
+    suspend fun removeDevice(slot: HexKey, reason: DeviceUnlinkReason): Boolean =
+        if (reason == DeviceUnlinkReason.THIN_DEVICE) removeDevice(slot) else false
+    suspend fun setAllowRemoteFrostApproval(slot: HexKey, allowed: Boolean): Boolean = false
+    suspend fun requestRemoteFrostSigning(
+        sessionId: String,
+        chatRoomId: String,
+        dkgSessionId: String,
+        orderedItemEventIds: List<HexKey>,
+        decision: RemoteFrostSigningDecision,
+    ): RemoteSigningRequestItem? = null
+    suspend fun confirmPendingRemoteFrostSigning(requestId: HexKey): Boolean = false
+    suspend fun rejectPendingRemoteFrostSigning(requestId: HexKey): Boolean = false
+    suspend fun dismissShareRotationObligation(dkgSessionId: String): Boolean = false
     suspend fun completeLocalUnlink(): Boolean
 }
 
@@ -78,6 +98,32 @@ class RouterDeviceGroupOperations(
     override suspend fun setBringHistory(slot: HexKey, bringHistory: Boolean): Boolean =
         router.setBringHistory(slot, bringHistory)
     override suspend fun removeDevice(slot: HexKey): Boolean = router.removeDevice(slot)
+    override suspend fun removeDevice(slot: HexKey, reason: DeviceUnlinkReason): Boolean =
+        router.removeDevice(slot, reason)
+    override suspend fun setAllowRemoteFrostApproval(slot: HexKey, allowed: Boolean): Boolean =
+        router.setAllowRemoteFrostApproval(slot, allowed)
+    override suspend fun requestRemoteFrostSigning(
+        sessionId: String,
+        chatRoomId: String,
+        dkgSessionId: String,
+        orderedItemEventIds: List<HexKey>,
+        decision: RemoteFrostSigningDecision,
+    ): RemoteSigningRequestItem? = router.requestRemoteFrostSigning(
+        sessionId = sessionId,
+        chatRoomId = chatRoomId,
+        dkgSessionId = dkgSessionId,
+        orderedItemEventIds = orderedItemEventIds,
+        decision = decision,
+    )
+    override suspend fun confirmPendingRemoteFrostSigning(requestId: HexKey): Boolean {
+        val status = router.confirmPendingRemoteFrostSigning(requestId) ?: return false
+        return status == RemoteFrostSigningStatus.EXECUTED_APPROVED ||
+            status == RemoteFrostSigningStatus.EXECUTED_DECLINED
+    }
+    override suspend fun rejectPendingRemoteFrostSigning(requestId: HexKey): Boolean =
+        router.rejectPendingRemoteFrostSigning(requestId)
+    override suspend fun dismissShareRotationObligation(dkgSessionId: String): Boolean =
+        router.dismissShareRotationObligation(dkgSessionId)
     override suspend fun completeLocalUnlink(): Boolean = router.completeLocalUnlink()
 }
 

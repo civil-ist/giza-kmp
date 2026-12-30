@@ -80,7 +80,7 @@ abstract class GroupDmScrubJobDao {
 
     @Query(
         "SELECT i.* FROM FrostSigningItem i " +
-            "INNER JOIN FrostSigningSession s ON s.id = i.sessionId " +
+            "INNER JOIN FrostSigningSession s ON s.id = i.sessionId AND s.userPublicKey = i.userPublicKey " +
             "WHERE s.chatRoomId = :chatRoomId"
     )
     protected abstract suspend fun signingItemsForRoom(chatRoomId: HexKey): List<FrostSigningItem>

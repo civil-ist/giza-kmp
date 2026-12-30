@@ -39,6 +39,8 @@ import mobi.giza.compose.database.dao.NostrEventDao
 import mobi.giza.compose.database.model.BroadcastNostrEventRequest
 import mobi.giza.compose.database.model.BroadcastStatus
 import mobi.giza.compose.database.model.ChatMessage
+import mobi.giza.compose.database.model.GiftWrapPayload
+import mobi.giza.compose.database.model.GiftWrapSeal
 import mobi.giza.compose.database.model.MarmotCommitResult
 import mobi.giza.compose.database.model.NostrEvent
 import mobi.giza.compose.database.model.Profile
@@ -61,6 +63,9 @@ import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.Job
@@ -79,6 +84,7 @@ import kotlinx.coroutines.sync.withLock
 import mobi.giza.compose.database.dao.MarmotOutboundDao
 import mobi.giza.compose.database.dao.StoreNostrEventOutcome
 import mobi.giza.compose.managers.ChillDkgRitualManager
+import mobi.giza.compose.managers.DeviceGroupGiftWrapRouteResult
 import mobi.giza.compose.managers.DeviceGroupRouteOutcome
 import mobi.giza.compose.managers.DeviceGroupRoutingGuard
 import mobi.giza.compose.managers.DeviceGroupStores
@@ -294,6 +300,7 @@ class DatabaseNostrRepository(
     private suspend fun preOpenIfRemote(
         nostrEvent: NostrEvent,
         activeKeyPair: KeyPair,
+        alreadyOpened: DeviceGroupGiftWrapRouteResult? = null,
     ): PreOpenedGiftWrap? {
         if (nostrEvent.kind != GiftWrapEvent.KIND || activeKeyPair.privKey != null) return null
         val signer = signerOf(activeKeyPair) ?: return null
@@ -304,6 +311,40 @@ class DatabaseNostrRepository(
         // denied an earlier attempt. The seal check, repeated after this mutex waits, is also
         // what prevents a concurrent live/backfill pair from issuing the same two RPC calls.
         if (database.giftWrapSealDao().countForMessage(wrap.id) > 0) return null
+
+        // Reuse an ordinary wrap already decrypted by single-pass device-group inspection so a
+        // NIP-46 remote signer is never prompted twice for the same kind:1059 event.
+        val cachedSeal = alreadyOpened?.ordinarySeal
+        val cachedRumor = alreadyOpened?.ordinaryRumor
+        if (cachedSeal != null && cachedRumor != null) {
+            val seal = GiftWrapSeal(
+                id = cachedSeal.id,
+                publicKey = cachedSeal.pubKey,
+                content = cachedSeal.content,
+                tags = cachedSeal.tags,
+                createdAt = Instant.fromEpochSeconds(cachedSeal.createdAt),
+                signature = cachedSeal.sig,
+                giftWrapMessageId = wrap.id,
+            )
+            val basePayload = GiftWrapPayload(
+                id = seal.id,
+                giftWrapSealId = seal.id,
+                publicKey = cachedRumor.pubKey,
+                kind = cachedRumor.kind,
+                tags = cachedRumor.tags,
+                content = cachedRumor.content,
+                createdAt = Instant.fromEpochSeconds(cachedRumor.createdAt),
+                chatRoomId = "",
+            )
+            val payload = basePayload.aggregatedParticipantsPublicKey()?.let {
+                basePayload.copy(chatRoomId = it)
+            } ?: return null
+            return PreOpenedGiftWrap(
+                giftWrapMessageId = wrap.id,
+                seal = seal,
+                payload = payload,
+            )
+        }
 
         return try {
             val seal = wrap.decryptGiftWrapSeal(signer) ?: return null
@@ -753,10 +794,6 @@ class DatabaseNostrRepository(
     override suspend fun saveUnsignedNostrEvent(unsignedNostrEvent: UnsignedNostrEvent): UnsignedNostrEvent? = try {
         logger.d("Save unsigned: ${unsignedNostrEvent.kind}")
         // TODO: We can actually check the unsignedNostrEvent.pubKey for support... if it's writeable
-        if (unsignedNostrEvent.kind == MetadataEvent.KIND){
-            delay(2_100) // Just to make it look like we are doing serious work...
-        }
-
         unsignedNostrEvent.copy(
             id = database.unsignedNostrEventDao().upsert(unsignedNostrEvent)
         )
@@ -904,6 +941,72 @@ class DatabaseNostrRepository(
 
     override suspend fun markLinkPreviewBroadcastRevoked(nostrEventId: HexKey) {
         LinkPreviewSettingsStore(database).recordRevokedBroadcastEventInTx(nostrEventId)
+    }
+
+    /**
+     * Whether an event may leave over the Bluetooth mesh (docs/bluetooth-mesh.md, D6): the same
+     * link-preview gate a relay publish passes, so a preview sealed before its author opted out does
+     * not go by Bluetooth either. Delivery receipts never get handoffs, so their gate has nothing to do.
+     */
+    suspend fun isMeshSendAuthorized(nostrEventId: HexKey): Boolean {
+        if (LinkPreviewSettingsStore(database).isBroadcastEventRevoked(nostrEventId)) return false
+        val sender = previewSenderForBroadcastEvent(nostrEventId) ?: return true
+        return isLinkPreviewBroadcastAuthorized(sender, nostrEventId, requestId = 0L)
+    }
+
+    /**
+     * Runs [send], the handing of [nostrEventId] to the mesh, under the guard a relay socket send
+     * takes, and says whether it ran. A check before the send is not enough: an opt-out could commit
+     * between the two. Here the opt-out waits for a send under way and no send starts once it has
+     * begun. [send] runs in a child, which is what the opt-out cancels, never the caller's loop.
+     */
+    suspend fun guardMeshSend(nostrEventId: HexKey, send: suspend () -> Unit): Boolean {
+        if (LinkPreviewSettingsStore(database).isBroadcastEventRevoked(nostrEventId)) return false
+        val sender = previewSenderForBroadcastEvent(nostrEventId)
+        if (sender == null) {
+            send()
+            return true
+        }
+        return try {
+            coroutineScope {
+                async {
+                    database.linkPreviewDispatchRegistry.guardSocketSend(
+                        eventId = nostrEventId,
+                        sender = sender,
+                        job = currentCoroutineContext().job,
+                        isEnabled = { isLinkPreviewBroadcastAuthorized(sender, nostrEventId, requestId = 0L) },
+                        send = send,
+                    )
+                }.await()
+            }
+            true
+        } catch (_: LinkPreviewRevokedException) {
+            false
+        } catch (c: CancellationException) {
+            currentCoroutineContext().ensureActive() // the caller's own cancellation goes on up
+            false
+        }
+    }
+
+    /**
+     * Saves an event carried over the mesh from [peerId] through the live path, as a relay's would be
+     * (D7). Level 1, so it starts no follow-up relay syncs. True when the event is now held here, or
+     * was held and deleted, which is what lets the caller answer with a stored-ack (D6).
+     */
+    suspend fun saveMeshNostrEvent(
+        nostrEvent: NostrEvent,
+        peerId: mobi.giza.compose.mesh.wire.MeshId,
+        activeKeyPair: KeyPair,
+    ): Boolean {
+        saveNostrEvent(
+            nostrEvent = nostrEvent,
+            relayURL = mobi.giza.compose.mesh.carrier.MeshSource.relayUrlFor(peerId),
+            synchronizationRelayURLs = emptyList(),
+            level = 1,
+            activeKeyPair = activeKeyPair,
+        )
+        return database.nostrEventDao().getNostrEventById(nostrEvent.id) != null ||
+            database.disappearingDao().isTombstoned(nostrEvent.id)
     }
 
     override suspend fun registerLinkPreviewPublish(nostrEventId: HexKey, job: Job, requestId: Long): Boolean {
@@ -1436,7 +1539,7 @@ class DatabaseNostrRepository(
             .filter { it.commitEventId == marmotCommitResult.id }
             .forEach { proposal ->
                 runCatching {
-                    FrostSigningManager.broadcastCompletedSignatureIfMissing(
+                    FrostSigningManager.broadcastCompletedSignaturesIfMissing(
                         database = database,
                         sessionId = proposal.frostSigningSessionId,
                     )
@@ -1885,6 +1988,9 @@ class DatabaseNostrRepository(
         relayURL: String,
     ) {
         if (preExistingEvent == null) return
+        // A copy over the Bluetooth mesh is not a relay accepting anything: reconciling on it could
+        // confirm a commit, and run its follow-through, that no relay ever took (bluetooth-mesh.md, D1).
+        if (mobi.giza.compose.mesh.carrier.MeshSource.isMesh(relayURL)) return
         try {
             if (!matchesStoredEvent(preExistingEvent, nostrEvent)) {
                 logger.w("Ignoring mismatched relay echo during broadcast reconciliation: id=${nostrEvent.id.take(8)}… relay=$relayURL")
@@ -2063,10 +2169,13 @@ class DatabaseNostrRepository(
     }
 
     /** Hidden pairing and device-group traffic never enters generic Nostr or chat indexing. */
-    private suspend fun routeDeviceGroupEvent(nostrEvent: NostrEvent, activeKeyPair: KeyPair): DeviceGroupRouteOutcome {
+    private suspend fun routeDeviceGroupEvent(
+        nostrEvent: NostrEvent,
+        activeKeyPair: KeyPair,
+    ): DeviceGroupGiftWrapRouteResult {
         onBeforeRouteDeviceGroupEventForTest?.invoke(nostrEvent)
         if (nostrEvent.kind != GroupEvent.KIND && nostrEvent.kind != GiftWrapEvent.KIND) {
-            return DeviceGroupRouteOutcome.NOT_HIDDEN
+            return DeviceGroupGiftWrapRouteResult(DeviceGroupRouteOutcome.NOT_HIDDEN)
         }
         val owner = activeKeyPair.pubKey.toHexKey()
         val groupEvent = if (nostrEvent.kind == GroupEvent.KIND) nostrEvent.toGroupEvent(owner) else null
@@ -2084,49 +2193,71 @@ class DatabaseNostrRepository(
         }
         val groupId = groupEvent?.groupId()
         if (database.deviceGroupOwner != owner) {
-            if (!DeviceGroupRoutingGuard.hasHiddenState(database, owner)) return DeviceGroupRouteOutcome.NOT_HIDDEN
+            if (!DeviceGroupRoutingGuard.hasHiddenState(database, owner)) {
+                return DeviceGroupGiftWrapRouteResult(DeviceGroupRouteOutcome.NOT_HIDDEN)
+            }
             return when {
-                groupId != null -> if (DeviceGroupRoutingGuard.isHiddenGroup(database, owner, groupId)) {
-                    DeviceGroupRouteOutcome.CONSUMED
-                } else {
-                    DeviceGroupRouteOutcome.NOT_HIDDEN
-                }
+                groupId != null -> DeviceGroupGiftWrapRouteResult(
+                    if (DeviceGroupRoutingGuard.isHiddenGroup(database, owner, groupId)) {
+                        DeviceGroupRouteOutcome.CONSUMED
+                    } else {
+                        DeviceGroupRouteOutcome.NOT_HIDDEN
+                    },
+                )
                 wrap != null -> {
                     val wrapSigner = signerOf(activeKeyPair) ?: activeKeyPair.privKey?.let { NostrSignerInternal(activeKeyPair) }
-                    val classification = wrapSigner?.let {
-                        DeviceGroupRoutingGuard.classifyHiddenWrap(database, owner, wrap, it)
-                    } ?: DeviceGroupRoutingGuard.HiddenWrapClassification.NotHidden
-                    when (classification) {
-                        DeviceGroupRoutingGuard.HiddenWrapClassification.NotHidden -> DeviceGroupRouteOutcome.NOT_HIDDEN
-                        DeviceGroupRoutingGuard.HiddenWrapClassification.Hidden -> DeviceGroupRouteOutcome.CONSUMED
-                        is DeviceGroupRoutingGuard.HiddenWrapClassification.PendingInboundLinkWelcome -> try {
-                            DeviceGroupStores(database, owner).savePendingInboundLinkWelcome(
-                                PendingInboundLinkWelcome(
-                                    eventId = wrap.id,
-                                    keyPackageRef = classification.keyPackageRef,
-                                    expiresAt = classification.expiresAt,
-                                    eventJson = wrap.toJson(),
-                                ),
-                            )
-                            DeviceGroupRouteOutcome.CONSUMED
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
-                            throw e
-                        } catch (t: Throwable) {
-                            logger.w("Failed to defer inbound link Welcome while engine absent: ${t.message}", t)
-                            DeviceGroupRouteOutcome.DEFER_RETRY
+                    if (wrapSigner == null) {
+                        DeviceGroupGiftWrapRouteResult(DeviceGroupRouteOutcome.NOT_HIDDEN)
+                    } else {
+                        when (val inspection = DeviceGroupRoutingGuard.inspectHiddenWrap(database, owner, wrap, wrapSigner)) {
+                            is DeviceGroupRoutingGuard.HiddenWrapInspectionResult.DeferSignerFailure -> {
+                                logger.w(
+                                    "Deferring gift wrap ${wrap.id.take(8)}… while engine absent after remote signer ${inspection.kind}: ${inspection.cause.message}",
+                                )
+                                DeviceGroupGiftWrapRouteResult(DeviceGroupRouteOutcome.DEFER_RETRY)
+                            }
+                            is DeviceGroupRoutingGuard.HiddenWrapInspectionResult.Classified -> {
+                                when (val classification = inspection.classification) {
+                                    DeviceGroupRoutingGuard.HiddenWrapClassification.NotHidden ->
+                                        DeviceGroupGiftWrapRouteResult(
+                                            outcome = DeviceGroupRouteOutcome.NOT_HIDDEN,
+                                            ordinarySeal = inspection.ordinarySeal,
+                                            ordinaryRumor = inspection.ordinaryRumor,
+                                        )
+                                    DeviceGroupRoutingGuard.HiddenWrapClassification.Hidden ->
+                                        DeviceGroupGiftWrapRouteResult(DeviceGroupRouteOutcome.CONSUMED)
+                                    is DeviceGroupRoutingGuard.HiddenWrapClassification.PendingInboundLinkWelcome -> try {
+                                        DeviceGroupStores(database, owner).savePendingInboundLinkWelcome(
+                                            PendingInboundLinkWelcome(
+                                                eventId = wrap.id,
+                                                keyPackageRef = classification.keyPackageRef,
+                                                expiresAt = classification.expiresAt,
+                                                eventJson = wrap.toJson(),
+                                            ),
+                                        )
+                                        DeviceGroupGiftWrapRouteResult(DeviceGroupRouteOutcome.CONSUMED)
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: mobi.giza.compose.security.DatabaseStateRollbackException) {
+                                        throw e
+                                    } catch (t: Throwable) {
+                                        logger.w("Failed to defer inbound link Welcome while engine absent: ${t.message}", t)
+                                        DeviceGroupGiftWrapRouteResult(DeviceGroupRouteOutcome.DEFER_RETRY)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
-                else -> DeviceGroupRouteOutcome.NOT_HIDDEN
+                else -> DeviceGroupGiftWrapRouteResult(DeviceGroupRouteOutcome.NOT_HIDDEN)
             }
         }
-        val router = database.marmotEngine.deviceGroupRouter ?: return DeviceGroupRouteOutcome.NOT_HIDDEN
+        val router = database.marmotEngine.deviceGroupRouter
+            ?: return DeviceGroupGiftWrapRouteResult(DeviceGroupRouteOutcome.NOT_HIDDEN)
         return when {
-            groupEvent != null -> router.onGroupEventOutcome(groupEvent)
-            wrap != null -> router.onGiftWrapOutcome(wrap)
-            else -> DeviceGroupRouteOutcome.NOT_HIDDEN
+            groupEvent != null -> DeviceGroupGiftWrapRouteResult(router.onGroupEventOutcome(groupEvent))
+            wrap != null -> router.onGiftWrapRoute(wrap)
+            else -> DeviceGroupGiftWrapRouteResult(DeviceGroupRouteOutcome.NOT_HIDDEN)
         }
     }
 
@@ -2240,7 +2371,7 @@ class DatabaseNostrRepository(
                     if (backoff.isPositive()) delay(backoff)
                     for (entry in eventSnapshot) {
                         try {
-                            when (routeDeviceGroupEvent(entry.nostrEvent, entry.activeKeyPair)) {
+                            when (routeDeviceGroupEvent(entry.nostrEvent, entry.activeKeyPair).outcome) {
                                 DeviceGroupRouteOutcome.CONSUMED -> {
                                     val sourcesToAck = mutableListOf<String>()
                                     deviceGroupRetryMutex.withLock {
@@ -2488,7 +2619,8 @@ class DatabaseNostrRepository(
         synchronizationRelayURLs: List<String>,
         activeKeyPair: KeyPair,
     ) {
-        when (routeDeviceGroupEvent(nostrEvent, activeKeyPair)) {
+        val routeResult = routeDeviceGroupEvent(nostrEvent, activeKeyPair)
+        when (routeResult.outcome) {
             DeviceGroupRouteOutcome.CONSUMED -> {
                 val markProcessedNow = deviceGroupRetryMutex.withLock {
                     val hasUnresolved = hasUnresolvedInMemoryDeferredForRequestLocked(synchronizeNostrEventRequest.id)
@@ -2527,7 +2659,7 @@ class DatabaseNostrRepository(
         var handledWithoutException = false
         var storeFailure: Throwable? = null
         remotePreOpenMutex.withLock {
-            val preOpened = preOpenIfRemote(nostrEvent, activeKeyPair)
+            val preOpened = preOpenIfRemote(nostrEvent, activeKeyPair, alreadyOpened = routeResult)
         storeNostrEventMutex.withLock {
             logger.d("saveNostrEvent: id=${nostrEvent.id.take(8)}… kind=${nostrEvent.kind}")
             try {
@@ -2617,7 +2749,8 @@ class DatabaseNostrRepository(
         synchronizationRelayURLs: List<String>,
         activeKeyPair: KeyPair
     ) {
-        when (routeDeviceGroupEvent(nostrEvent, activeKeyPair)) {
+        val routeResult = routeDeviceGroupEvent(nostrEvent, activeKeyPair)
+        when (routeResult.outcome) {
             DeviceGroupRouteOutcome.CONSUMED -> {
                 markNegentropyRequestProcessed(negentropySynchronizeRequest)
                 return
@@ -2645,7 +2778,7 @@ class DatabaseNostrRepository(
         var preExistingEvent: NostrEvent? = null
         var stored = false
         remotePreOpenMutex.withLock {
-            val preOpened = preOpenIfRemote(nostrEvent, activeKeyPair)
+            val preOpened = preOpenIfRemote(nostrEvent, activeKeyPair, alreadyOpened = routeResult)
         storeNostrEventMutex.withLock {
             logger.d("saveNostrEvent: id=${nostrEvent.id.take(8)}… kind=${nostrEvent.kind}")
 
@@ -2696,7 +2829,8 @@ class DatabaseNostrRepository(
         level: Int,
         activeKeyPair: KeyPair
     ) {
-        when (routeDeviceGroupEvent(nostrEvent, activeKeyPair)) {
+        val routeResult = routeDeviceGroupEvent(nostrEvent, activeKeyPair)
+        when (routeResult.outcome) {
             DeviceGroupRouteOutcome.CONSUMED -> return
             DeviceGroupRouteOutcome.DEFER_RETRY -> {
                 requeueDeferredDeviceGroupEvent(
@@ -2717,7 +2851,7 @@ class DatabaseNostrRepository(
         var preExistingEvent: NostrEvent? = null
         var stored = false
         remotePreOpenMutex.withLock {
-            val preOpened = preOpenIfRemote(nostrEvent, activeKeyPair)
+            val preOpened = preOpenIfRemote(nostrEvent, activeKeyPair, alreadyOpened = routeResult)
         storeNostrEventMutex.withLock {
             logger.d("saveNostrEvent (live): id=${nostrEvent.id.take(8)}… kind=${nostrEvent.kind}")
 

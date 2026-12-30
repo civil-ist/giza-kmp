@@ -52,7 +52,7 @@ class DatabaseGroupDmRepository(
 
     override fun observeReadableRooms(userPublicKey: HexKey): Flow<List<mobi.giza.compose.managers.GroupDmInbox>> =
         kotlinx.coroutines.flow.combine(
-            database.chatRoomDao().observeChatRoomListByUserPublicKey(userPublicKey),
+            database.chatRoomDao().observeChatRoomSummaryListByUserPublicKey(userPublicKey),
             database.groupSignedEventDao().observeByKind(GroupDmRelays.KIND),
             database.groupDmDao().observeNewestWrapTimes(),
         ) { rooms, _, _ -> rooms }
@@ -97,7 +97,7 @@ class DatabaseGroupDmRepository(
         ) { wraps, _ -> wraps }.map { wraps ->
             val waiting = wraps.filter { it.state == mobi.giza.compose.database.model.GroupDmWrapState.WAITING }
             val newest = waiting.maxByOrNull { it.receivedAt }
-            val (needed, notYet) = newest?.let { mobi.giza.compose.managers.GroupDmReceiver.waitingOn(database, chatRoomId, it) }
+            val (needed, notYet) = newest?.let { readerOf(chatRoomId)?.let { me -> mobi.giza.compose.managers.GroupDmReceiver.waitingOn(database, chatRoomId, me, it) } }
                 ?: (0 to emptyList())
             mobi.giza.compose.repository.model.GroupDmPending(
                 waiting = waiting.size,
@@ -120,7 +120,7 @@ class DatabaseGroupDmRepository(
                     outgoing = message.outgoing,
                     senderName = nameOf(message.senderPublicKey),
                     at = message.createdAt,
-                    outgoingState = if (message.outgoing) outgoingStateOf(message.signingSessionId, owed) else null,
+                    outgoingState = if (message.outgoing) outgoingStateOf(chatRoomId, message.signingSessionId, owed) else null,
                     signingSessionId = message.signingSessionId,
                 )
             }
@@ -131,11 +131,20 @@ class DatabaseGroupDmRepository(
      * every recipient's wrap is on a relay; signed but not sent when the session completed and
      * no wrap is owed here, which is how every device but the proposer's sees it (D10).
      */
+    /**
+     * Whose signing rows a screen of [chatRoomId] reads: the active profile, or with none the room's
+     * holder, who is the profile while a room has one (docs/two-profiles-in-one-group.md, D3).
+     */
+    private suspend fun readerOf(chatRoomId: HexKey): HexKey? =
+        activeIdentity.value?.nostrPublicKey ?: database.chatRoomDao().findChatRoomById(chatRoomId)?.chatRoom?.userPublicKey
+
     private suspend fun outgoingStateOf(
+        chatRoomId: HexKey,
         signingSessionId: String?,
         owed: List<mobi.giza.compose.database.model.GroupDmOutbound>,
     ): mobi.giza.compose.repository.model.GroupDmOutgoingState? {
-        val session = signingSessionId?.let { database.frostSigningSessionDao().getSessionById(it) } ?: return null
+        val me = readerOf(chatRoomId) ?: return null
+        val session = signingSessionId?.let { database.frostSigningSessionDao().getSessionById(it, me) } ?: return null
         return when {
             session.stage == mobi.giza.compose.database.model.types.FrostSigningStage.FAILED ->
                 mobi.giza.compose.repository.model.GroupDmOutgoingState.DECLINED
@@ -174,7 +183,7 @@ class DatabaseGroupDmRepository(
     override suspend fun isCurrentAdmin(chatRoomId: HexKey, userPublicKey: HexKey): Boolean {
         val admins = RoomAdmins.of(database, chatRoomId)?.admins ?: return false
         if (userPublicKey !in admins) return false
-        val key = FrostSigningManager.completedKey(database, chatRoomId) ?: return false
+        val key = FrostSigningManager.completedKey(database, chatRoomId, userPublicKey) ?: return false
         return ShareGenerations.active(database, key).signerIds.containsKey(userPublicKey)
     }
 

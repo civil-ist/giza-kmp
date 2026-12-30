@@ -276,12 +276,11 @@ private fun ChatThreadContent(
     val clipboardManager = LocalClipboardManager.current
     val snackbarHostState = LocalSnackbarHostState.current
     val coroutineScope = rememberCoroutineScope()
-    val allRoomMessages = (viewModel.chatMessageListUIState as? ChatMessageListUIState.Loaded)
-        ?.chatMessageList
-        ?: thread.replies
-    val approvalDecisions = remember(allRoomMessages) {
-        AgentApprovals.resolveDecisions(allRoomMessages)
-    }
+    val roomState = viewModel.chatMessageListUIState as? ChatMessageListUIState.Loaded
+    // The room's decisions, worked out where the list is built (docs/android-performance.md,
+    // Phase 2.5); a thread shown without its room's list decides from its own replies.
+    val approvalDecisions = roomState?.approvalDecisions
+        ?: remember(thread.replies) { AgentApprovals.resolveDecisions(thread.replies) }
     var nowEpochSec by remember(rootEventId) { mutableLongStateOf(Clock.System.now().epochSeconds) }
     val pendingInThread = remember(thread.replies, approvalDecisions, nowEpochSec) {
         AgentApprovals.pendingApprovals(
@@ -323,11 +322,20 @@ private fun ChatThreadContent(
     val notify = rememberNotifier(coroutineScope)
     val dismissKeyboard = rememberDismissKeyboard()
 
+    // Opened at its newest reply, not animated there from the root: the animation composed and
+    // laid out every reply on the way down, each time a thread opened (docs/android-performance.md,
+    // Phase 3.3). A reply that arrives while the thread is open still glides into view.
+    var openedAtNewest by remember(rootEventId) { mutableStateOf(false) }
     LaunchedEffect(rootEventId, thread.replies.size, collapsedReplies.size) {
         if (collapsedReplies.isNotEmpty()) {
             // Item 0 is the root message + divider, replies start at index 1,
             // and index collapsedReplies.size + 1 is the bottom spacer.
-            listState.animateScrollToItem(collapsedReplies.size + 1)
+            if (openedAtNewest) {
+                listState.animateScrollToItem(collapsedReplies.size + 1)
+            } else {
+                listState.scrollToItem(collapsedReplies.size + 1)
+                openedAtNewest = true
+            }
         }
     }
 
@@ -397,6 +405,12 @@ private fun ChatThreadContent(
                 items(
                     items = collapsedReplies,
                     key = { it.stableKey },
+                    contentType = {
+                        when (it) {
+                            is AgentNotices.TranscriptDisplayEntry.AgentNoticeRun -> "agentNoticeRun"
+                            is AgentNotices.TranscriptDisplayEntry.Single -> it.message.chatMessage.messageType
+                        }
+                    },
                 ) { entry ->
                     when (entry) {
                         is AgentNotices.TranscriptDisplayEntry.AgentNoticeRun -> {

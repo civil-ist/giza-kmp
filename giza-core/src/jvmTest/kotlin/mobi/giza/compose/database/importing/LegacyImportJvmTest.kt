@@ -90,7 +90,7 @@ class LegacyImportJvmTest {
         target.importLegacy(source)
 
         assertEquals("plain-mls-state", target.chatRoomDao().getMlsGroupState(roomId))
-        val dkg = target.dkgSessionDao().getSessionById("dkg")!!
+        val dkg = target.dkgSessionDao().getSessionById("dkg", user)!!
         assertEquals("the-share", dkg.secretShare)
         assertEquals("r1-random", dkg.round1Random)
 
@@ -109,14 +109,36 @@ class LegacyImportJvmTest {
 
         assertEquals(1, report.closedSigningSessions)
         // getSessionById checks each session's MAC and the ledger; an unauthenticated row throws.
-        val open = target.frostSigningSessionDao().getSessionById("open")!!
+        val open = target.frostSigningSessionDao().getSessionById("open", user)!!
         assertEquals(FrostSigningStage.FAILED, open.stage)
         assertTrue(open.failureReason!!.contains("propose it again"))
-        assertEquals(FrostSigningStage.COMPLETE, target.frostSigningSessionDao().getSessionById("signed")!!.stage)
+        assertEquals(FrostSigningStage.COMPLETE, target.frostSigningSessionDao().getSessionById("signed", user)!!.stage)
 
         for (session in listOf("open", "signed")) {
-            val items = target.frostSigningSessionDao().getItems(session)
+            val items = target.frostSigningSessionDao().getItems(session, user)
             assertEquals(listOf(""), items.map { it.nonceRandom }, "$session kept a nonce")
+        }
+    }
+
+    /**
+     * A legacy source keys its sessions by id alone, so a session's children carry no owner. Each
+     * takes its parent's, which a source like that has exactly one of
+     * (docs/two-profiles-in-one-group.md, D3); one whose parent never came has none, and is dropped.
+     */
+    @Test
+    fun `a child with no owner takes its session's, and one with no session is dropped`(): Unit = runBlocking {
+        seedLegacy()
+        source.execSQL(
+            "INSERT INTO `FrostSigningItem` (`sessionId`, `itemIndex`, `unsignedEventJson`, `eventId`, `nonceRandom`) " +
+                "VALUES ('a-session-that-never-came', 0, '{}', '${"e".repeat(64)}', 'a-live-nonce')",
+        )
+
+        val report = target.importLegacy(source)
+
+        assertEquals(2, report.imported["FrostSigningItem"])
+        assertEquals(1, report.drop("FrostSigningItem", LegacyImportDrop.Reason.ORPHANED).rows)
+        for (session in listOf("open", "signed")) {
+            assertEquals(1, target.frostSigningSessionDao().getItems(session, user).size, "$session's item is its owner's")
         }
     }
 
@@ -212,8 +234,8 @@ class LegacyImportJvmTest {
         val drop = report.drop("DkgSession", LegacyImportDrop.Reason.UNKNOWN_VALUE)
         assertEquals("stage" to 1L, drop.column to drop.rows)
         assertEquals(1, report.imported["DkgSession"])
-        assertEquals(null, target.dkgSessionDao().getSessionById("odd"))
-        assertEquals("the-share", target.dkgSessionDao().getSessionById("dkg")!!.secretShare)
+        assertEquals(null, target.dkgSessionDao().getSessionById("odd", user))
+        assertEquals("the-share", target.dkgSessionDao().getSessionById("dkg", user)!!.secretShare)
     }
 
     @Test
@@ -336,8 +358,8 @@ class LegacyImportJvmTest {
 
             val reopened = open()
             try {
-                assertEquals(FrostSigningStage.FAILED, reopened.frostSigningSessionDao().getSessionById("open")!!.stage)
-                assertEquals(FrostSigningStage.COMPLETE, reopened.frostSigningSessionDao().getSessionById("signed")!!.stage)
+                assertEquals(FrostSigningStage.FAILED, reopened.frostSigningSessionDao().getSessionById("open", user)!!.stage)
+                assertEquals(FrostSigningStage.COMPLETE, reopened.frostSigningSessionDao().getSessionById("signed", user)!!.stage)
                 assertEquals("plain-mls-state", reopened.chatRoomDao().getMlsGroupState(roomId))
                 assertFalse(reopened.isEmptyForLegacyImport())
             } finally {
@@ -362,6 +384,63 @@ class LegacyImportJvmTest {
         }
     }
 
+    private fun keyState(parentColumns: String = "", parentValues: String = "") = source.execSQL(
+        "INSERT INTO `GroupKeyState` (`chatRoomId`, `dkgSessionId`, `thresholdPublicKey`, `derivationPath`, " +
+            "`announcedBy`, `announcedAt`$parentColumns, `createdAt`, `updatedAt`, `savedAt`) " +
+            "VALUES ('$roomId', 'dkg', '02${"ab".repeat(32)}', 'm/9420/0/0', '$roomId', 1700000000$parentValues, 1, 1, 1)",
+    )
+
+    private val parentRoom = "9".repeat(64)
+    private val certificate = """{"id":"aa","pubkey":"${"9".repeat(64)}","kind":30329,"tags":[],"content":"","sig":"dd","created_at":1}"""
+
+    @Test
+    fun `a host's key state parent, in the columns before schema 76, comes across as a lineage row`(): Unit = runBlocking {
+        seedLegacy()
+        create("GroupKeyState")
+        keyState(", `parentChatRoomId`, `birthCertificateJson`", ", '$parentRoom', '$certificate'")
+
+        val report = target.importLegacy(source)
+
+        assertEquals(1, report.imported["GroupKeyState"])
+        assertEquals(1, report.imported["GroupKeyStateParent"])
+        assertTrue(report.dropped.none { it.table == "GroupKeyState" }, "the two columns are carried, not dropped")
+        val lineage = target.groupKeyStateDao().getParentsByChatRoomId(roomId)
+        assertEquals(listOf(parentRoom), lineage.map { it.parentChatRoomId })
+        assertEquals(certificate, lineage.single().birthCertificateJson)
+    }
+
+    @Test
+    fun `half a legacy parent is reported under the half that was lost`(): Unit = runBlocking {
+        seedLegacy()
+        create("GroupKeyState")
+        keyState(", `birthCertificateJson`", ", '$certificate'")
+
+        val report = target.importLegacy(source)
+
+        assertEquals(1, report.imported["GroupKeyState"])
+        assertEquals(null, report.imported["GroupKeyStateParent"])
+        val drop = report.drop("GroupKeyState", LegacyImportDrop.Reason.NO_COLUMN)
+        assertEquals("birthCertificateJson", drop.column)
+        assertEquals(1, drop.rows)
+        assertTrue(target.groupKeyStateDao().getParentsByChatRoomId(roomId).isEmpty())
+    }
+
+    @Test
+    fun `a host's GroupKeyStateParent is copied as it is`(): Unit = runBlocking {
+        seedLegacy()
+        create("GroupKeyState", "GroupKeyStateParent")
+        keyState()
+        source.execSQL(
+            "INSERT INTO `GroupKeyStateParent` (`chatRoomId`, `parentChatRoomId`, `birthCertificateJson`) VALUES " +
+                "('$roomId', '$parentRoom', '$certificate'), ('$roomId', '${"8".repeat(64)}', '$certificate')",
+        )
+
+        val report = target.importLegacy(source)
+
+        assertEquals(2, report.imported["GroupKeyStateParent"])
+        assertEquals(2, target.groupKeyStateDao().getParentsByChatRoomId(roomId).size)
+    }
+
     @Test
     fun `every table the plan names is a library table`() {
         val unknown = LegacyImportPlan.Default.stages.flatMap { it.tables }.filter { it !in library }
@@ -375,16 +454,25 @@ internal object LegacyFixture {
         (File("schemas").takeIf { it.isDirectory } ?: File("giza-core/schemas"))
             .resolve("mobi.giza.compose.database.GizaDatabase")
 
-    val library: Map<String, JsonObject> by lazy {
-        Json.parseToJsonElement(schemas.resolve("74.json").readText())
+    private fun entities(version: Int): Map<String, JsonObject> =
+        Json.parseToJsonElement(schemas.resolve("$version.json").readText())
             .jsonObject["database"]!!.jsonObject["entities"]!!.jsonArray
             .map { it.jsonObject }
             .associateBy { it["tableName"]!!.jsonPrimitive.content }
-    }
+
+    /** The library's tables as they are now. */
+    val library: Map<String, JsonObject> by lazy { entities(77) }
+
+    /**
+     * A Bennu-family host's tables, which are v75's: a key state's one parent in two columns. A
+     * table v75 does not have -- Mantra's `GroupKeyStateParent` -- is made as the library makes it.
+     */
+    private val legacy: Map<String, JsonObject> by lazy { entities(75) }
 
     fun create(source: SQLiteConnection, vararg tables: String) {
         for (table in tables) {
-            val sql = library.getValue(table)["createSql"]!!.jsonPrimitive.content.replace("\${TABLE_NAME}", table)
+            val entity = legacy[table] ?: library.getValue(table)
+            val sql = entity["createSql"]!!.jsonPrimitive.content.replace("\${TABLE_NAME}", table)
             source.execSQL(sql)
         }
     }

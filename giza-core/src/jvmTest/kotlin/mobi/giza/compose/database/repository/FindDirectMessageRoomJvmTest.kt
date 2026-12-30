@@ -9,10 +9,10 @@ import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
+import mobi.giza.compose.database.closeAfterJoining
 import mobi.giza.compose.database.model.ChatRoom
 import mobi.giza.compose.database.model.DkgSession
 import mobi.giza.compose.database.model.NostrEvent
@@ -48,8 +48,7 @@ class FindDirectMessageRoomJvmTest {
 
     @AfterTest
     fun closeDb() {
-        scope.cancel()
-        db.close()
+        runBlocking { db.closeAfterJoining(scope) }
     }
 
     @Test

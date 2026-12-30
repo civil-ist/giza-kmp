@@ -13,13 +13,15 @@ import mobi.giza.compose.database.model.FrostSigningSession
 import mobi.giza.compose.database.model.FrostSigningItem
 import mobi.giza.compose.database.model.types.DkgRitualStage
 import mobi.giza.compose.database.model.GroupKeyState
+import mobi.giza.compose.database.model.GroupKeyStateParent
 import mobi.giza.compose.database.model.GroupSignedEvent
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
+import mobi.giza.compose.database.model.intermdiate.LocalGroupKeyState
 import mobi.giza.compose.database.model.types.ShareRefreshStage
 import mobi.giza.compose.database.model.types.ShareStanding
 import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
 import mobi.giza.compose.nostr.subgroup.SubgroupBirthCertificateEvent
-import mobi.giza.compose.nostr.subgroup.SubgroupParentage
+import mobi.giza.compose.nostr.subgroup.SubgroupLineage
 
 /**
  * Puts what key a room signs with to the group, and files what the group says.
@@ -118,7 +120,7 @@ object GroupKeyStateManager {
         userPublicKey: HexKey,
         key: DkgSession,
         path: List<Long> = SharedKeyDerivation.MARMOT_ADMIN_GROUP_PATH,
-        parent: SubgroupParentage? = null,
+        lineage: SubgroupLineage? = null,
         createdAt: Long = Clock.System.now().epochSeconds
     ): FrostSigningSession {
         val signingRoomId = localChatRoom.chatRoom.id
@@ -143,9 +145,7 @@ object GroupKeyStateManager {
             thresholdPublicKey = thresholdPublicKey,
             derivationPath = SharedKeyDerivation.formatPath(path),
             announcedBy = userPublicKey,
-            announcedAt = Instant.fromEpochSeconds(createdAt),
-            parentChatRoomId = parent?.parentChatRoomId,
-            birthCertificateJson = parent?.certificate?.toJson()
+            announcedAt = Instant.fromEpochSeconds(createdAt)
         )
 
         check(state.verifies()) {
@@ -153,10 +153,10 @@ object GroupKeyStateManager {
         }
 
         // Refused here rather than discovered by the group. Every device that
-        // receives this state runs the same check in `parentageOf` and drops the
-        // state when it fails, so proposing one this device would not believe
-        // spends a quorum's attention on a statement nobody will keep.
-        if (parent != null) {
+        // receives this state runs the same check in `lineageOf` and drops the
+        // state when any parent fails it, so proposing one this device would not
+        // believe spends a quorum's attention on a statement nobody will keep.
+        lineage?.parents?.forEach { parent ->
             check(
                 SubgroupBirthCertificateEvent.certifies(
                     event = parent.certificate,
@@ -182,7 +182,7 @@ object GroupKeyStateManager {
                 chatRoomId = chatRoomId,
                 dkgSessionId = key.id,
                 path = path,
-                parent = parent
+                lineage = lineage
             ),
             content = thresholdPublicKey,
             key = key,
@@ -207,8 +207,9 @@ object GroupKeyStateManager {
         database: GizaDatabase,
         chatRoomId: String,
         innerEvent: Event
-    ): GroupKeyState? {
-        val state = stateFrom(chatRoomId, innerEvent) ?: return null
+    ): LocalGroupKeyState? {
+        val local = stateFrom(chatRoomId, innerEvent) ?: return null
+        val state = local.keyState
 
         if (database.chatRoomDao().findChatRoomById(state.chatRoomId) == null) {
             logger.i(
@@ -218,13 +219,17 @@ object GroupKeyStateManager {
             return null
         }
 
-        val filed = database.groupKeyStateDao().replace(state)
+        val filed = database.groupKeyStateDao().replace(state, local.parents)
         // `replace` re-stamps what it files, so the row is compared on what it says.
-        if (filed.generation == state.generation && filed.announcedAt == state.announcedAt) {
+        if (filed.keyState.generation == state.generation && filed.keyState.announcedAt == state.announcedAt) {
             // Bindings first: one that enrolls a new id extends the table, and the
-            // table has to be the one the group signed before older shares go.
-            applyBindings(database, state)
-            retireOlderShares(database, state)
+            // table has to be the one the group signed before older shares go. The state is
+            // the group's, and every profile here holding the key applies it to its own rows
+            // (docs/two-profiles-in-one-group.md, D3).
+            database.dkgSessionDao().getOwnersOf(state.dkgSessionId).forEach { owner ->
+                applyBindings(database, state, owner)
+                retireOlderShares(database, state, owner)
+            }
         }
         return filed
     }
@@ -237,9 +242,9 @@ object GroupKeyStateManager {
      * a device behind the group, or one that disagrees with it about who holds
      * what, keeps what it has and says so.
      */
-    private suspend fun retireOlderShares(database: GizaDatabase, state: GroupKeyState) {
+    private suspend fun retireOlderShares(database: GizaDatabase, state: GroupKeyState, userPublicKey: HexKey) {
         val generation = state.generation ?: return
-        val key = database.dkgSessionDao().getSessionById(state.dkgSessionId) ?: return
+        val key = database.dkgSessionDao().getSessionById(state.dkgSessionId, userPublicKey) ?: return
         val shares = ShareGenerations.at(database, key, generation)
         if (shares == null || ShareGenerations.active(database, key).generation != generation) {
             logger.w("The group signs with generation $generation of ${key.id}, which this device does not hold; keeping what it has")
@@ -250,7 +255,7 @@ object GroupKeyStateManager {
             logger.w("The group's generation $generation of ${key.id} has a public-share table this device disagrees with; keeping what it has")
             return
         }
-        FrostSigningManager.failRotated(database, key.id, generation)
+        FrostSigningManager.failRotated(database, key.id, key.userPublicKey, generation)
         ShareGenerations.wipeBefore(database, key, generation)
     }
 
@@ -261,14 +266,14 @@ object GroupKeyStateManager {
      * working share, and binding it elsewhere would leave two holders of one point.
      * Then any repair that was waiting on the binding goes on.
      */
-    private suspend fun applyBindings(database: GizaDatabase, state: GroupKeyState) {
+    private suspend fun applyBindings(database: GizaDatabase, state: GroupKeyState, userPublicKey: HexKey) {
         val generation = state.generation ?: return
         val bindings = GroupKeyStateEvent.MemberBinding.decodeAll(state.memberBindings)
         if (bindings.isEmpty()) return
         // A binding of the next id is an enrollment: the id joins the table first
         // (docs/member-admin-promotion.md, Phase 8).
-        bindings.forEach { binding -> PromotionManager.enrollNewId(database, state, binding) }
-        val members = database.keyShareDao().getMembers(state.dkgSessionId, generation)
+        bindings.forEach { binding -> PromotionManager.enrollNewId(database, state, userPublicKey, binding) }
+        val members = database.keyShareDao().getMembers(state.dkgSessionId, userPublicKey, generation)
         val changed = bindings.mapNotNull { binding ->
             val row = members.firstOrNull { it.participantId == binding.participantId } ?: return@mapNotNull null
             if (row.memberPublicKey.equals(binding.memberPublicKey, ignoreCase = true) &&
@@ -315,7 +320,7 @@ object GroupKeyStateManager {
     /**
      * Asks the group to sign the key state at the generation it now signs with,
      * after a refresh (docs/frost-share-refresh.md, Phase 8). The same room, key
-     * and path, and the same parentage if the room has one, plus what the
+     * and path, and every parent the room has, plus what the
      * refresh changed. Signed with the new shares, which makes it the proof that
      * they work -- and what every device waits on before deleting the old ones.
      */
@@ -358,17 +363,23 @@ object GroupKeyStateManager {
         val shares = ShareGenerations.active(database, key)
         check(shares.generation >= 1) { "Generation 0 is the ceremony's, and needs no new key state" }
         val table = publicShares ?: requireNotNull(shares.publicShares) { "Generation ${shares.generation} has no public shares" }
-        val current = keyStateFor(database, localChatRoom.chatRoom.id)
+        val local = database.groupKeyStateDao().getLocalByChatRoomId(localChatRoom.chatRoom.id)
+        val current = local?.keyState
         val path = current?.pathIndices() ?: SharedKeyDerivation.MARMOT_ADMIN_GROUP_PATH
-        val parent = current?.parentChatRoomId?.let { parentId ->
-            current.birthCertificateJson?.let { Event.fromJsonOrNull(it) }?.let { SubgroupParentage(parentId, it) }
+        // Every parent the state on file names, restated whole: a key state is
+        // replaced wholesale, so a parent left off here is a parent dropped on
+        // every device -- a Mantra member's adopting group, say. A lineage on file
+        // that cannot be read back is refused rather than restated as none.
+        val lineage = local?.lineage()
+        check(local == null || local.parents.isEmpty() || lineage != null) {
+            "The key state on file for ${localChatRoom.chatRoom.id} names parents this device cannot restate"
         }
         val thresholdPublicKey = requireNotNull(key.thresholdPublicKey)
         val tags = GroupKeyStateEvent.assembleTags(
             chatRoomId = SharedKeyDerivation.marmotGroupId(thresholdPublicKey, path),
             dkgSessionId = key.id,
             path = path,
-            parent = parent,
+            lineage = lineage,
             generation = GroupKeyStateEvent.ShareGenerationTags(
                 generation = shares.generation,
                 publicSharesHash = ShareGenerations.publicSharesHash(table),
@@ -430,12 +441,12 @@ object GroupKeyStateManager {
      * Idempotent: `replace` keeps the newest state per room, so adopting twice
      * settles on the same row.
      */
-    suspend fun adopt(database: GizaDatabase, chatRoomId: String): GroupKeyState? {
+    suspend fun adopt(database: GizaDatabase, chatRoomId: String): LocalGroupKeyState? {
         val state = signedStateFor(database, chatRoomId) ?: return null
 
-        logger.i("Room $chatRoomId adopts the key state its group signed at ${state.announcedAt}")
+        logger.i("Room $chatRoomId adopts the key state its group signed at ${state.keyState.announcedAt}")
 
-        return database.groupKeyStateDao().replace(state)
+        return database.groupKeyStateDao().replace(state.keyState, state.parents)
     }
 
     /**
@@ -448,7 +459,7 @@ object GroupKeyStateManager {
      * the ritual screen gates the "create the room" button on, and what [adopt]
      * files once there is a room to file it against.
      */
-    suspend fun signedStateFor(database: GizaDatabase, chatRoomId: String): GroupKeyState? =
+    suspend fun signedStateFor(database: GizaDatabase, chatRoomId: String): LocalGroupKeyState? =
         stateAmong(database.groupSignedEventDao().getByKind(GroupKeyStateEvent.KIND), chatRoomId)
 
     /**
@@ -477,7 +488,7 @@ object GroupKeyStateManager {
      * arrive can ask the same question of each emission -- which is how the
      * ceremony screen knows the group has finished agreeing.
      */
-    fun stateAmong(signedEvents: List<GroupSignedEvent>, chatRoomId: String): GroupKeyState? =
+    fun stateAmong(signedEvents: List<GroupSignedEvent>, chatRoomId: String): LocalGroupKeyState? =
         signedAmong(signedEvents, chatRoomId)?.second
 
     /**
@@ -492,7 +503,7 @@ object GroupKeyStateManager {
     private fun signedAmong(
         signedEvents: List<GroupSignedEvent>,
         chatRoomId: String
-    ): Pair<GroupSignedEvent, GroupKeyState>? =
+    ): Pair<GroupSignedEvent, LocalGroupKeyState>? =
         signedEvents
             .asSequence()
             .filter { it.kind == GroupKeyStateEvent.KIND }
@@ -504,7 +515,9 @@ object GroupKeyStateManager {
             // The highest generation, then the newest: `created_at` is the
             // author's to choose, and a state at an older generation is still
             // validly signed by the group (docs/frost-share-refresh.md, Phase 8).
-            .maxWithOrNull(compareBy({ (_, state) -> state.generation ?: 0 }, { (_, state) -> state.announcedAt }))
+            .maxWithOrNull(
+                compareBy({ (_, state) -> state.keyState.generation ?: 0 }, { (_, state) -> state.keyState.announcedAt })
+            )
 
     /**
      * The state an event amounts to, or null if it amounts to none.
@@ -543,90 +556,106 @@ object GroupKeyStateManager {
      * names no room at all, and appears in the logs.
      */
     /**
-     * A parentage that was checked, wrapping a value that is allowed to be
-     * absent.
+     * A lineage that was checked, wrapping a value that is allowed to be absent.
      *
      * Three outcomes have to be told apart and a bare nullable can only carry
      * two. A state may claim no parent, which is every group made before
-     * subgroups and every top-level group made after; it may claim one and prove
-     * it; or it may claim one it cannot prove, which is not a state with a field
-     * missing but a device asserting a relationship the parent never agreed to.
-     * The third has to stop [stateFrom] rather than be flattened into the first.
+     * subgroups and every top-level group made after; it may claim some and
+     * prove them all; or it may claim some it cannot prove, which is not a state
+     * with a field missing but a device asserting a relationship a parent never
+     * agreed to. The third has to stop [stateFrom] rather than be flattened into
+     * the first.
      *
      * So `null` here means refused, and a present [value] of `null` means none
      * claimed.
      */
-    private class Parentage(val value: SubgroupParentage?)
+    private class Lineage(val value: SubgroupLineage?)
 
     /**
-     * The parentage an event actually establishes, or null if it claims one it
+     * The lineage an event actually establishes, or null if it claims one it
      * cannot back.
      *
-     * Four checks, and they exist because a parent link is the one thing on a key
-     * state that is not self-evident from the room it describes. The rest of
-     * [stateFrom] is answerable from the event and the room's own id; this is a
-     * statement about a *second* group, so it needs that group's own signature.
+     * Four checks per parent, and they exist because a parent link is the one
+     * thing on a key state that is not self-evident from the room it describes.
+     * The rest of [stateFrom] is answerable from the event and the room's own id;
+     * this is a statement about *other* groups, so it needs each one's signature.
      *
-     * A failure drops the whole state. Keeping it as a parentless one was the
-     * alternative and is worse: a state claiming a parentage it cannot back is
-     * not a state with one field wrong, and half-believing it would file a group
-     * as top-level that its own members will see as a subgroup.
+     * A failure drops the whole state. Keeping it as a parentless one, or keeping
+     * the provable parents, was the alternative and is worse: a state claiming a
+     * lineage it cannot back is not a state with one field wrong, and
+     * half-believing it would file a group with fewer parents than its own
+     * members see.
      */
-    private fun parentageOf(
+    private fun lineageOf(
         announced: String,
         thresholdPublicKey: HexKey,
         innerEvent: Event
-    ): Parentage? {
-        if (!GroupKeyStateEvent.claimsParentage(innerEvent.tags)) return Parentage(null)
+    ): Lineage? {
+        if (!GroupKeyStateEvent.claimsParentage(innerEvent.tags)) return Lineage(null)
 
-        // Both or neither. A parent named with no certificate is a claim with the
-        // checkable part removed; a certificate with no parent named beside it
-        // has nothing to be an index of. Either alone is refused rather than
-        // completed from the other, because completing it would be this device
-        // deciding what the group meant.
-        val parentChatRoomId = GroupKeyStateEvent.parseParentChatRoomId(innerEvent.tags)
-        val certificate = GroupKeyStateEvent.parseBirthCertificate(innerEvent.tags)
-
-        if (parentChatRoomId == null || certificate == null) {
-            logger.w(
-                "Key state for $announced claims a parent in a form that cannot be read " +
-                    "(parent=${parentChatRoomId != null}, certificate=${certificate != null}); dropping"
-            )
+        // Both or neither, per parent, and no parent twice -- all of which
+        // `parseLineage` decides. A parent named with no certificate is a claim
+        // with the checkable part removed; a certificate with no parent named
+        // beside it has nothing to be an index of. Either alone is refused rather
+        // than completed from the other, because completing it would be this
+        // device deciding what the group meant.
+        val lineage = GroupKeyStateEvent.parseLineage(innerEvent.tags)
+        if (lineage == null) {
+            logger.w("Key state for $announced claims a parentage in a form that cannot be read; dropping")
             return null
         }
 
-        // The parent's own quorum, over this very room's id. Everything that
-        // makes a lineage worth anything is in here -- see
-        // `SubgroupBirthCertificateEvent.certifies`, which needs no lookup and no
-        // key it has to be told.
-        if (!SubgroupBirthCertificateEvent.certifies(certificate, announced, parentChatRoomId)) {
-            logger.w(
-                "Key state for $announced carries no certificate by $parentChatRoomId for " +
-                    "that room; dropping"
-            )
-            return null
+        lineage.parents.forEach { parentage ->
+            val parentChatRoomId = parentage.parentChatRoomId
+            val certificate = parentage.certificate
+
+            // The parent's own quorum, over this very room's id. Everything that
+            // makes a lineage worth anything is in here -- see
+            // `SubgroupBirthCertificateEvent.certifies`, which needs no lookup, no
+            // key it has to be told, and no knowledge of the other parents.
+            if (!SubgroupBirthCertificateEvent.certifies(certificate, announced, parentChatRoomId)) {
+                logger.w(
+                    "Key state for $announced carries no certificate by $parentChatRoomId for " +
+                        "that room; dropping"
+                )
+                return null
+            }
+
+            // Belt and braces: the id already derives from this key, and the
+            // certificate's id already derives from the key it names, so two
+            // certificates for one room cannot name two keys. Stated anyway
+            // because the two facts live in different places and a future change
+            // to either should have to notice this.
+            val certifiedKey = SubgroupBirthCertificateEvent.parseThresholdPublicKey(certificate.tags)
+            if (!thresholdPublicKey.equals(certifiedKey, ignoreCase = true)) {
+                logger.w(
+                    "Key state for $announced names $thresholdPublicKey and the certificate " +
+                        "by $parentChatRoomId names $certifiedKey; dropping"
+                )
+                return null
+            }
         }
 
-        // Belt and braces: the id already derives from this key, and the
-        // certificate's id already derives from the key it names, so two
-        // certificates for one room cannot name two keys. Stated anyway because
-        // the two facts live in different places and a future change to either
-        // should have to notice this.
-        val certifiedKey = SubgroupBirthCertificateEvent.parseThresholdPublicKey(certificate.tags)
-        if (!thresholdPublicKey.equals(certifiedKey, ignoreCase = true)) {
-            logger.w(
-                "Key state for $announced names $thresholdPublicKey and its certificate names " +
-                    "$certifiedKey; dropping"
-            )
-            return null
-        }
-
-        return Parentage(
-            SubgroupParentage(parentChatRoomId = parentChatRoomId, certificate = certificate)
-        )
+        // Deliberately not checked: whether the parents know about each other. An
+        // earlier certificate cannot name a later co-parent, so requiring them to
+        // agree on the set would make every adoption cost a fresh quorum in every
+        // group that had already certified this room. The child's key state is the
+        // sole authority on the set (Mantra's docs/subgroups-multiple-parents.md).
+        return Lineage(lineage)
     }
 
-    fun stateFrom(chatRoomId: String, innerEvent: Event): GroupKeyState? =
+    /**
+     * Who a state names as its parents, and by which certificate: what two
+     * statements of one lineage share. Null when a certificate cannot be read,
+     * which matches nothing.
+     */
+    private fun certifiedBy(local: LocalGroupKeyState): Set<Pair<String, String>>? =
+        local.parents.map { parent ->
+            val certificate = Event.fromJsonOrNull(parent.birthCertificateJson) ?: return null
+            parent.parentChatRoomId.lowercase() to certificate.id
+        }.toSet()
+
+    fun stateFrom(chatRoomId: String, innerEvent: Event): LocalGroupKeyState? =
         read(chatRoomId, innerEvent, requireGroupSignature = true)
 
     /**
@@ -639,7 +668,7 @@ object GroupKeyStateManager {
      * ([vouchesFor]), and has to judge it by exactly the rules the group's
      * signature will later be judged by, or it would sign states nobody keeps.
      */
-    fun claimFrom(chatRoomId: String, innerEvent: Event): GroupKeyState? =
+    fun claimFrom(chatRoomId: String, innerEvent: Event): LocalGroupKeyState? =
         read(chatRoomId, innerEvent, requireGroupSignature = false)
 
     /**
@@ -684,12 +713,13 @@ object GroupKeyStateManager {
         if (unsigned.kind != GroupKeyStateEvent.KIND) return false
 
         // 2
-        val key = database.dkgSessionDao().getSessionById(session.dkgSessionId) ?: return false
+        val key = database.dkgSessionDao().getSessionById(session.dkgSessionId, session.userPublicKey) ?: return false
         if (key.userPublicKey != session.userPublicKey || key.stage != DkgRitualStage.COMPLETE) return false
         val thresholdPublicKey = key.thresholdPublicKey ?: return false
 
         // 3, 5 and 6's certificate
-        val claim = claimFrom(session.chatRoomId, unsigned) ?: return false
+        val claimed = claimFrom(session.chatRoomId, unsigned) ?: return false
+        val claim = claimed.keyState
         if (claim.dkgSessionId != key.id) return false
         if (!claim.thresholdPublicKey.equals(thresholdPublicKey, ignoreCase = true)) return false
 
@@ -700,8 +730,8 @@ object GroupKeyStateManager {
         // 5's author: the room speaks for itself, under the key that derives it
         if (unsigned.pubKey != claim.chatRoomId) return false
 
-        // 6's parent
-        if (claim.parentChatRoomId != key.parentChatRoomId) return false
+        // 6's parent: the one the ceremony was run for, and no other
+        if (claimed.parents.map { it.parentChatRoomId } != listOfNotNull(key.parentChatRoomId)) return false
 
         val signed = stateAmong(database.groupSignedEventDao().getByKind(GroupKeyStateEvent.KIND), claim.chatRoomId)
         val generation = claim.generation
@@ -713,9 +743,9 @@ object GroupKeyStateManager {
         }
 
         // 7, for a rotation's
-        if (signed != null && (signed.generation ?: 0) >= generation) return false
+        if (signed != null && (signed.keyState.generation ?: 0) >= generation) return false
         // 8
-        return vouchesForGeneration(database, session, key, unsigned, claim, signed)
+        return vouchesForGeneration(database, session, key, unsigned, claimed, signed)
     }
 
     /**
@@ -735,17 +765,19 @@ object GroupKeyStateManager {
      * - the ids it retires are the ids this device's roster at `h` retires;
      * - it binds no id to a new identity;
      * - the signing session is at `h`;
-     * - its path and parent are the ones the room's signed state already names,
-     *   when there is one -- [proposeGeneration] copies them from it.
+     * - its path and lineage are the ones the room's signed state already names,
+     *   when there is one -- every parent, each by the same certificate --
+     *   because [proposeGeneration] copies them from it.
      */
     private suspend fun vouchesForGeneration(
         database: GizaDatabase,
         session: FrostSigningSession,
         key: DkgSession,
         unsigned: Event,
-        claim: GroupKeyState,
-        signed: GroupKeyState?,
+        claimed: LocalGroupKeyState,
+        signed: LocalGroupKeyState?,
     ): Boolean {
+        val claim = claimed.keyState
         val generation = claim.generation ?: return false
         val tags = GroupKeyStateEvent.parseShareGeneration(unsigned.tags).getOrNull() ?: return false
         if (tags.bindings.isNotEmpty() || claim.memberBindings != null) return false
@@ -758,21 +790,20 @@ object GroupKeyStateManager {
         if (tags.retiredIds.sorted() != active.roster.filter { it.standing == ShareStanding.RETIRED }.map { it.participantId }.sorted()) return false
 
         val refreshId = tags.refreshId ?: return false
-        val row = database.keyShareDao().getGeneration(key.id, generation) ?: return false
+        val row = database.keyShareDao().getGeneration(key.id, key.userPublicKey, generation) ?: return false
         if (row.refreshSessionId != refreshId) return false
-        val refresh = database.shareRefreshDao().getSessionById(refreshId) ?: return false
+        val refresh = database.shareRefreshDao().getSessionById(refreshId, key.userPublicKey) ?: return false
         if (refresh.stage != ShareRefreshStage.COMPLETE || refresh.dkgSessionId != key.id || refresh.baseGeneration + 1 != generation) return false
 
         if (signed != null) {
-            if (claim.derivationPath != signed.derivationPath) return false
-            if (claim.parentChatRoomId != signed.parentChatRoomId) return false
-            val certificate = { json: String? -> json?.let { Event.fromJsonOrNull(it)?.id } }
-            if (certificate(claim.birthCertificateJson) != certificate(signed.birthCertificateJson)) return false
+            if (claim.derivationPath != signed.keyState.derivationPath) return false
+            val lineage = certifiedBy(claimed) ?: return false
+            if (lineage != certifiedBy(signed)) return false
         }
         return true
     }
 
-    private fun read(chatRoomId: String, innerEvent: Event, requireGroupSignature: Boolean): GroupKeyState? {
+    private fun read(chatRoomId: String, innerEvent: Event, requireGroupSignature: Boolean): LocalGroupKeyState? {
         val announced = GroupKeyStateEvent.parseChatRoomId(innerEvent.tags) ?: chatRoomId
 
         val thresholdPublicKey = GroupKeyStateEvent.parseThresholdPublicKey(innerEvent.content)
@@ -805,7 +836,7 @@ object GroupKeyStateManager {
             return null
         }
 
-        val parent = parentageOf(announced, thresholdPublicKey, innerEvent) ?: return null
+        val lineage = lineageOf(announced, thresholdPublicKey, innerEvent) ?: return null
 
         val shareGeneration = GroupKeyStateEvent.parseShareGeneration(innerEvent.tags).getOrElse {
             logger.w("Key state in $chatRoomId names a share generation this device cannot read (${it.message}); dropping")
@@ -819,8 +850,6 @@ object GroupKeyStateManager {
             derivationPath = SharedKeyDerivation.formatPath(path),
             announcedBy = innerEvent.pubKey,
             announcedAt = Instant.fromEpochSeconds(innerEvent.createdAt),
-            parentChatRoomId = parent.value?.parentChatRoomId,
-            birthCertificateJson = parent.value?.certificate?.toJson(),
             generation = shareGeneration?.generation,
             publicSharesHash = shareGeneration?.publicSharesHash,
             memberBindings = shareGeneration?.bindings?.takeIf { it.isNotEmpty() }?.joinToString(",") { it.encode() }
@@ -836,6 +865,15 @@ object GroupKeyStateManager {
             return null
         }
 
-        return state
+        return LocalGroupKeyState(
+            keyState = state,
+            parents = lineage.value?.parents?.map {
+                GroupKeyStateParent(
+                    chatRoomId = announced,
+                    parentChatRoomId = it.parentChatRoomId,
+                    birthCertificateJson = it.certificate.toJson()
+                )
+            }.orEmpty()
+        )
     }
 }

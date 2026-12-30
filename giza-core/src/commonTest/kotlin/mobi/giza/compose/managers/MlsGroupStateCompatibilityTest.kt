@@ -167,6 +167,54 @@ class MlsGroupStateCompatibilityTest {
         assertContentEquals(retained.exporterSecret, back.exporterSecret)
     }
 
+    // ---- Mantra's own fixture: quartz 1.14.0, STATE_VERSION 2 ------------------------
+    //
+    // Giza measured the version-4 blob quartz 1.15.2 wrote, because that is what its
+    // devices held. Every installed Mantra runs quartz 1.14.0 and wrote version 2, per
+    // membership. giza-library.md Phase 9e: if the library's mls-kmp reads it, Mantra's
+    // import keeps every group; if not, each is marked for rejoin. Mantra measured it
+    // against mls-kmp 1.3.0 (claude/giza-kmp-integration-plan-9ddbe1, giza-to-mantra.md
+    // Phase 2); this is the same blob under the library's mls-kmp.
+
+    @Test
+    fun `the version-2 fixture is a blob quartz 1_14_0 wrote`() {
+        val bytes = OldEngineBlob.MANTRA_HEX.hexToByteArray()
+        val version = (bytes[0].toInt() and 0xff shl 8) or (bytes[1].toInt() and 0xff)
+        assertEquals(OldEngineBlob.MANTRA_STATE_VERSION, version, "the fixture is no longer a blob quartz 1.14.0 would have written")
+    }
+
+    @Test
+    fun `mls-kmp decodes a version-2 blob and restores the group under Marmot's policy`() {
+        val state = MlsGroupState.decodeTls(OldEngineBlob.MANTRA_HEX.hexToByteArray())
+        assertEquals(0L, state.groupContext.epoch)
+        assertEquals(0, state.myLeafIndex)
+        assertEquals(32, state.groupContext.groupId.size)
+
+        val group = MlsGroup.restore(state, MarmotGroupPolicy)
+        assertTrue(group.isLocalMember(), "the restored group does not hold us")
+        val data = assertNotNull(group.currentMarmotData(), "the 0xF2EE extension did not survive")
+        assertEquals(OldEngineBlob.ROOM_ID, data.nostrGroupId, "the room's address changed")
+        assertTrue(group.currentGroupState().isCurrentProfile.not(), "a legacy group read as current-profile")
+        assertEquals(32, group.exporterSecret().size, "the kind:445 key is the wrong length")
+    }
+
+    @Test
+    fun `a version-2 blob re-saves at the current version and still decodes`() {
+        val group = MlsGroup.restore(MlsGroupState.decodeTls(OldEngineBlob.MANTRA_HEX.hexToByteArray()), MarmotGroupPolicy)
+
+        val resaved = group.saveState().encodeTls()
+        val version = (resaved[0].toInt() and 0xff shl 8) or (resaved[1].toInt() and 0xff)
+        assertTrue(version > OldEngineBlob.MANTRA_STATE_VERSION, "a re-save did not move the blob forward: version $version")
+
+        val again = MlsGroupState.decodeTls(resaved)
+        assertEquals(0L, again.groupContext.epoch)
+        assertContentEquals(
+            MlsGroupState.decodeTls(OldEngineBlob.MANTRA_HEX.hexToByteArray()).groupContext.groupId,
+            again.groupContext.groupId,
+            "the group id changed across a re-save",
+        )
+    }
+
     private companion object {
         /** mls-kmp 1.3.0 and 1.3.1 both write 10. */
         const val CHECKED_STATE_VERSION = 10

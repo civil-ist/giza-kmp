@@ -12,6 +12,7 @@ import fr.acinq.bitcoin.PrivateKey
 import fr.acinq.bitcoin.XonlyPublicKey
 import fr.acinq.bitcoin.crypto.frost.Frost
 import fr.acinq.bitcoin.crypto.frost.KeyMaterial
+import mobi.giza.compose.nostr.subgroup.SubgroupLineage
 import mobi.giza.compose.nostr.subgroup.SubgroupParentage
 import mobi.giza.compose.nostr.subgroup.SubgroupBirthCertificateEvent
 import fr.acinq.bitcoin.crypto.frost.Session
@@ -186,11 +187,11 @@ class SignedGroupKeyStateTest {
         }
 
         suspend fun session(sessionId: String): FrostSigningSession? =
-            db.frostSigningSessionDao().getSessionById(sessionId)
+            db.frostSigningSessionDao().getSessionById(sessionId, publicKey)
 
         /** The events a session signs, in the order its proposal fixed. */
         suspend fun items(sessionId: String) =
-            db.frostSigningSessionDao().getItems(sessionId)
+            db.frostSigningSessionDao().getItems(sessionId, publicKey)
 
         /** The one event a session of one signs. */
         suspend fun item(sessionId: String) = items(sessionId).single()
@@ -285,6 +286,7 @@ class SignedGroupKeyStateTest {
             db.dkgSessionDao().upsert(
                 DkgParticipantMessage(
                     sessionId = ceremonyId,
+                    userPublicKey = publicKey,
                     participantPublicKey = member,
                     kind = DkgRitualEvents.HOST_KEY,
                     payload = hostKeys[index]
@@ -301,7 +303,7 @@ class SignedGroupKeyStateTest {
     }
 
     private suspend fun ceremonyOn(device: Device): DkgSession =
-        device.db.dkgSessionDao().getSessionById(ceremonyId)!!
+        device.db.dkgSessionDao().getSessionById(ceremonyId, device.publicKey)!!
 
     /**
      * One queued protocol message, whichever store it came out of.
@@ -506,7 +508,7 @@ class SignedGroupKeyStateTest {
         )
         pump(creator, other)
 
-        FrostSigningManager.approve(other.db, other.room, session.id)
+        FrostSigningManager.approve(other.db, other.room, session.id, other.publicKey)
         pump(creator, other)
 
         assertEquals(FrostSigningStage.COMPLETE, creator.session(session.id)?.stage)
@@ -539,7 +541,7 @@ class SignedGroupKeyStateTest {
             key = ceremonyOn(creator)
         )
         pump(creator, other)
-        FrostSigningManager.approve(other.db, other.room, session.id)
+        FrostSigningManager.approve(other.db, other.room, session.id, other.publicKey)
         pump(creator, other)
 
         val signed = FrostSigningManager.signedEvent(creator.item(session.id))
@@ -677,7 +679,7 @@ class SignedGroupKeyStateTest {
         )
         pump(creator, other)
 
-        FrostSigningManager.approve(other.db, other.room, session.id)
+        FrostSigningManager.approve(other.db, other.room, session.id, other.publicKey)
         pump(creator, other)
 
         listOf(creator, other).forEach { device ->
@@ -711,7 +713,7 @@ class SignedGroupKeyStateTest {
             key = ceremonyOn(creator)
         )
         pump(creator, other)
-        FrostSigningManager.approve(other.db, other.room, session.id)
+        FrostSigningManager.approve(other.db, other.room, session.id, other.publicKey)
         pump(creator, other)
 
         // One device creates the room; the other is handed it by a Welcome.
@@ -720,7 +722,7 @@ class SignedGroupKeyStateTest {
         listOf(creator, other).forEach { device ->
             createAdminRoom(device)
 
-            val adopted = GroupKeyStateManager.adopt(device.db, adminRoomId)
+            val adopted = GroupKeyStateManager.adopt(device.db, adminRoomId)?.keyState
             assertNotNull(adopted, "a room should adopt the state its group signed for it")
 
             assertEquals(adminRoomId, adopted.chatRoomId)
@@ -754,13 +756,13 @@ class SignedGroupKeyStateTest {
             key = ceremonyOn(creator)
         )
         pump(creator, other)
-        FrostSigningManager.approve(other.db, other.room, session.id)
+        FrostSigningManager.approve(other.db, other.room, session.id, other.publicKey)
         pump(creator, other)
 
         createAdminRoom(creator)
 
-        val first = GroupKeyStateManager.adopt(creator.db, adminRoomId)
-        val second = GroupKeyStateManager.adopt(creator.db, adminRoomId)
+        val first = GroupKeyStateManager.adopt(creator.db, adminRoomId)?.keyState
+        val second = GroupKeyStateManager.adopt(creator.db, adminRoomId)?.keyState
 
         assertNotNull(first)
         assertNotNull(second)
@@ -789,7 +791,7 @@ class SignedGroupKeyStateTest {
 
         // `other` gets the proposal and answers it; `third` gets neither yet.
         pump(creator, other)
-        FrostSigningManager.approve(other.db, other.room, session.id)
+        FrostSigningManager.approve(other.db, other.room, session.id, other.publicKey)
 
         // Now hand `third` everything, worst order first: the nonce before the
         // proposal that asks for it. A relay delivers a backlog in whatever
@@ -814,7 +816,7 @@ class SignedGroupKeyStateTest {
         // is. Looking in the inner events instead finds nothing and the nonce
         // is lost.
         val replayed = third.db.frostSigningSessionDao()
-            .getMessage(session.id, FrostSigningEvents.NONCE, other.publicKey)
+            .getMessage(session.id, third.publicKey, FrostSigningEvents.NONCE, other.publicKey)
         assertNotNull(replayed, "a nonce that arrived early must be replayed once the proposal lands")
         assertEquals(nonce.content, replayed.payload)
     }
@@ -882,7 +884,7 @@ class SignedGroupKeyStateTest {
             events = posts()
         )
         pump(creator, other)
-        FrostSigningManager.approve(other.db, other.room, session.id)
+        FrostSigningManager.approve(other.db, other.room, session.id, other.publicKey)
         pump(creator, other)
 
         listOf(creator, other).forEach { device ->
@@ -929,7 +931,7 @@ class SignedGroupKeyStateTest {
             events = posts()
         )
         pump(creator, other)
-        FrostSigningManager.approve(other.db, other.room, session.id)
+        FrostSigningManager.approve(other.db, other.room, session.id, other.publicKey)
         pump(creator, other)
 
         listOf(creator, other).forEach { device ->
@@ -981,7 +983,7 @@ class SignedGroupKeyStateTest {
         assertEquals(3, creatorSeedsBeforeSign.filter { it.isNotEmpty() }.toSet().size)
 
         pump(creator, other)
-        FrostSigningManager.approve(other.db, other.room, session.id)
+        FrostSigningManager.approve(other.db, other.room, session.id, other.publicKey)
         val otherSeedsBeforeSign = other.items(session.id).map { it.nonceRandom }
         assertEquals(3, otherSeedsBeforeSign.filter { it.isNotEmpty() }.toSet().size)
 
@@ -1016,7 +1018,7 @@ class SignedGroupKeyStateTest {
             events = posts()
         )
         pump(creator, other)
-        FrostSigningManager.approve(other.db, other.room, session.id)
+        FrostSigningManager.approve(other.db, other.room, session.id, other.publicKey)
         pump(creator, other)
 
         // Proposal, nonce, signer set, partial signature, signature.
@@ -1062,7 +1064,7 @@ class SignedGroupKeyStateTest {
             events = posts()
         )
         pump(creator, other)
-        FrostSigningManager.approve(other.db, other.room, session.id)
+        FrostSigningManager.approve(other.db, other.room, session.id, other.publicKey)
         pump(creator, other)
 
         listOf(creator, other).forEach { device ->
@@ -1076,6 +1078,58 @@ class SignedGroupKeyStateTest {
             assertEquals(listOf("Sepedi", "isiZulu", "Setswana"), notes)
         }
     }
+
+    /**
+     * A wave of one kind is one line in the transcript, not one per event (Mantra,
+     * 226653d2). Three posts would otherwise file three identical "the group posted
+     * in its own name" lines under the session's own "the group signed 3 events",
+     * on every device.
+     */
+    @Test
+    fun `a batch of one kind files the session's line, not one per event`() = runBlocking {
+        val creator = device(members[0], signerIndex = 0)
+        val other = device(members[1], signerIndex = 1)
+
+        val session = FrostSigningManager.proposeSigningBatch(
+            database = creator.db,
+            localChatRoom = creator.room,
+            userPublicKey = creator.publicKey,
+            events = posts()
+        )
+        pump(creator, other)
+        FrostSigningManager.approve(other.db, other.room, session.id, other.publicKey)
+        pump(creator, other)
+
+        listOf(creator, other).forEach { device ->
+            assertEquals(3, device.items(session.id).count { it.signature != null })
+            assertEquals(0, device.lines(ChatMessage.TYPE_GROUP_POST_SIGNED), "no line per post of a wave")
+            assertEquals(1, device.lines(ChatMessage.TYPE_FROST_COMPLETE), "the session's line speaks for them")
+        }
+    }
+
+    /** The control for the test above: a session of one post files that post's line. */
+    @Test
+    fun `a batch of one files that event's line`() = runBlocking {
+        val creator = device(members[0], signerIndex = 0)
+        val other = device(members[1], signerIndex = 1)
+
+        val session = FrostSigningManager.proposeSigningBatch(
+            database = creator.db,
+            localChatRoom = creator.room,
+            userPublicKey = creator.publicKey,
+            events = posts().take(1)
+        )
+        pump(creator, other)
+        FrostSigningManager.approve(other.db, other.room, session.id, other.publicKey)
+        pump(creator, other)
+
+        listOf(creator, other).forEach { device ->
+            assertEquals(1, device.lines(ChatMessage.TYPE_GROUP_POST_SIGNED))
+        }
+    }
+
+    private suspend fun Device.lines(type: String) =
+        db.chatMessageDao().getChatMessagesByChatRoomId(roomId).count { it.chatMessage.messageType == type }
 
     /**
      * A proposal is the one place a remote party decides how much work everybody
@@ -1100,6 +1154,91 @@ class SignedGroupKeyStateTest {
         }
 
         Unit
+    }
+
+    /**
+     * The count cap says how many events a batch holds, not how big they are. One
+     * event can be too large for the group event that would carry it, and that
+     * proposal used to go out anyway and stall with no error anywhere (Mantra,
+     * dbc794061). One event, so the count cap cannot be what refuses it.
+     */
+    @Test
+    fun `a proposal over the byte cap is refused when proposed`() = runBlocking {
+        val creator = device(members[0], signerIndex = 0)
+
+        val tooBig = TextNoteEvent.build(note = "w".repeat(FrostSigningManager.MAX_PROPOSAL_BYTES + 1))
+
+        assertFailsWith<IllegalArgumentException> {
+            FrostSigningManager.proposeSigning(
+                database = creator.db,
+                localChatRoom = creator.room,
+                userPublicKey = creator.publicKey,
+                kind = tooBig.kind,
+                tags = tooBig.tags,
+                content = tooBig.content
+            )
+        }
+        assertTrue(
+            creator.db.frostSigningSessionDao().getSessionsForChatRoom(creator.roomId, creator.publicKey).isEmpty(),
+            "a refused proposal must leave no session behind"
+        )
+    }
+
+    /**
+     * The byte cap is checked on arrival too, for the count cap's reason: a
+     * proposal is where a remote party decides how much this device holds and
+     * hashes. Three events, each a third of the bound and so each fine alone,
+     * with valid ids, so nothing but their size can be what drops them.
+     */
+    @Test
+    fun `a proposal over the byte cap is dropped on arrival`() = runBlocking {
+        val other = device(members[1], signerIndex = 1)
+        val third = FrostSigningManager.MAX_ARRIVING_PROPOSAL_BYTES / 3
+
+        assertNull(
+            deliverProposal(other, "e".repeat(64), List(3) { "w".repeat(third) }),
+            "a proposal over the arrival bound must be dropped"
+        )
+    }
+
+    /** The control for the test above: the same delivery, small, is a session. */
+    @Test
+    fun `a well-formed proposal under the byte cap is accepted on arrival`() = runBlocking {
+        val other = device(members[1], signerIndex = 1)
+
+        assertNotNull(deliverProposal(other, "f".repeat(64), listOf("Sepedi", "isiZulu", "Setswana")))
+        Unit
+    }
+
+    /** Hands [device] a proposal of posts authored by the admin room, as a proposer would send it. */
+    private suspend fun deliverProposal(device: Device, sessionId: String, notes: List<String>): FrostSigningSession? {
+        val events = notes.map { note ->
+            val template = TextNoteEvent.build(note = note)
+            Event(
+                id = EventHasher.hashId(adminRoomId, template.createdAt, template.kind, template.tags, template.content),
+                pubKey = adminRoomId,
+                createdAt = template.createdAt,
+                kind = template.kind,
+                tags = template.tags,
+                content = template.content,
+                sig = ""
+            )
+        }
+        FrostSigningManager.processSigningPayload(
+            database = device.db,
+            localChatRoom = device.room,
+            innerEvent = Event(
+                id = "4".repeat(64),
+                pubKey = members[0],
+                createdAt = 1,
+                kind = FrostSigningEvents.PROPOSAL,
+                tags = FrostSigningEvents.assembleTags(sessionId, dkgSessionId = ceremonyId),
+                content = FrostSigningEvents.encodeProposal(events),
+                sig = ""
+            ),
+            userPublicKey = device.publicKey
+        )
+        return device.session(sessionId)
     }
 
     /**
@@ -1148,7 +1287,7 @@ class SignedGroupKeyStateTest {
 
         // And it is a stall, not damage: the real nonce replaces it and the batch
         // finishes. That is the composite key on FrostSignerMessage doing its job.
-        FrostSigningManager.approve(other.db, other.room, session.id)
+        FrostSigningManager.approve(other.db, other.room, session.id, other.publicKey)
         pump(creator, other)
 
         assertEquals(FrostSigningStage.COMPLETE, creator.session(session.id)?.stage)
@@ -1236,7 +1375,7 @@ class SignedGroupKeyStateTest {
             content = template.content
         )
         pump(creator, other)
-        FrostSigningManager.approve(other.db, other.room, session.id)
+        FrostSigningManager.approve(other.db, other.room, session.id, other.publicKey)
         pump(creator, other)
 
         listOf(creator, other).forEach { device ->
@@ -1280,7 +1419,7 @@ class SignedGroupKeyStateTest {
             content = template.content
         )
         pump(creator, other)
-        FrostSigningManager.approve(other.db, other.room, session.id)
+        FrostSigningManager.approve(other.db, other.room, session.id, other.publicKey)
         pump(creator, other)
 
         listOf(creator, other).forEach { device ->
@@ -1437,7 +1576,7 @@ class SignedGroupKeyStateTest {
         assertEquals(siblingRoomId, Event.fromJson(creator.item(session.id).unsignedEventJson).pubKey)
 
         pump(creator, other)
-        FrostSigningManager.approve(other.db, other.room, session.id)
+        FrostSigningManager.approve(other.db, other.room, session.id, other.publicKey)
         pump(creator, other)
 
         val state = creator.keyState()
@@ -1617,14 +1756,16 @@ class SignedGroupKeyStateTest {
             localChatRoom = creator.room,
             userPublicKey = creator.publicKey,
             key = ceremonyOn(creator),
-            parent = SubgroupParentage(
-                parentChatRoomId = parentRoomId,
-                certificate = certificate
+            lineage = SubgroupLineage.of(
+                SubgroupParentage(
+                    parentChatRoomId = parentRoomId,
+                    certificate = certificate
+                )
             )
         )
         pump(creator, other)
 
-        FrostSigningManager.approve(other.db, other.room, session.id)
+        FrostSigningManager.approve(other.db, other.room, session.id, other.publicKey)
         pump(creator, other)
 
         listOf(creator, other).forEach { device ->
@@ -1632,9 +1773,10 @@ class SignedGroupKeyStateTest {
 
             // The whole join. Neither device was sent a row; both derived the
             // event from their own items, both re-ran `certifies` against the
-            // parent's id, and both wrote the same two columns.
-            assertEquals(parentRoomId, state.parentChatRoomId)
-            assertEquals(certificate.toJson(), state.birthCertificateJson)
+            // parent's id, and both wrote the same parent row.
+            val parents = device.db.groupKeyStateDao().getParentsByChatRoomId(state.chatRoomId)
+            assertEquals(listOf(parentRoomId), parents.map { it.parentChatRoomId })
+            assertEquals(certificate.toJson(), parents.single().birthCertificateJson)
             assertTrue(state.verifies())
         }
     }
@@ -1654,9 +1796,11 @@ class SignedGroupKeyStateTest {
                 localChatRoom = creator.room,
                 userPublicKey = creator.publicKey,
                 key = ceremonyOn(creator),
-                parent = SubgroupParentage(
-                    parentChatRoomId = parentRoomId,
-                    certificate = birthCertificate(subgroupChatRoomId = parentRoomId)
+                lineage = SubgroupLineage.of(
+                    SubgroupParentage(
+                        parentChatRoomId = parentRoomId,
+                        certificate = birthCertificate(subgroupChatRoomId = parentRoomId)
+                    )
                 )
             )
         }
@@ -1666,7 +1810,7 @@ class SignedGroupKeyStateTest {
     }
 
     @Test
-    fun `a state signed with no parentage keeps both columns null`() = runBlocking {
+    fun `a state signed with no parentage files no parent rows`() = runBlocking {
         val creator = device(members[0], signerIndex = 0)
         val other = device(members[1], signerIndex = 1)
 
@@ -1677,15 +1821,14 @@ class SignedGroupKeyStateTest {
             key = ceremonyOn(creator)
         )
         pump(creator, other)
-        FrostSigningManager.approve(other.db, other.room, session.id)
+        FrostSigningManager.approve(other.db, other.room, session.id, other.publicKey)
         pump(creator, other)
 
         // Every group made before subgroups existed reads back this way, and so
         // does every top-level group made after.
         listOf(creator, other).forEach { device ->
             val state = assertNotNull(device.keyState())
-            assertNull(state.parentChatRoomId)
-            assertNull(state.birthCertificateJson)
+            assertTrue(device.db.groupKeyStateDao().getParentsByChatRoomId(state.chatRoomId).isEmpty())
         }
     }
 
@@ -1716,7 +1859,7 @@ class SignedGroupKeyStateTest {
             key = ceremonyOn(creator)
         )
         pump(creator, other)
-        FrostSigningManager.approve(other.db, other.room, session.id)
+        FrostSigningManager.approve(other.db, other.room, session.id, other.publicKey)
         pump(creator, other)
 
         assertNotNull(creator.keyState(), "the group signed it")

@@ -199,12 +199,12 @@ class StoredSecretRetireJvmTest {
 
         network.devices.forEach { device ->
             assertEquals(StoredSecretState.RETIRED, device.secret(secret.id)!!.state, "device ${device.index}")
-            assertNull(device.db.dkgSessionDao().getSessionById(secret.id)!!.secretShare, "device ${device.index} wiped its share")
+            assertNull(device.db.dkgSessionDao().getSessionById(secret.id, device.publicKey)!!.secretShare, "device ${device.index} wiped its share")
             assertDealPurged(device, originals.getValue(device))
         }
         redeliver(bob, originals.getValue(bob), secret)
         assertFailsWith<IllegalStateException> {
-            FrostSigningManager.proposeSigning(bob.db, bob.room, bob.publicKey, kind = 1, tags = arrayOf(), content = "after", key = bob.db.dkgSessionDao().getSessionById(secret.id)!!)
+            FrostSigningManager.proposeSigning(bob.db, bob.room, bob.publicKey, kind = 1, tags = arrayOf(), content = "after", key = bob.db.dkgSessionDao().getSessionById(secret.id, bob.publicKey)!!)
         }
     }
 

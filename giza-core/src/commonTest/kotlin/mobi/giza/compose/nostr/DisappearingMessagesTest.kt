@@ -42,9 +42,12 @@ class DisappearingMessagesTest {
             InboxKeyRitualEvents.ALL + ShareRefreshEvents.ALL + ShareRepairEvents.ALL + GroupEcdhEvents.ALL +
             ConfederationKinds.ALL + ConfederationKinds.CHANGE_KINDS + setOf(WelcomeEvent.KIND, MarmotPqWelcomeV1.KIND, GroupEvent.KIND, DeliveryReceipt.KIND) +
             MarmotDevicePairingKinds.ALL + MarmotDeviceGroupKinds.ALL +
+            mobi.giza.compose.managers.DeviceGroupSignedStateBridge.ALL_KINDS +
+            setOf(mobi.giza.compose.managers.DeviceCeremonyLeadership.CUSTODY_SYNC_KIND) +
             mobi.giza.compose.nostr.storedsecret.StoredSecretEvents.MESSAGES +
             setOf(mobi.giza.compose.nostr.media.PeerSignals.KIND) +
-            mobi.giza.compose.nostr.call.CallSignals.KINDS
+            mobi.giza.compose.nostr.call.CallSignals.KINDS +
+            setOf(mobi.giza.compose.mesh.identity.MeshBinding.KIND, mobi.giza.compose.nostr.call.CallPresence.KIND)
 
     @Test
     fun `every kind the app sends is classified on purpose`() {
@@ -90,7 +93,7 @@ class DisappearingMessagesTest {
 
     @Test
     fun `pairing and hidden device coordination always expire`() {
-        (MarmotDevicePairingKinds.ALL + MarmotDeviceGroupKinds.ALL + GroupEvent.KIND + DeliveryReceipt.KIND).forEach { kind ->
+        (MarmotDevicePairingKinds.ALL + MarmotDeviceGroupKinds.ALL + mobi.giza.compose.managers.DeviceGroupSignedStateBridge.ALL_KINDS + mobi.giza.compose.managers.DeviceCeremonyLeadership.CUSTODY_SYNC_KIND + GroupEvent.KIND + DeliveryReceipt.KIND).forEach { kind ->
             assertEquals(ExpiryClass.Protocol(DAY), DisappearingMessages.classOf(kind))
             assertEquals(createdAt + DAY, DisappearingMessages.expiryFor(kind, createdAt, OFF, emptyArray()))
         }

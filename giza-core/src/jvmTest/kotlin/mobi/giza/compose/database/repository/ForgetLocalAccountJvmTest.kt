@@ -4,11 +4,11 @@ import androidx.room3.Room
 import com.vitorpamplona.quartz.nip01Core.relay.normalizer.RelayUrlNormalizer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.builder.getRoomDatabase
+import mobi.giza.compose.database.closeAfterJoining
 import mobi.giza.compose.nostr.SignInSync
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -32,8 +32,7 @@ class ForgetLocalAccountJvmTest {
 
     @AfterTest
     fun closeDb() {
-        scope.cancel()
-        db.close()
+        runBlocking { db.closeAfterJoining(scope) }
     }
 
     @Test

@@ -50,13 +50,25 @@ import mobi.giza.compose.managers.DeviceChatSyncSummary
 import mobi.giza.compose.managers.DeviceGroupHistoryStatus
 import mobi.giza.compose.managers.DeviceLinkEndReason
 import mobi.giza.compose.managers.DeviceRosterStatus
+import mobi.giza.compose.managers.DeviceUnlinkReason
+import mobi.giza.compose.managers.FrostRotationUrgency
+import mobi.giza.compose.managers.FrostShareRotationObligation
 import mobi.giza.compose.managers.IncomingLinkRequestItem
 import mobi.giza.compose.managers.IncomingLinkRequestState
 import mobi.giza.compose.managers.LinkedDeviceItem
 import mobi.giza.compose.managers.NewDevicePairingPhase
+import mobi.giza.compose.managers.PendingAnchorRemoteSigningItem
+import mobi.giza.compose.managers.RemoteFrostSigningDecision
+import mobi.giza.compose.managers.RemoteFrostSigningStatus
+import mobi.giza.compose.managers.RemoteSigningRequestItem
 import mobi.giza.compose.managers.UnsyncedChatReason
 import mobi.giza.compose.resources.Res
 import mobi.giza.compose.resources.device_action_failed
+import mobi.giza.compose.resources.device_auth_allow_remote_subtitle
+import mobi.giza.compose.resources.device_auth_allow_remote_title
+import mobi.giza.compose.resources.device_signer_rejected
+import mobi.giza.compose.resources.device_signer_timed_out
+import mobi.giza.compose.resources.device_signer_unavailable
 import mobi.giza.compose.resources.device_auth_cancelled
 import mobi.giza.compose.resources.device_auth_context_changed
 import mobi.giza.compose.resources.device_auth_failed
@@ -74,6 +86,8 @@ import mobi.giza.compose.resources.device_chat_sync_synced_one
 import mobi.giza.compose.resources.device_chat_sync_synced_zero
 import mobi.giza.compose.resources.device_chat_sync_title
 import mobi.giza.compose.resources.device_chat_sync_unsynced_header
+import mobi.giza.compose.resources.device_group_allow_remote_approval_supporting
+import mobi.giza.compose.resources.device_group_allow_remote_approval_title
 import mobi.giza.compose.resources.device_group_bring_history
 import mobi.giza.compose.resources.device_group_bring_history_supporting
 import mobi.giza.compose.resources.device_group_cancel
@@ -83,6 +97,8 @@ import mobi.giza.compose.resources.device_group_complete_local_unlink
 import mobi.giza.compose.resources.device_group_decline_request
 import mobi.giza.compose.resources.device_group_device_details
 import mobi.giza.compose.resources.device_group_empty_roster
+import mobi.giza.compose.resources.device_group_frost_custody_badge_many
+import mobi.giza.compose.resources.device_group_frost_custody_badge_one
 import mobi.giza.compose.resources.device_group_keep_inactive_badge
 import mobi.giza.compose.resources.device_group_keep_while_inactive
 import mobi.giza.compose.resources.device_group_keep_while_inactive_supporting
@@ -97,7 +113,13 @@ import mobi.giza.compose.resources.device_group_read_error_supporting
 import mobi.giza.compose.resources.device_group_read_error_title
 import mobi.giza.compose.resources.device_group_remove_confirm_action
 import mobi.giza.compose.resources.device_group_remove_confirm_title
+import mobi.giza.compose.resources.device_group_remove_custodian_warning_many
+import mobi.giza.compose.resources.device_group_remove_custodian_warning_one
 import mobi.giza.compose.resources.device_group_remove_device
+import mobi.giza.compose.resources.device_group_remove_path_compromised_supporting
+import mobi.giza.compose.resources.device_group_remove_path_compromised_title
+import mobi.giza.compose.resources.device_group_remove_path_retired_supporting
+import mobi.giza.compose.resources.device_group_remove_path_retired_title
 import mobi.giza.compose.resources.device_group_remove_truthful_warning
 import mobi.giza.compose.resources.device_group_rename_label
 import mobi.giza.compose.resources.device_group_rename_save
@@ -113,6 +135,26 @@ import mobi.giza.compose.resources.device_group_status_moved
 import mobi.giza.compose.resources.device_group_status_removing
 import mobi.giza.compose.resources.device_group_time_days_ago
 import mobi.giza.compose.resources.device_group_time_hours_ago
+import mobi.giza.compose.resources.device_remote_signing_inspect_required
+import mobi.giza.compose.resources.device_remote_signing_outbound_title
+import mobi.giza.compose.resources.device_remote_signing_pending_approve
+import mobi.giza.compose.resources.device_remote_signing_pending_decline
+import mobi.giza.compose.resources.device_remote_signing_pending_title
+import mobi.giza.compose.resources.device_remote_signing_reject
+import mobi.giza.compose.resources.device_remote_signing_review_proposal
+import mobi.giza.compose.resources.device_remote_signing_status_approved
+import mobi.giza.compose.resources.device_remote_signing_status_awaiting_confirm
+import mobi.giza.compose.resources.device_remote_signing_status_declined
+import mobi.giza.compose.resources.device_remote_signing_status_expired
+import mobi.giza.compose.resources.device_remote_signing_status_offline
+import mobi.giza.compose.resources.device_remote_signing_status_rejected
+import mobi.giza.compose.resources.device_remote_signing_status_sent
+import mobi.giza.compose.resources.device_share_rotation_dismiss
+import mobi.giza.compose.resources.device_share_rotation_queue_title
+import mobi.giza.compose.resources.device_share_rotation_retired_body
+import mobi.giza.compose.resources.device_share_rotation_rotate_now
+import mobi.giza.compose.resources.device_share_rotation_rotate_optional
+import mobi.giza.compose.resources.device_share_rotation_urgent_body
 import mobi.giza.compose.resources.loading
 import mobi.giza.compose.resources.device_group_time_just_now
 import mobi.giza.compose.resources.device_group_time_minutes_ago
@@ -164,6 +206,8 @@ fun DevicesScreen(
     authorizer: LocalDeviceAuthorizer,
     onOpenLinkDevice: () -> Unit,
     onOpenIncomingRequest: (HexKey) -> Unit,
+    onOpenRotateRoomShares: (chatRoomId: String) -> Unit = {},
+    onOpenReviewRemoteSigning: (chatRoomId: String, sessionId: String) -> Unit = { _, _ -> },
     onNavigateBack: () -> Unit,
 ) {
     val uiState by viewModel.uiState.collectAsState()
@@ -182,6 +226,23 @@ fun DevicesScreen(
         onSetBringHistory = { slot, bring -> viewModel.launchSetBringHistory(slot, bring) },
         onRemoveDevice = { slot, title, subtitle ->
             viewModel.launchRemoveDevice(slot, authorizer, title, subtitle)
+        },
+        onRemoveDeviceWithReason = { slot, reason, title, subtitle ->
+            viewModel.launchRemoveDevice(slot, reason, authorizer, title, subtitle)
+        },
+        onSetAllowRemoteFrostApproval = { slot, allowed, title, subtitle ->
+            viewModel.launchSetAllowRemoteFrostApproval(slot, allowed, authorizer, title, subtitle)
+        },
+        onReviewPendingRemoteSigning = onOpenReviewRemoteSigning,
+        onConfirmPendingRemoteSigning = { requestId, title, subtitle ->
+            viewModel.launchConfirmPendingRemoteFrostSigning(requestId, authorizer, title, subtitle)
+        },
+        onRejectPendingRemoteSigning = { requestId ->
+            viewModel.launchRejectPendingRemoteFrostSigning(requestId)
+        },
+        onOpenRotateRoomShares = onOpenRotateRoomShares,
+        onDismissShareRotation = { dkgSessionId ->
+            viewModel.launchDismissShareRotationObligation(dkgSessionId)
         },
         onCompleteLocalUnlink = { viewModel.launchCompleteLocalUnlink() },
         onClearFeedback = { viewModel.clearFeedback() },
@@ -204,6 +265,13 @@ fun DevicesScreenContent(
     onSetKeepWhileInactive: (HexKey, Boolean) -> Unit,
     onSetBringHistory: (HexKey, Boolean) -> Unit = { _, _ -> },
     onRemoveDevice: (slot: HexKey, authTitle: String, authSubtitle: String) -> Unit,
+    onRemoveDeviceWithReason: ((slot: HexKey, reason: DeviceUnlinkReason, authTitle: String, authSubtitle: String) -> Unit)? = null,
+    onSetAllowRemoteFrostApproval: (slot: HexKey, allowed: Boolean, authTitle: String, authSubtitle: String) -> Unit = { _, _, _, _ -> },
+    onReviewPendingRemoteSigning: (chatRoomId: String, sessionId: String) -> Unit = { _, _ -> },
+    onConfirmPendingRemoteSigning: (requestId: HexKey, authTitle: String, authSubtitle: String) -> Unit = { _, _, _ -> },
+    onRejectPendingRemoteSigning: (requestId: HexKey) -> Unit = {},
+    onOpenRotateRoomShares: (chatRoomId: String) -> Unit = {},
+    onDismissShareRotation: (dkgSessionId: String) -> Unit = {},
     onCompleteLocalUnlink: () -> Unit,
     onClearFeedback: () -> Unit,
     onNavigateBack: () -> Unit,
@@ -314,6 +382,39 @@ fun DevicesScreenContent(
                             onReview = { onOpenIncomingRequest(request.sessionId) },
                             onDecline = { onDeclineIncomingRequest(request.sessionId) },
                             onDismiss = { onDismissIncomingRequest(request.sessionId) },
+                        )
+                    }
+                }
+
+                val pendingRotations = snapshot?.pendingShareRotations.orEmpty()
+                if (pendingRotations.isNotEmpty()) {
+                    item(key = "share-rotation-queue") {
+                        ShareRotationQueueCard(
+                            obligations = pendingRotations,
+                            enabled = !uiState.actionInProgress,
+                            onRotateRoomShares = onOpenRotateRoomShares,
+                            onDismissReminder = onDismissShareRotation,
+                        )
+                    }
+                }
+
+                val pendingRemoteApprovals = snapshot?.pendingAnchorRemoteApprovals.orEmpty()
+                if (pendingRemoteApprovals.isNotEmpty()) {
+                    item(key = "pending-remote-signing") {
+                        PendingAnchorRemoteSigningCard(
+                            items = pendingRemoteApprovals,
+                            enabled = !uiState.actionInProgress,
+                            onReviewProposal = onReviewPendingRemoteSigning,
+                            onReject = onRejectPendingRemoteSigning,
+                        )
+                    }
+                }
+
+                val outboundRemoteRequests = snapshot?.outboundRemoteSigningRequests.orEmpty()
+                if (outboundRemoteRequests.isNotEmpty()) {
+                    item(key = "outbound-remote-signing") {
+                        OutboundRemoteSigningCard(
+                            items = outboundRemoteRequests,
                         )
                     }
                 }
@@ -434,13 +535,24 @@ fun DevicesScreenContent(
     if (selectedDevice != null) {
         DeviceDetailBottomSheet(
             device = selectedDevice,
+            thisDeviceHoldsFrostShares = snapshot?.thisDevice?.holdsFrostShares == true,
+            supportsReasonedRemoval = onRemoveDeviceWithReason != null,
             actionInProgress = uiState.actionInProgress,
             nowSeconds = nowSeconds(),
             onRename = { newLabel -> onRenameDevice(selectedDevice.slot, newLabel) },
             onToggleKeepWhileInactive = { keep -> onSetKeepWhileInactive(selectedDevice.slot, keep) },
             onToggleBringHistory = { bring -> onSetBringHistory(selectedDevice.slot, bring) },
-            onRemoveConfirmed = { authTitle, authSubtitle ->
-                onRemoveDevice(selectedDevice.slot, authTitle, authSubtitle)
+            onToggleAllowRemoteApproval = { allowed, authTitle, authSubtitle ->
+                onSetAllowRemoteFrostApproval(selectedDevice.slot, allowed, authTitle, authSubtitle)
+            },
+            onRemoveConfirmed = { reason, authTitle, authSubtitle ->
+                when {
+                    onRemoveDeviceWithReason != null ->
+                        onRemoveDeviceWithReason(selectedDevice.slot, reason, authTitle, authSubtitle)
+                    reason == DeviceUnlinkReason.THIN_DEVICE ->
+                        onRemoveDevice(selectedDevice.slot, authTitle, authSubtitle)
+                    else -> Unit // Fail closed: never downgrade share-holding unlinks to thin removal.
+                }
             },
             onDismiss = { onSelectDevice(null) },
         )
@@ -492,6 +604,9 @@ private fun FeedbackBannerCard(
         DeviceActionFeedback.AUTH_UNAVAILABLE -> stringResource(Res.string.device_auth_unavailable)
         DeviceActionFeedback.AUTH_CONTEXT_CHANGED -> stringResource(Res.string.device_auth_context_changed)
         DeviceActionFeedback.AUTH_FAILED -> stringResource(Res.string.device_auth_failed)
+        DeviceActionFeedback.SIGNER_TIMED_OUT -> stringResource(Res.string.device_signer_timed_out)
+        DeviceActionFeedback.SIGNER_REJECTED -> stringResource(Res.string.device_signer_rejected)
+        DeviceActionFeedback.SIGNER_UNAVAILABLE -> stringResource(Res.string.device_signer_unavailable)
         DeviceActionFeedback.ACTION_FAILED -> stringResource(Res.string.device_action_failed)
     }
     Card(
@@ -779,6 +894,19 @@ private fun DeviceRosterRowCard(
                         color = MaterialTheme.colorScheme.primary,
                     )
                 }
+                if (device.holdsFrostShares) {
+                    val count = device.frostCustodyRooms.size
+                    val custodyText = if (count == 1) {
+                        stringResource(Res.string.device_group_frost_custody_badge_one)
+                    } else {
+                        stringResource(Res.string.device_group_frost_custody_badge_many, count)
+                    }
+                    Text(
+                        text = custodyText,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.secondary,
+                    )
+                }
             }
             Surface(
                 shape = MaterialTheme.shapes.small,
@@ -801,12 +929,15 @@ private fun DeviceRosterRowCard(
 @Composable
 private fun DeviceDetailBottomSheet(
     device: LinkedDeviceItem,
+    thisDeviceHoldsFrostShares: Boolean,
+    supportsReasonedRemoval: Boolean,
     actionInProgress: Boolean,
     nowSeconds: Long,
     onRename: (String) -> Unit,
     onToggleKeepWhileInactive: (Boolean) -> Unit,
     onToggleBringHistory: (Boolean) -> Unit = {},
-    onRemoveConfirmed: (authTitle: String, authSubtitle: String) -> Unit,
+    onToggleAllowRemoteApproval: (allowed: Boolean, authTitle: String, authSubtitle: String) -> Unit = { _, _, _ -> },
+    onRemoveConfirmed: (reason: DeviceUnlinkReason, authTitle: String, authSubtitle: String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var draftLabel by remember(device.slot, device.label) { mutableStateOf(device.label) }
@@ -818,6 +949,8 @@ private fun DeviceDetailBottomSheet(
 
     val authRemoveTitle = stringResource(Res.string.device_auth_remove_title)
     val authRemoveSubtitle = stringResource(Res.string.device_auth_remove_subtitle, device.label)
+    val authAllowRemoteTitle = stringResource(Res.string.device_auth_allow_remote_title)
+    val authAllowRemoteSubtitle = stringResource(Res.string.device_auth_allow_remote_subtitle, device.label)
 
     ModalBottomSheet(onDismiss = onDismiss) {
         Column(
@@ -890,10 +1023,24 @@ private fun DeviceDetailBottomSheet(
                 )
             }
 
+            if (!device.isThisDevice && thisDeviceHoldsFrostShares && device.status == DeviceRosterStatus.ACTIVE) {
+                Box(modifier = Modifier.testTag(UiTestTags.DEVICE_ALLOW_REMOTE_APPROVAL_SWITCH)) {
+                    SwitchRow(
+                        headline = stringResource(Res.string.device_group_allow_remote_approval_title),
+                        supporting = stringResource(Res.string.device_group_allow_remote_approval_supporting),
+                        checked = device.allowRemoteFrostApproval,
+                        enabled = !actionInProgress,
+                        onCheckedChange = { enabled ->
+                            onToggleAllowRemoteApproval(enabled, authAllowRemoteTitle, authAllowRemoteSubtitle)
+                        },
+                    )
+                }
+            }
+
             if (device.canRemove) {
                 OutlinedButton(
                     onClick = { showRemoveConfirmation = true },
-                    enabled = !actionInProgress,
+                    enabled = !actionInProgress && (!device.holdsFrostShares || supportsReasonedRemoval),
                     colors = ButtonDefaults.outlinedButtonColors(
                         contentColor = MaterialTheme.colorScheme.error,
                     ),
@@ -908,39 +1055,346 @@ private fun DeviceDetailBottomSheet(
     }
 
     if (showRemoveConfirmation) {
-        AlertDialog(
-            onDismissRequest = { if (!actionInProgress) showRemoveConfirmation = false },
-            title = {
-                Text(stringResource(Res.string.device_group_remove_confirm_title, device.label))
-            },
-            text = {
-                Text(stringResource(Res.string.device_group_remove_truthful_warning))
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showRemoveConfirmation = false
-                        onRemoveConfirmed(authRemoveTitle, authRemoveSubtitle)
-                    },
-                    enabled = !actionInProgress,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error,
-                        contentColor = MaterialTheme.colorScheme.onError,
-                    ),
-                    modifier = Modifier.testTag(UiTestTags.DEVICE_REMOVE_CONFIRM_BUTTON),
-                ) {
-                    Text(stringResource(Res.string.device_group_remove_confirm_action))
+        if (!device.holdsFrostShares) {
+            AlertDialog(
+                onDismissRequest = { if (!actionInProgress) showRemoveConfirmation = false },
+                title = {
+                    Text(stringResource(Res.string.device_group_remove_confirm_title, device.label))
+                },
+                text = {
+                    Text(stringResource(Res.string.device_group_remove_truthful_warning))
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            showRemoveConfirmation = false
+                            onRemoveConfirmed(DeviceUnlinkReason.THIN_DEVICE, authRemoveTitle, authRemoveSubtitle)
+                        },
+                        enabled = !actionInProgress,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError,
+                        ),
+                        modifier = Modifier.testTag(UiTestTags.DEVICE_REMOVE_CONFIRM_BUTTON),
+                    ) {
+                        Text(stringResource(Res.string.device_group_remove_confirm_action))
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = { showRemoveConfirmation = false },
+                        enabled = !actionInProgress,
+                    ) {
+                        Text(stringResource(Res.string.device_group_cancel))
+                    }
+                },
+            )
+        } else {
+            val roomNames = device.frostCustodyRooms.joinToString(", ") { it.roomName }
+            val custodianWarning = if (device.frostCustodyRooms.size == 1) {
+                stringResource(Res.string.device_group_remove_custodian_warning_one, device.label, roomNames)
+            } else {
+                stringResource(
+                    Res.string.device_group_remove_custodian_warning_many,
+                    device.label,
+                    device.frostCustodyRooms.size,
+                    roomNames,
+                )
+            }
+            AlertDialog(
+                onDismissRequest = { if (!actionInProgress) showRemoveConfirmation = false },
+                title = {
+                    Text(stringResource(Res.string.device_group_remove_confirm_title, device.label))
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.itemGap)) {
+                        Text(text = custodianWarning, style = MaterialTheme.typography.bodyMedium)
+                        OutlinedButton(
+                            onClick = {
+                                showRemoveConfirmation = false
+                                onRemoveConfirmed(
+                                    DeviceUnlinkReason.RETIRED_AND_WIPED,
+                                    authRemoveTitle,
+                                    authRemoveSubtitle,
+                                )
+                            },
+                            enabled = !actionInProgress,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag(UiTestTags.DEVICE_REMOVE_RETIRED_BUTTON),
+                        ) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.relatedGap),
+                            ) {
+                                Text(
+                                    text = stringResource(Res.string.device_group_remove_path_retired_title),
+                                    style = MaterialTheme.typography.labelLarge,
+                                )
+                                Text(
+                                    text = stringResource(Res.string.device_group_remove_path_retired_supporting),
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                        }
+                        Button(
+                            onClick = {
+                                showRemoveConfirmation = false
+                                onRemoveConfirmed(
+                                    DeviceUnlinkReason.LOST_OR_COMPROMISED,
+                                    authRemoveTitle,
+                                    authRemoveSubtitle,
+                                )
+                            },
+                            enabled = !actionInProgress,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.error,
+                                contentColor = MaterialTheme.colorScheme.onError,
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag(UiTestTags.DEVICE_REMOVE_COMPROMISED_BUTTON),
+                        ) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.relatedGap),
+                            ) {
+                                Text(
+                                    text = stringResource(Res.string.device_group_remove_path_compromised_title),
+                                    style = MaterialTheme.typography.labelLarge,
+                                )
+                                Text(
+                                    text = stringResource(Res.string.device_group_remove_path_compromised_supporting),
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                        }
+                    }
+                },
+                confirmButton = {},
+                dismissButton = {
+                    TextButton(
+                        onClick = { showRemoveConfirmation = false },
+                        enabled = !actionInProgress,
+                    ) {
+                        Text(stringResource(Res.string.device_group_cancel))
+                    }
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun ShareRotationQueueCard(
+    obligations: List<FrostShareRotationObligation>,
+    enabled: Boolean,
+    onRotateRoomShares: (chatRoomId: String) -> Unit,
+    onDismissReminder: (dkgSessionId: String) -> Unit,
+) {
+    val hasUrgent = obligations.any { it.urgency == FrostRotationUrgency.URGENT_COMPROMISED }
+    val containerColor = if (hasUrgent) {
+        MaterialTheme.colorScheme.errorContainer
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerLow
+    }
+    val textColor = if (hasUrgent) {
+        MaterialTheme.colorScheme.onErrorContainer
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
+    Card(
+        colors = CardDefaults.cardColors(containerColor = containerColor),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(UiTestTags.DEVICE_SHARE_ROTATION_QUEUE_CARD),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(MaterialTheme.spacing.containerPadding),
+            verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.itemGap),
+        ) {
+            Text(
+                text = stringResource(Res.string.device_share_rotation_queue_title),
+                style = MaterialTheme.typography.titleMedium,
+                color = textColor,
+            )
+            obligations.forEach { obligation ->
+                val isUrgent = obligation.urgency == FrostRotationUrgency.URGENT_COMPROMISED
+                val body = if (isUrgent) {
+                    stringResource(
+                        Res.string.device_share_rotation_urgent_body,
+                        obligation.removedDeviceLabel,
+                        obligation.roomName,
+                    )
+                } else {
+                    stringResource(
+                        Res.string.device_share_rotation_retired_body,
+                        obligation.removedDeviceLabel,
+                        obligation.roomName,
+                    )
                 }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { showRemoveConfirmation = false },
-                    enabled = !actionInProgress,
-                ) {
-                    Text(stringResource(Res.string.device_group_cancel))
+                Column(verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.relatedGap)) {
+                    Text(
+                        text = body,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = textColor,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.itemGap)) {
+                        Button(
+                            onClick = { onRotateRoomShares(obligation.chatRoomId) },
+                            enabled = enabled,
+                            colors = if (isUrgent) {
+                                ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.error,
+                                    contentColor = MaterialTheme.colorScheme.onError,
+                                )
+                            } else {
+                                ButtonDefaults.buttonColors()
+                            },
+                            modifier = Modifier.testTag(UiTestTags.deviceRotateRoomSharesButton(obligation.chatRoomId)),
+                        ) {
+                            Text(
+                                text = if (isUrgent) {
+                                    stringResource(Res.string.device_share_rotation_rotate_now)
+                                } else {
+                                    stringResource(Res.string.device_share_rotation_rotate_optional)
+                                },
+                            )
+                        }
+                        if (!isUrgent) {
+                            TextButton(
+                                onClick = { onDismissReminder(obligation.dkgSessionId) },
+                                enabled = enabled,
+                                modifier = Modifier.testTag(
+                                    UiTestTags.deviceDismissRotationButton(obligation.dkgSessionId),
+                                ),
+                            ) {
+                                Text(stringResource(Res.string.device_share_rotation_dismiss))
+                            }
+                        }
+                    }
                 }
-            },
-        )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PendingAnchorRemoteSigningCard(
+    items: List<PendingAnchorRemoteSigningItem>,
+    enabled: Boolean,
+    onReviewProposal: (chatRoomId: String, sessionId: String) -> Unit,
+    onReject: (requestId: HexKey) -> Unit,
+) {
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(UiTestTags.DEVICE_PENDING_REMOTE_SIGNING_CARD),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(MaterialTheme.spacing.containerPadding),
+            verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.itemGap),
+        ) {
+            Text(
+                text = stringResource(Res.string.device_remote_signing_pending_title),
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+            )
+            Text(
+                text = stringResource(Res.string.device_remote_signing_inspect_required),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+            )
+            items.forEach { item ->
+                val summary = when (item.decision) {
+                    RemoteFrostSigningDecision.APPROVE -> stringResource(
+                        Res.string.device_remote_signing_pending_approve,
+                        item.senderLabel,
+                        item.roomName,
+                        item.itemCount,
+                    )
+                    RemoteFrostSigningDecision.DECLINE -> stringResource(
+                        Res.string.device_remote_signing_pending_decline,
+                        item.senderLabel,
+                        item.roomName,
+                        item.itemCount,
+                    )
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.relatedGap)) {
+                    Text(
+                        text = summary,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.itemGap)) {
+                        Button(
+                            onClick = { onReviewProposal(item.chatRoomId, item.sessionId) },
+                            enabled = enabled,
+                            modifier = Modifier.testTag(UiTestTags.deviceReviewRemoteSigningButton(item.requestId)),
+                        ) {
+                            Text(stringResource(Res.string.device_remote_signing_review_proposal))
+                        }
+                        OutlinedButton(
+                            onClick = { onReject(item.requestId) },
+                            enabled = enabled,
+                            modifier = Modifier.testTag(UiTestTags.deviceRejectRemoteSigningButton(item.requestId)),
+                        ) {
+                            Text(stringResource(Res.string.device_remote_signing_reject))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OutboundRemoteSigningCard(
+    items: List<RemoteSigningRequestItem>,
+) {
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(UiTestTags.DEVICE_OUTBOUND_REMOTE_SIGNING_CARD),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(MaterialTheme.spacing.containerPadding),
+            verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.relatedGap),
+        ) {
+            Text(
+                text = stringResource(Res.string.device_remote_signing_outbound_title),
+                style = MaterialTheme.typography.titleMedium,
+            )
+            items.forEach { item ->
+                val statusText = when (item.status) {
+                    RemoteFrostSigningStatus.SENT_AWAITING_ANCHOR ->
+                        stringResource(Res.string.device_remote_signing_status_sent, item.targetDeviceLabel)
+                    RemoteFrostSigningStatus.ANCHOR_OFFLINE ->
+                        stringResource(Res.string.device_remote_signing_status_offline, item.targetDeviceLabel)
+                    RemoteFrostSigningStatus.AWAITING_ANCHOR_CONFIRMATION ->
+                        stringResource(Res.string.device_remote_signing_status_awaiting_confirm, item.targetDeviceLabel)
+                    RemoteFrostSigningStatus.EXECUTED_APPROVED ->
+                        stringResource(Res.string.device_remote_signing_status_approved, item.targetDeviceLabel)
+                    RemoteFrostSigningStatus.EXECUTED_DECLINED ->
+                        stringResource(Res.string.device_remote_signing_status_declined, item.targetDeviceLabel)
+                    RemoteFrostSigningStatus.EXPIRED ->
+                        stringResource(Res.string.device_remote_signing_status_expired, item.targetDeviceLabel)
+                    else ->
+                        stringResource(Res.string.device_remote_signing_status_rejected, item.targetDeviceLabel)
+                }
+                Text(
+                    text = statusText,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
     }
 }
 

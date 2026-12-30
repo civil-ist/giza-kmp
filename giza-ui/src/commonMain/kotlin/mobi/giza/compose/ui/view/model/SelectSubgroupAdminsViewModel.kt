@@ -225,6 +225,11 @@ class SelectSubgroupAdminsViewModel(
                 "publish one, then try again."
         }
 
+        val leadership = dkgRepository.ceremonyLeadership(activeUserPublicKey)
+        if (leadership is mobi.giza.compose.managers.CeremonyLeadership.Passive) {
+            return leadership.passiveMessage()
+        }
+
         return chatRepository.refuseSubgroup(
             parentChatRoomId = parentChatRoomId,
             adminPublicKeys = selectedPublicKeys.toSet(),

@@ -69,11 +69,10 @@ class MainActivity : ComponentActivity() {
         handleNostrConnect(intent)
     }
 
-    /** Hands a tapped notification's room to the navigation host. Phase 6. */
+    /** Hands a tapped notification -- a room's, or a reminder's -- to the navigation host. Phase 6. */
     private fun tapped(intent: Intent?) {
-        val userPublicKey = intent?.getStringExtra(NotificationTaps.EXTRA_USER_PUBLIC_KEY) ?: return
-        val chatRoomId = intent.getStringExtra(NotificationTaps.EXTRA_CHAT_ROOM_ID) ?: return
-        NotificationTaps.opened(userPublicKey, chatRoomId)
+        intent ?: return
+        NotificationTaps.openedFrom(intent::getStringExtra)
     }
 
     /** Captures an incoming `nostrconnect://` deep link once and clears data against replay on recreation. */

@@ -3,7 +3,6 @@ package mobi.giza.compose.database.model
 import androidx.room3.Entity
 import androidx.room3.ForeignKey
 import androidx.room3.Index
-import androidx.room3.PrimaryKey
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.Kind
 import kotlin.time.Clock
@@ -23,20 +22,22 @@ import kotlin.time.Instant
  * here but in [InboxKey], once, when the ceremony completes.
  */
 @Entity(
+    // One row per profile taking part (docs/two-profiles-in-one-group.md, D3): the id is the
+    // coordinator's, carried on the wire, so it is the same for two profiles on one phone.
+    primaryKeys = ["id", "userPublicKey"],
     foreignKeys = [
         ForeignKey(entity = ChatRoom::class, parentColumns = ["id"], childColumns = ["chatRoomId"], onDelete = ForeignKey.CASCADE)
     ],
     indices = [Index("chatRoomId")],
 )
 data class InboxKeyCeremony(
-    @PrimaryKey
     val id: String,
     /** The group's Marmot room: the ceremony runs in it, and its admins are the participants. */
     val chatRoomId: String,
     /** Which generation of the room's inbox key this ceremony makes. */
     val generation: Int,
     val coordinatorPublicKey: HexKey,
-    /** The identity on this device taking part, or watching. */
+    /** The identity on this device taking part, or watching: the other half of the key. */
     val userPublicKey: HexKey,
     /** The admins the proposal named, sorted, comma-separated. */
     val participantPublicKeys: String,
@@ -89,13 +90,15 @@ enum class InboxKeyCeremonyStage {
 
 /** One message an inbox key ceremony has received or sent, written once per sender and kind. */
 @Entity(
-    primaryKeys = ["sessionId", "senderPublicKey", "kind"],
+    primaryKeys = ["sessionId", "userPublicKey", "senderPublicKey", "kind"],
     foreignKeys = [
-        ForeignKey(entity = InboxKeyCeremony::class, parentColumns = ["id"], childColumns = ["sessionId"], onDelete = ForeignKey.CASCADE)
+        ForeignKey(entity = InboxKeyCeremony::class, parentColumns = ["id", "userPublicKey"], childColumns = ["sessionId", "userPublicKey"], onDelete = ForeignKey.CASCADE)
     ],
 )
 data class InboxKeyCeremonyMessage(
     val sessionId: String,
+    /** Whose view it is in: the [InboxKeyCeremony] row of the profile that received it. */
+    val userPublicKey: HexKey,
     val senderPublicKey: HexKey,
     val kind: Kind,
     val payload: String,

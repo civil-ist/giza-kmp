@@ -52,10 +52,11 @@ object WalletRefusal {
         event.kind == SubgroupBirthCertificateEvent.KIND &&
             event.tags.any { it.firstOrNull() == WALLET_TAG && it.getOrNull(1) != UNGUARDED } ->
             "decides a subgroup's wallet"
-        // A subgroup's key state carries its birth certificate whole, and signing
-        // the one is agreeing to the other.
+        // A subgroup's key state carries its birth certificates whole, and signing
+        // the one is agreeing to each of the others.
         event.kind == GroupKeyStateEvent.KIND ->
-            GroupKeyStateEvent.parseBirthCertificate(event.tags)?.let(::of)?.let { "carries a certificate that $it" }
+            GroupKeyStateEvent.parseBirthCertificates(event.tags).firstNotNullOfOrNull(::of)
+                ?.let { "carries a certificate that $it" }
         else -> null
     }
 }

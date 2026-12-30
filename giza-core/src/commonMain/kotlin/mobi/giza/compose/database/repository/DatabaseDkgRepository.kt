@@ -12,7 +12,9 @@ import mobi.giza.compose.database.model.GroupSignedEvent
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.database.model.intermdiate.LocalFrostSigningSession
 import mobi.giza.compose.database.model.types.DkgApprovalStep
+import mobi.giza.compose.managers.CeremonyLeadership
 import mobi.giza.compose.managers.ChillDkgRitualManager
+import mobi.giza.compose.managers.DeviceCeremonyLeadership
 import mobi.giza.compose.managers.FrostSigningManager
 import mobi.giza.compose.managers.GroupKeyStateManager
 import mobi.giza.compose.managers.SubgroupManager
@@ -24,20 +26,39 @@ import co.touchlab.kermit.Logger
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import mobi.giza.compose.identity.Identity
 
 class DatabaseDkgRepository(
     private val database: GizaDatabase,
-    private val scope: CoroutineScope
+    private val scope: CoroutineScope,
+    /**
+     * The identity the app runs as. A ceremony's rows are a profile's (docs/two-profiles-in-one-group.md,
+     * D3), so a screen asking about "the ceremony" means its own, and no call site can forget to say so.
+     */
+    private val activeIdentity: StateFlow<Identity?> = MutableStateFlow(null),
 ): DkgRepository {
     private val logger = Logger.withTag(TAG)
 
+    /** [read] as the active profile, again whenever it changes; [none] while nobody is signed in. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun <T> asActive(none: T, read: (HexKey) -> Flow<T>): Flow<T> =
+        activeIdentity.map { it?.nostrPublicKey }.distinctUntilChanged().flatMapLatest { me -> me?.let(read) ?: flowOf(none) }
+
+    private val activePublicKey: HexKey? get() = activeIdentity.value?.nostrPublicKey
+
     override fun observeSessionById(sessionId: String): Flow<DkgSession?> =
-        database.dkgSessionDao().observeSessionById(sessionId)
+        asActive(null) { database.dkgSessionDao().observeSessionById(sessionId, it) }
 
     override fun observeSessionsForChatRoom(chatRoomId: String): Flow<List<DkgSession>> =
-        database.dkgSessionDao().observeSessionsForChatRoom(chatRoomId)
+        asActive(emptyList()) { database.dkgSessionDao().observeSessionsForChatRoom(chatRoomId, it) }
 
     override suspend fun roomAwaitingCreation(session: DkgSession): String? {
         if (session.stage != DkgRitualStage.COMPLETE) return null
@@ -51,17 +72,18 @@ class DatabaseDkgRepository(
 
 
     override fun observeMessages(sessionId: String): Flow<List<DkgParticipantMessage>> =
-        database.dkgSessionDao().observeMessages(sessionId)
+        asActive(emptyList()) { database.dkgSessionDao().observeMessages(sessionId, it) }
 
     override fun observeOwnSessionsForChatRoom(chatRoomId: String): Flow<List<DkgSession>> =
-        database.dkgSessionDao().observeOwnSessionsForChatRoom(chatRoomId)
+        asActive(emptyList()) { database.dkgSessionDao().observeOwnSessionsForChatRoom(chatRoomId, it) }
             .map { sessions -> sessions.filter { it.stage != DkgRitualStage.FAILED } }
 
     override suspend fun getOwnSessionsAmong(memberPublicKeys: Set<HexKey>): List<DkgSession> = try {
         // The id `NostrNip17Dao.createNip17ChatRoom` gives these people's room,
         // derived without making it.
+        val me = activePublicKey ?: return emptyList()
         database.dkgSessionDao()
-            .getOwnSessionsForChatRoom(ChatRoom.deriveChatRoomId(memberPublicKeys))
+            .getOwnSessionsForChatRoom(ChatRoom.deriveChatRoomId(memberPublicKeys), me)
             .filter { it.stage != DkgRitualStage.FAILED }
     } catch (e: Throwable) {
         logger.e("Error reading the groups ${memberPublicKeys.size} people already share", e)
@@ -95,6 +117,16 @@ class DatabaseDkgRepository(
     override suspend fun pendingApproval(session: DkgSession): DkgApprovalStep? =
         ChillDkgRitualManager.pendingApproval(database, session)
 
+    override suspend fun ceremonyLeadership(
+        userPublicKey: HexKey,
+        dkgSessionId: String?,
+    ): CeremonyLeadership = DeviceCeremonyLeadership.resolveForDkg(database, userPublicKey, dkgSessionId)
+
+    override suspend fun canAbandonCeremony(
+        userPublicKey: HexKey,
+        dkgSessionId: String,
+    ): Boolean = DeviceCeremonyLeadership.canAbandonDkg(database, userPublicKey, dkgSessionId)
+
     override suspend fun proposeGroupKeyState(
         localChatRoom: LocalChatRoom,
         userPublicKey: HexKey,
@@ -119,10 +151,10 @@ class DatabaseDkgRepository(
     override fun observeSigningSessions(
         chatRoomId: String
     ): Flow<List<LocalFrostSigningSession>> =
-        database.frostSigningSessionDao().observeSessionsForChatRoom(chatRoomId)
+        asActive(emptyList()) { database.frostSigningSessionDao().observeSessionsForChatRoom(chatRoomId, it) }
 
     override fun observeSigningMessages(sessionId: String): Flow<List<FrostSignerMessage>> =
-        database.frostSigningSessionDao().observeMessages(sessionId)
+        asActive(emptyList()) { database.frostSigningSessionDao().observeMessages(sessionId, it) }
 
     override suspend fun signingMembersOwing(session: FrostSigningSession): Set<HexKey> = try {
         FrostSigningManager.membersOwing(database = database, session = session)
@@ -147,16 +179,16 @@ class DatabaseDkgRepository(
                 // -- for a room holding only a subgroup's ceremony, asking for the
                 // room's *own* found nothing at all, and a finished subgroup with
                 // a signed key state could never be created.
+                // The key is public and the same on every profile's row: no owner needed.
                 val subjectRoomId = database.dkgSessionDao()
-                    .getSessionById(dkgSessionId)
-                    ?.thresholdPublicKey
+                    .getCeremonyThresholdPublicKey(dkgSessionId)
                     ?.let { runCatching { SharedKeyDerivation.marmotGroupId(it) }.getOrNull() }
 
-                subjectRoomId?.let { GroupKeyStateManager.stateAmong(signedEvents, it) }
+                subjectRoomId?.let { GroupKeyStateManager.stateAmong(signedEvents, it)?.keyState }
             }
 
     override suspend fun adoptGroupKeyState(chatRoomId: String): GroupKeyState? = try {
-        GroupKeyStateManager.adopt(database = database, chatRoomId = chatRoomId)
+        GroupKeyStateManager.adopt(database = database, chatRoomId = chatRoomId)?.keyState
     } catch (e: Throwable) {
         // The room is made and usable either way; what it loses is the shortcut
         // from room to ceremony, and `FrostSigningManager.completedKey` still
@@ -203,8 +235,7 @@ class DatabaseDkgRepository(
                 // rather than once: the ceremony has no key until it finishes,
                 // and this flow is running before it does.
                 val subgroupChatRoomId = database.dkgSessionDao()
-                    .getSessionById(dkgSessionId)
-                    ?.thresholdPublicKey
+                    .getCeremonyThresholdPublicKey(dkgSessionId)
                     ?.let { runCatching { SharedKeyDerivation.marmotGroupId(it) }.getOrNull() }
                     ?: return@map null
 
@@ -242,6 +273,7 @@ class DatabaseDkgRepository(
             database = database,
             localChatRoom = localChatRoom,
             sessionId = sessionId,
+            userPublicKey = activePublicKey ?: return false,
         )
     } catch (e: Throwable) {
         logger.e("Error abandoning DKG ritual $sessionId", e)
@@ -259,6 +291,10 @@ class DatabaseDkgRepository(
                 database = database,
                 localChatRoom = localChatRoom,
                 sessionId = sessionId,
+                // The active profile's row. Not the key the seed derives: a remote signer's host seed is
+                // device-local, and a local identity that was once remote keeps that seed, so neither
+                // derives the profile's key (Identity.hostKeySeed).
+                userPublicKey = activePublicKey ?: localChatRoom.chatRoom.userPublicKey,
                 step = step,
                 nostrPrivateKey = nostrPrivateKey
             )

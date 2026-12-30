@@ -43,11 +43,108 @@ data class UnresolvedOuterMarmotEvent(
 private const val TRANSCRIPT =
     "SELECT * FROM ChatMessage WHERE chatRoomId = :chatRoomId ORDER BY createdAt DESC, id DESC"
 
+/**
+ * Whether the `ChatMessage` row in scope is a reply attached to a thread: an attachable kind (bound
+ * as `:attachableTypes`), not naming itself, under a root that is a plain channel line of the same
+ * room. `ChatThreads.partitionTranscript` applies the same rule in Kotlin.
+ */
+private const val ATTACHED_REPLY =
+    "(threadRootEventId IS NOT NULL AND messageType IN (:attachableTypes) " +
+        "AND (marmotInnerEventId IS NULL OR marmotInnerEventId != threadRootEventId) " +
+        "AND EXISTS (SELECT 1 FROM ChatMessage AS threadRoot WHERE threadRoot.chatRoomId = ChatMessage.chatRoomId " +
+        "AND threadRoot.marmotInnerEventId = ChatMessage.threadRootEventId " +
+        "AND threadRoot.threadRootEventId IS NULL AND threadRoot.messageType = 'message'))"
+
 @Dao
 abstract class ChatMessageDao {
+    /**
+     * A window of the room's channel, in the transcript's order, as it changes: its newest [limit]
+     * lines, leaving out every reply attached to a thread (docs/android-performance.md, Phase 2.2).
+     * A thread is counted by [observeThreadSummaries] and read by [observeThread] when it is opened;
+     * a room an agent works in holds fifty replies for every line in its channel, and reading them
+     * with the channel made the channel cost the whole history.
+     *
+     * A reply attaches when it is of an [attachableTypes] kind, does not name itself, and its root is
+     * a plain line of this room's channel -- the rule `ChatThreads.partitionTranscript` applies. Any
+     * other line naming a root, a late joiner's orphan among them, stays in the channel. The
+     * `(chatRoomId, createdAt, id)` index hands rows over in order, so the limit stops the scan.
+     * [Int.MAX_VALUE] is the whole channel.
+     */
     @Transaction
-    @Query(TRANSCRIPT)
-    abstract fun observeChatMessagesByChatRoomId(chatRoomId: String): Flow<List<mobi.giza.compose.database.model.intermdiate.LocalChatMessage>>
+    @Query(
+        "SELECT * FROM ChatMessage WHERE chatRoomId = :chatRoomId AND NOT (" +
+            ATTACHED_REPLY +
+            ") ORDER BY createdAt DESC, id DESC LIMIT :limit"
+    )
+    abstract fun observeChatMessagesByChatRoomId(
+        chatRoomId: String,
+        attachableTypes: List<String>,
+        limit: Int,
+    ): Flow<List<mobi.giza.compose.database.model.intermdiate.LocalChatMessage>>
+
+    /** Every thread of [chatRoomId], counted: what the channel's chips say, as it changes. */
+    @Query(
+        "SELECT threadRootEventId AS rootId, " +
+            "SUM(CASE WHEN messageType IN (:nonReplyTypes) THEN 0 ELSE 1 END) AS replyCount, " +
+            "COUNT(*) AS total, MAX(createdAt) AS lastReplyAt " +
+            "FROM ChatMessage WHERE chatRoomId = :chatRoomId AND " + ATTACHED_REPLY +
+            " GROUP BY threadRootEventId"
+    )
+    abstract fun observeThreadSummaries(
+        chatRoomId: String,
+        attachableTypes: List<String>,
+        nonReplyTypes: List<String>,
+    ): Flow<List<mobi.giza.compose.database.model.intermdiate.ThreadSummaryRow>>
+
+    /** One thread of [chatRoomId]: its root and the replies attached to it, oldest first. */
+    @Transaction
+    @Query(
+        "SELECT * FROM ChatMessage WHERE chatRoomId = :chatRoomId AND (" +
+            "(marmotInnerEventId = :rootId AND threadRootEventId IS NULL AND messageType = 'message') OR (" +
+            "threadRootEventId = :rootId AND messageType IN (:attachableTypes) " +
+            "AND (marmotInnerEventId IS NULL OR marmotInnerEventId != :rootId))" +
+            ") ORDER BY createdAt ASC, id ASC"
+    )
+    abstract fun observeThread(
+        chatRoomId: String,
+        rootId: String,
+        attachableTypes: List<String>,
+    ): Flow<List<mobi.giza.compose.database.model.intermdiate.LocalChatMessage>>
+
+    /**
+     * Every agent approval prompt and answer in [chatRoomId], in its channel or its threads: few,
+     * and what the room's pending-approval strip and its decisions read whatever the transcript's
+     * window holds -- a prompt older than the window, or in a thread, still waits on someone.
+     */
+    @Transaction
+    @Query(
+        "SELECT * FROM ChatMessage WHERE chatRoomId = :chatRoomId AND messageType IN (:approvalTypes) " +
+            "ORDER BY createdAt DESC, id DESC"
+    )
+    abstract fun observeApprovalLines(
+        chatRoomId: String,
+        approvalTypes: List<String>,
+    ): Flow<List<mobi.giza.compose.database.model.intermdiate.LocalChatMessage>>
+
+    /** One line of [chatRoomId] by its row, with what a transcript row reads beside it. */
+    @Transaction
+    @Query("SELECT * FROM ChatMessage WHERE chatRoomId = :chatRoomId AND id = :id")
+    abstract suspend fun getLocalChatMessageInRoom(
+        chatRoomId: String,
+        id: Long,
+    ): mobi.giza.compose.database.model.intermdiate.LocalChatMessage?
+
+    /** The earliest line of [chatRoomId] carried by any of [eventIds] (an inner event or a payload). */
+    @Transaction
+    @Query(
+        "SELECT * FROM ChatMessage WHERE chatRoomId = :chatRoomId " +
+            "AND (marmotInnerEventId IN (:eventIds) OR giftWrapPayloadId IN (:eventIds)) " +
+            "ORDER BY createdAt ASC, id ASC LIMIT 1"
+    )
+    abstract suspend fun getLocalChatMessageInRoomByEventIds(
+        chatRoomId: String,
+        eventIds: List<String>,
+    ): mobi.giza.compose.database.model.intermdiate.LocalChatMessage?
 
     @Transaction
     @Query(TRANSCRIPT)

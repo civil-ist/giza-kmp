@@ -1,6 +1,7 @@
 package mobi.giza.compose.database.model
 
 import androidx.room3.Entity
+import androidx.room3.Index
 import androidx.room3.ForeignKey
 import androidx.room3.PrimaryKey
 import kotlin.time.Clock
@@ -20,7 +21,10 @@ import kotlin.time.Instant
             childColumns = ["broadcastNostrEventRequestId"],
             onDelete = ForeignKey.CASCADE,
         ),
-    ]
+    ],
+    // A transcript reads these by message for every row it shows (docs/android-performance.md,
+    // Phase 1.2), and a delete on either side cascades through the other column.
+    indices = [Index("chatMessageId"), Index("broadcastNostrEventRequestId")],
 )
 data class ChatMessageBroadcastNostrEventRequestRelation(
     @PrimaryKey(autoGenerate = true)

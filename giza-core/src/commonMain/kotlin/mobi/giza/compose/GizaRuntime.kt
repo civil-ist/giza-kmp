@@ -1,5 +1,7 @@
 package mobi.giza.compose
 
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.take
 import com.vitorpamplona.marmot.client.MarmotManager
 import com.vitorpamplona.marmot.features.deviceGroup.MarmotDeviceGroupConfig
 import mobi.giza.compose.managers.DeviceGroupMarmotPublisher
@@ -50,7 +52,11 @@ import mobi.giza.compose.notifications.NotificationDispatcher
 import mobi.giza.compose.notifications.PlatformNotifier
 import mobi.giza.compose.notifications.VisibleConversation
 import mobi.giza.compose.notifications.platformNotifier
+import mobi.giza.compose.notifications.HostReminderSync
+import mobi.giza.compose.notifications.ReminderScheduler
+import mobi.giza.compose.notifications.platformReminderScheduler
 import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.model.title
 import mobi.giza.compose.database.repository.DatabaseChatRepository
 import mobi.giza.compose.database.repository.DatabaseConfederationRepository
 import mobi.giza.compose.database.repository.DatabaseDkgRepository
@@ -130,7 +136,7 @@ class GizaRuntime(
             var isEngineActive: () -> Boolean = { true }
             val stores = DeviceGroupStores(database, owner) { isEngineActive() }
             val signer = checkNotNull(identity.signer)
-            check(identity.supportsDeviceGroups) { "Device groups require a local signing identity" }
+            check(identity.supportsDeviceGroups) { "Device groups require a signing identity" }
             check(signer.pubKey == owner) { "Device-group signer and profile owner differ" }
             val platform = getPlatform()
             val engineScope = CoroutineScope(ioScope.coroutineContext + SupervisorJob(ioScope.coroutineContext[Job]))
@@ -162,7 +168,7 @@ class GizaRuntime(
                                 chatRepository.getDmRelaysForPublicKey(owner).map { it.url }
                                     .ifEmpty { Relays.DefaultDMRelayList.map { relay -> relay.url } }
                             },
-                            workStore = stores.work,
+                            workStore = stores.marmotWork,
                             outboxStore = stores.outbox,
                             client = host.clientTag,
                             platform = platform.devicePlatformLabel,
@@ -275,7 +281,7 @@ class GizaRuntime(
     }
 
     val dkgRepository: DatabaseDkgRepository by lazy {
-        DatabaseDkgRepository(database = auxDatabaseManager.auxDatabase, ioScope)
+        DatabaseDkgRepository(database = auxDatabaseManager.auxDatabase, ioScope, activeIdentity = activeIdentity)
     }
 
     val frostSigningRepository: DatabaseFrostSigningRepository by lazy {
@@ -374,6 +380,22 @@ class GizaRuntime(
         }
     }
 
+    /** Where the host's reminders are scheduled, on this platform. */
+    val reminderScheduler: ReminderScheduler by lazy { platformReminderScheduler(gizaGlobal.platformContext) }
+
+    /**
+     * The host's daily reminders ([mobi.giza.compose.extension.GizaExtensions.reminders]), kept scheduled as the host declares
+     * them, for as long as the process lives. Nothing for a host with none. Started on first read,
+     * beside [notifications].
+     */
+    val reminders: Job by lazy {
+        ioScope.launch {
+            val declared = extensions.reminders ?: return@launch
+            // Retries its own failures, so it ends only with the process.
+            HostReminderSync(declared, reminderScheduler).run()
+        }
+    }
+
     /**
      * Deletes what has disappeared, whenever something falls due, for as long as the process
      * lives, and takes down any notification still showing it. docs/disappearing-messages.md,
@@ -422,8 +444,8 @@ class GizaRuntime(
 
     /**
      * Voice calls, for the identity running (docs/p2p-voice-calls.md, Phase 4): NIP-AC signalling
-     * over each peer's DM relays, this platform's libwebrtc, and rings only for someone the user
-     * has a direct-message room with (D1).
+     * over each peer's DM relays, this platform's libwebrtc, and rings only in a conversation the
+     * user has with the caller -- one to one, or a group (D1; docs/p2p-group-calls.md, G4-G6).
      */
     val calls: mobi.giza.compose.calls.CallRuntime by lazy {
         mobi.giza.compose.calls.CallRuntime(
@@ -435,10 +457,13 @@ class GizaRuntime(
                 )
             },
             scope = ioScope,
-            // Someone with a one-to-one room, unless this identity's settings say nobody (D1).
-            mayRing = { me, caller ->
-                mobi.giza.compose.calls.CallSettings.ringsAtAll(callSettings.get(me)) &&
-                    mobi.giza.compose.calls.CallLines.roomOf(auxDatabaseManager.auxDatabase, me, caller) != null
+            // The conversation an offer rings in -- the one-to-one room with the caller, or a group
+            // whose people it names -- unless this identity's settings say nobody (D1; G4-G6).
+            roomOf = { me, offer ->
+                mobi.giza.compose.calls.CallSettings.ringing(
+                    callSettings.get(me),
+                    mobi.giza.compose.calls.CallTargets.roomFor(auxDatabaseManager.auxDatabase, me, offer),
+                )
             },
             // STUN, the default unless set, and TURN if the person set one (D4).
             iceServers = { me -> mobi.giza.compose.calls.CallSettings.iceServersOf(callSettings.get(me)) },
@@ -447,7 +472,7 @@ class GizaRuntime(
                 mobi.giza.compose.calls.CallLines.write(
                     database = auxDatabaseManager.auxDatabase,
                     me = me,
-                    room = mobi.giza.compose.calls.CallLines.roomOf(auxDatabaseManager.auxDatabase, me, record.peer),
+                    room = record.roomId ?: mobi.giza.compose.calls.CallLines.roomOf(auxDatabaseManager.auxDatabase, me, record.peer),
                     record = record,
                 )
             },
@@ -455,6 +480,11 @@ class GizaRuntime(
                 auxDatabaseManager.auxDatabase.chatMessageDao()
                     .hasAnyOfType(mobi.giza.compose.database.model.ChatMessage.TYPE_VOICE_CALL)
             },
+            // Everyone in a group call sees the address, once per identity (docs/p2p-group-calls.md, G9).
+            groupNoticeSeen = { me -> callSettings.get(me).groupNoticeSeen },
+            markGroupNoticeSeen = { me -> callSettings.setGroupNoticeSeen(me) },
+            // Who is in a Marmot group's call, said to the group (docs/p2p-group-calls.md, Phase 7).
+            announce = { me, roomId, notice -> announceCallPresence(me, roomId, notice) },
         )
     }
 
@@ -469,7 +499,99 @@ class GizaRuntime(
             .firstOrNull()?.humanReadableNameOrPubkey()
             ?: publicKey.take(8)
 
+    /**
+     * How a call is named where it rings and runs: the person, or a group's name -- drawn as the
+     * room draws it -- with who is calling (docs/p2p-group-calls.md, Phase 4).
+     */
+    suspend fun callTitle(call: mobi.giza.compose.calls.CallState.Active): mobi.giza.compose.calls.CallTitle =
+        mobi.giza.compose.calls.CallTitles.of(call, roomTitle = ::roomTitle, nameOf = ::callerName)
+
+    /**
+     * Queues [notice] into [roomId] as an application message, for the notary to send, when the
+     * room is a Marmot group this identity is still in; anywhere else it goes nowhere, since in a
+     * NIP-17 room it would be a written message to everyone (docs/p2p-group-calls.md, Phase 7).
+     */
+    private suspend fun announceCallPresence(me: String, roomId: String, notice: mobi.giza.compose.nostr.call.CallPresence.Notice) {
+        val database = auxDatabaseManager.auxDatabase
+        val room = database.chatRoomDao().findChatRoomById(roomId) ?: return
+        if (room.chatRoom.mlsGroupState == null || room.chatRoom.leftGroupAt != null) return
+        if (!room.chatRoom.userPublicKey.equals(me, ignoreCase = true)) return
+        val tags = mobi.giza.compose.nostr.call.CallPresence.tagsFor(notice)
+        val kind = mobi.giza.compose.nostr.call.CallPresence.KIND
+        var createdAt = kotlin.time.Clock.System.now().epochSeconds
+        repeat(4) {
+            val id = com.vitorpamplona.quartz.nip01Core.crypto.EventHasher.hashId(me, createdAt, kind, tags, "")
+            if (database.marmotInnerEventDao().getById(id) == null) {
+                database.marmotInnerEventDao().upsert(
+                    mobi.giza.compose.database.model.MarmotInnerEvent(
+                        id = id,
+                        publicKey = me,
+                        marmotGroupEventId = null,
+                        tags = tags,
+                        content = "",
+                        chatRoomId = roomId,
+                        kind = kind,
+                        createdAt = kotlin.time.Instant.fromEpochSeconds(createdAt),
+                    ),
+                )
+                return
+            }
+            createdAt += 1
+        }
+    }
+
+    /**
+     * Who of [roomId] may be rung into its group call, with their names: its members but the
+     * active identity (docs/p2p-group-calls.md, G1, inviting).
+     */
+    suspend fun callInvitees(roomId: String): List<Pair<String, String>> {
+        val room = auxDatabaseManager.auxDatabase.chatRoomDao().findChatRoomById(roomId) ?: return emptyList()
+        val members = mobi.giza.compose.calls.CallTargets.membersOf(room) ?: return emptyList()
+        return room.accountParticipants
+            .map { it.participant.participantPublicKey.lowercase() to it }
+            .filter { (key, _) -> key in members }
+            .map { (key, participant) -> key to (participant.profile?.humanReadableNameOrPubkey() ?: key.take(8)) }
+    }
+
+    /** A conversation's name as the chat list draws it, or null for one with none. */
+    suspend fun roomTitle(roomId: String): String? =
+        auxDatabaseManager.auxDatabase.chatRoomDao().findChatRoomById(roomId)?.chatRoom?.title
+
     /** [calls], running for whichever identity is active, and this platform ringing for them. Beside [files]. */
+    /**
+     * Nearby messaging over the Bluetooth mesh (docs/bluetooth-mesh.md). Touching it starts it; it
+     * stays inert on a platform with no radio and while the active identity has it off.
+     */
+    val mesh: mobi.giza.compose.mesh.MeshRuntime by lazy {
+        mobi.giza.compose.mesh.MeshRuntime(
+            database = auxDatabaseManager.auxDatabase,
+            repository = nostrRepository,
+            activeIdentity = activeIdentity,
+            radioFactory = { mobi.giza.compose.mesh.engine.platformMeshRadio(gizaGlobal.platformContext) },
+            keyStore = object : mobi.giza.compose.mesh.MeshKeyStateStore {
+                override fun load(profile: String) = mobi.giza.compose.mesh.identity.MeshIdentityStore.load(phoenixGlobal, profile)
+                override fun save(profile: String, state: mobi.giza.compose.mesh.identity.MeshKeyState) =
+                    mobi.giza.compose.mesh.identity.MeshIdentityStore.write(phoenixGlobal, profile, state)
+            },
+            scope = ioScope,
+            publish = { event, relays ->
+                // A nearby contact's event, on the relays its sender named (docs/bluetooth-mesh.md, D10).
+                kotlinx.coroutines.withTimeoutOrNull(mobi.giza.compose.network.relays.RelayPool.PUBLISH_TIMEOUT.toLong()) {
+                    synchronization.relaysSocketManager.publishEvent(event, relays)
+                        .take(relays.size)
+                        .firstOrNull { it.error == null && (it.result as? mobi.giza.compose.network.sockets.NostrIncomingMessage.OkMessage)?.success == true }
+                } != null
+            },
+            bitchatRelays = mobi.giza.compose.mesh.bitchat.SocketBitchatRelays(synchronization.relaysSocketManager),
+            dmRelays = { mobi.giza.compose.nostr.Relays.DefaultDMRelayList.map { it.url } },
+            retentionSeconds = { mobi.giza.compose.database.repository.DisappearingSettingsStore(auxDatabaseManager.auxDatabase).defaultFor(it) },
+        )
+    }
+
+    val meshSettings: mobi.giza.compose.mesh.MeshSettingsStore by lazy {
+        mobi.giza.compose.mesh.MeshSettingsStore(auxDatabaseManager.auxDatabase)
+    }
+
     val calling: Job by lazy {
         ioScope.launch {
             // Apart, so a ringer that fails never takes calls down with it.
@@ -478,7 +600,7 @@ class GizaRuntime(
                 launch {
                     try {
                         mobi.giza.compose.calls.platformCallRinger(gizaGlobal.platformContext)
-                            .follow(calls, nameOf = ::callerName, strings = { presentation.callStrings() })
+                            .follow(calls, titleOf = ::callTitle, strings = { presentation.callStrings() })
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Throwable) {
@@ -702,7 +824,7 @@ internal class IdentityTransitionCoordinator(
                 val active = activeIdentity.value
                 if (active != null && active.nostrPublicKey.equals(normalized, ignoreCase = true)) {
                     check(active.supportsDeviceGroups) {
-                        "Device groups require a local recovery-phrase or nsec identity"
+                        "Device groups require a signing identity"
                     }
                 }
             }
@@ -746,5 +868,8 @@ internal class IdentityTransitionCoordinator(
         onSlotPreparedForTest?.invoke()
         activeIdentity.value = identity
         _activeDeviceGroupRouter.value = if (owner != null) database.marmotEngine.deviceGroupRouter else null
+        if (identity != null && identity.canSign) {
+            database.marmotEngine.scheduleLeafCapabilityRefreshPump(identity.nostrPublicKey)
+        }
     }
 }

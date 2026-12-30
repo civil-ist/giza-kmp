@@ -13,6 +13,7 @@ import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.database.model.types.DkgRitualStage
 import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
 import mobi.giza.compose.nostr.subgroup.SubgroupBirthCertificateEvent
+import mobi.giza.compose.nostr.subgroup.SubgroupLineage
 import mobi.giza.compose.nostr.subgroup.SubgroupParentage
 
 /**
@@ -95,7 +96,7 @@ object SubgroupManager {
         // `FrostSigningManager.proposeSigningBatch` throws outright, and throwing
         // at a button is not a UI. Checked before the size rules because it is the
         // one refusal the user cannot fix by picking differently.
-        if (!FrostSigningManager.canSign(database, parentChatRoomId)) {
+        if (!FrostSigningManager.canSign(database, parentChatRoomId, coordinatorPublicKey)) {
             return "Only a member who holds a share of this group's key can make a subgroup."
         }
 
@@ -164,6 +165,7 @@ object SubgroupManager {
         // subgroup was the old one renamed. Moving the ceremony into the parent's
         // room is what retired that, and this is the whole of what is left.
         val running = database.dkgSessionDao().getLatestSubgroupSessionFor(
+            userPublicKey = coordinatorPublicKey,
             chatRoomId = parentChatRoomId,
             parentChatRoomId = parentChatRoomId,
             participantPublicKeys = DkgSession.formatParticipants(admins).orEmpty()
@@ -251,9 +253,9 @@ object SubgroupManager {
         // under a parent that decided nothing about wallets. Under one that decided
         // `guarded` every Bennu signer refuses it, so it is not proposed at all.
         // docs/giza-wallet-removal.md, W5.
-        val parentCertificate = database.groupKeyStateDao().getByChatRoomId(parentChatRoomId)
-            ?.birthCertificateJson?.let { Event.fromJsonOrNull(it) }
-        check(parentCertificate == null || !WalletRefusal.isGuarded(parentCertificate)) {
+        val parentCertificates = database.groupKeyStateDao().getParentsByChatRoomId(parentChatRoomId)
+            .mapNotNull { Event.fromJsonOrNull(it.birthCertificateJson) }
+        check(parentCertificates.none(WalletRefusal::isGuarded)) {
             "This group's subgroups must keep guarded wallets, and this app doesn't take part in wallets."
         }
 
@@ -355,15 +357,17 @@ object SubgroupManager {
             userPublicKey = userPublicKey,
             key = key,
             path = path,
-            parent = SubgroupParentage(
-                parentChatRoomId = parentChatRoomId,
-                certificate = certificate.toEvent()
+            lineage = SubgroupLineage.of(
+                SubgroupParentage(
+                    parentChatRoomId = parentChatRoomId,
+                    certificate = certificate.toEvent()
+                )
             )
         )
     }
 
     /**
-     * Why a child signer should not sign [keyState], or null when it may: the birth
+     * Why a child signer should not sign [keyState], or null when it may: a birth
      * certificate it carries commits the subgroup to a wallet -- guardian keys, or a
      * policy other than `unguarded`. Giza takes no part in wallets and does not
      * join a guarded subgroup's ceremony, so a key state under such a certificate
@@ -371,8 +375,8 @@ object SubgroupManager {
      */
     @Suppress("UNUSED_PARAMETER")
     fun refuseKeyState(key: DkgSession, keyState: Event): String? {
-        val certificate = GroupKeyStateEvent.parseBirthCertificate(keyState.tags) ?: return null
-        return WalletRefusal.of(certificate)?.let { "carries a certificate that $it" }
+        return GroupKeyStateEvent.parseBirthCertificates(keyState.tags).firstNotNullOfOrNull(WalletRefusal::of)
+            ?.let { "carries a certificate that $it" }
     }
 
     /**
@@ -459,18 +463,18 @@ object SubgroupManager {
             .sortedByDescending { it.certificate.createdAt }
 
     /**
-     * The group a room is a subgroup of, verified, or null if it is nobody's
-     * child.
+     * The groups a room is a subgroup of, verified, in canonical order -- empty
+     * if it is nobody's child.
      *
-     * Off the `GroupKeyState`, which only carries a parent whose certificate was
+     * Off the room's lineage, which only carries parents whose certificates were
      * checked -- see `GroupKeyStateManager.stateFrom`. A room whose state this
-     * device does not hold answers null even when it really is a subgroup, which
+     * device does not hold answers empty even when it really is a subgroup, which
      * is the position a member welcomed in after the founding is in; the
      * unverified hint in the room's own description is the most they get, and it
      * must never be written here.
      */
-    suspend fun parentOf(database: GizaDatabase, chatRoomId: String): HexKey? =
-        database.groupKeyStateDao().getByChatRoomId(chatRoomId)?.parentChatRoomId
+    suspend fun parentsOf(database: GizaDatabase, chatRoomId: String): List<HexKey> =
+        database.groupKeyStateDao().getLocalByChatRoomId(chatRoomId)?.parentChatRoomIds().orEmpty()
 
     /**
      * Files a certificate that arrived, or drops it and says why.

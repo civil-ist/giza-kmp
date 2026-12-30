@@ -72,7 +72,7 @@ object ShareGenerations {
      * still holds signs nothing the group will aggregate.
      */
     suspend fun active(database: GizaDatabase, key: DkgSession): Shares =
-        database.keyShareDao().getActive(key.id)?.let { row -> fromRow(database, row) }
+        database.keyShareDao().getActive(key.id, key.userPublicKey)?.let { row -> fromRow(database, row) }
             ?: ceremony(database, key)
 
     /**
@@ -84,7 +84,7 @@ object ShareGenerations {
         if (generation == 0) return ceremony(database, key)
         if (generation < 0) return null
 
-        val row = database.keyShareDao().getGeneration(key.id, generation) ?: return null
+        val row = database.keyShareDao().getGeneration(key.id, key.userPublicKey, generation) ?: return null
         if (row.state == ShareGenerationState.PENDING) return null
 
         return fromRow(database, row)
@@ -103,7 +103,7 @@ object ShareGenerations {
         if (generation == 0) return ceremony(database, key).participantIds
         if (generation < 0) return null
 
-        val row = database.keyShareDao().getGeneration(key.id, generation) ?: return null
+        val row = database.keyShareDao().getGeneration(key.id, key.userPublicKey, generation) ?: return null
         return fromRow(database, row).participantIds
     }
 
@@ -128,7 +128,7 @@ object ShareGenerations {
      */
     suspend fun wipeBefore(database: GizaDatabase, key: DkgSession, generation: Int) {
         val now = Clock.System.now()
-        database.keyShareDao().getGenerations(key.id)
+        database.keyShareDao().getGenerations(key.id, key.userPublicKey)
             .filter { it.generation < generation && (it.secretShare != null || it.state != ShareGenerationState.WIPED) }
             .forEach { row ->
                 database.keyShareDao().upsert(row.copy(secretShare = null, state = ShareGenerationState.WIPED, wipedAt = now, updatedAt = now))
@@ -163,7 +163,7 @@ object ShareGenerations {
     suspend fun recoverFrom(database: GizaDatabase, key: DkgSession, hostSecretKey: PrivateKey, generation0: PrivateKey): Map<Int, PrivateKey> {
         val shares = linkedMapOf(0 to generation0)
         var share = generation0
-        for (row in database.keyShareDao().getGenerations(key.id).sortedBy { it.generation }) {
+        for (row in database.keyShareDao().getGenerations(key.id, key.userPublicKey).sortedBy { it.generation }) {
             if (row.generation != shares.size) break
             val data = row.recoveryData ?: break
             val next = FrostRefresh.participantRecover(hostSecretKey, share, ByteVector(data.hexToByteArray()))
@@ -208,7 +208,7 @@ object ShareGenerations {
     private suspend fun ceremonyHostKeys(database: GizaDatabase, key: DkgSession): Map<HexKey, HexKey> {
         val allowed = key.participantPublicKeySet()
         return database.dkgSessionDao()
-            .getMessagesByKind(key.id, DkgRitualEvents.HOST_KEY)
+            .getMessagesByKind(key.id, key.userPublicKey, DkgRitualEvents.HOST_KEY)
             .let { rows -> if (allowed != null) rows.filter { it.participantPublicKey in allowed } else rows }
             .associate { it.participantPublicKey to it.payload.lowercase() }
     }
@@ -222,7 +222,7 @@ object ShareGenerations {
 
 
     private suspend fun fromRow(database: GizaDatabase, row: KeyShareGeneration): Shares {
-        val members = database.keyShareDao().getMembers(row.dkgSessionId, row.generation)
+        val members = database.keyShareDao().getMembers(row.dkgSessionId, row.userPublicKey, row.generation)
         return Shares(
             generation = row.generation,
             secretShare = row.secretShare
