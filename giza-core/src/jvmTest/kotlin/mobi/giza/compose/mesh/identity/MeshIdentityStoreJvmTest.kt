@@ -99,4 +99,24 @@ class MeshIdentityStoreJvmTest {
         MeshIdentityStore.write(dir, alice, MeshKeyState(nickname = "fresh"))
         assertEquals("fresh", MeshIdentityStore.load(dir, alice)?.nickname)
     }
+
+    @Test
+    fun `a file that cannot be read is never written over`() {
+        val dir = dataDir.absolutePath.toPath()
+        val a = MeshKeyRotation.current(MeshKeyState(nickname = "peer-aaaaa"), 1_767_000_000).first
+        MeshIdentityStore.write(dir, alice, a)
+        val file = File(dataDir, "mesh-identity.dat")
+        val good = file.readBytes()
+        // A keystore that is locked for now: the file is fine, but nothing can read it.
+        JvmKeyStore.lock()
+        assertFails { MeshIdentityStore.write(dir, bob, MeshKeyState(nickname = "bob")) }
+        assertContentEquals(good, file.readBytes(), "bob's save replaced alice's keys")
+        JvmKeyStore.unlock("correct horse battery staple".toCharArray(), storeDir)
+        assertEquals(a, MeshIdentityStore.load(dir, alice))
+        // A damaged file is refused too, and left for whoever can repair it.
+        val damaged = good.copyOf().also { it[20] = (it[20].toInt() xor 1).toByte() }
+        file.writeBytes(damaged)
+        assertFails { MeshIdentityStore.write(dir, bob, MeshKeyState(nickname = "bob")) }
+        assertContentEquals(damaged, file.readBytes())
+    }
 }

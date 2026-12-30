@@ -170,6 +170,30 @@ class MeshCarrierJvmTest {
     }
 
     @Test
+    fun `revoked handoffs are retired, so they never crowd out one that can go`() = runBlocking {
+        aliceWrites("seed")
+        val valid = aliceDb.meshHandoffDao().owedTo(bob, now, now).single().nostrEventId
+        val a = Side(aliceDb, aliceKeys)
+        // A full window of older handoffs that can never go: previews revoked by an opt-out.
+        val earlier = now - kotlin.time.Duration.parse("1h")
+        val dead = (0 until 64).map { i ->
+            val id = i.toString(16).padStart(64, '0')
+            aliceDb.nostrEventDao().upsert(NostrEvent(id = id, pubKey = alice, kind = 1059, tags = emptyArray(), content = "x", sig = "0".repeat(128)))
+            mobi.giza.compose.database.repository.LinkPreviewSettingsStore(aliceDb).recordRevokedBroadcastEventInTx(id)
+            MeshHandoff(nostrEventId = id, recipientPublicKey = bob, expiresAt = now + kotlin.time.Duration.parse("1h"), createdAt = earlier)
+        }
+        aliceDb.meshHandoffDao().insertAll(dead)
+        assertTrue(valid !in aliceDb.meshHandoffDao().owedTo(bob, now, now).map { it.nostrEventId }, "the window is full of dead rows")
+
+        a.carrier.deliverOwed(bob, setOf(bobPeer))
+        a.carrier.deliverOwed(bob, setOf(bobPeer))
+        val carried = a.outbox.map { assertIs<GizaPayload.CarriedEvent>(it.payload) }
+        assertEquals(listOf(valid), carried.map { com.vitorpamplona.quartz.nip01Core.core.Event.fromJson(it.json).id })
+        assertEquals(MeshHandoff.SENT, aliceDb.meshHandoffDao().get(valid, bob)?.state)
+        assertTrue(dead.all { aliceDb.meshHandoffDao().get(it.nostrEventId, bob) == null }, "a revoked handoff was kept")
+    }
+
+    @Test
     fun `a wrap for someone else is refused, unacked and unstored`() = runBlocking {
         aliceWrites("not yours")
         val wrapId = aliceDb.meshHandoffDao().owedTo(bob, now, now).single().nostrEventId

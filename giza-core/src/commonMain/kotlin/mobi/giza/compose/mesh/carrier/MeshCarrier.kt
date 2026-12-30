@@ -101,15 +101,25 @@ class MeshCarrier(
         val allowed = repository.guardMeshSend(handoff.nostrEventId) {
             for (peer in peers) sent = sender.sendPrivate(peer, plaintext) || sent
         }
-        if (allowed && sent) database.meshHandoffDao().markSent(handoff.nostrEventId, npub, at)
+        when {
+            // Revoked for good (a link preview its author opted out of): it will never go, so it
+            // must not sit in the owed window and keep newer rows out of it.
+            !allowed -> database.meshHandoffDao().delete(handoff.nostrEventId, npub)
+            sent -> database.meshHandoffDao().markSent(handoff.nostrEventId, npub, at)
+        }
     }
 
     /**
-     * The event's JSON, or null. One past [GizaPayload.MAX_EVENT_JSON_BYTES] can never travel, since
-     * no peer would take it, so its handoff goes rather than sitting at the head of the queue.
+     * The event's JSON, or null. One that is gone, or past [GizaPayload.MAX_EVENT_JSON_BYTES] so that
+     * no peer would take it, can never travel: its handoff goes rather than sitting at the head of the
+     * queue.
      */
     private suspend fun carriable(handoff: MeshHandoff, npub: HexKey): String? {
-        val event = database.nostrEventDao().getNostrEventById(handoff.nostrEventId) ?: return null
+        val event = database.nostrEventDao().getNostrEventById(handoff.nostrEventId)
+        if (event == null) {
+            database.meshHandoffDao().delete(handoff.nostrEventId, npub)
+            return null
+        }
         val json = event.toEvent().toJson()
         if (json.encodeToByteArray().size <= GizaPayload.MAX_EVENT_JSON_BYTES) return json
         database.meshHandoffDao().delete(handoff.nostrEventId, npub)
@@ -164,7 +174,7 @@ class MeshCarrier(
             if (at - rows.minOf { it.createdAt } < STUCK_AFTER) return@isolated
             val json = carriable(handoff, handoff.recipientPublicKey) ?: return@isolated
             val payload = GizaPayload.Uplink(json, rows.map { it.relayURL }.distinct()).toPlaintext()
-            repository.guardMeshSend(handoff.nostrEventId) {
+            val allowed = repository.guardMeshSend(handoff.nostrEventId) {
                 for (gatewayPeer in gateways) {
                     if (directory.npubOf(gatewayPeer, nowSeconds) == handoff.recipientPublicKey) continue
                     val pair = handoff.nostrEventId + gatewayPeer.hex
@@ -173,6 +183,7 @@ class MeshCarrier(
                     if (sender.sendPrivate(gatewayPeer, payload)) remember(uplinked, pair)
                 }
             }
+            if (!allowed) database.meshHandoffDao().delete(handoff.nostrEventId, handoff.recipientPublicKey)
         }
     }
 

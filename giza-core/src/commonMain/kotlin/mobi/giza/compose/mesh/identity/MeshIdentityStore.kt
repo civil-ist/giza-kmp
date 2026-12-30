@@ -161,9 +161,13 @@ object MeshIdentityStore {
     /** [profile]'s state, or null when it has none yet. Throws when a file exists but cannot be read. */
     internal fun load(dir: Path, profile: String): MeshKeyState? = loadAll(dir).profiles[profile.lowercase()]
 
-    /** Writes [profile]'s state beside the others'. An unreadable file is replaced, since nothing could use it. */
+    /**
+     * Writes [profile]'s state beside the others'. Throws, writing nothing, when the file there cannot
+     * be read: a keystore that is locked for now, or a read that failed, must not cost every profile
+     * its keys. Only a device-wide v1 file, which named no profile, is replaced.
+     */
     internal fun write(dir: Path, profile: String, state: MeshKeyState) {
-        val others = runCatching { loadAll(dir) }.getOrElse { MeshKeyStates() }
+        val others = loadAll(dir)
         writeAll(dir, others.copy(profiles = others.profiles + (profile.lowercase() to state)))
     }
 

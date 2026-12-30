@@ -64,9 +64,14 @@ class MeshRuntimeJvmTest {
         var stops = 0
         val executed = ArrayList<RadioCommand>()
         var failNext = false
+        var failStarts = 0
 
         override fun start() {
             starts++
+            if (failStarts > 0) {
+                failStarts--
+                error("the radio would not start")
+            }
         }
 
         override fun stop() {
@@ -84,10 +89,13 @@ class MeshRuntimeJvmTest {
 
     private class MemoryKeys : MeshKeyStateStore {
         val states = HashMap<String, MeshKeyState>()
+        var unreadable = false
+        var saves = 0
 
-        override fun load(profile: String) = states[profile]
+        override fun load(profile: String) = if (unreadable) error("locked") else states[profile]
 
         override fun save(profile: String, state: MeshKeyState) {
+            saves++
             states[profile] = state
         }
     }
@@ -255,5 +263,36 @@ class MeshRuntimeJvmTest {
         runCurrent()
         assertTrue(h.radio.executed.size > after, "the collector died with the first event")
         running(h)
+    }
+
+    @Test
+    fun `with a store it cannot read, the mesh runs on keys in memory and writes nothing over it`() = runTest {
+        val alice = KeyPair()
+        val me = alice.pubKey.toHexKey()
+        val h = harness(identity(alice))
+        h.keys.unreadable = true
+        h.db.meshPreferencesDao().upsert(MeshPreferences(me, enabled = true, bitchatChat = true))
+        runCurrent()
+        advanceTimeBy(config.tickMs + 1)
+        val before = running(h).peerId
+        advanceTimeBy(3 * config.tickMs) // across midnight
+        runCurrent()
+        assertEquals(before, running(h).peerId, "the stable key held in memory carried on")
+        assertEquals(0, h.keys.saves)
+    }
+
+    @Test
+    fun `an error that ends a session starts the mesh again after a backoff, not never`() = runTest {
+        val alice = KeyPair()
+        val me = alice.pubKey.toHexKey()
+        val h = harness(identity(alice))
+        h.radio.failStarts = 1
+        h.db.meshPreferencesDao().upsert(MeshPreferences(me, enabled = true))
+        runCurrent()
+        assertIs<MeshStatus.Off>(h.runtime.status.value)
+        advanceTimeBy(5_000 + config.tickMs + 1) // the backoff, then a tick
+        runCurrent()
+        running(h)
+        assertEquals(2, h.radio.starts)
     }
 }
