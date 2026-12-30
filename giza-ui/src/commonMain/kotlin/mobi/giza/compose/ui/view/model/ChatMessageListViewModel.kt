@@ -463,10 +463,39 @@ class ChatMessageListViewModel(
         val normalized = ChatThreads.normalizeEventIdOrNull(rootEventId) ?: return
         activeThreadRootEventId = normalized
         openMessageActionsFor = null
+        observeThread(normalized)
     }
 
     fun closeThread() {
         activeThreadRootEventId = null
+        threadObserver?.cancel()
+        threadObserver = null
+        threadLookup = null
+    }
+
+    /** What the thread query answered for [rootId]: the thread, or null when its root is not here. */
+    data class ThreadLookup(val rootId: HexKey, val thread: ChatThreads.ThreadData?)
+
+    /**
+     * The open thread, read on its own: the channel holds none of its replies
+     * (docs/android-performance.md, Phase 2.2). Null until the query first answers.
+     */
+    var threadLookup: ThreadLookup? by mutableStateOf(null)
+        private set
+    private var threadObserver: Job? = null
+
+    private fun observeThread(rootId: HexKey) {
+        if (threadLookup?.rootId == rootId && threadObserver?.isActive == true) return
+        threadObserver?.cancel()
+        threadLookup = null
+        threadObserver = viewModelScope.launch(Dispatchers.IO) {
+            chatRepository.observeThread(localChatRoom.chatRoom.id, rootId)
+                .distinctUntilChanged()
+                .map { rows -> ThreadLookup(rootId, ChatThreads.threadFrom(rootId, rows)) }
+                .flowOn(Dispatchers.Default)
+                .conflate()
+                .collect { lookup -> if (activeThreadRootEventId == rootId) threadLookup = lookup }
+        }
     }
 
     /**
@@ -477,6 +506,7 @@ class ChatMessageListViewModel(
         partitioned: ChatThreads.PartitionedTranscript,
     ): ChatThreads.ThreadData? {
         val rootId = activeThreadRootEventId ?: return null
+        threadLookup?.takeIf { it.rootId == rootId }?.thread?.let { return it }
         partitioned.threadsByRootId[rootId]?.let { return it }
         val root = partitioned.mainMessages.firstOrNull {
             ChatThreads.normalizeEventIdOrNull(it.chatMessage.marmotInnerEventId) == rootId
@@ -894,20 +924,28 @@ class ChatMessageListViewModel(
         if (feedObserver != null) return
         logger.d("observeChatRoomFeed")
         feedObserver = viewModelScope.launch(Dispatchers.IO) {
+            val roomId = localChatRoom.chatRoom.id
             transcriptLimit.flatMapLatest { limit ->
-                chatRepository.observeChatMessageListByChatRoomId(localChatRoom.chatRoom.id, limit)
-                    .distinctUntilChanged()
-                    .map { chatMessages -> limit to chatMessages }
+                kotlinx.coroutines.flow.combine(
+                    chatRepository.observeChatMessageListByChatRoomId(roomId, limit).distinctUntilChanged(),
+                    chatRepository.observeThreadSummaries(roomId),
+                    chatRepository.observeThreadApprovalLines(roomId),
+                ) { chatMessages, summaries, approvalLines -> Triple(limit, chatMessages, summaries to approvalLines) }
             }
                 // Built off the main thread with everything the transcript derives from it, so
                 // composition reads the partition and the decisions instead of working them out
                 // (docs/android-performance.md, Phase 2.5). Conflated: a burst of writes builds
                 // the newest list, not every one in between.
-                .map { (limit, chatMessages) ->
+                .map { (limit, chatMessages, threads) ->
+                    val (summaries, approvalLines) = threads
+                    val partitioned = ChatThreads.partitionTranscript(chatMessages)
                     ChatMessageListUIState.Loaded(
                         chatMessageList = chatMessages,
-                        canLoadOlder = limit != Int.MAX_VALUE &&
-                            chatMessages.count { it.chatMessage.threadRootEventId == null } >= limit,
+                        partitioned = partitioned,
+                        // A list that holds a thread's replies (a test's, a host's) counts them itself.
+                        threadSummaries = partitioned.threadsByRootId.mapValues { (_, thread) -> thread.summary() } + summaries,
+                        threadApprovalLines = approvalLines,
+                        canLoadOlder = limit != Int.MAX_VALUE && chatMessages.size >= limit,
                     )
                 }
                 .flowOn(Dispatchers.Default)

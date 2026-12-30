@@ -568,8 +568,45 @@ class DatabaseChatRepository(
     }
 
     override suspend fun observeChatMessageListByChatRoomId(chatRoomId: String, limit: Int): Flow<List<LocalChatMessage>> {
-        return database.chatMessageDao().observeChatMessagesByChatRoomId(chatRoomId, limit)
+        return database.chatMessageDao().observeChatMessagesByChatRoomId(
+            chatRoomId,
+            mobi.giza.compose.nostr.ChatThreads.ATTACHABLE_TYPES.toList(),
+            limit,
+        )
     }
+
+    override fun observeThreadSummaries(chatRoomId: String): Flow<Map<HexKey, mobi.giza.compose.nostr.ChatThreads.ThreadSummary>> =
+        database.chatMessageDao()
+            .observeThreadSummaries(
+                chatRoomId,
+                mobi.giza.compose.nostr.ChatThreads.ATTACHABLE_TYPES.toList(),
+                mobi.giza.compose.nostr.ChatThreads.NON_REPLY_TYPES.toList(),
+            )
+            .map { rows ->
+                rows.mapNotNull { row ->
+                    val rootId = mobi.giza.compose.nostr.ChatThreads.normalizeEventIdOrNull(row.rootId) ?: return@mapNotNull null
+                    rootId to mobi.giza.compose.nostr.ChatThreads.ThreadSummary(
+                        replyCount = row.replyCount,
+                        noticeCount = row.total - row.replyCount,
+                        lastReplyAt = row.lastReplyAt,
+                    )
+                }.toMap()
+            }
+            .distinctUntilChanged()
+
+    override fun observeThread(chatRoomId: String, rootId: HexKey): Flow<List<LocalChatMessage>> =
+        database.chatMessageDao().observeThread(
+            chatRoomId,
+            rootId.lowercase(),
+            mobi.giza.compose.nostr.ChatThreads.ATTACHABLE_TYPES.toList(),
+        )
+
+    override fun observeThreadApprovalLines(chatRoomId: String): Flow<List<LocalChatMessage>> =
+        database.chatMessageDao().observeThreadApprovalLines(
+            chatRoomId,
+            mobi.giza.compose.nostr.ChatThreads.ATTACHABLE_TYPES.toList(),
+            mobi.giza.compose.database.model.ChatMessage.AGENT_APPROVAL_TYPES.toList(),
+        )
 
     override fun observeChatPreferences(userPublicKey: HexKey): Flow<mobi.giza.compose.database.model.ChatPreferences> =
         LinkPreviewSettingsStore(database).observe(userPublicKey)

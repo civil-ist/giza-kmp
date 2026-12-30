@@ -283,12 +283,24 @@ interface ChatRepository {
     suspend fun getChatMessageListByChatRoomId(chatRoomId: String): List<LocalChatMessage>
 
     /**
-     * A window of [chatRoomId]'s transcript, newest first, as it changes: its newest [limit]
-     * main-channel lines with everything since and every thread they touch, whole. The window a
-     * transcript shows, widened as its reader scrolls back (docs/android-performance.md, Phase 2.1).
-     * [Int.MAX_VALUE] is the whole history.
+     * A window of [chatRoomId]'s channel, newest first, as it changes: its newest [limit] lines,
+     * without the replies attached to its threads -- [observeThreadSummaries] counts those and
+     * [observeThread] reads one (docs/android-performance.md, Phases 2.1 and 2.2). The window a
+     * transcript shows, widened as its reader scrolls back. [Int.MAX_VALUE] is the whole channel.
      */
     suspend fun observeChatMessageListByChatRoomId(chatRoomId: String, limit: Int): Flow<List<LocalChatMessage>>
+
+    /** Every thread of [chatRoomId], counted, by lowercase root id, as it changes. */
+    fun observeThreadSummaries(chatRoomId: String): Flow<Map<HexKey, mobi.giza.compose.nostr.ChatThreads.ThreadSummary>> =
+        kotlinx.coroutines.flow.flowOf(emptyMap())
+
+    /** One thread of [chatRoomId]: its root and its replies, oldest first, as it changes. */
+    fun observeThread(chatRoomId: String, rootId: HexKey): Flow<List<LocalChatMessage>> =
+        kotlinx.coroutines.flow.flowOf(emptyList())
+
+    /** The agent approval prompts and answers sitting in [chatRoomId]'s threads, as they change. */
+    fun observeThreadApprovalLines(chatRoomId: String): Flow<List<LocalChatMessage>> =
+        kotlinx.coroutines.flow.flowOf(emptyList())
 
     /**
      * A line a reply quotes that is older than the transcript's window: by its row when the reply

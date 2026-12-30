@@ -43,35 +43,87 @@ data class UnresolvedOuterMarmotEvent(
 private const val TRANSCRIPT =
     "SELECT * FROM ChatMessage WHERE chatRoomId = :chatRoomId ORDER BY createdAt DESC, id DESC"
 
+/**
+ * Whether the `ChatMessage` row in scope is a reply attached to a thread: an attachable kind (bound
+ * as `:attachableTypes`), not naming itself, under a root that is a plain channel line of the same
+ * room. `ChatThreads.partitionTranscript` applies the same rule in Kotlin.
+ */
+private const val ATTACHED_REPLY =
+    "(threadRootEventId IS NOT NULL AND messageType IN (:attachableTypes) " +
+        "AND (marmotInnerEventId IS NULL OR marmotInnerEventId != threadRootEventId) " +
+        "AND EXISTS (SELECT 1 FROM ChatMessage AS threadRoot WHERE threadRoot.chatRoomId = ChatMessage.chatRoomId " +
+        "AND threadRoot.marmotInnerEventId = ChatMessage.threadRootEventId " +
+        "AND threadRoot.threadRootEventId IS NULL AND threadRoot.messageType = 'message'))"
+
 @Dao
 abstract class ChatMessageDao {
     /**
-     * A window of the room's transcript, in its order, as it changes: the newest [limit] lines of
-     * the main channel, every line since the oldest of them, and the whole of every thread any of
-     * those lines belongs to -- its root and all its replies, however old. A screen shows the
-     * window and widens it as the reader scrolls back, so each change re-reads a window rather than
-     * the whole history (docs/android-performance.md, Phase 2.1).
+     * A window of the room's channel, in the transcript's order, as it changes: its newest [limit]
+     * lines, leaving out every reply attached to a thread (docs/android-performance.md, Phase 2.2).
+     * A thread is counted by [observeThreadSummaries] and read by [observeThread] when it is opened;
+     * a room an agent works in holds fifty replies for every line in its channel, and reading them
+     * with the channel made the channel cost the whole history.
      *
-     * Counted in main-channel lines, not rows: a room an agent works in can hold fifty thread
-     * replies for every line in the channel, and a window of rows would have been all replies --
-     * drawn as orphans in the channel, their roots outside it. [Int.MAX_VALUE] is everything.
+     * A reply attaches when it is of an [attachableTypes] kind, does not name itself, and its root is
+     * a plain line of this room's channel -- the rule `ChatThreads.partitionTranscript` applies. Any
+     * other line naming a root, a late joiner's orphan among them, stays in the channel. The
+     * `(chatRoomId, createdAt, id)` index hands rows over in order, so the limit stops the scan.
+     * [Int.MAX_VALUE] is the whole channel.
      */
     @Transaction
     @Query(
-        "WITH cutoff AS (SELECT COALESCE((" +
-            "SELECT createdAt FROM ChatMessage WHERE chatRoomId = :chatRoomId AND threadRootEventId IS NULL " +
-            "ORDER BY createdAt DESC, id DESC LIMIT 1 OFFSET :limit - 1), 0) AS at), " +
-            "roots AS (SELECT DISTINCT threadRootEventId AS root FROM ChatMessage " +
-            "WHERE chatRoomId = :chatRoomId AND threadRootEventId IS NOT NULL AND createdAt >= (SELECT at FROM cutoff)) " +
-            "SELECT * FROM ChatMessage WHERE chatRoomId = :chatRoomId AND (" +
-            "createdAt >= (SELECT at FROM cutoff) " +
-            "OR marmotInnerEventId IN (SELECT root FROM roots) " +
-            "OR threadRootEventId IN (SELECT root FROM roots)) " +
-            "ORDER BY createdAt DESC, id DESC"
+        "SELECT * FROM ChatMessage WHERE chatRoomId = :chatRoomId AND NOT (" +
+            ATTACHED_REPLY +
+            ") ORDER BY createdAt DESC, id DESC LIMIT :limit"
     )
     abstract fun observeChatMessagesByChatRoomId(
         chatRoomId: String,
+        attachableTypes: List<String>,
         limit: Int,
+    ): Flow<List<mobi.giza.compose.database.model.intermdiate.LocalChatMessage>>
+
+    /** Every thread of [chatRoomId], counted: what the channel's chips say, as it changes. */
+    @Query(
+        "SELECT threadRootEventId AS rootId, " +
+            "SUM(CASE WHEN messageType IN (:nonReplyTypes) THEN 0 ELSE 1 END) AS replyCount, " +
+            "COUNT(*) AS total, MAX(createdAt) AS lastReplyAt " +
+            "FROM ChatMessage WHERE chatRoomId = :chatRoomId AND " + ATTACHED_REPLY +
+            " GROUP BY threadRootEventId"
+    )
+    abstract fun observeThreadSummaries(
+        chatRoomId: String,
+        attachableTypes: List<String>,
+        nonReplyTypes: List<String>,
+    ): Flow<List<mobi.giza.compose.database.model.intermdiate.ThreadSummaryRow>>
+
+    /** One thread of [chatRoomId]: its root and the replies attached to it, oldest first. */
+    @Transaction
+    @Query(
+        "SELECT * FROM ChatMessage WHERE chatRoomId = :chatRoomId AND (" +
+            "(marmotInnerEventId = :rootId AND threadRootEventId IS NULL AND messageType = 'message') OR (" +
+            "threadRootEventId = :rootId AND messageType IN (:attachableTypes) " +
+            "AND (marmotInnerEventId IS NULL OR marmotInnerEventId != :rootId))" +
+            ") ORDER BY createdAt ASC, id ASC"
+    )
+    abstract fun observeThread(
+        chatRoomId: String,
+        rootId: String,
+        attachableTypes: List<String>,
+    ): Flow<List<mobi.giza.compose.database.model.intermdiate.LocalChatMessage>>
+
+    /**
+     * The agent approval prompts and answers attached to [chatRoomId]'s threads: few, and what the
+     * room's pending-approval strip and its decisions read without loading the threads they sit in.
+     */
+    @Transaction
+    @Query(
+        "SELECT * FROM ChatMessage WHERE chatRoomId = :chatRoomId AND messageType IN (:approvalTypes) AND " +
+            ATTACHED_REPLY + " ORDER BY createdAt DESC, id DESC"
+    )
+    abstract fun observeThreadApprovalLines(
+        chatRoomId: String,
+        attachableTypes: List<String>,
+        approvalTypes: List<String>,
     ): Flow<List<mobi.giza.compose.database.model.intermdiate.LocalChatMessage>>
 
     /** One line of [chatRoomId] by its row, with what a transcript row reads beside it. */

@@ -103,10 +103,10 @@ class ChatRoomSummaryListJvmTest {
     @Test
     fun `a transcript window is the newest lines, and a line older than it is found on its own`(): Unit = runBlocking {
         seed()
-        val window = database.chatMessageDao().observeChatMessagesByChatRoomId(groupId, 1).first()
+        val window = database.chatMessageDao().observeChatMessagesByChatRoomId(groupId, mobi.giza.compose.nostr.ChatThreads.ATTACHABLE_TYPES.toList(), 1).first()
         assertEquals(listOf("line at 10"), window.map { it.chatMessage.content }, "the newest line only")
 
-        val older = database.chatMessageDao().observeChatMessagesByChatRoomId(groupId, Int.MAX_VALUE).first().last()
+        val older = database.chatMessageDao().observeChatMessagesByChatRoomId(groupId, attachable, Int.MAX_VALUE).first().last()
         assertEquals("line at 5", older.chatMessage.content)
         assertEquals(older.chatMessage, database.chatMessageDao().getLocalChatMessageInRoom(groupId, older.chatMessage.id)?.chatMessage)
         assertNull(database.chatMessageDao().getLocalChatMessageInRoom(directId, older.chatMessage.id), "not from another room")
@@ -114,7 +114,7 @@ class ChatRoomSummaryListJvmTest {
     }
 
     @Test
-    fun `a transcript window counts the channel's lines and brings in every thread it touches, whole`(): Unit = runBlocking {
+    fun `the channel leaves a thread's replies out, counts them, and the thread reads them whole`(): Unit = runBlocking {
         seed()
         suspend fun inner(id: String, at: Long) = database.marmotInnerEventDao().upsert(
             mobi.giza.compose.database.model.MarmotInnerEvent(
@@ -126,7 +126,7 @@ class ChatRoomSummaryListJvmTest {
                 createdAt = Instant.fromEpochSeconds(at),
             )
         )
-        suspend fun line(content: String, at: Long, innerId: String? = null, root: String? = null) =
+        suspend fun line(content: String, at: Long, innerId: String? = null, root: String? = null, type: String = ChatMessage.TYPE_MESSAGE) =
             database.chatMessageDao().upsert(
                 ChatMessage(
                     chatRoomId = groupId,
@@ -137,25 +137,41 @@ class ChatRoomSummaryListJvmTest {
                     marmotInnerEventId = innerId,
                     marmotGroupEventId = null,
                     threadRootEventId = root,
+                    messageType = type,
                     createdAt = Instant.fromEpochSeconds(at),
                 )
             )
         val rootId = "1".repeat(64)
-        val earlyReplyId = "2".repeat(64)
+        val missingRoot = "3".repeat(64)
         inner(rootId, 1)
-        inner(earlyReplyId, 2)
         line("old root", 1, innerId = rootId)
-        line("early reply", 2, innerId = earlyReplyId, root = rootId)
-        line("recent reply", 100, root = rootId)
-        repeat(30) { line("reply noise $it", 200L + it, root = rootId) }
+        line("early reply", 2, root = rootId)
+        line("progress", 50, root = rootId, type = ChatMessage.TYPE_AGENT_PROGRESS)
+        line("approval", 60, root = rootId, type = ChatMessage.TYPE_AGENT_APPROVAL)
+        repeat(30) { line("reply $it", 200L + it, root = rootId) }
+        line("orphan", 300, root = missingRoot)
 
-        // The newest channel line is "line at 10"; the thread's replies are newer, its root older.
-        val window = database.chatMessageDao().observeChatMessagesByChatRoomId(groupId, 1).first()
-        val contents = window.map { it.chatMessage.content }
-        assertEquals(listOf("line at 10"), window.filter { it.chatMessage.threadRootEventId == null && it.chatMessage.content.startsWith("line") }.map { it.chatMessage.content })
-        assertTrue("old root" in contents, "a reply's root comes with it, however old")
-        assertTrue("early reply" in contents, "and so does the rest of its thread")
-        assertTrue("line at 5" !in contents, "an older channel line does not")
-        assertEquals(contents.size, contents.distinct().size)
+        val dao = database.chatMessageDao()
+        val channel = dao.observeChatMessagesByChatRoomId(groupId, attachable, Int.MAX_VALUE).first().map { it.chatMessage.content }
+        assertEquals(listOf("orphan", "line at 10", "line at 5", "old root"), channel, "the channel, without the thread's replies")
+        assertEquals(listOf("orphan", "line at 10"), dao.observeChatMessagesByChatRoomId(groupId, attachable, 2).first().map { it.chatMessage.content })
+
+        val summary = dao.observeThreadSummaries(groupId, attachable, mobi.giza.compose.nostr.ChatThreads.NON_REPLY_TYPES.toList()).first().single()
+        assertEquals(rootId, summary.rootId)
+        assertEquals(32, summary.replyCount, "the early reply, the approval prompt and thirty replies")
+        assertEquals(33, summary.total, "and the progress notice")
+        assertEquals(Instant.fromEpochSeconds(229), summary.lastReplyAt)
+
+        val threadRows = dao.observeThread(groupId, rootId, attachable).first()
+        val thread = mobi.giza.compose.nostr.ChatThreads.threadFrom(rootId, threadRows)!!
+        assertEquals("old root", thread.root.chatMessage.content)
+        assertEquals(33, thread.replies.size)
+        assertEquals("early reply", thread.replies.first().chatMessage.content)
+        assertEquals(thread.summary().replyCount, summary.replyCount, "the chip and the thread agree")
+
+        val approvals = dao.observeThreadApprovalLines(groupId, attachable, ChatMessage.AGENT_APPROVAL_TYPES.toList()).first()
+        assertEquals(listOf("approval"), approvals.map { it.chatMessage.content })
     }
+
+    private val attachable = mobi.giza.compose.nostr.ChatThreads.ATTACHABLE_TYPES.toList()
 }

@@ -61,6 +61,56 @@ object ChatThreads {
         /** Count of compact agent system notices attached to this thread. */
         val noticeCount: Int
             get() = replies.size - replyCount
+
+        /** What the channel's chip under the root says about this thread. */
+        fun summary(): ThreadSummary = ThreadSummary(replyCount, noticeCount, lastReplyAt)
+    }
+
+    /**
+     * What the channel shows of a thread under its root, without its replies: counted in SQL for a
+     * room's threads (docs/android-performance.md, Phase 2.2), or read off a [ThreadData].
+     */
+    data class ThreadSummary(
+        val replyCount: Int,
+        val noticeCount: Int,
+        val lastReplyAt: Instant,
+    )
+
+    /**
+     * The kinds of line that attach to a thread as replies; any other line naming a root stays in
+     * the channel. [partitionTranscript] and the transcript's SQL apply the same rule.
+     */
+    val ATTACHABLE_TYPES: Set<String> =
+        setOf(ChatMessage.TYPE_MESSAGE) + ChatMessage.AGENT_NOTICE_TYPES + ChatMessage.AGENT_APPROVAL_TYPES
+
+    /** The kinds of attached line that are not counted as conversational replies. */
+    val NON_REPLY_TYPES: Set<String> = ChatMessage.AGENT_NOTICE_TYPES + ChatMessage.TYPE_AGENT_APPROVAL_REPLY
+
+    /**
+     * The thread under [rootId] from its own rows -- its root and its replies, as the thread query
+     * reads them -- by the same rule [partitionTranscript] attaches replies with. Null when the root
+     * is not among them.
+     */
+    fun threadFrom(rootId: HexKey, rows: List<LocalChatMessage>): ThreadData? {
+        val normalizedRoot = normalizeEventIdOrNull(rootId) ?: return null
+        val root = rows.firstOrNull { item ->
+            item.chatMessage.threadRootEventId == null &&
+                item.chatMessage.messageType == ChatMessage.TYPE_MESSAGE &&
+                normalizeEventIdOrNull(item.chatMessage.marmotInnerEventId) == normalizedRoot
+        } ?: return null
+        val replies = rows
+            .filter { item ->
+                val msg = item.chatMessage
+                normalizeEventIdOrNull(msg.threadRootEventId) == normalizedRoot &&
+                    msg.messageType in ATTACHABLE_TYPES &&
+                    normalizeEventIdOrNull(msg.marmotInnerEventId) != normalizedRoot
+            }
+            .sortedWith(compareBy<LocalChatMessage>({ it.chatMessage.createdAt }, { it.chatMessage.id }))
+        return ThreadData(
+            root = root,
+            replies = replies,
+            lastReplyAt = replies.lastOrNull()?.chatMessage?.createdAt ?: root.chatMessage.createdAt,
+        )
     }
 
     data class PartitionedTranscript(
@@ -98,11 +148,7 @@ object ChatThreads {
             val rootId = normalizeEventIdOrNull(msg.threadRootEventId)
             val ownId = normalizeEventIdOrNull(msg.marmotInnerEventId)
             val isAttachedReply = rootId != null &&
-                (
-                    msg.messageType == ChatMessage.TYPE_MESSAGE ||
-                        msg.messageType in ChatMessage.AGENT_NOTICE_TYPES ||
-                        msg.messageType in ChatMessage.AGENT_APPROVAL_TYPES
-                    ) &&
+                msg.messageType in ATTACHABLE_TYPES &&
                 rootId != ownId &&
                 rootId in rootsById
 

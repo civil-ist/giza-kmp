@@ -35,9 +35,9 @@ better: it is unminified and has no baseline profile.
 | Cold start, to the first frame | 3.3 s | 2.3–2.7 s (4 runs) |
 | Cold start, to the first usable screen | about 6.0 s | 5.2–5.4 s (3 runs) |
 | Chat list, after "Skip for now" | not measured | about 1.35 s |
-| Agent room (6,583 rows), tap to messages | not measured; loaded every row | about 2.0–2.3 s, reading 1,021 rows |
-| A thread (7 replies), tap to replies | not measured; animated down from its root | about 1.2 s, opened at the newest reply |
-| Scrolling back through the agent room | not measured | p50 10 ms, p90 19 ms, p99 113 ms, worst 150 ms |
+| Agent room (6,583 rows), tap to messages | not measured; loaded every row | about 1.0–1.2 s on reopening, 2.6 s on the first open after an install; reads 25 channel lines |
+| A thread (7 replies), tap to replies | not measured; animated down from its root | about 0.9 s, opened at the newest reply |
+| Scrolling back through the agent room | not measured | p50 11 ms, p90 38 ms, p99 73 ms, worst 117 ms, across several page loads |
 | Opening the room, frames | single frames of 1.9 s and 2.25 s over a session | worst 600 ms (p99), on the debug build |
 
 The room and thread had no "before" timing that can be taken now: the database is at schema 75,
@@ -46,8 +46,8 @@ and the build before it cannot open it.
 What remains:
 - **The startup gates** (spinner, "Loading preferences…", "Opening profile…") still take about 3 s
   between the first frame and the first screen (Phase 4.3).
-- **Threads are the bulk of the agent room.** Twenty channel lines carry a thousand replies, which
-  is what 2.2 removes from the channel's read.
+- **Threads were the bulk of the agent room.** Twenty channel lines carried a thousand replies;
+  2.2 now leaves them out of the channel's read.
 - **Opening a room still has frames of 350–600 ms** in the debug build. Measure on the benchmark
   build before going further.
 - **The debug build logs every incoming relay frame** at debug level, which adds overhead during
@@ -272,6 +272,15 @@ re-running during an MLS sync.
 2. **Query the thread.** Run `WHERE threadRootEventId = ?` plus the root, on the existing index,
    instead of partitioning the room in Kotlin. The thread screen stops depending on the room
    transcript being loaded.
+   - **Done.** The channel's window leaves out every reply attached to a thread, by the
+     partition's rule written in SQL (`ATTACHED_REPLY` in `ChatMessageDao`): an attachable kind,
+     not naming itself, under a root that is a plain channel line. Orphans stay in the channel.
+   - `observeThreadSummaries` counts each thread for its chip, and `observeThread` reads the open
+     thread on its own (`ChatMessageListViewModel.threadLookup`).
+   - `observeThreadApprovalLines` brings the few approval prompts and answers that sit in threads,
+     for the room's decisions and its pending strip.
+   - A route to a thread waits for the thread's query rather than reading the whole history.
+   - The window now counts channel lines directly, 25 a page.
 3. **Slim the row.**
    - Replace the ten relations with a summary computed in SQL: delivery state as counts or a
      status, recipients as a count, the link preview without `imageBytes`.
@@ -307,8 +316,7 @@ re-running during an MLS sync.
      hash.
    - `observePendingPromotion` moves onto the new `MarmotInnerEvent(chatRoomId, kind)` index.
 
-**Deferred, now that 2.1 bounds each read to a window:**
-- 2.2: thread by SQL. It works today because a root in the window has its newer replies with it.
+**Deferred, now that 2.1 and 2.2 bound each read to a window of the channel:**
 - 2.3: the slim row and preview images.
 - 2.4: splitting invalidation, and the emission-count test.
 - 2.6: the stored rumor id. Payload volume is small on the devices measured.

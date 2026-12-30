@@ -300,8 +300,13 @@ fun ChatTranscript(
                 // The message info sheet follows the live row, so a relay answering while it is
                 // open changes what it shows (docs/delivery-receipts.md, Phase 5).
                 viewModel.deliveryInfoFor?.let { shownId ->
-                    chatRoomDetailMessageListUIState.chatMessageList
-                        .firstOrNull { it.chatMessage.id == shownId }
+                    // A thread's lines are not in the channel's list; the open thread holds them.
+                    (
+                        chatRoomDetailMessageListUIState.chatMessageList.firstOrNull { it.chatMessage.id == shownId }
+                            ?: viewModel.threadLookup?.thread?.let { thread ->
+                                (listOf(thread.root) + thread.replies).firstOrNull { it.chatMessage.id == shownId }
+                            }
+                        )
                         ?.let { shown ->
                             MessageInfoSheet(
                                 isNotesToSelf = viewModel.localChatRoom.isNotesToSelf,
@@ -941,7 +946,9 @@ fun ChatTranscript(
                                     } else {
                                         null
                                     }
-                                    val threadData = threadRootId?.let { partitioned.threadsByRootId[it] }
+                                    // Counted in SQL: the channel holds none of a thread's replies
+                                    // (docs/android-performance.md, Phase 2.2).
+                                    val threadData = threadRootId?.let { chatRoomDetailMessageListUIState.threadSummaries[it] }
                                     val canReply = ChatReplies.canReplyInline(localChatMessage.chatMessage)
                                     val canReplyInThread = threadRootId != null
                                     val canCopy = localChatMessage.chatMessage.content.isNotBlank()

@@ -324,7 +324,11 @@ fun ChatRoomMessagingScreen(
 
                 val loadedState = chatMessageListViewModel.chatMessageListUIState as? ChatMessageListUIState.Loaded
                 val loadedMessages = loadedState?.chatMessageList
-                val activeThread = remember(loadedState, chatMessageListViewModel.activeThreadRootEventId) {
+                val activeThread = remember(
+                    loadedState,
+                    chatMessageListViewModel.activeThreadRootEventId,
+                    chatMessageListViewModel.threadLookup,
+                ) {
                     if (loadedState == null || chatMessageListViewModel.activeThreadRootEventId == null) {
                         null
                     } else {
@@ -351,19 +355,19 @@ fun ChatRoomMessagingScreen(
                 // here -- pruned, or not synced yet -- leaves the room showing and says so.
                 val threadNotFound = stringResource(Res.string.thread_not_found)
                 val threadNotice = rememberNotifier(rememberCoroutineScope())
-                // The transcript holds a window of the newest lines (docs/android-performance.md,
-                // Phase 2.1): a root older than it is looked for again in the whole history before
-                // the room says it is not there.
-                LaunchedEffect(loadedState) {
+                // A thread is read on its own (docs/android-performance.md, Phase 2.2), so a root
+                // older than the channel's window is found by its thread's query; the room says it is
+                // not there only once that query has answered without it.
+                val threadLookup = chatMessageListViewModel.threadLookup
+                LaunchedEffect(loadedState != null, threadLookup) {
                     val loaded = loadedState ?: return@LaunchedEffect
                     val root = initialThreadRootEventId
                     if (initialThreadOpened || root == null) return@LaunchedEffect
-                    chatMessageListViewModel.openThread(root)
+                    if (chatMessageListViewModel.activeThreadRootEventId == null) chatMessageListViewModel.openThread(root)
+                    val answered = threadLookup?.rootId == ChatThreads.normalizeEventIdOrNull(root)
                     if (chatMessageListViewModel.resolveActiveThread(loaded.partitioned) != null) {
                         initialThreadOpened = true
-                    } else if (loaded.canLoadOlder) {
-                        chatMessageListViewModel.loadWholeTranscript()
-                    } else {
+                    } else if (answered) {
                         initialThreadOpened = true
                         chatMessageListViewModel.closeThread()
                         threadNotice(threadNotFound)
@@ -474,7 +478,8 @@ fun ChatRoomMessagingScreen(
                             }
 
                             val roomState = chatMessageListViewModel.chatMessageListUIState as? ChatMessageListUIState.Loaded
-                            val roomMessages = roomState?.chatMessageList.orEmpty()
+                            // The channel's prompts and the threads' (docs/android-performance.md, 2.2).
+                            val roomMessages = roomState?.roomApprovalLines.orEmpty()
                             val roomApprovalDecisions = roomState?.approvalDecisions.orEmpty()
                             var approvalClockEpochSec by remember { mutableLongStateOf(Clock.System.now().epochSeconds) }
                             val pendingRoomApprovals = remember(roomMessages, roomApprovalDecisions, approvalClockEpochSec) {
