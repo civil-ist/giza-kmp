@@ -260,7 +260,7 @@ class SubgroupCeremonyInParentRoomTest {
             nostrPrivateKey = aliceKeys.privKey!!
         )
 
-        val filed = assertNotNull(receiver.dkgSessionDao().getSessionById(session.id))
+        val filed = assertNotNull(receiver.dkgSessionDao().getSessionById(session.id, alice))
         assertEquals("guarded", filed.walletPolicy)
         assertTrue(filed.isGuardedSubgroup)
 
@@ -268,6 +268,7 @@ class SubgroupCeremonyInParentRoomTest {
             database = receiver,
             localChatRoom = theirRoom,
             sessionId = filed.id,
+            userPublicKey = alice,
             step = DkgApprovalStep.HOST_KEY,
             nostrPrivateKey = aliceKeys.privKey!!
         )
@@ -304,7 +305,7 @@ class SubgroupCeremonyInParentRoomTest {
         )
 
         assertNull(
-            receiver.dkgSessionDao().getSessionById(session.id),
+            receiver.dkgSessionDao().getSessionById(session.id, malloryPublicKey),
             "a member outside the p-tags opens no session",
         )
         assertTrue(
@@ -339,7 +340,7 @@ class SubgroupCeremonyInParentRoomTest {
         )
 
         val joined = assertNotNull(
-            receiver.dkgSessionDao().getLatestSessionForChatRoom(parentRoomId),
+            receiver.dkgSessionDao().getLatestSessionForChatRoom(parentRoomId, alice),
             "a picked admin records the ceremony",
         )
         assertEquals(3, joined.participantCount)
@@ -358,6 +359,7 @@ class SubgroupCeremonyInParentRoomTest {
             database = receiver,
             localChatRoom = theirRoom,
             sessionId = joined.id,
+            userPublicKey = alice,
             step = DkgApprovalStep.HOST_KEY,
             nostrPrivateKey = aliceKeys.privKey!!
         )
@@ -416,7 +418,7 @@ class SubgroupCeremonyInParentRoomTest {
         )
 
         assertNotNull(
-            receiver.dkgSessionDao().getMessage(session.id, DkgRitualEvents.HOST_KEY, bob),
+            receiver.dkgSessionDao().getMessage(session.id, alice, DkgRitualEvents.HOST_KEY, bob),
             "the message that lost the race is not lost",
         )
     }
@@ -445,14 +447,14 @@ class SubgroupCeremonyInParentRoomTest {
 
         assertTrue(refused.isFailure, "a ceremony with no parent is refused in a Marmot room")
         assertNull(
-            parent.dkgSessionDao().getLatestSessionForChatRoom(parentRoomId),
+            parent.dkgSessionDao().getLatestSessionForChatRoom(parentRoomId, user),
             "and no session is recorded",
         )
         assertTrue(innerEvents(parent).isEmpty(), "and nothing goes out")
 
         // A subgroup's, in the same room, is still what the room is for.
         openCeremony(room)
-        assertNotNull(parent.dkgSessionDao().getLatestSessionForChatRoom(parentRoomId))
+        assertNotNull(parent.dkgSessionDao().getLatestSessionForChatRoom(parentRoomId, user))
     }
 
     /**
@@ -488,7 +490,7 @@ class SubgroupCeremonyInParentRoomTest {
         )
 
         assertNull(
-            receiver.dkgSessionDao().getSessionById("ff".repeat(32)),
+            receiver.dkgSessionDao().getSessionById("ff".repeat(32), alice),
             "a whole-room ceremony is not recorded in a Marmot room",
         )
         assertTrue(innerEvents(receiver).isEmpty(), "and nothing is published")
@@ -518,8 +520,8 @@ class SubgroupCeremonyInParentRoomTest {
             nostrPrivateKey = aliceKeys.privKey!!
         )
 
-        assertTrue(ChillDkgRitualManager.abandon(parent, room, session.id))
-        assertEquals(DkgRitualStage.FAILED, parent.dkgSessionDao().getSessionById(session.id)?.stage)
+        assertTrue(ChillDkgRitualManager.abandon(parent, room, session.id, user))
+        assertEquals(DkgRitualStage.FAILED, parent.dkgSessionDao().getSessionById(session.id, user)?.stage)
 
         val failure = assertNotNull(
             innerEvents(parent).firstOrNull { it.kind == DkgRitualEvents.FAILURE },
@@ -535,12 +537,12 @@ class SubgroupCeremonyInParentRoomTest {
 
         assertEquals(
             DkgRitualStage.FAILED,
-            receiver.dkgSessionDao().getSessionById(session.id)?.stage,
+            receiver.dkgSessionDao().getSessionById(session.id, alice)?.stage,
             "and it ends for them too",
         )
 
         assertTrue(
-            !ChillDkgRitualManager.abandon(parent, room, session.id),
+            !ChillDkgRitualManager.abandon(parent, room, session.id, user),
             "a ceremony that is over cannot be abandoned again",
         )
     }
@@ -582,7 +584,7 @@ class SubgroupCeremonyInParentRoomTest {
             nostrPrivateKey = aliceKeys.privKey!!
         )
 
-        val stillRunning = assertNotNull(receiver.dkgSessionDao().getSessionById(session.id))
+        val stillRunning = assertNotNull(receiver.dkgSessionDao().getSessionById(session.id, alice))
         assertTrue(stillRunning.stage != DkgRitualStage.FAILED, "a non-participant's FAILURE is ignored")
     }
 
@@ -631,7 +633,7 @@ class SubgroupCeremonyInParentRoomTest {
         )
 
         assertNull(
-            FrostSigningManager.completedKey(parent, parentRoomId),
+            FrostSigningManager.completedKey(parent, parentRoomId, user),
             "a ceremony run to make a subgroup is never the room's own key",
         )
 
@@ -643,7 +645,8 @@ class SubgroupCeremonyInParentRoomTest {
                 parent,
                 SharedKeyDerivation.marmotGroupId(
                     childMaterial.thresholdPublicKey.value.toHex()
-                )
+                ),
+                user,
             )?.id,
         )
     }
@@ -712,6 +715,7 @@ class SubgroupCeremonyInParentRoomTest {
                 parent.dkgSessionDao().upsert(
                     DkgParticipantMessage(
                         sessionId = "parent-ceremony",
+                        userPublicKey = user,
                         participantPublicKey = member,
                         kind = DkgRitualEvents.HOST_KEY,
                         payload = "0${index + 1}".repeat(33)

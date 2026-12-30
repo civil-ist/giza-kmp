@@ -334,6 +334,7 @@ class FrostSigningSessionTest {
     private fun items(signature: String? = null) = listOf(
         FrostSigningItem(
             sessionId = "s".repeat(64),
+            userPublicKey = "u".repeat(64),
             itemIndex = 0,
             unsignedEventJson = "{}",
             eventId = "e".repeat(64),
@@ -590,6 +591,7 @@ class FrostSigningCompletionTest {
     /** The event that session signs: everything completing it needs, and nothing more. */
     private fun leftOutMemberItem(signature: String? = null) = FrostSigningItem(
         sessionId = "s".repeat(64),
+        userPublicKey = "u".repeat(64),
         itemIndex = 0,
         unsignedEventJson = unsignedEvent.toJson(),
         eventId = unsignedEvent.id,

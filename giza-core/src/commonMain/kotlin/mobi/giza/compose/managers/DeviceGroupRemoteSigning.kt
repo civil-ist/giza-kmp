@@ -476,7 +476,7 @@ object DeviceGroupRemoteSigning {
         }
 
         // 4. Local FROST signing session & custodian share verification.
-        val session = database.frostSigningSessionDao().getSessionById(intent.sessionId)
+        val session = database.frostSigningSessionDao().getSessionById(intent.sessionId, ownerPublicKey)
         if (session == null ||
             session.chatRoomId != intent.chatRoomId ||
             session.dkgSessionId != intent.dkgSessionId ||
@@ -492,7 +492,7 @@ object DeviceGroupRemoteSigning {
             )
         }
 
-        val key = database.dkgSessionDao().getSessionById(session.dkgSessionId)
+        val key = database.dkgSessionDao().getSessionById(session.dkgSessionId, session.userPublicKey)
         val genShares = key?.takeIf { it.stage == DkgRitualStage.COMPLETE && ShareGenerations.canSign(database, it) }
             ?.let { ShareGenerations.at(database, it, session.generation ?: 0) }
         val holdsShare = genShares?.secretShare != null && genShares.signerIds[session.userPublicKey] != null
@@ -508,7 +508,7 @@ object DeviceGroupRemoteSigning {
         }
 
         // 5. Exact ordered item event-ID digest match (never blind-sign).
-        val items = database.frostSigningSessionDao().getItems(session.id).sortedBy { it.itemIndex }
+        val items = database.frostSigningSessionDao().getItems(session.id, session.userPublicKey).sortedBy { it.itemIndex }
         if (items.isEmpty() || items.size != intent.itemCount) {
             val recorded = recordProcessedRequestId(prunedState, intent.requestId, intent.expiresAt)
             return InboundIntentResult(
@@ -601,7 +601,7 @@ object DeviceGroupRemoteSigning {
 
         // Persist replay ledger BEFORE invoking FrostSigningManager so a crash mid-sign cannot replay.
         persistBeforeExecution(stateWithReplayRecorded)
-        val executedStatus = executeDecisionOnAnchor(database, localChatRoom, session.id, intent.decision)
+        val executedStatus = executeDecisionOnAnchor(database, localChatRoom, session.id, session.userPublicKey, intent.decision)
         return InboundIntentResult(
             nextState = stateWithReplayRecorded,
             outcome = outcome(executedStatus),
@@ -672,7 +672,7 @@ object DeviceGroupRemoteSigning {
                 outcome(RemoteFrostSigningStatus.REJECTED_UNTRUSTED_SENDER, "Requester slot is no longer active"),
             )
         }
-        val session = database.frostSigningSessionDao().getSessionById(pending.sessionId)
+        val session = database.frostSigningSessionDao().getSessionById(pending.sessionId, ownerPublicKey)
         val localChatRoom = session?.let { database.chatRoomDao().findChatRoomById(it.chatRoomId) }
         if (session == null ||
             localChatRoom == null ||
@@ -686,7 +686,7 @@ object DeviceGroupRemoteSigning {
                 outcome(RemoteFrostSigningStatus.REJECTED_UNKNOWN_SESSION, "Signing session no longer exists"),
             )
         }
-        val key = database.dkgSessionDao().getSessionById(session.dkgSessionId)
+        val key = database.dkgSessionDao().getSessionById(session.dkgSessionId, session.userPublicKey)
         val genShares = key?.takeIf { it.stage == DkgRitualStage.COMPLETE && ShareGenerations.canSign(database, it) }
             ?.let { ShareGenerations.at(database, it, session.generation ?: 0) }
         val holdsShare = genShares?.secretShare != null && genShares.signerIds[session.userPublicKey] != null
@@ -700,7 +700,7 @@ object DeviceGroupRemoteSigning {
                 ),
             )
         }
-        val items = database.frostSigningSessionDao().getItems(session.id).sortedBy { it.itemIndex }
+        val items = database.frostSigningSessionDao().getItems(session.id, session.userPublicKey).sortedBy { it.itemIndex }
         if (items.size != pending.itemCount ||
             items.isEmpty() ||
             !constantTimeEqualsAscii(
@@ -723,7 +723,7 @@ object DeviceGroupRemoteSigning {
         }
 
         persistUpdatedState(remainingState)
-        val executedStatus = executeDecisionOnAnchor(database, localChatRoom, session.id, pending.decision)
+        val executedStatus = executeDecisionOnAnchor(database, localChatRoom, session.id, session.userPublicKey, pending.decision)
         return InboundIntentResult(remainingState, outcome(executedStatus))
     }
 
@@ -859,11 +859,12 @@ object DeviceGroupRemoteSigning {
         database: GizaDatabase,
         localChatRoom: mobi.giza.compose.database.model.intermdiate.LocalChatRoom,
         sessionId: String,
+        userPublicKey: HexKey,
         decision: RemoteFrostSigningDecision,
     ): RemoteFrostSigningStatus {
         val outcome = when (decision) {
-            RemoteFrostSigningDecision.APPROVE -> FrostSigningManager.approveWithOutcome(database, localChatRoom, sessionId)
-            RemoteFrostSigningDecision.DECLINE -> FrostSigningManager.declineWithOutcome(database, localChatRoom, sessionId)
+            RemoteFrostSigningDecision.APPROVE -> FrostSigningManager.approveWithOutcome(database, localChatRoom, sessionId, userPublicKey)
+            RemoteFrostSigningDecision.DECLINE -> FrostSigningManager.declineWithOutcome(database, localChatRoom, sessionId, userPublicKey)
         }
         return when (outcome) {
             FrostSigningManager.DecisionAttemptResult.APPROVED ->

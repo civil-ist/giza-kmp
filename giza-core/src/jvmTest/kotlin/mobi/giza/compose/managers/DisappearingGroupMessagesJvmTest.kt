@@ -106,6 +106,7 @@ class DisappearingGroupMessagesJvmTest {
         val event = RumorAssembler.assembleRumor(group, EventTemplate(createdAt, SealEvent.KIND, emptyArray(), ciphertext))
         return FrostSigningItem(
             sessionId = sessionId,
+            userPublicKey = user,
             itemIndex = index,
             unsignedEventJson = event.toJson(),
             eventId = event.id,
@@ -226,8 +227,8 @@ class DisappearingGroupMessagesJvmTest {
         val otherSession = signingSession(otherId, FrostSigningStage.COMPLETE)
         db.frostSigningSessionDao().upsertSessionAndItems(targetSession, targetItems)
         db.frostSigningSessionDao().upsertSessionAndItems(otherSession, listOf(otherItem))
-        val targetBefore = assertNotNull(db.frostSigningSessionDao().getSessionById(targetId))
-        val otherBefore = assertNotNull(db.frostSigningSessionDao().getSessionById(otherId))
+        val targetBefore = assertNotNull(db.frostSigningSessionDao().getSessionById(targetId, user))
+        val otherBefore = assertNotNull(db.frostSigningSessionDao().getSessionById(otherId, user))
         val sent = rumor(14, group, createdAt + HOUR)
         db.groupDmDao().insertMessage(
             GroupDmMessage(rumorId = sent.id, chatRoomId = group, conversationId = alice, senderPublicKey = group, rumorJson = sent.toJson(),
@@ -255,17 +256,17 @@ class DisappearingGroupMessagesJvmTest {
         assertNotNull(db.groupSignedEventDao().getById(otherSeal.id))
         assertNotNull(db.groupDmDao().getConversationKey(group, alice), "the conversation key went with one expired message")
 
-        val targetAfterItems = db.frostSigningSessionDao().getItems(targetId)
+        val targetAfterItems = db.frostSigningSessionDao().getItems(targetId, user)
         assertEquals(listOf(0, 1), targetAfterItems.map { it.itemIndex })
         assertEquals(targetItems.map { it.eventId }, targetAfterItems.map { it.eventId })
         assertEquals(targetItems.map { it.signature }, targetAfterItems.map { it.signature })
         targetAfterItems.forEach { assertEquals("", Event.fromJson(it.unsignedEventJson).content) }
-        assertEquals(otherItem, db.frostSigningSessionDao().getItems(otherId).single())
-        val targetAfter = assertNotNull(db.frostSigningSessionDao().getSessionById(targetId))
+        assertEquals(otherItem, db.frostSigningSessionDao().getItems(otherId, user).single())
+        val targetAfter = assertNotNull(db.frostSigningSessionDao().getSessionById(targetId, user))
         assertNotEquals(targetBefore.stateAuthMac, targetAfter.stateAuthMac)
         assertEquals(targetBefore.copy(stateAuthMac = targetAfter.stateAuthMac), targetAfter)
-        assertEquals(targetAfter.stateAuthMac, db.frostSigningSessionLedgerDao().getMac(targetId))
-        assertEquals(otherBefore, db.frostSigningSessionDao().getSessionById(otherId))
+        assertEquals(targetAfter.stateAuthMac, db.frostSigningSessionLedgerDao().getMac(targetId, user))
+        assertEquals(otherBefore, db.frostSigningSessionDao().getSessionById(otherId, user))
 
         val targetProposal = assertNotNull(db.marmotInnerEventDao().getById("1".repeat(64)))
         assertEquals("", targetProposal.content)
@@ -279,7 +280,7 @@ class DisappearingGroupMessagesJvmTest {
 
         assertFalse(GroupDmSender.sendAgain(db, targetId))
         val room = assertNotNull(db.chatRoomDao().findChatRoomById(group))
-        assertFalse(FrostSigningManager.resend(db, room, targetId))
+        assertFalse(FrostSigningManager.resend(db, room, targetId, user))
         GroupDmSender.record(db, targetSession, group, sent, GroupDmManifest(emptyList(), null))
         assertNull(db.groupDmDao().getMessage(group, sent.id), "a replayed proposal resurrected the expired message")
     }
@@ -291,7 +292,7 @@ class DisappearingGroupMessagesJvmTest {
         val item = seal(sessionId, 0, "live ciphertext").copy(nonceRandom = "deadbeef".repeat(8))
         val session = signingSession(sessionId, FrostSigningStage.COLLECTING_NONCES)
         db.frostSigningSessionDao().upsertSessionAndItems(session, listOf(item))
-        val beforeSession = assertNotNull(db.frostSigningSessionDao().getSessionById(sessionId))
+        val beforeSession = assertNotNull(db.frostSigningSessionDao().getSessionById(sessionId, user))
         proposal(sessionId, "6".repeat(64), "7".repeat(64), "live proposal")
         val sent = rumor(14, group, createdAt + HOUR)
         db.groupDmDao().insertMessage(
@@ -307,12 +308,12 @@ class DisappearingGroupMessagesJvmTest {
         assertNull(db.groupDmDao().getMessage(group, sent.id))
         assertEquals(emptyList(), db.groupDmDao().getOutbound(sessionId))
         assertNull(db.groupSignedEventDao().getById(item.eventId))
-        val failedSession = assertNotNull(db.frostSigningSessionDao().getSessionById(sessionId))
+        val failedSession = assertNotNull(db.frostSigningSessionDao().getSessionById(sessionId, user))
         assertEquals(FrostSigningStage.FAILED, failedSession.stage)
         assertEquals("Expired before signing finished", failedSession.failureReason)
         assertNotEquals(beforeSession.stateAuthMac, failedSession.stateAuthMac)
-        assertEquals(failedSession.stateAuthMac, db.frostSigningSessionLedgerDao().getMac(sessionId))
-        val afterItem = db.frostSigningSessionDao().getItems(sessionId).single()
+        assertEquals(failedSession.stateAuthMac, db.frostSigningSessionLedgerDao().getMac(sessionId, user))
+        val afterItem = db.frostSigningSessionDao().getItems(sessionId, user).single()
         assertEquals(FrostSigningStateAuth.WIPED_NONCE_SENTINEL, afterItem.nonceRandom)
         assertNull(afterItem.signature)
         assertEquals("", Event.fromJson(afterItem.unsignedEventJson).content)
@@ -438,6 +439,7 @@ class DisappearingGroupMessagesJvmTest {
         val signedSeal = NostrSignerSync(signerKey).sign<Event>(createdAt, SealEvent.KIND, emptyArray(), "sealed ciphertext")
         val item = FrostSigningItem(
             sessionId = sessionId,
+            userPublicKey = user,
             itemIndex = 0,
             unsignedEventJson = signedSeal.toJson(),
             eventId = signedSeal.id,
@@ -525,6 +527,7 @@ class DisappearingGroupMessagesJvmTest {
             )
             val item = FrostSigningItem(
                 sessionId = sessionId,
+                userPublicKey = user,
                 itemIndex = 0,
                 unsignedEventJson = unsignedJson,
                 eventId = signed.id,
@@ -541,11 +544,11 @@ class DisappearingGroupMessagesJvmTest {
         }
 
         val nonDmEvent = runSignatureDelivery("non-dm-during-removal-0001", 1, emptyArray(), "governance or group note")
-        assertEquals(FrostSigningStage.COMPLETE, db.frostSigningSessionDao().getSessionById("non-dm-during-removal-0001")?.stage)
+        assertEquals(FrostSigningStage.COMPLETE, db.frostSigningSessionDao().getSessionById("non-dm-during-removal-0001", user)?.stage)
         assertNotNull(db.groupSignedEventDao().getById(nonDmEvent.id))
 
         val groupDmSeal = runSignatureDelivery("group-dm-during-removal-0002", SealEvent.KIND, emptyArray(), "sealed group dm")
-        assertEquals(FrostSigningStage.COMPLETE, db.frostSigningSessionDao().getSessionById("group-dm-during-removal-0002")?.stage)
+        assertEquals(FrostSigningStage.COMPLETE, db.frostSigningSessionDao().getSessionById("group-dm-during-removal-0002", user)?.stage)
         assertNull(db.groupSignedEventDao().getById(groupDmSeal.id))
     }
 
@@ -580,6 +583,7 @@ class DisappearingGroupMessagesJvmTest {
             val session = signingSession(sessionId, FrostSigningStage.COMPLETE).copy(dkgSessionId = dkgId)
             val item = FrostSigningItem(
                 sessionId = sessionId,
+                userPublicKey = user,
                 itemIndex = 0,
                 unsignedEventJson = unsignedJson,
                 eventId = signed.id,
@@ -608,7 +612,7 @@ class DisappearingGroupMessagesJvmTest {
         )
         db.groupDmScrubJobDao().enqueueDue(Instant.fromEpochSeconds(createdAt + HOUR))
         FrostSigningManager.resumeCompleted(db, user)
-        FrostSigningManager.broadcastCompletedSignatureIfMissing(db, expiredSessionId)
+        FrostSigningManager.broadcastCompletedSignatureIfMissing(db, expiredSessionId, user)
         assertNull(db.groupSignedEventDao().getById(expiredSeal.id))
         assertEquals(emptyList(), db.groupDmDao().getOutbound(expiredSessionId))
         assertEquals(0, db.giftWrapPayloadDao().getByChatRoomAndKinds(group, listOf(FrostSigningEvents.SIGNATURE)).size)
@@ -621,8 +625,8 @@ class DisappearingGroupMessagesJvmTest {
         val nonDmEvent = seedCompleted(nonDmSessionId, 1, "recovered governance or note")
 
         FrostSigningManager.resumeCompleted(db, user)
-        FrostSigningManager.broadcastCompletedSignatureIfMissing(db, removalDmSessionId)
-        FrostSigningManager.broadcastCompletedSignatureIfMissing(db, nonDmSessionId)
+        FrostSigningManager.broadcastCompletedSignatureIfMissing(db, removalDmSessionId, user)
+        FrostSigningManager.broadcastCompletedSignatureIfMissing(db, nonDmSessionId, user)
 
         assertNull(db.groupSignedEventDao().getById(removalSeal.id))
         assertNotNull(db.groupSignedEventDao().getById(nonDmEvent.id))
@@ -673,18 +677,18 @@ class DisappearingGroupMessagesJvmTest {
             assertTrue(GroupDmReceiver.forgetIfRemoved(a.db, net.roomId, a.publicKey))
             assertFalse(a.db.groupDmScrubJobDao().hasPendingAdminRemoval(net.roomId))
             assertTrue(a.db.groupDmScrubJobDao().hasSigningSession(sessionId))
-            assertEquals(FrostSigningStage.FAILED, a.db.frostSigningSessionDao().getSessionById(sessionId)?.stage)
-            assertEquals("", Event.fromJsonOrNull(a.db.frostSigningSessionDao().getItems(sessionId).single().unsignedEventJson)?.content)
+            assertEquals(FrostSigningStage.FAILED, a.db.frostSigningSessionDao().getSessionById(sessionId, a.publicKey)?.stage)
+            assertEquals("", Event.fromJsonOrNull(a.db.frostSigningSessionDao().getItems(sessionId, a.publicKey).single().unsignedEventJson)?.content)
 
             // Resuming send() and running recovery passes must leave all artifacts erased and unfenced.
             allowRecord.complete(Unit)
             withTimeout(10.seconds) { sendJob.await() }
             FrostSigningManager.resumeCompleted(a.db, a.publicKey)
-            FrostSigningManager.resumeAnswered(a.db, a.room)
-            FrostSigningManager.broadcastCompletedSignatureIfMissing(a.db, sessionId)
+            FrostSigningManager.resumeAnswered(a.db, a.room, a.publicKey)
+            FrostSigningManager.broadcastCompletedSignatureIfMissing(a.db, sessionId, a.publicKey)
 
-            assertEquals(FrostSigningStage.FAILED, a.db.frostSigningSessionDao().getSessionById(sessionId)?.stage)
-            assertEquals("", Event.fromJsonOrNull(a.db.frostSigningSessionDao().getItems(sessionId).single().unsignedEventJson)?.content)
+            assertEquals(FrostSigningStage.FAILED, a.db.frostSigningSessionDao().getSessionById(sessionId, a.publicKey)?.stage)
+            assertEquals("", Event.fromJsonOrNull(a.db.frostSigningSessionDao().getItems(sessionId, a.publicKey).single().unsignedEventJson)?.content)
             assertTrue(a.db.groupDmDao().getMessages(net.roomId).none { it.signingSessionId == sessionId })
             assertTrue(a.db.groupDmDao().getOutbound(sessionId).isEmpty())
             assertTrue(a.db.groupSignedEventDao().getByFrostSigningSessionId(sessionId).isEmpty())

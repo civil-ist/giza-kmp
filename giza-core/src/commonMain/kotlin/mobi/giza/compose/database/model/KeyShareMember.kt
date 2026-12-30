@@ -20,21 +20,23 @@ import mobi.giza.compose.database.model.types.ShareStanding
  * holds a share of this generation at all ([standing]).
  */
 @Entity(
-    primaryKeys = ["dkgSessionId", "generation", "participantId"],
+    primaryKeys = ["dkgSessionId", "userPublicKey", "generation", "participantId"],
     foreignKeys = [
         ForeignKey(
             entity = KeyShareGeneration::class,
-            parentColumns = ["dkgSessionId", "generation"],
-            childColumns = ["dkgSessionId", "generation"],
+            parentColumns = ["dkgSessionId", "userPublicKey", "generation"],
+            childColumns = ["dkgSessionId", "userPublicKey", "generation"],
             onDelete = ForeignKey.CASCADE,
         )
     ],
     indices = [
-        Index("dkgSessionId", "generation"),
+        Index("dkgSessionId", "userPublicKey", "generation"),
     ],
 )
 data class KeyShareMember(
     val dkgSessionId: String,
+    /** Whose generation row this roster hangs from. The roster is public; the parent is not. */
+    val userPublicKey: HexKey,
     val generation: Int,
     val participantId: Int,
 

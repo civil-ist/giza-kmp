@@ -77,9 +77,10 @@ data class GiftWrapPayload(
     val giftWrapSealId: String? = null,
 
     /**
-     * Current time
+     * The rumor's `created_at`, and no default: it is part of the rumor's id
+     * (docs/message-timestamps.md).
      */
-    override val createdAt: Instant = Clock.System.now(),
+    override val createdAt: Instant,
     override val updatedAt: Instant = createdAt,
     override val savedAt: Instant = Clock.System.now(),
     override val viewedAt: Instant? = null,

@@ -104,7 +104,7 @@ object DeviceGroupFrostCustody {
         ownerPublicKey: HexKey,
     ): List<LocalShareHolding> {
         val normalizedOwner = ownerPublicKey.lowercase()
-        val keySessions = database.dkgSessionDao().getKeyHoldingSessions()
+        val keySessions = database.dkgSessionDao().getKeyHoldingSessions(normalizedOwner)
         if (keySessions.isEmpty()) return emptyList()
         val rooms = database.chatRoomDao().getChatRoomListByUserPublicKey(normalizedOwner)
         val holdings = LinkedHashMap<String, LocalShareHolding>()

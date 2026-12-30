@@ -168,7 +168,7 @@ object GroupDmSender {
                 readAt = Clock.System.now(),
             )
         )
-        val items = database.frostSigningSessionDao().getItems(session.id).sortedBy { it.itemIndex }
+        val items = database.frostSigningSessionDao().getItems(session.id, session.userPublicKey).sortedBy { it.itemIndex }
         items.forEachIndexed { i, item ->
             val recipient = manifest.seals.getOrNull(i)?.recipient ?: return@forEachIndexed
             dao.insertOutbound(
@@ -239,7 +239,7 @@ object GroupDmSender {
             .filter { GroupDmManifest.isCarriedBy(it.tags) }
             .forEach { stored ->
                 val sessionId = FrostSigningEvents.parseSessionId(stored.tags) ?: return@forEach
-                if (database.frostSigningSessionDao().getSessionById(sessionId) != null) return@forEach
+                if (database.frostSigningSessionDao().getSessionById(sessionId, context.userPublicKey) != null) return@forEach
                 FrostSigningManager.processSigningPayload(
                     database = database,
                     localChatRoom = context.room,

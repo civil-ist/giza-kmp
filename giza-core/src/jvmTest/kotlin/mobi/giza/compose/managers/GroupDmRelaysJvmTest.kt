@@ -30,9 +30,9 @@ class GroupDmRelaysJvmTest {
         val b = net.devices[1]
         val session = GroupDmRelays.propose(a.db, a.room, a.publicKey, relays)
         net.pump()
-        FrostSigningManager.approve(b.db, b.room, session.id)
+        FrostSigningManager.approve(b.db, b.room, session.id, b.publicKey)
         net.pump()
-        assertEquals(FrostSigningStage.COMPLETE, a.db.frostSigningSessionDao().getSessionById(session.id)?.stage)
+        assertEquals(FrostSigningStage.COMPLETE, a.db.frostSigningSessionDao().getSessionById(session.id, a.publicKey)?.stage)
         return session.id
     }
 
@@ -97,7 +97,7 @@ class GroupDmRelaysJvmTest {
     fun `a 10050 listing a relay that is not public wss is declined with its reason`(): Unit = runBlocking {
         val sent = proposeRelayList(listOf("wss://fine.example.com", "ws://plain.example.com"))
         harness.deliver(sent, harness.members[1])
-        val session = assertNotNull(harness.db.frostSigningSessionDao().getSessionById(sent.session.id))
+        val session = assertNotNull(harness.db.frostSigningSessionDao().getSessionById(sent.session.id, harness.publicKey))
         assertNotNull(session.signDeclinedAt)
         // The group inbox's refusal, which reads every 10050 the group is asked to sign.
         assertEquals(listOf(InboxRefusal.RELAYS_SHAPE), harness.queued(FrostSigningEvents.DECLINE).map { it.content })
@@ -111,9 +111,9 @@ class GroupDmRelaysJvmTest {
     fun `a 10050 of public relays is put to the member, named for what it is`(): Unit = runBlocking {
         val sent = proposeRelayList(listOf("wss://fine.example.com"))
         harness.deliver(sent, harness.members[1])
-        val session = assertNotNull(harness.db.frostSigningSessionDao().getSessionById(sent.session.id))
+        val session = assertNotNull(harness.db.frostSigningSessionDao().getSessionById(sent.session.id, harness.publicKey))
         assertNull(session.signDeclinedAt)
-        val items = harness.db.frostSigningSessionDao().getItems(session.id)
+        val items = harness.db.frostSigningSessionDao().getItems(session.id, harness.publicKey)
         assertTrue(FrostSigningManager.isAwaitingApproval(session, items))
         val summary = ProposedEvent.summarize(Event.fromJson(items.single().unsignedEventJson))
         assertEquals("Where the group receives private messages", summary.label)

@@ -93,7 +93,7 @@ class GroupDmAdminChangeJvmTest {
 
     private fun seal(device: GroupDmNetwork.Device, sessionId: String, ciphertext: String): FrostSigningItem {
         val event = RumorAssembler.assembleRumor(net.roomId, EventTemplate(1_800_000_000L, SealEvent.KIND, emptyArray(), ciphertext))
-        return FrostSigningItem(sessionId = sessionId, itemIndex = 0, unsignedEventJson = event.toJson(), eventId = event.id,
+        return FrostSigningItem(sessionId = sessionId, userPublicKey = device.publicKey, itemIndex = 0, unsignedEventJson = event.toJson(), eventId = event.id,
             nonceRandom = "", signature = "f".repeat(128))
     }
 
@@ -170,8 +170,8 @@ class GroupDmAdminChangeJvmTest {
         c.db.frostSigningSessionDao().upsertSessionAndItems(signingSession(c, targetId), listOf(targetItem))
         c.db.frostSigningSessionDao().upsertSessionAndItems(signingSession(c, heldId), listOf(heldItem))
         c.db.frostSigningSessionDao().upsertSessionAndItems(signingSession(c, otherId), listOf(otherItem))
-        val targetBefore = assertNotNull(c.db.frostSigningSessionDao().getSessionById(targetId))
-        val otherBefore = assertNotNull(c.db.frostSigningSessionDao().getSessionById(otherId))
+        val targetBefore = assertNotNull(c.db.frostSigningSessionDao().getSessionById(targetId, c.publicKey))
+        val otherBefore = assertNotNull(c.db.frostSigningSessionDao().getSessionById(otherId, c.publicKey))
         val rumor = RumorAssembler.assembleRumor(net.roomId, EventTemplate(1_800_000_000L, 14, emptyArray(), "outgoing"))
         c.db.groupDmDao().insertMessage(GroupDmMessage(rumorId = rumor.id, chatRoomId = net.roomId, conversationId = sender.pubKey.toHexKey(),
             senderPublicKey = net.roomId, rumorJson = rumor.toJson(), createdAt = Instant.fromEpochSeconds(1_800_000_000L),
@@ -204,9 +204,9 @@ class GroupDmAdminChangeJvmTest {
         assertNull(c.db.groupDmDao().getRound("admin-round"))
         assertEquals(emptyList(), c.db.groupDmDao().getPartials("admin-round"))
         listOf(targetId, heldId).forEach { id ->
-            assertEquals("", Event.fromJson(c.db.frostSigningSessionDao().getItems(id).single().unsignedEventJson).content)
+            assertEquals("", Event.fromJson(c.db.frostSigningSessionDao().getItems(id, c.publicKey).single().unsignedEventJson).content)
         }
-        assertEquals(otherItem, c.db.frostSigningSessionDao().getItems(otherId).single())
+        assertEquals(otherItem, c.db.frostSigningSessionDao().getItems(otherId, c.publicKey).single())
         assertNull(c.db.groupSignedEventDao().getById(targetItem.eventId))
         assertNull(c.db.groupSignedEventDao().getById(heldItem.eventId))
         assertNotNull(c.db.groupSignedEventDao().getById(otherItem.eventId))
@@ -221,10 +221,10 @@ class GroupDmAdminChangeJvmTest {
         }
         assertEquals("", c.db.marmotGroupEventDao().getMarmotGroupEventById("2".repeat(64))?.encryptedContent)
         assertEquals("", c.db.nostrEventDao().getNostrEventById("4".repeat(64))?.content)
-        val targetAfter = assertNotNull(c.db.frostSigningSessionDao().getSessionById(targetId))
+        val targetAfter = assertNotNull(c.db.frostSigningSessionDao().getSessionById(targetId, c.publicKey))
         assertNotEquals(targetBefore.stateAuthMac, targetAfter.stateAuthMac)
-        assertEquals(targetAfter.stateAuthMac, c.db.frostSigningSessionLedgerDao().getMac(targetId))
-        assertEquals(otherBefore, c.db.frostSigningSessionDao().getSessionById(otherId))
+        assertEquals(targetAfter.stateAuthMac, c.db.frostSigningSessionLedgerDao().getMac(targetId, c.publicKey))
+        assertEquals(otherBefore, c.db.frostSigningSessionDao().getSessionById(otherId, c.publicKey))
         val roomJob = assertNotNull(c.db.groupDmScrubJobDao().get(net.roomId, ADMIN_REMOVAL_ROOM))
         assertNotNull(roomJob.artifactsDeletedAt)
         assertNull(roomJob.storageScrubbedAt)
@@ -246,7 +246,7 @@ class GroupDmAdminChangeJvmTest {
         val item = seal(c, activeId, "in-flight ciphertext").copy(nonceRandom = "cafe".repeat(16))
         val session = signingSession(c, activeId).copy(stage = FrostSigningStage.COLLECTING_NONCES)
         c.db.frostSigningSessionDao().upsertSessionAndItems(session, listOf(item))
-        val before = assertNotNull(c.db.frostSigningSessionDao().getSessionById(activeId))
+        val before = assertNotNull(c.db.frostSigningSessionDao().getSessionById(activeId, c.publicKey))
         val rumor = RumorAssembler.assembleRumor(net.roomId, EventTemplate(1_800_000_000L, 14, emptyArray(), "in-flight"))
         c.db.groupDmDao().insertMessage(
             GroupDmMessage(
@@ -264,12 +264,12 @@ class GroupDmAdminChangeJvmTest {
         net.admins = setOf(net.members[0], net.members[1])
         assertTrue(GroupDmReceiver.forgetIfRemoved(c.db, net.roomId, c.publicKey))
 
-        val failed = assertNotNull(c.db.frostSigningSessionDao().getSessionById(activeId))
+        val failed = assertNotNull(c.db.frostSigningSessionDao().getSessionById(activeId, c.publicKey))
         assertEquals(FrostSigningStage.FAILED, failed.stage)
         assertEquals("Removed from group admins", failed.failureReason)
         assertNotEquals(before.stateAuthMac, failed.stateAuthMac)
-        assertEquals(failed.stateAuthMac, c.db.frostSigningSessionLedgerDao().getMac(activeId))
-        val afterItem = c.db.frostSigningSessionDao().getItems(activeId).single()
+        assertEquals(failed.stateAuthMac, c.db.frostSigningSessionLedgerDao().getMac(activeId, c.publicKey))
+        val afterItem = c.db.frostSigningSessionDao().getItems(activeId, c.publicKey).single()
         assertEquals(FrostSigningStateAuth.WIPED_NONCE_SENTINEL, afterItem.nonceRandom)
         assertNull(afterItem.signature)
         assertEquals("", Event.fromJson(afterItem.unsignedEventJson).content)
@@ -336,13 +336,13 @@ class GroupDmAdminChangeJvmTest {
             val withheld = device === without
             device.db.keyShareDao().upsert(
                 KeyShareGeneration(
-                    dkgSessionId = net.ceremonyId, generation = 1,
+                    dkgSessionId = net.ceremonyId, userPublicKey = device.publicKey, generation = 1,
                     secretShare = if (withheld) null else shares[net.idOf[device.index]].value.toHex(),
                     publicShares = publicShares, state = ShareGenerationState.ACTIVE, activatedAt = Clock.System.now(),
                 )
             )
             device.db.keyShareDao().upsert(net.members.indices.map { i ->
-                KeyShareMember(net.ceremonyId, 1, net.idOf[i], net.members[i], net.hostKeys[i], if (net.devices[i] === without) ShareStanding.RETIRED else ShareStanding.LIVE)
+                KeyShareMember(net.ceremonyId, device.publicKey, 1, net.idOf[i], net.members[i], net.hostKeys[i], if (net.devices[i] === without) ShareStanding.RETIRED else ShareStanding.LIVE)
             })
         }
     }

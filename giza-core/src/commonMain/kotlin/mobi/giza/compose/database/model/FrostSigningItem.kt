@@ -22,21 +22,24 @@ import com.vitorpamplona.quartz.nip01Core.core.HexKey
  * at [itemIndex] 0.
  */
 @Entity(
-    primaryKeys = ["sessionId", "itemIndex"],
+    primaryKeys = ["sessionId", "userPublicKey", "itemIndex"],
     foreignKeys = [
         ForeignKey(
             entity = FrostSigningSession::class,
-            parentColumns = ["id"],
-            childColumns = ["sessionId"],
+            parentColumns = ["id", "userPublicKey"],
+            childColumns = ["sessionId", "userPublicKey"],
             onDelete = ForeignKey.CASCADE,
         )
     ],
     indices = [
-        Index("sessionId"),
+        Index("sessionId", "userPublicKey"),
     ],
 )
 data class FrostSigningItem(
     val sessionId: String,
+
+    /** Whose item it is: the [FrostSigningSession] row of that profile, whose nonce [nonceRandom] is. */
+    val userPublicKey: HexKey,
 
     /**
      * Position in the batch, from zero.

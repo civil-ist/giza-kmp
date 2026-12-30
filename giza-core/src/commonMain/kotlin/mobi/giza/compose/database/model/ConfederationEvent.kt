@@ -88,18 +88,20 @@ data class ConfederationInvitee(
  * - [refusal]: why this device declined, said in the decline it publishes.
  */
 @Entity(
+    primaryKeys = ["sessionId", "userPublicKey"],
     foreignKeys = [
         androidx.room3.ForeignKey(
             entity = FrostSigningSession::class,
-            parentColumns = ["id"],
-            childColumns = ["sessionId"],
+            parentColumns = ["id", "userPublicKey"],
+            childColumns = ["sessionId", "userPublicKey"],
             onDelete = androidx.room3.ForeignKey.CASCADE,
         )
     ],
 )
 data class ConfederationSigning(
-    @PrimaryKey
     val sessionId: String,
+    /** The [FrostSigningSession] row's owner: a refusal is one profile's. */
+    val userPublicKey: String,
     val rumorJson: String? = null,
     val invitationJson: String? = null,
     val refusal: String? = null,

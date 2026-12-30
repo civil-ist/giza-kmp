@@ -122,6 +122,7 @@ class DkgRitualViewModelJvmTest {
 
     private fun hostKey(from: HexKey) = DkgParticipantMessage(
         sessionId = sessionId,
+        userPublicKey = ada,
         participantPublicKey = from,
         kind = DkgRitualEvents.HOST_KEY,
         payload = "02".repeat(33),
@@ -438,6 +439,7 @@ class DkgRitualViewModelJvmTest {
             unorderedItems = listOf(
                 FrostSigningItem(
                     sessionId = id,
+                    userPublicKey = ada,
                     itemIndex = 0,
                     unsignedEventJson = event.toJson(),
                     eventId = event.id,
@@ -534,9 +536,9 @@ class DkgRitualViewModelJvmTest {
             ).let { it.copy(session = it.session.copy(threshold = 3, participantCount = 3)) }
         )
         signingMessages.value = listOf(
-            FrostSignerMessage(sessionId = signingId, signerPublicKey = ada, kind = FrostSigningEvents.NONCE, payload = "01"),
-            FrostSignerMessage(sessionId = signingId, signerPublicKey = bob, kind = FrostSigningEvents.NONCE, payload = "02"),
-            FrostSignerMessage(sessionId = signingId, signerPublicKey = stranger, kind = FrostSigningEvents.NONCE, payload = "03"),
+            FrostSignerMessage(sessionId = signingId, userPublicKey = ada, signerPublicKey = ada, kind = FrostSigningEvents.NONCE, payload = "01"),
+            FrostSignerMessage(sessionId = signingId, userPublicKey = ada, signerPublicKey = bob, kind = FrostSigningEvents.NONCE, payload = "02"),
+            FrostSignerMessage(sessionId = signingId, userPublicKey = ada, signerPublicKey = stranger, kind = FrostSigningEvents.NONCE, payload = "03"),
         )
 
         val viewModel = viewModel()
@@ -553,9 +555,9 @@ class DkgRitualViewModelJvmTest {
             it.copy(session = it.session.copy(stage = FrostSigningStage.COLLECTING_PARTIAL_SIGNATURES))
         }
         signingMessages.value = signingMessages.value + listOf(
-            FrostSignerMessage(sessionId = signingId, signerPublicKey = ada, kind = FrostSigningEvents.PARTIAL_SIGNATURE, payload = "11"),
-            FrostSignerMessage(sessionId = signingId, signerPublicKey = bob, kind = FrostSigningEvents.PARTIAL_SIGNATURE, payload = "12"),
-            FrostSignerMessage(sessionId = signingId, signerPublicKey = stranger, kind = FrostSigningEvents.PARTIAL_SIGNATURE, payload = "13"),
+            FrostSignerMessage(sessionId = signingId, userPublicKey = ada, signerPublicKey = ada, kind = FrostSigningEvents.PARTIAL_SIGNATURE, payload = "11"),
+            FrostSignerMessage(sessionId = signingId, userPublicKey = ada, signerPublicKey = bob, kind = FrostSigningEvents.PARTIAL_SIGNATURE, payload = "12"),
+            FrostSignerMessage(sessionId = signingId, userPublicKey = ada, signerPublicKey = stranger, kind = FrostSigningEvents.PARTIAL_SIGNATURE, payload = "13"),
         )
 
         val collectingSignatures = viewModel.awaitLoaded {
@@ -598,8 +600,8 @@ class DkgRitualViewModelJvmTest {
             ).let { it.copy(session = it.session.copy(threshold = 3, participantCount = 3)) },
         )
         signingMessages.value = listOf(
-            FrostSignerMessage(sessionId = oldSessionId, signerPublicKey = bob, kind = FrostSigningEvents.NONCE, payload = "aa"),
-            FrostSignerMessage(sessionId = newSessionId, signerPublicKey = ada, kind = FrostSigningEvents.NONCE, payload = "bb"),
+            FrostSignerMessage(sessionId = oldSessionId, userPublicKey = ada, signerPublicKey = bob, kind = FrostSigningEvents.NONCE, payload = "aa"),
+            FrostSignerMessage(sessionId = newSessionId, userPublicKey = ada, signerPublicKey = ada, kind = FrostSigningEvents.NONCE, payload = "bb"),
         )
 
         val viewModel = viewModel()

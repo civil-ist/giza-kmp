@@ -69,7 +69,7 @@ internal object DatabaseStateEpochAuth {
     private const val MAC_DOMAIN_LEGACY_V1: String = "giza-db-state-epoch-v1"
     private const val MAC_DOMAIN_V2: String = "giza-db-state-epoch-v2"
     private const val FROST_DIGEST_QUERY: String =
-        "SELECT `sessionId`, `stateAuthMac` FROM `FrostSigningSessionLedger` ORDER BY `sessionId` ASC"
+        "SELECT `sessionId`, `stateAuthMac` FROM `FrostSigningSessionLedger` ORDER BY `sessionId` ASC, `stateAuthMac` ASC"
 
     val EMPTY_FROST_STATE_DIGEST: ByteArray = run {
         val buf = Buffer()
@@ -200,7 +200,7 @@ internal object DatabaseStateEpochAuth {
             "SELECT `id`, `chatRoomId`, `coordinatorPublicKey`, `userPublicKey`, `dkgSessionId`, " +
                 "`threshold`, `participantCount`, `signerId`, `derivationPath`, `generation`, " +
                 "`subject`, `stage`, `signerIds`, `signApprovedAt`, `signDeclinedAt`, `ownPartialSignedAt`, `stateAuthMac` " +
-                "FROM `FrostSigningSession` ORDER BY `id` ASC",
+                "FROM `FrostSigningSession` ORDER BY `id` ASC, `userPublicKey` ASC",
         ).use { stmt ->
             while (stmt.step()) {
                 sessions += RawSession(
@@ -230,7 +230,7 @@ internal object DatabaseStateEpochAuth {
 
         connection.prepare(
             "SELECT `itemIndex`, `eventId`, `unsignedEventJson`, `nonceRandom`, `aggregatedNonce`, `signature` " +
-                "FROM `FrostSigningItem` WHERE `sessionId` = ? ORDER BY `itemIndex` ASC",
+                "FROM `FrostSigningItem` WHERE `sessionId` = ? AND `userPublicKey` = ? ORDER BY `itemIndex` ASC",
         ).use { itemStmt ->
             for (s in sessions) {
                 val mac = s.stateAuthMac
@@ -242,6 +242,7 @@ internal object DatabaseStateEpochAuth {
                 itemStmt.reset()
                 itemStmt.clearBindings()
                 itemStmt.bindText(1, s.view.id)
+                itemStmt.bindText(2, s.view.userPublicKey)
                 val items = ArrayList<FrostSigningStateAuth.ItemAuthView>()
                 while (itemStmt.step()) {
                     val idx = itemStmt.getLong(0).toInt()
@@ -282,7 +283,8 @@ internal object DatabaseStateEpochAuth {
     fun syncFrostLedgerFromVerifiedSessions(connection: SQLiteConnection) {
         connection.execSQL(
             "CREATE TABLE IF NOT EXISTS `FrostSigningSessionLedger` " +
-                "(`sessionId` TEXT NOT NULL, `stateAuthMac` TEXT NOT NULL, PRIMARY KEY(`sessionId`))",
+                "(`sessionId` TEXT NOT NULL, `userPublicKey` TEXT NOT NULL, `stateAuthMac` TEXT NOT NULL, " +
+                "PRIMARY KEY(`sessionId`, `userPublicKey`))",
         )
         connection.execSQL("DELETE FROM `FrostSigningSessionLedger`")
         val hasSessionTable = connection.prepare(
@@ -290,8 +292,8 @@ internal object DatabaseStateEpochAuth {
         ).use { it.step() }
         if (!hasSessionTable) return
         connection.execSQL(
-            "INSERT INTO `FrostSigningSessionLedger` (`sessionId`, `stateAuthMac`) " +
-                "SELECT `id`, `stateAuthMac` FROM `FrostSigningSession` ORDER BY `id` ASC",
+            "INSERT INTO `FrostSigningSessionLedger` (`sessionId`, `userPublicKey`, `stateAuthMac`) " +
+                "SELECT `id`, `userPublicKey`, `stateAuthMac` FROM `FrostSigningSession` ORDER BY `id` ASC",
         )
     }
 
@@ -309,28 +311,30 @@ internal object DatabaseStateEpochAuth {
         val hasSessionTable = connection.prepare(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'FrostSigningSession' LIMIT 1",
         ).use { it.step() }
-        val sessions = ArrayList<Pair<String, String>>()
+        // Row for row, owner included: a session row is one profile's (docs/two-profiles-in-one-group.md).
+        val sessions = ArrayList<Triple<String, String, String>>()
         if (hasSessionTable) {
             connection.prepare(
-                "SELECT `id`, `stateAuthMac` FROM `FrostSigningSession` ORDER BY `id` ASC",
+                "SELECT `id`, `userPublicKey`, `stateAuthMac` FROM `FrostSigningSession` ORDER BY `id` ASC, `userPublicKey` ASC",
             ).use { stmt ->
                 while (stmt.step()) {
-                    val id = stmt.getText(0)
-                    val mac = if (stmt.isNull(1)) "" else stmt.getText(1)
-                    sessions += id to mac
+                    val mac = if (stmt.isNull(2)) "" else stmt.getText(2)
+                    sessions += Triple(stmt.getText(0), stmt.getText(1), mac)
                 }
             }
         }
         val hasLedgerTable = connection.prepare(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'FrostSigningSessionLedger' LIMIT 1",
         ).use { it.step() }
-        val ledger = ArrayList<Pair<String, String>>()
+        val ledger = ArrayList<Triple<String, String, String>>()
         if (hasLedgerTable) {
-            connection.prepare(FROST_DIGEST_QUERY).use { stmt ->
+            connection.prepare(
+                "SELECT `sessionId`, `userPublicKey`, `stateAuthMac` FROM `FrostSigningSessionLedger` " +
+                    "ORDER BY `sessionId` ASC, `userPublicKey` ASC",
+            ).use { stmt ->
                 while (stmt.step()) {
-                    val id = stmt.getText(0)
-                    val mac = if (stmt.isNull(1)) "" else stmt.getText(1)
-                    ledger += id to mac
+                    val mac = if (stmt.isNull(2)) "" else stmt.getText(2)
+                    ledger += Triple(stmt.getText(0), stmt.getText(1), mac)
                 }
             }
         }

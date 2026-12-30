@@ -81,9 +81,9 @@ class GroupDmTodayJvmTest {
 
     private fun assertAskedBlind(sent: SigningProposalHarness.Sent, kind: Int) = runBlocking {
         harness.deliver(sent, bob)
-        val session = assertNotNull(harness.db.frostSigningSessionDao().getSessionById(sent.session.id))
+        val session = assertNotNull(harness.db.frostSigningSessionDao().getSessionById(sent.session.id, harness.publicKey))
         assertNull(session.signDeclinedAt, "not declined")
-        val items = harness.db.frostSigningSessionDao().getItems(session.id)
+        val items = harness.db.frostSigningSessionDao().getItems(session.id, harness.publicKey)
         assertTrue(FrostSigningManager.isAwaitingApproval(session, items), "put to the member")
         assertEquals(emptyList(), harness.queued(FrostSigningEvents.DECLINE))
         val event = Event.fromJson(items.single().unsignedEventJson)
@@ -95,7 +95,7 @@ class GroupDmTodayJvmTest {
     fun `a peer's kind 13 is no longer signed blind`() = runBlocking {
         val sent = proposeKind(SealEvent.KIND, "AqH1ciphertext")
         harness.deliver(sent, bob)
-        val session = assertNotNull(harness.db.frostSigningSessionDao().getSessionById(sent.session.id))
+        val session = assertNotNull(harness.db.frostSigningSessionDao().getSessionById(sent.session.id, harness.publicKey))
         assertNotNull(session.signDeclinedAt)
         val reason = harness.queued(FrostSigningEvents.DECLINE).single().content
         assertTrue(
@@ -112,7 +112,7 @@ class GroupDmTodayJvmTest {
     fun `a peer's kind 10050 is no longer asked as a raw kind`() = runBlocking {
         val sent = proposeKind(10050, "", arrayOf(arrayOf("relay", "wss://relay.example")))
         harness.deliver(sent, bob)
-        val items = harness.db.frostSigningSessionDao().getItems(sent.session.id)
+        val items = harness.db.frostSigningSessionDao().getItems(sent.session.id, harness.publicKey)
         assertEquals("Where the group receives private messages", ProposedEvent.summarize(Event.fromJson(items.single().unsignedEventJson)).label)
     }
 

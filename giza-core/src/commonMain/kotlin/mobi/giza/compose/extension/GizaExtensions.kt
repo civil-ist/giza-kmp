@@ -124,6 +124,8 @@ interface HostLifecycleHooks {
 class GizaExtensions(
     kinds: List<HostKind> = emptyList(),
     val lifecycle: HostLifecycleHooks = HostLifecycleHooks.NONE,
+    /** The daily reminders the host shows, scheduled by the runtime on each platform. Null for none. */
+    val reminders: HostReminders? = null,
     /**
      * The host's kinds a chronicle carries to a member who joins late, in the order they apply: where
      * one kind's rows hang off another's, the one they hang off comes first (`ChronicleKinds`).
@@ -142,11 +144,12 @@ class GizaExtensions(
     chronicle: List<Kind> = emptyList(),
 ) {
     /** The constructor hosts built before [chronicle] call, kept so they link without a rebuild. */
-    @Deprecated("Kept for hosts compiled against the two-argument constructor", level = DeprecationLevel.HIDDEN)
+    @Deprecated("Kept for hosts compiled before chronicle", level = DeprecationLevel.HIDDEN)
     constructor(
         kinds: List<HostKind> = emptyList(),
         lifecycle: HostLifecycleHooks = HostLifecycleHooks.NONE,
-    ) : this(kinds, lifecycle, emptyList())
+        reminders: HostReminders? = null,
+    ) : this(kinds, lifecycle, reminders, emptyList())
 
     val kinds: Map<Kind, HostKind> = kinds.associateBy { it.kind }
 

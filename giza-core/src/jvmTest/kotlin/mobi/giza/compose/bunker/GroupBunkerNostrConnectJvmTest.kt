@@ -1,8 +1,10 @@
 package mobi.giza.compose.bunker
 
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.room3.Room
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
+import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
 import com.vitorpamplona.quartz.nip01Core.relay.client.EmptyNostrClient
 import com.vitorpamplona.quartz.nip01Core.relay.client.INostrClient
@@ -24,8 +26,13 @@ import com.vitorpamplona.quartz.nip46RemoteSigner.NostrConnectURI
 import com.vitorpamplona.quartz.nip46RemoteSigner.server.BunkerRequestProcessor
 import fr.acinq.bitcoin.ByteVector32
 import fr.acinq.bitcoin.PrivateKey
+import fr.acinq.bitcoin.XonlyPublicKey
 import fr.acinq.bitcoin.crypto.frost.Frost
 import fr.acinq.bitcoin.crypto.frost.KeyMaterial
+import fr.acinq.phoenix.utils.preferences.InternalPrefs
+import fr.acinq.phoenix.utils.preferences.UserPrefs
+import java.io.File
+import kotlin.io.path.createTempDirectory
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -42,6 +49,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
@@ -61,6 +69,8 @@ import mobi.giza.compose.database.model.types.DkgRitualStage
 import mobi.giza.compose.database.model.types.FrostSigningStage
 import mobi.giza.compose.database.repository.DatabaseFrostSigningRepository
 import mobi.giza.compose.extensions.toHex
+import mobi.giza.compose.identity.Identity
+import mobi.giza.compose.identity.toWalletId
 import mobi.giza.compose.managers.FrostSigningManager
 import mobi.giza.compose.managers.SharedKeyDerivation
 import mobi.giza.compose.nostr.dkg.DkgRitualEvents
@@ -68,7 +78,7 @@ import mobi.giza.compose.nostr.frost.FrostSigningEvents
 import mobi.giza.compose.nostr.frost.GroupKeyStateEvent
 import mobi.giza.compose.repository.ChatRepository
 import mobi.giza.compose.repository.FrostSigningRepository
-import com.vitorpamplona.quartz.nip01Core.core.toHexKey
+import okio.Path.Companion.toPath
 
 class GroupBunkerNostrConnectJvmTest {
     private val keyMaterial: KeyMaterial = Frost.trustedDealerKeygen(
@@ -98,6 +108,25 @@ class GroupBunkerNostrConnectJvmTest {
         NostrConnectDeepLinks.currentPending?.let(NostrConnectDeepLinks::consumed)
         openDbs.forEach { runCatching { it.close() } }
         openDbs.clear()
+        prefsDirs.forEach { it.deleteRecursively() }
+        prefsDirs.clear()
+    }
+
+    private val prefsDirs = mutableListOf<File>()
+
+    /**
+     * A signing repository reading as [device]'s profile, which is what the app's reads as: its
+     * active identity (docs/two-profiles-in-one-group.md, D3). Without one it reads no rows.
+     */
+    private fun frostRepository(device: Device, scope: CoroutineScope): DatabaseFrostSigningRepository {
+        val prefsDir = createTempDirectory("group-bunker-prefs").toFile().also { prefsDirs += it }
+        val identity = Identity.readOnly(
+            id = XonlyPublicKey(ByteVector32(device.publicKey)).toWalletId(),
+            nostrPublicKey = device.publicKey,
+            userPrefs = UserPrefs(PreferenceDataStoreFactory.createWithPath { prefsDir.resolve("u.preferences_pb").path.toPath() }),
+            internalPrefs = InternalPrefs(PreferenceDataStoreFactory.createWithPath { prefsDir.resolve("i.preferences_pb").path.toPath() }),
+        )
+        return DatabaseFrostSigningRepository(device.db, scope, MutableStateFlow<Identity?>(identity))
     }
 
     private data class Device(
@@ -105,7 +134,10 @@ class GroupBunkerNostrConnectJvmTest {
         val db: GizaDatabase,
         val room: LocalChatRoom,
         val seenPayloadIds: MutableSet<String> = mutableSetOf(),
-    )
+    ) {
+        /** The profile on this device: whose session and ceremony rows it holds. */
+        val publicKey: HexKey get() = owner
+    }
 
     private suspend fun createDevice(owner: HexKey): Device {
         val db = getRoomDatabase(Room.inMemoryDatabaseBuilder<GizaDatabase>()).also { openDbs += it }
@@ -151,6 +183,7 @@ class GroupBunkerNostrConnectJvmTest {
             db.dkgSessionDao().upsert(
                 DkgParticipantMessage(
                     sessionId = ceremonyId,
+                    userPublicKey = owner,
                     participantPublicKey = member,
                     kind = DkgRitualEvents.HOST_KEY,
                     payload = hostKeys[i],
@@ -314,7 +347,7 @@ class GroupBunkerNostrConnectJvmTest {
     fun `connectNostrConnect with secret completes 2-of-3 FROST signing and refuses ECDH`() = runBlocking {
         val aliceDev = createDevice(alice)
         val bobDev = createDevice(bob)
-        val aliceFrost = DatabaseFrostSigningRepository(aliceDev.db, this)
+        val aliceFrost = frostRepository(aliceDev, this)
         val chatRepo = object : ChatRepository by ChatRepository.NO_OP_CHAT_REPOSITORY {
             override suspend fun getChatRoomByIdentifier(id: HexKey): LocalChatRoom? =
                 aliceDev.room.takeIf { id == groupSigningPubKey }
@@ -405,9 +438,9 @@ class GroupBunkerNostrConnectJvmTest {
                     .single()
             }
             pumpFrostPayloads(aliceDev, bobDev)
-            assertNotNull(bobDev.db.frostSigningSessionDao().getSessionById(sessionId))
-            FrostSigningManager.approve(aliceDev.db, aliceDev.room, sessionId)
-            FrostSigningManager.approve(bobDev.db, bobDev.room, sessionId)
+            assertNotNull(bobDev.db.frostSigningSessionDao().getSessionById(sessionId, bobDev.publicKey))
+            FrostSigningManager.approve(aliceDev.db, aliceDev.room, sessionId, aliceDev.publicKey)
+            FrostSigningManager.approve(bobDev.db, bobDev.room, sessionId, bobDev.publicKey)
             pumpFrostPayloads(aliceDev, bobDev)
 
             val (signEvent, _) = withTimeout(10.seconds) { client.published.receive() }
@@ -426,7 +459,7 @@ class GroupBunkerNostrConnectJvmTest {
     @Test
     fun `connectNostrConnect without secret echoes ack per Amber fallback`() = runBlocking {
         val aliceDev = createDevice(alice)
-        val aliceFrost = DatabaseFrostSigningRepository(aliceDev.db, this)
+        val aliceFrost = frostRepository(aliceDev, this)
         val chatRepo = object : ChatRepository by ChatRepository.NO_OP_CHAT_REPOSITORY {
             override suspend fun getChatRoomByIdentifier(id: HexKey): LocalChatRoom? =
                 aliceDev.room.takeIf { id == groupSigningPubKey }
@@ -463,7 +496,7 @@ class GroupBunkerNostrConnectJvmTest {
     @Test
     fun `dynamic relay union merges client relays while preserving transport key and existing bunker client`() = runBlocking {
         val aliceDev = createDevice(alice)
-        val aliceFrost = DatabaseFrostSigningRepository(aliceDev.db, this)
+        val aliceFrost = frostRepository(aliceDev, this)
         val chatRepo = object : ChatRepository by ChatRepository.NO_OP_CHAT_REPOSITORY {
             override suspend fun getChatRoomByIdentifier(id: HexKey): LocalChatRoom? =
                 aliceDev.room.takeIf { id == groupSigningPubKey }
@@ -542,7 +575,7 @@ class GroupBunkerNostrConnectJvmTest {
     @Test
     fun `publish failure rolls back new pairing and stops freshly started empty bunker`() = runBlocking {
         val aliceDev = createDevice(alice)
-        val aliceFrost = DatabaseFrostSigningRepository(aliceDev.db, this)
+        val aliceFrost = frostRepository(aliceDev, this)
         val chatRepo = object : ChatRepository by ChatRepository.NO_OP_CHAT_REPOSITORY {
             override suspend fun getChatRoomByIdentifier(id: HexKey): LocalChatRoom? =
                 aliceDev.room.takeIf { id == groupSigningPubKey }
@@ -711,7 +744,7 @@ class GroupBunkerNostrConnectJvmTest {
     @Test
     fun `enforces max 8 paired clients across bunker and nostrconnect pairings`() = runBlocking {
         val aliceDev = createDevice(alice)
-        val aliceFrost = DatabaseFrostSigningRepository(aliceDev.db, this)
+        val aliceFrost = frostRepository(aliceDev, this)
         val chatRepo = object : ChatRepository by ChatRepository.NO_OP_CHAT_REPOSITORY {
             override suspend fun getChatRoomByIdentifier(id: HexKey): LocalChatRoom? =
                 aliceDev.room.takeIf { id == groupSigningPubKey }

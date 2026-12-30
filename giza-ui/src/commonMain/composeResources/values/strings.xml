@@ -1370,6 +1370,10 @@
     <string name="message_info_explanation">Sent means a relay has it. Delivered means their device sent a receipt, or they replied or reacted to it. A message can arrive without %1$s being able to tell.</string>
     <string name="message_info_no_recipients">%1$s didn't record who this message was for. It was sent before %1$s kept track.</string>
     <string name="message_info_recipients">Recipients</string>
+    <!-- When a message was sent, and when it reached this device if that was later (docs/message-timestamps.md, Phase 4). -->
+    <string name="message_info_when">When</string>
+    <string name="message_info_sent_at">Sent %1$s</string>
+    <string name="message_info_received_at">Received %1$s</string>
     <string name="recipient_replied">Replied</string>
     <string name="recipient_reacted">Reacted</string>
     <string name="recipient_sent_receipt">Received it</string>
