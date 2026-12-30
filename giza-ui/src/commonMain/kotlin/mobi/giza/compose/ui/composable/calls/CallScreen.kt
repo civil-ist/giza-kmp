@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilledTonalIconToggleButton
 import androidx.compose.material3.Icon
@@ -60,6 +61,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import mobi.giza.compose.calls.AudioRoute
 import mobi.giza.compose.calls.CallOption
+import mobi.giza.compose.calls.CallPresenceStore
 import mobi.giza.compose.calls.CallState
 import mobi.giza.compose.calls.CallTarget
 import mobi.giza.compose.calls.CallTargets
@@ -85,6 +87,8 @@ import mobi.giza.compose.resources.call_ended
 import mobi.giza.compose.resources.call_group_notice_body
 import mobi.giza.compose.resources.call_group_notice_title
 import mobi.giza.compose.resources.call_hang_up
+import mobi.giza.compose.resources.call_in_progress
+import mobi.giza.compose.resources.call_in_progress_count
 import mobi.giza.compose.resources.call_incoming
 import mobi.giza.compose.resources.call_incoming_group
 import mobi.giza.compose.resources.call_join
@@ -110,6 +114,7 @@ import mobi.giza.compose.resources.call_start
 import mobi.giza.compose.resources.call_start_group
 import mobi.giza.compose.resources.call_unreachable
 import mobi.giza.compose.resources.cancel
+import mobi.giza.compose.ui.composable.widgets.Decorative
 import mobi.giza.compose.ui.composable.widgets.profile.ProfileAvatar
 import mobi.giza.compose.ui.composable.widgets.rememberNotifier
 import mobi.giza.compose.ui.platform.callAudioRoutesAvailable
@@ -245,6 +250,47 @@ fun CallButton(calls: Calls, room: LocalChatRoom) {
                 start(CallTarget.Group(option.roomId, chosen, option.members))
             },
         )
+    }
+}
+
+/**
+ * A Marmot group's call that is going on without this person (docs/p2p-group-calls.md, Phase 7):
+ * who said they are in it, and Join, which offers to each of them. Nothing while a call is under
+ * way here, or in a room that is not a Marmot group.
+ */
+@Composable
+fun CallInProgressBanner(calls: Calls, room: LocalChatRoom, modifier: Modifier = Modifier) {
+    val available by calls.available.collectAsState()
+    val state by calls.state.collectAsState()
+    if (!available || room.chatRoom.mlsGroupState == null || state is CallState.Active) return
+    val me = room.chatRoom.userPublicKey
+    val ongoing by remember(room.chatRoom.id, me) { CallPresenceStore.shared.ongoing(room.chatRoom.id, me) }.collectAsState(initial = null)
+    val members = remember(room) { CallTargets.membersOf(room) } ?: return
+    // Only members still in the room count: a word from someone since removed joins nobody (G5).
+    val current = ongoing?.let { found -> found.copy(present = found.present.filter { it in members }) }?.takeIf { it.present.isNotEmpty() } ?: return
+    val scope = rememberCoroutineScope()
+    val notify = rememberNotifier(scope)
+    val couldNotJoin = stringResource(Res.string.call_could_not_start)
+    val gate = rememberCallGate(calls, group = true)
+    Surface(modifier = modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.secondaryContainer) {
+        Row(
+            modifier = Modifier.padding(horizontal = MaterialTheme.spacing.screenMargin, vertical = MaterialTheme.spacing.relatedGap),
+            horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.itemGap),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Default.Call, contentDescription = Decorative, tint = MaterialTheme.colorScheme.onSecondaryContainer)
+            Column(modifier = Modifier.weight(1f)) {
+                Text(stringResource(Res.string.call_in_progress), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSecondaryContainer)
+                Text(
+                    stringResource(Res.string.call_in_progress_count, current.present.size),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+            }
+            FilledTonalButton(onClick = { gate { scope.launch { if (!calls.joinCall(current, members)) notify(couldNotJoin) } } }) {
+                Text(stringResource(Res.string.call_join))
+            }
+        }
     }
 }
 

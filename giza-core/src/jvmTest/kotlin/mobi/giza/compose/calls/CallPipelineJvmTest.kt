@@ -191,4 +191,29 @@ class CallPipelineJvmTest {
         }
         assertEquals(0, bobDesktop.openLegs)
     }
+
+    @Test
+    fun `a member who was not rung joins a call already going, and the mesh reaches them (Phase 7)`() = runTest {
+        val room = CallRoom("room-late", setOf(alice.pubKey, bob.pubKey, carol.pubKey))
+        val alicePhone = Device(this, alice, room)
+        val bobPhone = Device(this, bob, room)
+        val carolPhone = Device(this, carol, room)
+
+        alicePhone.manager.startCall(CallTarget.Group(room.roomId, setOf(bob.pubKey), room.members - alice.pubKey))
+        runCurrent()
+        bobPhone.manager.accept()
+        runCurrent()
+        val callId = (alicePhone.state as CallState.Active).callId
+        assertEquals(CallState.Idle, carolPhone.state, "carol was not rung")
+
+        assertTrue(carolPhone.manager.joinCall(callId, room.roomId, listOf(alice.pubKey, bob.pubKey), room.members))
+        runCurrent()
+        listOf(alicePhone, bobPhone, carolPhone).forEach { it.connectAll() }
+        runCurrent()
+        for (device in listOf(alicePhone, bobPhone, carolPhone)) {
+            val connected = assertIs<CallState.Connected>(device.state)
+            assertEquals(2, connected.participants.values.count { it == ParticipantState.CONNECTED })
+            assertEquals(2, device.openLegs)
+        }
+    }
 }

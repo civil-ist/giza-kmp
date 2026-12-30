@@ -652,6 +652,14 @@ fun ChatRoomMessagingScreen(
                             } else {
                                 renderMainChannel(Modifier.readableContent().fillMaxSize())
                             }
+                            // A group's call going on without this person, to join (docs/p2p-group-calls.md, Phase 7).
+                            if (calls != null) {
+                                mobi.giza.compose.ui.composable.calls.CallInProgressBanner(
+                                    calls,
+                                    chatRoomDetailUIState.localChatRoom,
+                                    Modifier.align(Alignment.TopCenter),
+                                )
+                            }
                         }
                         }
                     }

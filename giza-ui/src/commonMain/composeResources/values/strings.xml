@@ -1651,6 +1651,8 @@
     <string name="call_join">Join</string>
     <string name="call_start">Start a voice call</string>
     <string name="call_start_group">Start a group call</string>
+    <string name="call_in_progress">Call in progress</string>
+    <string name="call_in_progress_count">%1$d in the call</string>
     <string name="call_others_invited">%1$d others invited</string>
     <string name="call_add_person">Add to the call</string>
     <string name="call_add_person_none">Everyone in the group is already in the call</string>

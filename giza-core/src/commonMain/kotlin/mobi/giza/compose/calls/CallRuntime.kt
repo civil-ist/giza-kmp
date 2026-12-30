@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import mobi.giza.compose.identity.Identity
+import mobi.giza.compose.nostr.call.CallPresence
 import mobi.giza.compose.nostr.call.CallSignal
 import mobi.giza.compose.nostr.call.CallSignalInbox
 import mobi.giza.compose.nostr.call.CallSignalReceiver
@@ -39,6 +40,12 @@ interface Calls {
 
     /** Rings a member of the room into the group call under way (G1, inviting). */
     suspend fun invite(peer: HexKey): Boolean
+
+    /**
+     * Joins the group call going on in a room, that [ongoing]'s people said they are in
+     * (docs/p2p-group-calls.md, Phase 7). [roomMembers] is everyone in the room.
+     */
+    suspend fun joinCall(ongoing: CallPresenceStore.Ongoing, roomMembers: Set<HexKey>): Boolean
 
     /** How loud each connected person is now, from 0 to 1, for the speaking ring (G7). */
     suspend fun audioLevels(): Map<HexKey, Double>
@@ -82,6 +89,7 @@ class CallRuntime(
     private val history: suspend () -> Boolean = { false },
     private val groupNoticeSeen: suspend (me: HexKey) -> Boolean = { false },
     private val markGroupNoticeSeen: suspend (me: HexKey) -> Unit = {},
+    private val announce: suspend (me: HexKey, roomId: String, notice: CallPresence.Notice) -> Unit = { _, _, _ -> },
     private val now: () -> Long = { Clock.System.now().epochSeconds },
     private val membership: Flow<MembershipChange> = MembershipFence.shared.changes,
 ) : Calls {
@@ -150,6 +158,8 @@ class CallRuntime(
             _available.value = true
             coroutineScope {
                 launch { CallSignalInbox.forwardTo(receiver) }
+                // A Marmot group hears who is in its call, so a member not rung can join (Phase 7).
+                launch { CallPresenceAnnouncer { roomId, notice -> announce(me, roomId, notice) }.follow(started.state) }
                 launch {
                     membership.collect { change ->
                         when (change) {
@@ -184,6 +194,9 @@ class CallRuntime(
     override suspend fun startCall(target: CallTarget): Boolean = manager?.startCall(target, CallType.VOICE) ?: false
 
     override suspend fun invite(peer: HexKey): Boolean = manager?.invite(peer) ?: false
+
+    override suspend fun joinCall(ongoing: CallPresenceStore.Ongoing, roomMembers: Set<HexKey>): Boolean =
+        manager?.joinCall(ongoing.callId, ongoing.roomId, ongoing.present, roomMembers) ?: false
 
     override suspend fun audioLevels(): Map<HexKey, Double> = manager?.audioLevels() ?: emptyMap()
 

@@ -459,6 +459,8 @@ class GizaRuntime(
             // Everyone in a group call sees the address, once per identity (docs/p2p-group-calls.md, G9).
             groupNoticeSeen = { me -> callSettings.get(me).groupNoticeSeen },
             markGroupNoticeSeen = { me -> callSettings.setGroupNoticeSeen(me) },
+            // Who is in a Marmot group's call, said to the group (docs/p2p-group-calls.md, Phase 7).
+            announce = { me, roomId, notice -> announceCallPresence(me, roomId, notice) },
         )
     }
 
@@ -479,6 +481,40 @@ class GizaRuntime(
      */
     suspend fun callTitle(call: mobi.giza.compose.calls.CallState.Active): mobi.giza.compose.calls.CallTitle =
         mobi.giza.compose.calls.CallTitles.of(call, roomTitle = ::roomTitle, nameOf = ::callerName)
+
+    /**
+     * Queues [notice] into [roomId] as an application message, for the notary to send, when the
+     * room is a Marmot group this identity is still in; anywhere else it goes nowhere, since in a
+     * NIP-17 room it would be a written message to everyone (docs/p2p-group-calls.md, Phase 7).
+     */
+    private suspend fun announceCallPresence(me: String, roomId: String, notice: mobi.giza.compose.nostr.call.CallPresence.Notice) {
+        val database = auxDatabaseManager.auxDatabase
+        val room = database.chatRoomDao().findChatRoomById(roomId) ?: return
+        if (room.chatRoom.mlsGroupState == null || room.chatRoom.leftGroupAt != null) return
+        if (!room.chatRoom.userPublicKey.equals(me, ignoreCase = true)) return
+        val tags = mobi.giza.compose.nostr.call.CallPresence.tagsFor(notice)
+        val kind = mobi.giza.compose.nostr.call.CallPresence.KIND
+        var createdAt = kotlin.time.Clock.System.now().epochSeconds
+        repeat(4) {
+            val id = com.vitorpamplona.quartz.nip01Core.crypto.EventHasher.hashId(me, createdAt, kind, tags, "")
+            if (database.marmotInnerEventDao().getById(id) == null) {
+                database.marmotInnerEventDao().upsert(
+                    mobi.giza.compose.database.model.MarmotInnerEvent(
+                        id = id,
+                        publicKey = me,
+                        marmotGroupEventId = null,
+                        tags = tags,
+                        content = "",
+                        chatRoomId = roomId,
+                        kind = kind,
+                        createdAt = kotlin.time.Instant.fromEpochSeconds(createdAt),
+                    ),
+                )
+                return
+            }
+            createdAt += 1
+        }
+    }
 
     /**
      * Who of [roomId] may be rung into its group call, with their names: its members but the

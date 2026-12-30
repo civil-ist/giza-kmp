@@ -181,37 +181,72 @@ class CallManager(
                     group.roomMembers += (target.roomMembers + target.invitees).map { it.lowercase() }.filter { it != self }
                 }
             }
-            if (started.status.isEmpty() || started.status.size > CallRooms.MAX_MESH - 1) return false
-            started.status.keys.forEach { started.legs[it] = Leg(it, weOffered = true) }
-            call = started
-            val offers = mutableListOf<Pair<HexKey, String>>()
-            try {
-                val servers = iceServers()
-                for (leg in started.legs.values) {
-                    val rtc = engine.createPeer(servers, listenerFor(callId, leg.peer))
-                    leg.rtc = rtc
-                    offers += leg.peer to rtc.createOffer()
-                    leg.awaitingAnswer = true
-                }
-            } catch (e: CancellationException) {
-                started.legs.values.forEach { it.rtc?.close() }
-                engine.dispose()
-                call = null
-                throw e
-            } catch (e: Throwable) {
-                logger.w(throwable = e) { "could not start a call" }
-                end(EndReason.ERROR)
-                return false
-            }
-            applyBitrateLocked(started)
-            publishStateLocked()
-            offers.map { (peer, sdp) ->
-                armTimer(legTimer(peer), callId, ringTimeout) { onLegRingTimeoutLocked(callId, peer) }
-                OutgoingCallSignal(CallSignal.Type.OFFER, callId, started.recipients(), setOf(peer), sdp, callType, started.roomHint, started.groupRoomId)
-            }
+            placeLocked(started) ?: return false
         }
         out.forEach { offer -> publish(offer) { delivered -> if (!delivered) failOffer(offer.callId, offer.wrapTo.single()) } }
         return true
+    }
+
+    /**
+     * Joins the group call [callId] in [roomId] that [present] said they are in
+     * (docs/p2p-group-calls.md, Phase 7): an offer to each of them, which each lets in as a member
+     * of the call's room (G5). A call this person declined or left may be joined again. False when
+     * a call is already under way here, nobody is left to join, or the engine refused.
+     */
+    suspend fun joinCall(
+        callId: String,
+        roomId: String,
+        present: Collection<HexKey>,
+        roomMembers: Collection<HexKey>,
+        callType: CallType = CallType.VOICE,
+    ): Boolean {
+        val out = mutex.withLock {
+            if (!isFreeLocked() || !CallSignals.isValidCallId(callId)) return false
+            val peers = present.map { it.lowercase() }.filter { it != self }.distinct().take(CallRooms.MAX_MESH - 1)
+            if (peers.isEmpty()) return false
+            completedCallIds.removeAll { it == callId || it.startsWith("$callId/") }
+            val joining = Call(callId, callType, peers.first(), true, now(), roomId, group = true)
+            peers.forEach { joining.status[it] = ParticipantState.RINGING }
+            joining.roomMembers += (roomMembers + peers).map { it.lowercase() }.filter { it != self }
+            placeLocked(joining) ?: return false
+        }
+        out.forEach { offer -> publish(offer) { delivered -> if (!delivered) failOffer(offer.callId, offer.wrapTo.single()) } }
+        return true
+    }
+
+    /**
+     * Makes [placed] the call, with a leg and an offer to each person in its status: the offers
+     * to publish, or null when it holds too few or too many people or the engine refused.
+     */
+    private suspend fun placeLocked(placed: Call): List<OutgoingCallSignal>? {
+        if (placed.status.isEmpty() || placed.status.size > CallRooms.MAX_MESH - 1) return null
+        placed.status.keys.forEach { placed.legs[it] = Leg(it, weOffered = true) }
+        call = placed
+        val offers = mutableListOf<Pair<HexKey, String>>()
+        try {
+            val servers = iceServers()
+            for (leg in placed.legs.values) {
+                val rtc = engine.createPeer(servers, listenerFor(placed.callId, leg.peer))
+                leg.rtc = rtc
+                offers += leg.peer to rtc.createOffer()
+                leg.awaitingAnswer = true
+            }
+        } catch (e: CancellationException) {
+            placed.legs.values.forEach { it.rtc?.close() }
+            engine.dispose()
+            call = null
+            throw e
+        } catch (e: Throwable) {
+            logger.w(throwable = e) { "could not start a call" }
+            end(EndReason.ERROR)
+            return null
+        }
+        applyBitrateLocked(placed)
+        publishStateLocked()
+        return offers.map { (peer, sdp) ->
+            armTimer(legTimer(peer), placed.callId, ringTimeout) { onLegRingTimeoutLocked(placed.callId, peer) }
+            OutgoingCallSignal(CallSignal.Type.OFFER, placed.callId, placed.recipients(), setOf(peer), sdp, placed.callType, placed.roomHint, placed.groupRoomId)
+        }
     }
 
     /**

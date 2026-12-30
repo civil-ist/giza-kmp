@@ -1912,6 +1912,18 @@ data class ChatMessage(
                 // and never a line (docs/delivery-receipts.md, R7).
                 mobi.giza.compose.nostr.DeliveryReceipt.KIND -> null
 
+                // A member saying they joined or left the group's call (docs/p2p-group-calls.md,
+                // Phase 7): recorded for the room's "call in progress", never a line. Only one the
+                // group delivered, in the name of the member who sent it.
+                mobi.giza.compose.nostr.call.CallPresence.KIND -> {
+                    if (marmotGroupEventId != null && event.pubKey.equals(authenticatedSender, ignoreCase = true)) {
+                        mobi.giza.compose.nostr.call.CallPresence.parse(event.tags)?.let { notice ->
+                            mobi.giza.compose.calls.CallPresenceStore.shared.record(groupId, authenticatedSender, notice, event.createdAt)
+                        }
+                    }
+                    null
+                }
+
                 // A member's reaction to a message, and NIP-09 reaction retractions.
                 // DeliveryEvidence has already recorded the reaction citation before this runs.
                 com.vitorpamplona.quartz.nip25Reactions.ReactionEvent.KIND -> {

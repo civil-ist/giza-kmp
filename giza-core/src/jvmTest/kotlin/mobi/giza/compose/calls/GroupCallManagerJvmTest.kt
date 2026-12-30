@@ -504,4 +504,49 @@ class GroupCallManagerJvmTest {
         h.engine.last.level = 0.9
         assertEquals(mapOf(caller to 0.4), h.manager.audioLevels())
     }
+
+    // ---- Phase 7: joining a call already going ------------------------------------------------
+
+    @Test
+    fun `joining a call offers to each person in it, naming them, and a call this person declined may be joined`() = runTest {
+        val h = harness()
+        ringing(h)
+        h.manager.reject()
+        advanceTimeBy(CallManager.ENDED_DISPLAY + 1.seconds)
+        runCurrent()
+        h.sent.clear()
+        assertTrue(h.manager.joinCall(callId, roomId, listOf(caller, higher), room.members))
+        runCurrent()
+        val offers = h.sentOf(CallSignal.Type.OFFER)
+        assertEquals(setOf(setOf(caller), setOf(higher)), offers.map { it.wrapTo }.toSet())
+        offers.forEach {
+            assertEquals(callId, it.callId)
+            assertEquals(setOf(caller, higher), it.recipients)
+            assertEquals(CallRooms.hintOf(roomId), it.roomHint)
+        }
+        assertIs<CallState.Offering>(h.state)
+        h.manager.onSignal(signal(CallSignal.Type.ANSWER, from = higher, to = setOf(me, caller), content = "a"))
+        assertEquals(ParticipantState.CONNECTING, h.participants[higher])
+    }
+
+    @Test
+    fun `someone in the call lets in a member of the room who joins, and answers without ringing`() = runTest {
+        val h = harness()
+        h.manager.onSignal(signal(CallSignal.Type.OFFER, to = setOf(me), content = "caller-offer"), room)
+        h.manager.accept()
+        runCurrent()
+        assertFalse(lower in h.participants)
+        h.manager.onSignal(signal(CallSignal.Type.OFFER, from = lower, to = setOf(me, caller), content = "joiner-offer"))
+        runCurrent()
+        assertEquals(setOf(lower), h.sentOf(CallSignal.Type.ANSWER).last().wrapTo)
+        assertEquals(ParticipantState.CONNECTING, h.participants[lower])
+    }
+
+    @Test
+    fun `joining is refused while a call is under way, or with nobody to join`() = runTest {
+        val h = harness()
+        assertFalse(h.manager.joinCall(callId, roomId, listOf(me), room.members))
+        joined(h)
+        assertFalse(h.manager.joinCall("22222222-0000-0000-0000-000000000000", roomId, listOf(lower), room.members))
+    }
 }
