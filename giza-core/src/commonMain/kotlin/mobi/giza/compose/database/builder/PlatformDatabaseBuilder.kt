@@ -12,6 +12,7 @@ import mobi.giza.compose.database.migrations.MIGRATION_26_27
 import mobi.giza.compose.database.migrations.MIGRATION_32_33
 import mobi.giza.compose.database.migrations.MIGRATION_35_36
 import mobi.giza.compose.database.migrations.MIGRATION_71_72
+import mobi.giza.compose.database.migrations.MIGRATION_75_76
 import mobi.giza.compose.security.DatabaseSecretKeySource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
@@ -56,7 +57,7 @@ fun getRoomDatabase(
         // wallet's own messages left, and 35->36 drops the wallets' tables,
         // columns, chat lines and signing sessions. 71->72 only changes shape, but
         // from whichever unshipped v71 a development install is at, so it checks first.
-        .addMigrations(MIGRATION_3_4, MIGRATION_9_10, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_26_27, MIGRATION_32_33, MIGRATION_35_36, MIGRATION_71_72)
+        .addMigrations(MIGRATION_3_4, MIGRATION_9_10, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_26_27, MIGRATION_32_33, MIGRATION_35_36, MIGRATION_71_72, MIGRATION_75_76)
         .addCallback(
             object : RoomDatabase.Callback() {
                 override suspend fun onOpen(connection: SQLiteConnection) {

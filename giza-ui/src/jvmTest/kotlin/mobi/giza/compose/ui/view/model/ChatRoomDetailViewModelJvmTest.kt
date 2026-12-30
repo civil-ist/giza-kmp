@@ -18,6 +18,7 @@ import kotlinx.coroutines.withTimeout
 import kotlin.time.Instant
 import mobi.giza.compose.database.model.ChatRoom
 import mobi.giza.compose.database.model.GroupKeyState
+import mobi.giza.compose.database.model.intermdiate.LocalGroupKeyState
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.repository.ChatRepository
 import mobi.giza.compose.repository.NostrRepository
@@ -97,7 +98,7 @@ class ChatRoomDetailViewModelJvmTest {
         suspend fun loadWith(canSignLocally: Boolean): ChatRoomDetailUIState.Loaded {
             val repository = object : ChatRepository by ChatRepository.NO_OP_CHAT_REPOSITORY {
                 override suspend fun getChatRoomByIdentifier(id: String): LocalChatRoom = marmotRoom
-                override suspend fun groupKeyState(chatRoomId: String): GroupKeyState = keyState
+                override suspend fun groupKeyState(chatRoomId: String): LocalGroupKeyState = LocalGroupKeyState(keyState)
                 override suspend fun canSign(chatRoomId: String): Boolean = canSignLocally
             }
             val vm = viewModel(repository)

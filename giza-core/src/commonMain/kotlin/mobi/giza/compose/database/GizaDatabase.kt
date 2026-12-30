@@ -149,6 +149,7 @@ import mobi.giza.compose.database.model.GiftWrapMessage
 import mobi.giza.compose.database.model.GiftWrapPayload
 import mobi.giza.compose.database.model.GiftWrapSeal
 import mobi.giza.compose.database.model.GroupKeyState
+import mobi.giza.compose.database.model.GroupKeyStateParent
 import mobi.giza.compose.database.model.KeyShareGeneration
 import mobi.giza.compose.database.model.KeyShareMember
 import mobi.giza.compose.database.model.LegacyImportRecord
@@ -432,6 +433,7 @@ internal class LinkPreviewDispatchRegistry {
         GroupInboxPublication::class,
         GroupInboxWrap::class,
         GroupKeyState::class,
+        GroupKeyStateParent::class,
         GroupSignedEvent::class,
         InboxKey::class,
         InboxKeyCeremony::class,
@@ -483,7 +485,7 @@ internal class LinkPreviewDispatchRegistry {
         UnsignedNostrEvent::class,
         Zap::class
     ],
-    version = 75,
+    version = 76,
     autoMigrations = [
         // v2 only adds the DkgSession/DkgParticipantMessage tables, so Room can
         // generate the migration itself — nothing existing changes shape.
@@ -876,6 +878,10 @@ internal class LinkPreviewDispatchRegistry {
         // v75 adds the indexes the chat list, a transcript and ingestion read through
         // (docs/android-performance.md, Phase 1.2). Indexes only: no table changes shape.
         AutoMigration(from = 74, to = 75),
+        // v76 is MIGRATION_75_76, manual: a room's parentage moves off two GroupKeyState columns
+        // onto `GroupKeyStateParent`, so a key state can name every parent it was signed with
+        // (docs/giza-library.md, 9a). It copies before it drops, which no AutoMigration can
+        // express, and drops `ChatRoom.parentChatRoomId`, a cache of one parent of several.
     ]
 )
 @OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
