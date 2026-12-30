@@ -19,6 +19,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import mobi.giza.compose.managers.Quorum
 import mobi.giza.compose.identity.Identity
+import mobi.giza.compose.managers.CeremonyLeadership
 import mobi.giza.compose.managers.ChillDkgRitualManager
 import mobi.giza.compose.repository.ChatRepository
 import mobi.giza.compose.repository.DkgRepository
@@ -86,6 +87,15 @@ class CreateSharedKeyViewModel(
 
             if (!ChillDkgRitualManager.canRunRitual(localChatRoom)) {
                 uiState = CreateSharedKeyUIState.Refused(Reason.TOO_FEW_MEMBERS)
+                return@launch
+            }
+
+            val leadership = dkgRepository.ceremonyLeadership(activeUserPublicKey)
+            if (leadership is CeremonyLeadership.Passive) {
+                uiState = CreateSharedKeyUIState.Refused(
+                    reason = Reason.HANDLED_ON_OTHER_DEVICE,
+                    leaderLabel = leadership.leaderLabel,
+                )
                 return@launch
             }
 

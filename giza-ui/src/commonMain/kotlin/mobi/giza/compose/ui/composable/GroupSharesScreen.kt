@@ -55,6 +55,8 @@ import mobi.giza.compose.resources.abandon_rotation_question
 import mobi.giza.compose.resources.approve
 import mobi.giza.compose.resources.ask_the_group_to_sign_the_new_shares
 import mobi.giza.compose.resources.ask_to_be_brought_back
+import mobi.giza.compose.resources.ceremony_handled_on_another_device
+import mobi.giza.compose.resources.ceremony_handled_on_device
 import mobi.giza.compose.resources.group_shares_title
 import mobi.giza.compose.resources.key_state_requested
 import mobi.giza.compose.resources.not_now
@@ -94,6 +96,8 @@ import mobi.giza.compose.resources.share_standing_stale
 import mobi.giza.compose.resources.share_standing_you
 import mobi.giza.compose.resources.shares
 import mobi.giza.compose.resources.shares_action_sent
+import mobi.giza.compose.resources.shares_handled_on_another_device
+import mobi.giza.compose.resources.shares_handled_on_device
 import mobi.giza.compose.resources.shares_rotation_caveat
 import mobi.giza.compose.resources.waiting_on_s_since_s
 import mobi.giza.compose.ui.composable.navigation.routes.ProposalListRoute
@@ -309,6 +313,11 @@ fun GroupSharesScreen(
                                         item(key = "generation") {
                                             SharesGenerationCard(shares = shares)
                                         }
+                                        if (shares.isPassiveDevice) {
+                                            item(key = "passive-device-notice") {
+                                                PassiveSharesDeviceNotice(leaderLabel = shares.handledOnDeviceLabel)
+                                            }
+                                        }
                                         shares.running?.let { running ->
                                             item(key = "rotation-running") {
                                                 RotationRunningCard(
@@ -380,6 +389,11 @@ fun GroupSharesScreen(
                                 item(key = "generation") {
                                     SharesGenerationCard(shares = shares)
                                 }
+                                if (shares.isPassiveDevice) {
+                                    item(key = "passive-device-notice") {
+                                        PassiveSharesDeviceNotice(leaderLabel = shares.handledOnDeviceLabel)
+                                    }
+                                }
                                 shares.running?.let { running ->
                                     item(key = "rotation-running") {
                                         RotationRunningCard(
@@ -439,6 +453,35 @@ fun GroupSharesScreen(
     LaunchedEffect(true) {
         if (initialChatRoomDetailUIState == ChatRoomDetailUIState.Loading) {
             chatRoomDetailViewModel.initiateChatRoomDetail()
+        }
+    }
+}
+
+@Composable
+private fun PassiveSharesDeviceNotice(leaderLabel: String?) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        ),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(MaterialTheme.spacing.containerPadding),
+            verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.space50),
+        ) {
+            Text(
+                text = leaderLabel?.takeIf { it.isNotBlank() }?.let {
+                    stringResource(Res.string.ceremony_handled_on_device, it)
+                } ?: stringResource(Res.string.ceremony_handled_on_another_device),
+                style = MaterialTheme.typography.titleSmall,
+            )
+            Text(
+                text = leaderLabel?.takeIf { it.isNotBlank() }?.let {
+                    stringResource(Res.string.shares_handled_on_device, it)
+                } ?: stringResource(Res.string.shares_handled_on_another_device),
+                style = MaterialTheme.typography.bodyMedium,
+            )
         }
     }
 }
