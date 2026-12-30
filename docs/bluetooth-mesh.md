@@ -1,0 +1,832 @@
+# Nearby messaging over a Bluetooth mesh
+
+A phased plan to let Giza send and receive messages over a Bluetooth LE mesh as well as over
+relays. When two people who talk to each other are near enough, their messages travel phone to
+phone. This works with no internet, and across up to seven hops through other phones. When they
+are apart, messages go through relays as they do today. The person doesn't choose: they type, and
+the message takes every path it can.
+
+The mesh is bitchat's, the one Sonar ([hedwig-corp/bitchat-to-sonar](https://github.com/hedwig-corp/bitchat-to-sonar))
+also speaks. Giza joins it rather than starting a separate one. Its packets look like any other
+bitchat traffic, it relays other people's packets, and bitchat and Sonar phones relay Giza's.
+A person who turns it on can also talk to bitchat users who don't have Giza (D14) and join the
+public channel everyone nearby shares (D15).
+
+Written against `0c6919dc6` on 2026-12-30. **Nothing is built.** No Bluetooth code exists in the
+repository today. The only Bluetooth references are call audio routing (`AudioRoute.BLUETOOTH`).
+
+Read [delivery-receipts.md](./delivery-receipts.md) and [chat-wire.md](./chat-wire.md) before
+Phase 4. They define what "sent" and "delivered" mean, and what a message's identity is. This plan
+adds a second path for the same events and must not change either definition.
+[disappearing-messages.md](./disappearing-messages.md) explains the expiry that every carried
+event already has.
+
+## How Sonar does it
+
+Sonar is bitchat with a single shared Rust core (`sonar-core`) and thin native apps on top. Its
+mesh works like this:
+
+- **The wire is bitchat's.** Each GATT service has one characteristic (`F47B5E2D-…` /
+  `A1B2C3D4-…`). Packets have a 14-byte header (16 bytes in v2), a TTL hop budget of 7, an
+  8-byte sender id and an optional 8-byte recipient id. Announces are signed with Ed25519, and
+  anything too big for one write is sent as fragments. The codec is the `bitchat-protocol`
+  crate, whose `SPEC.md` is the best description of the wire that exists. It is pinned by
+  byte-exact vectors taken from stock bitchat iOS and Android.
+- **Identity on the mesh is separate from the Nostr key.** Each device has an X25519 Noise static
+  key and an Ed25519 signing key. Its `peerID` is `SHA-256(noiseStaticKey)[0..8]`. A Sonar device
+  also broadcasts a signed `0x53` "Sonar announce" that carries its npub in the clear. That is how
+  a Bluetooth peer and a White Noise contact become one conversation.
+- **DMs on the mesh are bitchat private messages.** They are sent inside a Noise
+  `XX_25519_ChaChaPoly_SHA256` session between the two devices, possibly relayed through others.
+  They are not Nostr events. Over the internet the same conversation travels as Marmot (MLS), or
+  as NIP-17 with bitchat's `bitchat1:` content embedding.
+- **The transport is picked per message** (`sendDmAuto`):
+  1. a live Noise link means BLE;
+  2. otherwise Marmot;
+  3. otherwise NIP-17;
+  4. otherwise an outbox, holding up to 100 messages per peer for up to 24 hours.
+
+  A GATT write that fails after the API accepted it comes back as a `MeshSendFailure`, and the
+  app resends the plaintext over the internet. The bubble's colour shows the transport.
+- **The orchestration is a deterministic engine.** `mesh_engine.rs` takes radio events and
+  returns radio commands: dial, subscribe, write, notify. Time is passed in, so no clock runs
+  inside it. This replaced per-platform state machines that each had their own zombie-link and
+  liveness bugs (Sonar's `2026-07-17-mesh-link-engine-rust-core.md`). The platform drivers keep
+  only the radio itself.
+
+Two things from upstream bitchat matter as well. Its `nostrCarrier` packet (`0x28`) already
+carries a complete signed Nostr event over the mesh, and its `GatewayService` publishes such
+events to relays on behalf of phones with no internet. Both are scoped to public geohash chat,
+so Giza cannot reuse the packets. The idea transfers directly, though.
+
+## Where Giza differs, and why
+
+Sonar had to join two separate worlds: bitchat's mesh DMs and White Noise's MLS groups. Giza only
+has the second. Every message Giza sends is already a signed, end-to-end encrypted Nostr event:
+
+- a kind 1059 gift wrap for NIP-17;
+- a kind 445 group event for Marmot.
+
+Both are self-authenticating, and anyone holding the event can tell whether it has been changed.
+That makes most of Sonar's machinery unnecessary:
+
+| | Sonar | Giza (this plan) |
+|---|---|---|
+| What goes over the mesh | a bitchat private message, a separate format from the internet copy | **the same Nostr event** that goes to relays, byte for byte |
+| Receiving | a second inbox (`MessageStore`), merged with the internet transcript | the existing `saveNostrEvent`, which already drops a duplicate by event id |
+| Transport choice | one transport per message, with failure fallbacks | **every available path**; the receiver drops the duplicate |
+| Groups over the mesh | no (mesh DMs are 1:1) | yes: a kind 445 is just another event |
+| Who is nearby | npub broadcast in the clear (`0x53`) | **private discovery**: only people you already talk with can recognise you (D4); the public `0x53` is an opt-in (D13) |
+| bitchat users | folded into the person's White Noise chat by the `0x53` npub | a separate kind of conversation, opt-in, never folded into a Giza room (D14) |
+| Code | Rust core over UniFFI | Kotlin in `giza-core`, with Sonar's test vectors replayed (D9) |
+
+## Decisions
+
+### D1. Giza carries its Nostr events, not bitchat messages
+
+This decision covers Giza to Giza. D14 covers talking to bitchat users, which has to use
+bitchat's own messages.
+
+The unit on the mesh is the signed Nostr event that would otherwise go to a relay: its canonical
+JSON, exactly as it was signed. A receiving Giza checks it with `NostrEvent.fromEvent`, which
+verifies the id and the Schnorr signature, and passes it to `saveNostrEvent`. From there it
+follows the same path as an event from a relay: tombstones, gift-wrap opening, Marmot decryption,
+disappearing-message drops, delivery evidence.
+
+Consequences:
+
+- **One copy of the truth.** A message that arrives over Bluetooth and later from a relay is one
+  row, because `storeNostrEventInternal` already returns early on a known id.
+- **No new place for plaintext.** The mesh never sees a rumor, a seal or MLS plaintext. A relay
+  on the mesh sees what a Nostr relay sees, minus the event, because D3 puts it inside Noise.
+- **Groups come almost free.** Marmot application messages (kind 445) are carried like gift wraps.
+- **What does not travel in v1:** Marmot commits, proposals and Welcomes. Commits are
+  publish-before-apply (`MarmotPublishObligation`): one becomes canonical only once a relay
+  accepts it, and a Welcome must not arrive before its commit. So v1 carries only events that
+  belong to a `ChatMessage`, meaning what a person wrote, plus reactions. Protocol rounds (FROST,
+  DKG, inbox) are a later question, not this plan's.
+
+### D2. The link layer is bitchat's, exactly
+
+Giza speaks bitchat's wire as `SPEC.md` describes it:
+
+- the same GATT service and characteristic;
+- packet frame v1/v2;
+- signed announces (`0x01`), fragments (`0x20`) and TTL relaying with deduplication;
+- Noise XX handshakes (`0x10`) and transport frames (`0x11`), with the 1024-entry replay window.
+
+It relays other people's packets by TTL, as every bitchat client does. The mesh is only as useful
+as it is dense, and Giza alone would not be dense anywhere.
+
+Two compatibility rules follow from §2–§5 of the spec:
+
+- **Giza never emits a compressed frame.** Stock bitchat iOS checks a signature by
+  re-compressing the payload, so a signed frame from any encoder but Apple's zlib level 5 fails
+  there (spec §12 ★). DEFLATE only applies to payloads of 100 bytes or more with low entropy. So
+  Giza keeps its signed frames under 100 bytes and lets everything else be Noise ciphertext,
+  which never compresses. The announce stays under 100 bytes if the nickname is at most 24
+  bytes, and D4 makes the nickname short anyway. Giza still *inflates* frames it receives.
+- **Giza only pads Noise frames,** which is what the reference clients do today.
+
+### D3. Events travel inside Noise, end to end, to the recipient's device
+
+A carried event is the plaintext of a Noise transport message: `[0x47][TLV]`, where `0x47` is a
+Noise payload type Giza adds. The message goes in an ordinary directed `0x11` packet to the
+recipient's mesh peer id. bitchat Noise sessions are already end to end and relayed by TTL, so
+the frame crosses other phones, bitchat ones included, looking like any bitchat DM.
+
+The alternative would be flooding the event in a broadcast packet, as `nostrCarrier` does. That
+was rejected because a gift wrap's outer `p` tag and a kind 445's `h` tag would then be broadcast
+by radio. Anyone nearby could log *"npub X is receiving messages here, now"* or *"group G has a
+member in this room"*. That is a location leak relays never had.
+
+The TLV holds:
+
+| TLV | value |
+|---|---|
+| `0x01` | subtype: `0x01` event, `0x02` stored-ack, `0x03` tags (D4), `0x04` binding (D4) |
+| `0x02` | the event JSON (two-byte length), at most 64 KiB |
+| `0x03` | the event id being acknowledged (32 bytes) |
+
+Giza sends `0x47` only to a peer that has proven it is Giza (D4). A stock client never receives
+one. Its decoders reject an unknown Noise type, and the spec's §12 table shows bitchat-android
+dropping them. Phase 0 check 2 confirms that `0x47` is unused in both upstream registries and in
+Sonar's union registry.
+
+### D4. Who is nearby: only people who already know you can tell it is you
+
+Sonar's `0x53` puts the npub in a public broadcast, so every phone in range learns where that npub
+is. For Giza, whose groups hold shared keys and confederations, that is the wrong default. The
+plan uses three steps, all after a Noise handshake, so all encrypted and bound to the session's
+authenticated static keys:
+
+1. **Mesh identity rotates daily.** The Noise static key, the signing key, and with them the
+   `peerID`, are fresh every UTC day. A different identity is used on the next app start if the
+   person asks. The nickname in the announce is a short random label, never a display name.
+   Rotation costs Giza peers nothing, because step 2 recognises them again each day. It also
+   means bitchat's trust-on-first-use pinning cannot follow a Giza user across days. The one
+   exception is a person who turns on talking to bitchat users, whose identity then stays put
+   (D14).
+2. **Each side sends tags.** Peer A sends a padded list of 8-byte tags, one for each person or
+   group it would talk to:
+   - **Contacts** (everyone with a one-to-one NIP-17 room):
+     `HMAC-SHA256(ECDH(a, C), "giza-mesh-contact/v1" ‖ utcDay ‖ A_noiseStatic)[0..8]`
+   - **Groups** (each Marmot group A is in):
+     `HMAC-SHA256(MLS-Exporter("giza-mesh-presence", groupId, 32), utcDay ‖ A_noiseStatic)[0..8]`
+
+   B computes the same values for its own contacts and groups, using A's authenticated Noise key,
+   and looks for a match. A stranger learns nothing from the list, and its size is padded to a
+   bucket. Because A's Noise static key is in the input, a tag copied into another session never
+   matches. Lists are capped at 256 tags, most recently active first.
+3. **A match is confirmed with a binding.** On a match, each side sends a **mesh binding**: a
+   Nostr event of kind **30435**, signed by the npub. It carries tags `["noise", <A's static key
+   hex>]` and `["expiration", <end of the key's day>]`. It is never published to relays. The
+   receiver checks three things:
+   - the signature;
+   - that the key is the session's remote static key;
+   - that the npub is the contact matched, or a member of the group matched.
+
+   After that, the npub is reachable at that `peerID` until the key rotates. One npub may be bound
+   to several peers: someone with a device group has several devices.
+
+Constraints and fallbacks:
+
+- **Only the default signing identity uses the mesh.** This is the same rule as notifications
+  D6. Tags for two profiles from one radio would show anyone who knows both that they are one
+  device.
+- **Remote signers.** A profile whose key sits behind a remote signer (NIP-46, group bunker)
+  cannot compute `ECDH(a, C)` locally, so it gets group tags only. It also signs its next seven
+  days of bindings in one go, the next time the signer is reachable. *Decided: groupmates only.*
+  The Nearby screen tells such a profile that its one-to-one contacts won't see it nearby.
+- **Sonar visibility.** Announcing publicly, through Sonar's `0x53`, is a separate opt-in:
+  *anyone nearby*, against the default *people you talk with* (D13).
+
+Before step 1 there is a public signal: a one-byte Giza marker TLV (`0x47`) in the bitchat
+announce. bitchat's announce decoder skips unknown TLVs (spec §8.1). Giza only starts handshakes
+with marked peers, which spares stock phones three wasted messages each. The cost is that an
+observer learns that *some* Giza user is present, though not who. *Decided: keep the marker.*
+The alternative was a handshake with every direct neighbour, bitchat phones included.
+
+### D5. Every path at once; the mesh is an extra leg, not a replacement
+
+Sonar sends each message over one transport and falls back on failure. Giza sends each event to
+every place it can go: relays as today, through the existing `BroadcastNostrEventRequest` rows,
+untouched, **and** each bound mesh peer of each addressee. The receiver keeps the first copy that
+arrives. This removes everything Sonar needed to recover from a link dropping mid-write
+(`MeshSendFailure`, plaintext resend), because the relay leg never stopped.
+
+Cases:
+
+- **Offline, peer nearby.** The relay rows stay pending and retry as they do now. The mesh
+  delivers. When the internet comes back the relay gets the event too, the recipient's Giza drops
+  the duplicate, and the relay answers `duplicate:` to any later copy. That counts as published.
+- **Online, peer nearby.** Both legs deliver. Whichever arrives second is dropped. It costs one
+  event's airtime.
+- **Offline, peer not nearby.** The event waits in the mesh outbox (D6) and in the relay queue,
+  whichever opens first.
+
+There is no "Bluetooth only" choice in v1. *Decided:* every message also goes to relays, so a
+dropped Bluetooth link can never lose one. It can be revisited after the device runs.
+
+### D6. A mesh outbox, keyed by event and addressee
+
+A new table, `MeshHandoff(nostrEventId, recipientPubKey, state, attempts, expiresAt)`. Rows are
+written in the same transaction as the relay rows, at the two places that already know who an
+event is for:
+
+- `NostrNip17Dao.persistAndBroadcastGiftWrap`: one row for the wrap's `p` recipient. The
+  self-copy is skipped.
+- `MarmotDelivery.plan`: one row per other member of the group, for chat-message 445s only (D1).
+
+The same gates that come before relay publishing come before a handoff: `refuseLocalOnly`,
+`registerDeliveryReceiptPublish` and `registerLinkPreviewPublish`.
+
+A `MeshDispatcher` sends a row when a bound peer for its recipient is linked. A row is done when
+that peer's Giza answers with a stored-ack (`0x47`/`0x02`), and only after it has persisted the
+event, as Sonar acks only after persisting. A row expires at the event's NIP-40 expiration or
+after 24 hours, whichever comes first. 24 hours is Sonar's outbox lifetime. The sweeper deletes
+expired rows. The table holds ids and pubkeys only; the event JSON is read from `NostrEvent` when
+the row is sent.
+
+### D7. Receiving: addressed to us, from anyone linked, at a bounded rate
+
+A carried event is accepted from any linked Giza peer only if all of these hold:
+
+- it parses and verifies;
+- it is kind 1059 with a `p` tag naming the active identity, or kind 445 whose `h` tag is a
+  group the identity is in;
+- it is at most 64 KiB;
+- it has not expired;
+- the link is within its rate budget.
+
+The sender does not need to be bound. A wrap from an unbound peer is no different from a wrap a
+relay delivers, and the same checks guard both.
+
+Arrival is recorded in a new `NostrEventArrival(nostrEventId, transport, peerFingerprint?, at)`
+row. It is written **even for a duplicate**, so the screen can say "arrived over Bluetooth" when
+the relay copy got there first. This is not a `NostrEventRelay` row with a fake URL: `ble://…`
+fails `RelayUrlNormalizer` and `normalizedRelayComparisonKey`, and the sync code reads
+`NostrEventRelay` as the set of relays an event is on.
+
+The receiving Giza does not republish a carried event to relays. The sender's queue owns that.
+D10 is the deliberate exception.
+
+### D8. Delivery status gains a mesh leg, and keeps its meanings
+
+`DeliveryStatus` is computed from attempts and recipients and never stored. Mesh handoffs become
+attempts too:
+
+- A stored-ack from an addressee's device marks that recipient's leg **CONFIRMED**. A peer
+  pointed at the message, which is delivery-receipts D4's definition of delivered.
+- Mesh acceptance without an ack counts for nothing. It is the BLE equivalent of a relay that
+  never answered.
+- A copy addressed to yourself never counts (D2 there).
+
+`MessageInfoSheet` lists the mesh leg beside the relay attempts.
+
+### D9. Kotlin in `giza-core`, not Sonar's Rust core
+
+The codec, Noise and the engine are written in Kotlin in a new `mesh/` package in `giza-core`.
+There is no new Gradle module and no FFI.
+
+- **The crypto exists.** crypto-kmp 2.2.0 already provides `X25519`, `Ed25519`,
+  `ChaCha20Poly1305`, SHA-256, `Hmac` and `Hkdf` on all three targets.
+- **Sonar's crate would cost too much.** It would bring a Rust toolchain, UniFFI and a JNA
+  bridge to Android, iOS and the desktop, for about 3,000 lines of codec.
+- **The vectors come with us.** Sonar and bitchat are both public domain, so Sonar's
+  `vectors/bitchat-ios.json` (181 cases) and `bitchat-android.json` (93 cases) are copied into
+  `giza-core/src/jvmTest/resources` and replayed. That gives the same byte-exact interop
+  guarantee the Rust crate has.
+
+The engine follows Sonar's event-to-command design:
+
+```kotlin
+class MeshEngine(config: MeshConfig, identity: MeshIdentity) {    // pure, one lock, no I/O
+    fun onEvent(event: RadioEvent, nowMs: Long): EngineOutput        // scan result, connected, rx, tick …
+}
+data class EngineOutput(val commands: List<RadioCommand>, val events: List<MeshAppEvent>)
+interface MeshRadio {                                                 // per platform, the radio only
+    val events: Flow<RadioEvent>
+    fun execute(command: RadioCommand)
+}
+expect fun platformMeshRadio(ctx: PlatformContext): MeshRadio?        // null where there is none
+```
+
+`platformMeshRadio` returns null on a platform with no driver, as `platformCallMediaEngine` does.
+The settings section is then hidden. That is the absence of a driver, not a flag.
+
+### D10. A nearby contact's internet, opt-in (gateway)
+
+A phone with no internet can hand an event to a bound peer that has internet and has turned on
+*Share my internet with people I talk with*. That peer publishes it to the addressee's relays:
+the recipient's verified kind 10050 for a wrap, the group's relays for a 445. It is upstream
+bitchat's gateway, applied to encrypted events, and limited to bound peers.
+
+The gateway learns the addressee's pubkey, which relays see anyway, and that the sender is
+nearby, which a stranger gateway would also learn. Hence the limit to bound peers. The loop rules
+are bitchat's:
+
+- an event is uplinked at most once;
+- an event received through a gateway is never uplinked again;
+- the sender's own relay queue still runs, and later answers `duplicate:`.
+
+This is Phase 9, after the rest has been on devices.
+
+### D11. Power, background and permissions per platform
+
+| | App open | App in background | Notes |
+|---|---|---|---|
+| Android | scan, advertise, link | only while *Stay connected* runs, which adds `connectedDevice` to its foreground-service types | `BLUETOOTH_SCAN` (`neverForLocation`), `ADVERTISE`, `CONNECT` on API 31+. On API 26–30, `BLUETOOTH`, `BLUETOOTH_ADMIN` and fine location. Battery Saver switches to known-only mode: only bound peers are reconnected, as in Sonar |
+| iOS | central and peripheral | `bluetooth-central` and `bluetooth-peripheral` background modes, with state restoration. In the background, iOS moves the service UUID to the overflow area, so two backgrounded iPhones rarely find each other; Phase 0 check 6 measures this | `NSBluetoothAlwaysUsageDescription` in `iosApp`'s Info.plist, the one place the app's name may appear |
+| Desktop | none in v1 | | The JVM has no BLE API. Options are Sonar's `sonar-ble` (BlueZ or CoreBluetooth over JNA) or BlueZ D-Bus. See "Later" |
+
+Relaying for others follows TTL, within a per-link packet and byte budget. The engine caps links
+(Sonar's `MAX_CLIENTS`), backs off dials, and drops a link that has been silent for 90 seconds.
+All of it uses an injected clock.
+
+### D12. Strings and screens follow the house rules
+
+- **Text.** Every string is in the catalogue and in sentence case. Permission rationales name the
+  app through `appName()`. The Stay connected notification's extra line comes through
+  `PresentationServices`.
+- **Colour.** The transport mark comes from a role, never Sonar's cyan and indigo.
+- **Icons.** The mark has a real `contentDescription`: "Arrived over Bluetooth" is state the
+  surrounding text does not repeat.
+- **Navigation.** The settings screen is pushed and has a `NavigateBackButton`.
+
+### D13. Visible to anyone nearby: an opt-in that sends Sonar's `0x53`
+
+*Who can find you* has a second choice, *anyone nearby*. With it on, Giza also broadcasts Sonar's
+signed `0x53` announce carrying the default identity's npub, so a Sonar user in range sees who
+this is and can reach them. The screen states the cost before it is turned on:
+
+- anyone in range can log where that npub is;
+- while it is on, daily rotation (D4) hides nothing, because the npub is in every announce.
+
+The packet:
+
+- **Contents.** Version, npub and capabilities only: no BIP-353 address and no BOLT12 offer.
+  That is 40 bytes, so the signed frame stays under D2's 100-byte line and is never compressed.
+- **Capability bits.** Only what Giza implements. `marmotDM` is set only if Phase 0 check 9
+  finds Giza's Marmot interoperates with White Noise's MDK. `payments` is never set, because Giza
+  keeps no wallet. `calls` is never set, because Giza calls are NIP-AC and Sonar's are iroh.
+- **Turning it off** stops the `0x53` at once and rotates the mesh identity, so the last public
+  announce cannot be linked to the next. This happens even when D14 has made the identity stable,
+  and the confirmation warns that bitchat contacts will then see a new person.
+
+A `0x53` received from someone else is a **claim, not a proof**. It is signed by the sender's
+mesh key, not by the npub, so anyone can claim any npub. Giza shows it on the nearby person as
+*says they are …* and never treats it as a binding:
+
+- Giza events (D3) still need the kind 30435 binding;
+- a `0x53` never folds a bitchat conversation (D14) into a NIP-17 or Marmot room.
+
+Sonar folds on the claim. Giza deliberately does not.
+
+### D14. Conversations with bitchat users, opt-in
+
+A setting, *Talk with bitchat users nearby*, off by default. With it on, a person can chat with
+anyone on the mesh, Giza or not, as stock bitchat does. Everything below happens only while it
+is on.
+
+**Who appears.** A *Nearby people* list shows every mesh peer that is not a bound Giza contact.
+Each is listed by its announce nickname, with a `0x53` claim if one was sent (D13). Tapping one
+opens a bitchat conversation.
+
+**The wire is stock bitchat's,** with no Sonar extensions, since stock clients reject them:
+
+- private messages are Noise payload `0x01` with the legacy TLVs: `0x00` id and `0x01` content,
+  each at most 255 bytes;
+- longer text is split on UTF-8 boundaries into ids `id`, `id#2`, `id#3` …, Sonar's rule, so the
+  first part's receipt still maps to the message;
+- delivered (`0x03`) and read (`0x02`) receipts are sent and understood;
+- text only in this plan; media is listed under "Later".
+
+**A stable identity, and a name.** bitchat knows a person by their Noise key. Daily rotation
+would make a Giza user a stranger to every bitchat contact each morning. So turning this on
+switches the mesh identity to a stable one, rotated only when the person asks, and the screen
+says so. Giza-to-Giza recognition (D4 tags) is unaffected. The announce nickname becomes a
+*Nearby name* the person sets. It defaults to the random label and is never the profile's name
+unless they type it.
+
+**Over the internet, after mutual favourites,** as in bitchat:
+
+- **Favouriting** sends bitchat's favourite notification over Noise, carrying a Nostr pubkey.
+  Phase 0 check 11 reads its exact format upstream.
+- **That pubkey is a separate nearby key, not the profile's npub.** There is one per device. It
+  is stored like the mesh keys and is never a profile. Favourites are usually strangers met on
+  the mesh, and handing them the profile's npub would tie the person's Giza contacts, relays and
+  groups to someone they met on a train.
+- **Sending.** Out of range, once both have favourited, a message goes as NIP-17 to their pubkey.
+  The content is `bitchat1:` followed by base64url of a `0x11` packet whose payload is the
+  plaintext `[0x01][PM TLV]`, which is bitchat's `NostrEmbeddedBitChat`. It travels through
+  Giza's normal sealing path, `DisappearingSettingsStore.stamp` included; bitchat ignores the
+  tag. The embedded packet is unsigned, so Giza does not compress it.
+- **Receiving.** The nearby key's kind 1059 inbox is subscribed on the default DM relays. A rumor
+  whose content starts with `bitchat1:` and whose author is a favourite is filed into the
+  bitchat conversation, never a NIP-17 room. Anything else to the nearby key is dropped. That
+  includes a `bitchat1:` rumor from a non-favourite, so a stranger cannot open a NIP-17 room
+  through it.
+
+**Choosing a transport is Sonar's rule, one leg per message:**
+
+1. a live Noise link means the mesh;
+2. otherwise, a mutual favourite means NIP-17;
+3. otherwise an outbox, up to 100 messages per peer for up to 24 hours, with the conversation
+   saying *Waiting until you meet again*.
+
+It is one leg because a bitchat peer does not drop a duplicate that arrived by the other
+transport.
+
+**A third envelope.** This adds a third kind of message beside Marmot and NIP-17, and
+`chat-wire.md` gets a section for it:
+
+- `MeshConversation(fingerprint, nickname, claimedNpub?, favouritedByMe, favouritedMe,
+  theirNostrPubKey?)`;
+- a `ChatRoom` of a new mesh type;
+- `ChatMessage.meshMessageId`, the bitchat message id.
+
+The person's disappearing policy applies to Giza's copies only. bitchat has no expiry, so the
+screen promises nothing about the other phone. New rows notify like any room, because
+notifications are read from the table (their D1). A peer can be blocked by fingerprint, locally.
+
+**Never folded.** Sonar's `CHAT-TYPES.md` shows that a second kind of conversation is a lasting
+source of bugs, most of them in folding one kind into the other. Giza doesn't fold:
+
+- a bitchat conversation is keyed by fingerprint alone;
+- it never merges with a Giza room;
+- a bitchat user never appears inside a NIP-17 or Marmot room, and the reverse.
+
+A Giza contact who is nearby talks through D1–D8. The same person, unbound, is just a bitchat
+peer.
+
+### D15. The public channel everyone nearby shares
+
+While D14 is on, a *Nearby* public room shows bitchat's public mesh channel:
+
+- **Reading.** Signed `0x02` messages are verified against the sender's announce key. An
+  unverifiable one is dropped.
+- **Posting.** Posts are signed with Giza's mesh key, under the Nearby name, at TTL 7.
+- **Labelling.** The room and its composer say plainly that this is public and unencrypted: it is
+  read by everyone nearby and relayed by strangers.
+- **Retention.** Posts are kept 24 hours, then swept, up to a row cap. bitchat keeps them in
+  memory only. Inbound posts are rate-limited per sender, and a sender can be blocked by
+  fingerprint.
+
+**The compression trap.** A post of 100 bytes or more of ordinary text is compressible, so
+bitchat's rule compresses it. Stock bitchat iOS then verifies the signature by recompressing with
+Apple's zlib at level 5 (spec §12 ★). Unless Giza emits exactly that stream, every long Giza post
+fails on every stock iPhone. Phase 0 check 10 finds out which platform deflaters reproduce
+Sonar's vectors at level 5 with no header:
+
+- the JDK's on desktop;
+- Android's, which Sonar found does not, because it is Chromium's fork of zlib;
+- iOS's `libz`.
+
+Where none does, zlib's level-5 deflate is ported to common Kotlin and pinned by those vectors.
+Until it is, posts are held under 100 bytes and the composer counts down.
+
+## Phases
+
+Each phase is one or two PRs that build, pass `./gradlew check` and change nothing a person can
+see until Phase 7. Phases 1–4 run entirely in `jvmTest` against fakes, with `runTest` and
+injected clocks. Nothing waits on a real clock.
+
+### Phase 0: this document, and eleven checks
+
+1. **Relayed by others.** Stock bitchat iOS, bitchat-android and Sonar relay a directed `0x11`
+   from an unknown sender by TTL, and accept an announce carrying an unknown TLV `0x47`. Tested
+   with two Giza phones out of range of each other and a bitchat phone between them; until there
+   is a Giza build, Sonar's `cross_observer` harness stands in.
+2. **The byte is free.** `0x47` is unused as a Noise payload type and as an announce TLV in both
+   upstream registries and in Sonar's.
+3. **Crypto parity.** crypto-kmp's X25519, ChaCha20-Poly1305 and Ed25519 produce Noise XX
+   transcripts that match Sonar's `noise.rs` tests and the Noise spec's vectors, on all three
+   targets.
+4. **MLS exporter.** marmot-kmp/mls-kmp expose `MLS-Exporter` with a caller-chosen label at the
+   current epoch, for group tags (D4).
+5. **Size and airtime.** Measure Giza's real kind 1059 and 445 sizes for text, a reaction and a
+   link preview, and the time to move one at MTU 512 through 1, 3 and 7 hops. The 64 KiB cap
+   follows from this.
+6. **iOS background.** Discovery and link survival with one or both iPhones backgrounded, and
+   after state restoration.
+7. **Android policy.** Google Play's rules for a `connectedDevice` foreground service added to
+   the existing `specialUse` one, and the API 26–30 location requirement.
+8. **Remote signers.** Whether a NIP-46 or bunker identity can give a deterministic shared
+   secret for contact tags. If not, such profiles find groupmates only, as decided.
+9. **Sonar coordination.** For D13, settle with Sonar's maintainers how a Giza `0x53` should look:
+   which capability bits Sonar reads as "full Sonar user" (it offers payments to such peers), and
+   whether Giza's Marmot interoperates with White Noise's MDK closely enough to set `marmotDM`.
+10. **Deflate at level 5.** For D15, which platform deflaters reproduce Apple's zlib level-5
+    stream with no header on Sonar's compression vectors (`compress_a_b33_300` and the rest): the
+    JDK on desktop, Android's zlib, iOS's `libz`. Anything that fails means porting zlib's
+    level-5 deflate to common Kotlin.
+11. **Favourites upstream.** For D14, the exact format of bitchat's favourite notification and of
+    the `bitchat1:` rumor on both stock clients, with vectors, and what stock bitchat does with a
+    NIP-17 rumor from a favourite whose `expiration` tag it doesn't know.
+
+### Phase 1: the wire, pure
+
+The package is `giza-core/…/mesh/wire/`:
+
+- `Packet` (v1/v2, flags, route), with `WirePayload` keeping the received bytes so re-encoding
+  for a relay preserves them byte for byte (spec §5);
+- `Padding`, `Compression` (inflate only, with the §3 decode checks and the 1032:1 bound), and
+  `PayloadLimits` (§11);
+- `Fragment` with reassembly bounds: 8192 fragments, 256 streams, 30 s idle, 5 min absolute, and
+  byte budgets;
+- `Announce` TLV with unknown TLVs kept, `PeerId`, `PacketSigning` (Ed25519 over the canonical
+  preimage), and `AuthenticatedPeerState` (`0x21`).
+
+Tests:
+
+- Sonar's two vector files, replayed;
+- adversarial cases: truncated frames, overrunning TLVs, a compression bomb, a ceiling exceeded
+  before allocation, a fragment flood, and a forged announce whose `peerID` doesn't match its key.
+
+### Phase 2: Noise and the link engine, pure
+
+- **Noise.** `mesh/noise/`: `Noise_XX_25519_ChaChaPoly_SHA256` handshake, bitchat's transport
+  framing (`nonce u32 ‖ ciphertext`), the 1024-entry sliding replay window, rekey before
+  `2^32 − 2`, and the §6 check that the authenticated static key derives to the claimed peer id.
+- **Engine.** `mesh/engine/MeshEngine`, ported from Sonar's `mesh_engine.rs` semantics:
+  - a link registry keyed by an opaque driver handle, never a MAC address, because iOS has none;
+  - announce verification and pinning per day;
+  - dial gating and an election to decide who dials;
+  - liveness with a freeze guard and heartbeat;
+  - the session lifecycle with half-open retry;
+  - deduplication (a bounded LRU of packet ids), TTL relaying with budgets, and fragmenting on
+    send.
+- **Tests.**
+  - Unit tests with a scripted fake driver: dial, subscribe, announce, handshake, liveness cull,
+    and resume after a freeze.
+  - `MeshSimulator`, which joins N engines with in-memory links that can lose, reorder and delay
+    frames on virtual time. It covers multi-hop delivery, a relay storm bounded by dedup, and a
+    peer appearing and leaving mid-transfer.
+
+### Phase 3: who is nearby
+
+- **`mesh/identity/`.**
+  - `MeshIdentityStore`: the daily key pair, kept as other device secrets are
+    ([storage-security.md](./storage-security.md)), plus seven pre-signed bindings for remote
+    signers.
+  - `PresenceTags`: contact and group tags, padded and capped.
+  - `MeshBinding`, kind 30435: build and verify.
+  - `MeshPeerDirectory`: a flow of `npub → Set<peerID>`.
+- **The new kind.** 30435 goes in `KindRegistry`, in a row of `kind-registry.md`, and in
+  `DisappearingMessages.classOf` as a protocol kind with a one-day floor. 30435 is the first
+  free slot in the 30370–30439 band; 30431–30434 are the device group's.
+- **The Giza payload.** `mesh/carrier/GizaNoisePayload`: the `0x47` TLV codec, and the marker TLV
+  in the announce.
+- **Sonar's announce.** `mesh/wire/SonarAnnounce` (`0x53`): encode and decode, held until the
+  sender's `0x01` announce gives the key to verify it, as Sonar's spec §8.6 says. On receipt it is
+  recorded as a claim only (D13).
+- **Adversarial tests.**
+  - a tag replayed into another session;
+  - a binding for a different Noise key;
+  - an expired binding;
+  - npub squatting: a binding signed by someone else;
+  - a group tag from a removed member's old epoch;
+  - a non-Giza peer that is never sent `0x47`;
+  - a `0x53` claiming a contact's npub, which never produces a binding.
+
+### Phase 4: carrying events
+
+- **Storage**, schema 74 → 75: `MeshHandoff`, `NostrEventArrival`, and `MeshPreferences` (enabled,
+  visibility, gateway), with an AutoMigration.
+- **Outbound.** Plan handoffs in `persistAndBroadcastGiftWrap` and `MarmotDelivery.plan` (D6).
+  `MeshDispatcher` sends, retries on relink, records acks and expires rows. The sweeper learns the
+  new table.
+- **Inbound.** `MeshInbound` applies D7's checks, then calls a new
+  `saveNostrEvent(event, source = MeshSource(peer))`, which takes the same `storeNostrEventMutex`
+  path. It writes `NostrEventArrival` even when `storeNostrEventInternal` returns early on a
+  duplicate, then sends the stored-ack.
+- **Status.** `DeliveryStatus` and `recipientLegs` take mesh attempts (D8).
+- **Runtime.** `GizaRuntime.mesh` is a lazy member. It is started by `AppLifecycle` holds,
+  `StayConnectedService` and `BackgroundSyncPass.startEngines`, and stopped when the preference is
+  off.
+- **End-to-end tests** in `giza-core/src/jvmTest`: two runtimes over a fake radio with no relay
+  reachable.
+  - A NIP-17 message and a Marmot message are delivered, acked and marked Delivered.
+  - The relay comes back, the relay copy is dropped as a duplicate, and the arrival still shows
+    Bluetooth.
+  - An expired event is neither sent nor accepted.
+  - A wrap for someone else, and a 445 for a group we left, are refused.
+  - A commit is never handed off.
+  - The rate limit holds against a flooding peer.
+
+### Phase 5: Android radio
+
+`giza-core/src/androidMain/…/mesh/AndroidMeshRadio`:
+
+- a GATT server and client;
+- scanning and advertising with a scan watchdog;
+- one outstanding GATT operation per connection, with stuck-operation recovery (Sonar's
+  `MeshGatt.android.kt` is the map of the traps);
+- the `BluetoothDevice` cache;
+- delayed commands (`after_ms`);
+- Battery Saver mapped to known-only mode.
+
+Manifest permissions as in D11. `StayConnectedService` gains `connectedDevice` while the mesh is
+on. The permission composable goes in `giza-ui`, as `rememberBluetoothPermission()`, beside
+`LocalNetworkPermission`.
+
+### Phase 6: iOS radio
+
+`giza-core/src/iosMain/…/mesh/IosMeshRadio` over `platform.CoreBluetooth` (`CBCentralManager` and
+`CBPeripheralManager` delegates, kept in Kotlin/Native). It adds state restoration identifiers,
+and the Info.plist keys and background modes from D11.
+
+### Phase 7: the screens
+
+- **Settings → Nearby**, a pushed `NearbySettingsScreen`:
+  - *Send and receive messages nearby over Bluetooth*, a preference that is off until the person
+    turns it on and grants permission;
+  - *Who can find you*: *people you talk with* (the default) or *anyone nearby*, which sends
+    `0x53` (D13), behind a confirmation that says what it reveals;
+  - for a remote-signer profile, a line saying one-to-one contacts won't see it nearby, only
+    groupmates (D4);
+  - a live count of contacts nearby;
+  - the battery note;
+  - on desktop, the section is absent.
+- **The room.** The top bar subtitle reads *Nearby* while the counterpart, or a groupmate, is
+  bound and linked.
+- **The bubble.** A Bluetooth mark in the meta row beside `DeliveryStatusIcon`
+  (`ChatTranscript.kt` around 1161) when the message arrived over the mesh, or was delivered
+  over it.
+- **Message info.** `MessageInfoSheet` gets a row: *Delivered over Bluetooth*.
+- **Checks.** `m3Audit` and the brand audit pass, and the strings go into `StringCatalogueJvmTest`
+  where they use escapes.
+
+### Phase 8: conversations with bitchat users, and the public channel
+
+D14 and D15. It is two PRs: 8a is the engine and storage, 8b the screens.
+
+- **8a, the wire.**
+  - `mesh/bitchat/`: the private-message codec with the legacy split, delivered and read
+    receipts, the favourite notification, and signed `0x02` public messages.
+  - Deflate at level 5, from a platform deflater or a Kotlin port (check 10).
+  - Pinned by Sonar's `private_message`, `nip17` and compression vectors.
+- **8a, the identity.** The stable mesh identity while D14 is on, the Nearby name, and the nearby
+  Nostr key, stored like the mesh keys.
+- **8a, storage**, schema 75 → 76: `MeshConversation`, the mesh `ChatRoom` type,
+  `ChatMessage.meshMessageId`, `MeshBroadcast` with its 24-hour sweep, the bitchat outbox, and the
+  block list.
+- **8a, over the internet.**
+  - A `bitchat1:` send through the normal sealing path, with `stamp`.
+  - A kind 1059 subscription for the nearby key on the default DM relays.
+  - Routing on ingest: from a favourite to the bitchat conversation, anything else dropped.
+  - `chat-wire.md` gets its third envelope.
+- **8a, tests.**
+  - A stock-shaped peer in `MeshSimulator`: a DM in and out, a 600-byte message split into three
+    parts and its receipt mapping to the first id, and favouriting both ways.
+  - Out of range: a favourite goes over NIP-17, a non-favourite waits in the outbox.
+  - A `bitchat1:` rumor from a non-favourite is dropped and never makes a NIP-17 room.
+  - A `0x53` claim never folds.
+  - A long public post's bytes match Apple's stream.
+  - A blocked fingerprint is silent.
+- **8b, the screens.**
+  - The *Talk with bitchat users nearby* toggle, with the stable-identity note, and the Nearby
+    name, both on the Nearby settings screen.
+  - The *Nearby people* list.
+  - The bitchat conversation. Its header shows the transport: *Nearby*, *Over the internet* for
+    a mutual favourite, or *Waiting until you meet again*. It has favourite and block actions.
+  - The public *Nearby* room, labelled public and unencrypted, with the under-100-byte countdown
+    until check 10 is resolved.
+  - Each new room kind gets loading, empty, error and loaded states.
+
+### Phase 9: a nearby contact's internet
+
+D10. The gateway preference, uplink of carried events to the right relays, the loop rules, and
+tests for each rule.
+
+### Phase 10: device runs
+
+Pairs to run:
+
+- Android ↔ Android;
+- Android ↔ iOS;
+- Giza ↔ Giza through a stock bitchat phone and through a Sonar phone, to check relaying;
+- Giza ↔ stock bitchat iOS and Android: DMs, receipts, favourites, then out of range over
+  NIP-17, and long public posts verified on a stock iPhone;
+- Giza with *anyone nearby* on ↔ Sonar, to check the claim is shown and Sonar reads the bits as
+  agreed in check 9.
+
+Scenarios:
+
+- airplane mode on both;
+- walking out of range mid-conversation and back;
+- a group of three with one member offline;
+- Battery Saver;
+- both phones backgrounded;
+- a day boundary, where keys rotate and peers recognise each other again.
+
+Record the results here, as Phase 0 of the calls doc did.
+
+### Later
+
+- **Desktop radio.** `JvmMeshRadio` over BlueZ D-Bus on Linux and CoreBluetooth through JNA on
+  macOS, or Sonar's `sonar-ble`.
+- **Media with bitchat users.** Private files over Noise `0x20`, and the signed `0x22` fallback,
+  in bitchat conversations.
+- **Couriers.** A third phone carries an event to someone offline, like upstream's
+  `courierEnvelope`.
+- **Protocol rounds and commits over the mesh.** This needs a way to make a commit canonical
+  without a relay's acceptance.
+
+## Where the code goes
+
+| | Where |
+|---|---|
+| wire, Noise, engine, identity, carrier | `giza-core/src/commonMain/kotlin/mobi/giza/compose/mesh/{wire,noise,engine,identity,carrier}` |
+| radios | `giza-core/src/{androidMain,iosMain}/…/mesh/` (`jvmMain` returns null) |
+| outbox, inbound, dispatcher | `mesh/` beside `managers/`, wired in `GizaRuntime` |
+| bitchat conversations and the public channel | `mesh/bitchat/` in `giza-core`; screens in `giza-ui` |
+| tables | `database/model/MeshHandoff.kt`, `NostrEventArrival.kt`, `MeshPreferences.kt`, `MeshConversation.kt`, `MeshBroadcast.kt`, and DAOs |
+| tests | `giza-core/src/jvmTest/…/mesh/`, vectors under `jvmTest/resources/bitchat-vectors/` |
+| screens, permission, strings | `giza-ui` (`NearbySettingsScreen`, `rememberBluetoothPermission`, `strings.xml`) |
+| app identity strings | `composeApp` / `iosApp` only (usage descriptions) |
+
+`giza-core` imports no Compose and no `Res`, and `layer-audit.sh` holds it to that.
+
+## The owner's decisions (2026-12-30)
+
+The first draft asked six questions. The answers, and where each now lives:
+
+1. **The public Giza marker:** kept. Observers learn a Giza user is present, never which (D4).
+2. **Being visible to Sonar:** an opt-in, *anyone nearby*, that sends `0x53`. The claims Giza
+   receives are never treated as proof (D13).
+3. **Remote-signer profiles:** groupmates only, and the Nearby screen says so (D4).
+4. **Desktop:** later, after phones (see "Later").
+5. **Chatting with bitchat users who have no Giza:** yes, in this plan, as an opt-in. Messages go
+   over NIP-17 after mutual favourites, and the public channel can be read and posted to
+   (D14, D15, Phase 8).
+6. **"Nearby only":** not in v1. Every message also goes to relays (D5).
+
+Two choices followed from answer 5 without a question of their own. Both can be reversed.
+
+- **Turning on bitchat chat makes the mesh identity stable** rather than daily. Without that,
+  bitchat contacts would lose the person every morning.
+- **Favourites get a separate nearby key, not the profile's npub.** Strangers met on the mesh are
+  never tied to the person's Giza contacts.
+
+What is still open: check 9's answers from Sonar's maintainers, and check 10's, which decides
+whether zlib is ported.
+
+## Risks
+
+- **BLE is unreliable in ways tests don't show.** Zombie links, OEM stacks and the GATT write
+  queue are what Sonar's PR #291 fought on Android. The engine-and-driver split confines these
+  bugs to the driver, but Phase 10 is where they appear.
+- **MLS ordering.** A 445 carried before its epoch's commit has reached the device cannot be
+  decrypted. `MarmotInboundManager`'s epoch retention covers the past, not the future. Phase 4
+  tests that such an event is kept and retried, not dropped.
+- **Battery.** Scanning, advertising and relaying for others all cost power. Budgets, known-only
+  mode and the foreground-only default on iOS are the levers. Phase 10 measures them.
+- **A second kind of conversation.** D14 is the class of feature that produced most of Sonar's
+  conversation bugs. "Never folded" is the guard. If a later request asks to fold, it needs its
+  own document first.
+- **The compression trap.** If check 10 fails everywhere and the zlib port slips, long public
+  posts fail on stock iPhones. The under-100-byte cap is the honest stopgap, not silent failure.
+- **A stable identity is trackable.** While D14 is on, the person's `peerID` is as linkable
+  across days as a bitchat user's. The settings screen says so; turning D14 off rotates it.
+- **Fingerprinting.** The service UUID already marks a bitchat-family app, and D4's marker narrows
+  that to Giza. Daily rotation stops tracking an individual across days. Within a day, a
+  `peerID` is as linkable as it is in bitchat.
+- **Abuse.** A peer can flood the mesh, but D7's rate budget, the size cap and the bounded dedup
+  and reassembly caches limit what it costs. A peer can also drop what it is asked to relay;
+  the relay leg (D5) is why that never loses a message.
+
+## Order and size
+
+| Phase | Size | Depends on |
+|---|---|---|
+| 0 | checks, about a week of device and doc work | — |
+| 1 | M (codec and vectors) | 0.2 |
+| 2 | L (Noise and engine and simulator) | 1, 0.3 |
+| 3 | M | 2, 0.4, 0.8 |
+| 4 | L (schema, outbox, ingest, status) | 3 |
+| 5 | L | 2 (can start beside 3–4 against the engine) |
+| 6 | L | 2 (beside 5) |
+| 7 | M | 4, and 5 or 6 |
+| 8 | L (8a wire and storage, 8b screens) | 8a: 2, 4, 0.10, 0.11; 8b: 7 |
+| 9 | M | 7 |
+| 10 | device runs | 8, 9 |
+
+Phases 5 and 6 touch no files that 3 and 4 touch, so they can run in parallel once the engine's
+`RadioEvent`/`RadioCommand` surface is fixed in Phase 2. 8a needs only the engine and Phase 4's
+schema, so it can follow 4 while the radios are being written. Phase 8's schema bump must land
+after Phase 4's.
+
+## Checking the work
+
+```bash
+./gradlew :giza-core:jvmTest --tests '*mesh*'
+```
+
+```bash
+./gradlew check
+```
+
+`check` runs the M3, layer, brand and wallet audits, `KindRegistryJvmTest` (for 30435) and
+`DisappearingMessagesTest` (for its class).
