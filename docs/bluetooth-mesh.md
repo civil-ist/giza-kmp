@@ -899,13 +899,54 @@ Tests:
 - The legacy envelope is tested only against its own sealer. No upstream vector exists for it, so
   the device run with a stock client is what confirms it.
 
-**Still to build in Phase 8:**
+**Built: 8a storage and runtime.**
 
-- **8a storage and runtime.** Schema 76; the third envelope (`ChatMessage.meshMessageId`, the
-  mesh `ChatRoom` type, `MeshConversation`, `MeshBroadcast`); the nearby key and its kind 1059
-  subscription; routing on ingest; one-leg transport choice; the bitchat outbox; and signed `0x02`
-  posts.
-- **8b screens.**
+- **Schema 76, kept apart from Giza's rooms.** It adds `MeshConversation`, keyed by profile and
+  fingerprint, and `MeshConversationMessage`, which carries bitchat's id as `messageId`. It also
+  adds `MeshBroadcast`. This is a deviation from the plan above: there is no `ChatRoom` mesh type
+  and no `ChatMessage.meshMessageId`. Giza's rooms and lines are read by some 200 files that
+  assume Nostr or MLS. Separate tables make "never folded" structural, since no query over a
+  `ChatRoom` can return a bitchat line.
+- **The outbox and the block list are columns.** The outbox is the `queued` state, at most 100
+  lines a peer; a sweep fails what waits past a day. The block list is `MeshConversation.blocked`.
+- **`BitchatConversations`** is the store:
+  - parts `id#2` … grow the first part's line;
+  - receipts move a line forward only;
+  - a favourite is verified against the sender's own Noise key;
+  - the person's disappearing policy is stamped on Giza's copies;
+  - public posts are swept after a day and capped at 1,000 rows.
+- **`BitchatChat`** applies the one-leg rule. A live session means the mesh. Otherwise a mutual
+  favourite means NIP-17 from the nearby key. Otherwise the line goes to the outbox, which is
+  flushed when a session comes up and on each tick.
+  - It sends delivered receipts, and read receipts where a leg is open.
+  - It sends favourite notices once per change.
+  - It rate-limits public posts at 20 a minute per sender, and holds ours under 100 bytes until
+    check 10 is settled on Android and iOS.
+- **`BitchatNostr`** wraps from the nearby key and opens NIP-44 or legacy `v2:` on either layer,
+  refusing a legacy rumor with any tag but one `p`. It also builds the nearby key's kind 10050.
+  `SocketBitchatRelays` reads the inbox on bitchat's relays and the default DM relays, in its own
+  subscription.
+- **The nearby key** is `MeshKeyState.nearbySecret`. It is made the first time the setting is on,
+  kept across rotation, and left out of `toString`.
+- **`MeshRuntime`** builds a `BitchatChat` while the setting is on and exposes it as `bitchat`.
+  It also exposes `conversations`, and `nearbyPeers`: everyone in range who is not a bound
+  contact, with any `0x53` claim. A bound contact's `0x01` is never filed as bitchat.
+
+Tests:
+
+- `BitchatChatJvmTest`:
+  - Through `MeshSimulator`: a stock-shaped phone's DM arrives and gets its receipt, and a 600-byte
+    line reaches it in three parts, delivered by the first id's receipt.
+  - With fakes: parts merge; receipts never move back; favouriting both ways, with a relayed
+    forgery refused; a mutual favourite over NIP-17 while anyone else waits, then goes by the mesh
+    only; the outbox limit; a `bitchat1:` from a non-favourite dropped with no room made; a `0x53`
+    that never folds; a blocked fingerprint silent; post rate limits and sweeps; read receipts
+    never queued.
+- `BitchatNostrJvmTest` covers the round trip, a stock client's legacy wrap on both layers, and
+  the refusals.
+- `MeshIdentityStoreJvmTest` covers the nearby key.
+
+**Still to build in Phase 8: 8b, the screens.**
 
 ### Phase 9: a nearby contact's internet
 

@@ -24,6 +24,14 @@ import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.model.MeshPreferences
 import mobi.giza.compose.database.repository.DatabaseNostrRepository
 import mobi.giza.compose.identity.Identity
+import com.vitorpamplona.quartz.nip01Core.core.HexKey
+import com.vitorpamplona.quartz.nip01Core.core.toHexKey
+import mobi.giza.compose.mesh.bitchat.BitchatChat
+import mobi.giza.compose.mesh.bitchat.BitchatConversations
+import mobi.giza.compose.mesh.bitchat.BitchatMeshLink
+import mobi.giza.compose.mesh.bitchat.BitchatNostr
+import mobi.giza.compose.mesh.bitchat.BitchatNostrLink
+import mobi.giza.compose.mesh.bitchat.BitchatPeerKeys
 import mobi.giza.compose.mesh.carrier.GizaPayload
 import mobi.giza.compose.mesh.carrier.MeshCarrier
 import mobi.giza.compose.mesh.engine.EngineOutput
@@ -51,6 +59,26 @@ interface MeshKeyStateStore {
     fun load(): MeshKeyState?
 
     fun save(state: MeshKeyState)
+}
+
+/** Someone in range who is not a bound Giza contact: a row of the Nearby people list (D14). */
+data class NearbyPeer(
+    val fingerprint: String,
+    val peerId: MeshId,
+    val nickname: String,
+    /** A Sonar `0x53` npub claim (D13): shown, never trusted, never folded into a Giza contact. */
+    val claimedNpub: HexKey?,
+    /** Their announce carried Giza's marker: a Giza user who is not a contact. */
+    val giza: Boolean,
+    val connected: Boolean,
+)
+
+/** The relays the nearby key talks through (D14): its NIP-17 inbox and its publishing. */
+interface BitchatRelays {
+    suspend fun publish(event: Event, relays: List<String>): Boolean
+
+    /** Kind 1059 to [recipient] on [relays] since [sinceSeconds], live; never completes. */
+    fun inbox(recipient: HexKey, relays: List<String>, sinceSeconds: Long): kotlinx.coroutines.flow.Flow<Event>
 }
 
 /** What the mesh is doing, for the screens (Phase 7). */
@@ -85,6 +113,12 @@ class MeshRuntime(
     private val monotonicMs: () -> Long = { Clock.System.now().toEpochMilliseconds() },
     /** Publishes for a nearby contact (D10); null where this runtime has no relays to publish to. */
     private val publish: (suspend (mobi.giza.compose.database.model.NostrEvent, Set<mobi.giza.compose.network.dto.RelayDTO>) -> Boolean)? = null,
+    /** The nearby key's relays (D14); null where this runtime has none, which keeps favourites mesh-only. */
+    private val bitchatRelays: BitchatRelays? = null,
+    /** The default DM relays, which the nearby key's inbox also reads. */
+    private val dmRelays: () -> List<String> = { emptyList() },
+    /** The person's disappearing policy in seconds, `0` for off. */
+    private val retentionSeconds: suspend (HexKey) -> Long = { 0 },
 ) {
     private val logger = Logger.withTag("MeshRuntime")
     private val _status = MutableStateFlow<MeshStatus>(MeshStatus.Off)
@@ -92,6 +126,19 @@ class MeshRuntime(
 
     /** Who is reachable nearby, by npub. Empty while the mesh is off. */
     val directory = MeshPeerDirectory()
+
+    /** The bitchat conversations and the public channel, whether or not the mesh is running (D14). */
+    val conversations = BitchatConversations(database, clock, retentionSeconds)
+
+    private val _bitchat = MutableStateFlow<BitchatChat?>(null)
+
+    /** Talking with bitchat users, while the mesh runs with that setting on; null otherwise. */
+    val bitchat: StateFlow<BitchatChat?> = _bitchat.asStateFlow()
+
+    private val _nearbyPeers = MutableStateFlow<List<NearbyPeer>>(emptyList())
+
+    /** Everyone in range who is not a bound Giza contact. Empty while the mesh is off. */
+    val nearbyPeers: StateFlow<List<NearbyPeer>> = _nearbyPeers.asStateFlow()
 
     private var running: Job? = null
 
@@ -140,11 +187,15 @@ class MeshRuntime(
             val unlinked = if (!public && withMode.announcedPublicly) MeshKeyRotation.rotateNow(withMode, nowSeconds) else withMode
             val (current, key) = MeshKeyRotation.current(unlinked, nowSeconds)
             val state = current.copy(announcedPublicly = current.announcedPublicly || public)
+                .let { if (prefs.bitchatChat) MeshKeyRotation.withNearbyKey(it) else it }
             val nickname = prefs.nearbyName?.takeIf { prefs.bitchatChat } ?: state.nickname
             val meshIdentity = key.toIdentity(nickname)
             val binding = ensureBinding(identity, state, key.day, meshIdentity.noise.publicKey, nowSeconds)
             keyStore.save(binding.first)
-            runDay(radio, identity, meshIdentity, binding.second, nextDayStart(nowSeconds), public, prefs.gateway)
+            runDay(
+                radio, identity, meshIdentity, binding.second, nextDayStart(nowSeconds), public, prefs.gateway,
+                bitchatOn = prefs.bitchatChat, nearbySecret = binding.first.nearbySecret,
+            )
             if (prefs.bitchatChat) return // a stable identity has no day to turn; only a change restarts it
         }
     }
@@ -171,6 +222,8 @@ class MeshRuntime(
         dayEndsAt: Long,
         announcePublicly: Boolean,
         gatewayOn: Boolean,
+        bitchatOn: Boolean,
+        nearbySecret: String?,
     ) {
         // Sonar's 0x53 with only version, npub and no capability Giza lacks: 40 bytes, never compressed (D13).
         val sonarAnnounce = if (announcePublicly) {
@@ -211,9 +264,66 @@ class MeshRuntime(
             groups = { groups },
             binding = { binding },
         )
+        val me = identity.nostrPublicKey
+        val claims = HashMap<MeshId, HexKey>()
+        val nearbyKeys = nearbySecret?.takeIf { bitchatOn }?.let(BitchatNostr::keyPairOf)
+        val nearbyRelays = (BitchatNostr.BITCHAT_RELAYS + dmRelays()).distinct()
+        val nostrLink = if (nearbyKeys != null && bitchatRelays != null) {
+            BitchatNostrLink { recipient, content, expiresAt ->
+                bitchatRelays.publish(BitchatNostr.wrap(nearbyKeys, recipient, content, clock().epochSeconds, expiresAt), nearbyRelays)
+            }
+        } else {
+            null
+        }
+        val chat = if (!bitchatOn) null else BitchatChat(
+            conversations = conversations,
+            userPublicKey = me,
+            ourPeerId = meshIdentity.peerId,
+            ourNoisePublicKey = meshIdentity.noise.publicKey,
+            ourSigningPublicKey = meshIdentity.signing.publicKey,
+            nickname = meshIdentity.nickname,
+            nearbySecret = nearbySecret?.hexToByteArray(),
+            mesh = object : BitchatMeshLink {
+                override suspend fun hasSession(peerId: MeshId) = lock.withLock { engine.hasSession(peerId) }
+
+                override suspend fun inRange(peerId: MeshId) = lock.withLock { engine.peer(peerId) != null }
+
+                override suspend fun openSession(peerId: MeshId) = lock.withLock { dispatch(engine.openSession(peerId, monotonicMs())) }
+
+                override suspend fun send(peerId: MeshId, plaintext: ByteArray) = lock.withLock {
+                    val (ok, out) = engine.sendPrivate(peerId, plaintext, monotonicMs())
+                    dispatch(out)
+                    ok
+                }
+
+                override suspend fun broadcast(payload: ByteArray) = lock.withLock {
+                    val (ok, out) = engine.broadcast(payload)
+                    dispatch(out)
+                    ok
+                }
+            },
+            nostr = nostrLink,
+            nowMs = { clock().toEpochMilliseconds() },
+            expiresAt = { retentionSeconds(me).takeIf { it > 0 }?.let { clock().epochSeconds + it } },
+        )
+        // Called with the lock held, from dispatch or the tick.
+        fun refreshNearby() {
+            val nowSeconds = clock().epochSeconds
+            _nearbyPeers.value = engine.peers()
+                .filter { directory.npubOf(it.peerId, nowSeconds) == null }
+                .map { p ->
+                    NearbyPeer(
+                        BitchatPeerKeys.fingerprintOf(p.noisePublicKey), p.peerId, p.nickname, claims[p.peerId], p.giza,
+                        connected = engine.hasSession(p.peerId),
+                    )
+                }
+                .sortedBy { it.nickname.lowercase() }
+        }
         dispatch = { out ->
             out.commands.forEach(radio::execute)
             for (event in out.events) {
+                if (chat != null) bitchatEvent(event, engine, chat, claims, carrierWork, me)
+                if (event is MeshEvent.PeerSeen || event is MeshEvent.PeerLost || event is MeshEvent.SessionEstablished) refreshNearby()
                 presence.onEvent(event, engine, monotonicMs(), clock().epochSeconds).forEach { dispatch(it) }
                 if (event is MeshEvent.PrivatePayload && event.type == NoisePayloadType.GIZA) {
                     val payload = GizaPayload.decode(event.body)
@@ -230,6 +340,11 @@ class MeshRuntime(
             radio.start()
             jobs += scope.launch { radio.events.collect { e -> lock.withLock { dispatch(engine.onRadioEvent(e, monotonicMs())) } } }
             jobs += scope.launch { for (work in carrierWork) runCatching { work() }.onFailure { logger.w(it) { "carrier work failed" } } }
+            _bitchat.value = chat
+            if (chat != null && nearbyKeys != null && bitchatRelays != null) {
+                jobs += scope.launch { bitchatInbox(bitchatRelays, nearbyKeys, nearbyRelays, chat, carrierWork) }
+            }
+            var lastSweepMs: Long? = null
             var known = emptySet<MeshId>()
             jobs += scope.launch {
                 directory.byNpub.collect { byNpub ->
@@ -256,10 +371,17 @@ class MeshRuntime(
                 }
                 directory.expire(clock().epochSeconds)
                 refreshCandidates(identity).let { (c, g) -> tagger = PresenceTagger(c, g); groups = g }
+                lock.withLock { refreshNearby() }
                 carrierWork.trySend {
                     carrier.sweep()
                     carrier.deliverAllOwed()
                     carrier.uplinkStuck()
+                    chat?.flushAll()
+                    val nowMs = monotonicMs()
+                    if (lastSweepMs.let { it == null || nowMs - it >= SWEEP_EVERY_MS }) {
+                        lastSweepMs = nowMs
+                        conversations.sweep()
+                    }
                 }
                 _status.value = MeshStatus.Running(
                     meshIdentity.peerId,
@@ -268,9 +390,74 @@ class MeshRuntime(
                 )
             }
         } finally {
+            _bitchat.value = null
+            _nearbyPeers.value = emptyList()
             jobs.forEach { it.cancel() }
             carrierWork.close()
             radio.stop()
+        }
+    }
+
+    /**
+     * An engine event as talking with bitchat users sees it (D14, D15), with the lock held: anything
+     * that touches the database goes to [work]. A bound Giza contact's private payloads are never a
+     * bitchat conversation's: they talk through the carrier.
+     */
+    private fun bitchatEvent(
+        event: MeshEvent,
+        engine: MeshEngine,
+        chat: BitchatChat,
+        claims: MutableMap<MeshId, HexKey>,
+        work: Channel<suspend () -> Unit>,
+        me: HexKey,
+    ) {
+        val nowSeconds = clock().epochSeconds
+        when (event) {
+            is MeshEvent.PrivatePayload -> {
+                if (event.type !in BITCHAT_PAYLOADS || directory.npubOf(event.peerId, nowSeconds) != null) return
+                val peer = engine.peer(event.peerId) ?: return
+                val keys = BitchatPeerKeys(peer.noisePublicKey, peer.signingPublicKey, peer.nickname)
+                val type = event.type
+                val body = event.body
+                work.trySend { chat.onMeshPayload(keys, type, body, clock().toEpochMilliseconds()) }
+            }
+            is MeshEvent.PublicMessage -> {
+                val noise = engine.peer(event.peerId)?.noisePublicKey
+                val payload = event.payload
+                work.trySend { chat.onPublicPost(event.peerId, noise, event.nickname, payload, event.timestampMs) }
+            }
+            is MeshEvent.SonarAnnounce -> {
+                val npub = runCatching { mobi.giza.compose.mesh.wire.SonarAnnounce.decode(event.payload).npub.toHexKey() }.getOrNull() ?: return
+                claims[event.peerId] = npub
+                val noise = engine.peer(event.peerId)?.noisePublicKey ?: return
+                work.trySend { conversations.noteClaim(me, BitchatPeerKeys.fingerprintOf(noise), npub) }
+            }
+            is MeshEvent.SessionEstablished -> {
+                val fingerprint = BitchatPeerKeys.fingerprintOf(event.remoteStatic)
+                work.trySend { chat.flush(fingerprint) }
+            }
+            else -> Unit
+        }
+    }
+
+    /** The nearby key's NIP-17 inbox, published as its kind 10050 and read until the mesh stops (D14). */
+    private suspend fun bitchatInbox(
+        relays: BitchatRelays,
+        nearby: KeyPair,
+        urls: List<String>,
+        chat: BitchatChat,
+        work: Channel<suspend () -> Unit>,
+    ) {
+        val nowSeconds = clock().epochSeconds
+        runCatching { relays.publish(BitchatNostr.relayList(nearby, urls.take(MAX_NEARBY_RELAYS_ANNOUNCED), nowSeconds), urls) }
+            .onFailure { logger.w(it) { "could not publish the nearby key's relay list" } }
+        val seen = LinkedHashSet<String>()
+        // NIP-59 puts a wrap's time up to two days back, so a day's message can look three days old.
+        relays.inbox(nearby.pubKey.toHexKey(), urls, nowSeconds - INBOX_LOOKBACK_SECONDS).collect { wrap ->
+            if (!seen.add(wrap.id)) return@collect
+            if (seen.size > SEEN_WRAPS) seen.remove(seen.first())
+            val opened = BitchatNostr.open(wrap, nearby) ?: return@collect
+            work.trySend { chat.onNostrRumor(opened.senderPublicKey, opened.content, opened.createdAt) }
         }
     }
 
@@ -310,5 +497,10 @@ class MeshRuntime(
 
     private companion object {
         val NIP44 = Nip44v2()
+        val BITCHAT_PAYLOADS = setOf(NoisePayloadType.PRIVATE_MESSAGE, NoisePayloadType.DELIVERED, NoisePayloadType.READ_RECEIPT)
+        const val SWEEP_EVERY_MS = 60_000L
+        const val MAX_NEARBY_RELAYS_ANNOUNCED = 6
+        const val INBOX_LOOKBACK_SECONDS = 3 * 86_400L
+        const val SEEN_WRAPS = 2_048
     }
 }

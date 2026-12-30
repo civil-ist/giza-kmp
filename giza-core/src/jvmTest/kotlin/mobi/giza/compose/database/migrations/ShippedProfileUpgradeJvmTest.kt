@@ -81,7 +81,7 @@ class ShippedProfileUpgradeJvmTest {
      * (docs/group-name-braces.md, Phase 3), so the upgrade crosses nineteen generated migrations
      * and the file has to come out at the last.
      */
-    private val current = 75 // 75: the Bluetooth mesh's tables (docs/bluetooth-mesh.md, Phase 4)
+    private val current = 76 // 76: the conversations with bitchat users (docs/bluetooth-mesh.md, Phase 8)
 
     private val directory: File = Files.createTempDirectory("giza-shipped-profile").toFile()
     private val file: File = File(directory, "aux.db")

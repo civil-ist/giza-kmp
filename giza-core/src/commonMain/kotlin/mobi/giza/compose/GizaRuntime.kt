@@ -493,6 +493,9 @@ class GizaRuntime(
                         .firstOrNull { it.error == null && (it.result as? mobi.giza.compose.network.sockets.NostrIncomingMessage.OkMessage)?.success == true }
                 } != null
             },
+            bitchatRelays = mobi.giza.compose.mesh.bitchat.SocketBitchatRelays(synchronization.relaysSocketManager),
+            dmRelays = { mobi.giza.compose.nostr.Relays.DefaultDMRelayList.map { it.url } },
+            retentionSeconds = { mobi.giza.compose.database.repository.DisappearingSettingsStore(auxDatabaseManager.auxDatabase).defaultFor(it) },
         )
     }
 

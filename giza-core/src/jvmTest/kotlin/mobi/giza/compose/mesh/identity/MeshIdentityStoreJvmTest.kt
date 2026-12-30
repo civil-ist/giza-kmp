@@ -11,6 +11,8 @@ import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFails
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlin.test.assertNotNull
 
 /** `mesh-identity.dat` round-trips under the keystore and refuses a tampered file (Phase 3). */
 class MeshIdentityStoreJvmTest {
@@ -45,6 +47,19 @@ class MeshIdentityStoreJvmTest {
         assertEquals(key.toIdentity("x").peerId, loaded.keys.single().toIdentity("x").peerId)
         MeshIdentityStore.delete(dir)
         assertNull(MeshIdentityStore.load(dir))
+    }
+
+    @Test
+    fun `the nearby key is made once, survives rotation and is written with the mesh keys`() {
+        val dir = dataDir.absolutePath.toPath()
+        val first = MeshKeyRotation.withNearbyKey(MeshKeyState(nickname = "peer-abcde"))
+        val secret = assertNotNull(first.nearbySecret)
+        assertEquals(secret, MeshKeyRotation.withNearbyKey(first).nearbySecret)
+        assertEquals(secret, MeshKeyRotation.rotateNow(first, 1_767_000_000).nearbySecret)
+        assertEquals(secret, MeshKeyRotation.withStable(first, true, 1_767_000_000).nearbySecret)
+        assertTrue(secret !in first.toString(), "the key never reaches a log line")
+        MeshIdentityStore.write(dir, first)
+        assertEquals(secret, MeshIdentityStore.load(dir)?.nearbySecret)
     }
 
     @Test

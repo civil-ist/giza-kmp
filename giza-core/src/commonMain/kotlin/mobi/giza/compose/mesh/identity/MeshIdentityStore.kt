@@ -62,6 +62,11 @@ data class MeshKeyState(
     val bindings: Map<Long, String> = emptyMap(),
     /** Whether the current key has been in a public `0x53` (D13): turning that off rotates it. */
     val announcedPublicly: Boolean = false,
+    /**
+     * The device's nearby Nostr key, hex (D14): what bitchat favourites know this phone by. One per
+     * device, never a profile's key, and kept when the mesh keys rotate.
+     */
+    val nearbySecret: String? = null,
 ) {
     override fun toString(): String = "MeshKeyState(nickname=$nickname, stable=$stable, keys=${keys.map { it.day }})"
 }
@@ -107,6 +112,11 @@ object MeshKeyRotation {
         stable -> current(state, nowSeconds).let { (s, key) -> s.copy(stable = true, keys = listOf(key), bindings = emptyMap()) }
         else -> rotateNow(state.copy(stable = false), nowSeconds)
     }
+
+    /** The state with a nearby key, made the first time talking with bitchat users is on (D14). */
+    fun withNearbyKey(state: MeshKeyState): MeshKeyState =
+        if (state.nearbySecret != null) state
+        else state.copy(nearbySecret = fr.acinq.bitcoin.PrivateKey(RandomInstance.bytes(32)).value.toByteArray().toLowerHex())
 
     /** A short random label, never a display name (D4). */
     fun randomNickname(): String {
