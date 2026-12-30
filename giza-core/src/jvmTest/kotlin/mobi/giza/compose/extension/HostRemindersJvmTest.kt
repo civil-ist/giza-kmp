@@ -12,6 +12,7 @@ import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -203,6 +204,79 @@ class HostRemindersJvmTest {
         sync.cancel()
     }
 
+    @Test
+    fun `a declared() that throws is asked again, and an emptied list still clears the schedule`() = runTest {
+        val list = MutableStateFlow(listOf(reminder()))
+        var asked = 0
+        val host = object : HostReminders {
+            override suspend fun channel() = ReminderChannelNames("Reminders", "")
+
+            override fun declared(): Flow<List<HostReminder>> {
+                if (asked++ == 0) error("the host's store is not open")
+                return list
+            }
+        }
+        val scheduler = Recording()
+        val sync = backgroundScope.launch { HostReminderSync(host, scheduler).run() }
+        runCurrent()
+        assertEquals(emptyList(), scheduler.calls)
+        advanceTimeBy(1.seconds + 1.milliseconds)
+        assertEquals(listOf(listOf(reminder())), scheduler.calls.map { it.second })
+
+        list.value = emptyList()
+        runCurrent()
+        assertEquals(emptyList(), scheduler.calls.last().second)
+        assertEquals(2, asked)
+        sync.cancel()
+    }
+
+    /** A platform whose replaceAll waits on a native callback the test releases. */
+    private class Gated : ReminderScheduler {
+        val gates = mutableListOf<CompletableDeferred<Unit>>()
+        val begun = mutableListOf<List<String>>()
+        val finished = mutableListOf<List<String>>()
+
+        override suspend fun replaceAll(channel: ReminderChannelNames, reminders: List<HostReminder>) {
+            val keys = reminders.map { it.key }
+            begun += keys
+            CompletableDeferred<Unit>().also { gates += it }.await()
+            finished += keys
+        }
+    }
+
+    @Test
+    fun `a list being applied finishes before a newer one begins, so emptied stays empty`() = runTest {
+        val list = MutableStateFlow(listOf(reminder()))
+        val scheduler = Gated()
+        val sync = backgroundScope.launch { HostReminderSync(Declared(list), scheduler).run() }
+        runCurrent()
+        assertEquals(listOf(listOf("routines")), scheduler.begun)
+
+        // Turned off while the add is still with the platform: the clearing waits for it.
+        list.value = emptyList()
+        runCurrent()
+        assertEquals(1, scheduler.begun.size)
+
+        scheduler.gates[0].complete(Unit)
+        runCurrent()
+        assertEquals(listOf(listOf("routines"), emptyList()), scheduler.begun)
+        scheduler.gates[1].complete(Unit)
+        runCurrent()
+        // The last word is the empty list's, not the cancelled add's.
+        assertEquals(listOf(listOf("routines"), emptyList()), scheduler.finished)
+        sync.cancel()
+    }
+
+    @Test
+    fun `a list longer than the platforms hold keeps its first`() = runTest {
+        val many = (1..HostReminders.MAX + 5).map { reminder(key = "r$it") }
+        val scheduler = Recording()
+        val sync = backgroundScope.launch { HostReminderSync(Declared(MutableStateFlow(many)), scheduler).run() }
+        runCurrent()
+        assertEquals(many.take(HostReminders.MAX), scheduler.calls.single().second)
+        sync.cancel()
+    }
+
     private fun TestScope.desktop(start: Instant, zone: TimeZone, posted: MutableList<String>) =
         DesktopReminderScheduler(
             scope = backgroundScope,
@@ -259,6 +333,35 @@ class HostRemindersJvmTest {
         assertEquals(listOf(LocalDateTime.parse("2027-01-04T05:30").toInstant(TimeZone.UTC)), posted)
         advanceTimeBy(3.hours)
         assertEquals(1, posted.size)
+    }
+
+    @Test
+    fun `a desktop clock set forward shows a passed reminder once, and set back does not show it again`() = runTest {
+        val zone = TimeZone.UTC
+        val start = LocalDateTime.parse("2027-01-04T07:00").toInstant(zone)
+        var jump = 0.hours
+        val posted = mutableListOf<String>()
+        val clock = object : Clock {
+            override fun now() = start + testScheduler.currentTime.milliseconds + jump
+        }
+        val desktop = DesktopReminderScheduler(backgroundScope, { _, text -> posted += text }, clock, { zone })
+        desktop.replaceAll(ReminderChannelNames("Reminders", ""), listOf(reminder()))
+        runCurrent()
+
+        // Set to 09:00 by hand, past 07:30: shown at the next look, once.
+        jump = 2.hours
+        advanceTimeBy(1.minutes + 1.milliseconds)
+        assertEquals(1, posted.size)
+        advanceTimeBy(10.minutes)
+        assertEquals(1, posted.size)
+
+        // Set back to before 07:30: today's was shown already.
+        jump = 0.hours
+        advanceTimeBy(1.hours)
+        assertEquals(1, posted.size)
+        // Tomorrow's still comes.
+        advanceTimeBy(24.hours)
+        assertEquals(2, posted.size)
     }
 
     @Test

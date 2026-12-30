@@ -494,8 +494,8 @@ fun GizaNavHost(
     }.collectAsState(0)
 
     // A tapped notification's room, or a host's route, opened over whatever is showing once the
-    // identity it is for is signed in.
-    OpenNotificationTaps(navController, ui.notificationRoute)
+    // identity it is for is signed in -- the runtime's, and the screens'.
+    OpenNotificationTaps(navController, runtime.activeIdentity, { it?.nostrPublicKey }, ui.notificationRoute)
 
     // Incoming `nostrconnect://` deep links from Android/iOS OS intent handling wait until an
     // active signing identity is unlocked, then prompt for explicit group selection and approval.

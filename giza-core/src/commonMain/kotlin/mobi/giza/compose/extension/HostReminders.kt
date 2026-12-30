@@ -73,6 +73,13 @@ interface HostReminders {
     companion object {
         /** The id of the Android channel reminders are posted on. */
         const val CHANNEL_ID = "host_reminders"
+
+        /**
+         * The most reminders scheduled at once; a longer list keeps its first this many. iOS holds
+         * 64 pending notifications for an app and drops the rest without a word, so the library
+         * keeps half of that, on every platform alike.
+         */
+        const val MAX = 32
     }
 }
 

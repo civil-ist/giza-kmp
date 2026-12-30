@@ -1,6 +1,10 @@
 package mobi.giza.compose.notifications
 
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import mobi.giza.compose.PlatformContext
 import mobi.giza.compose.extension.HostReminder
 import mobi.giza.compose.extension.ReminderChannelNames
@@ -22,13 +26,22 @@ actual fun platformReminderScheduler(platformContext: PlatformContext): Reminder
  * (`HostReminder` refuses seconds), which is all a trigger here needs. iOS has no channels:
  * turning them off is the host's preference, or the app's notifications as a whole.
  *
+ * A native add or removal goes on after the coroutine that asked for it is cancelled, so a list is
+ * applied whole and one at a time: under a lock, and not cancellable once begun. Otherwise an
+ * emptied schedule could finish before an older list's add, which would put a reminder back.
+ * HostReminderSync already never cancels one or runs two; this holds without it.
+ *
  * A tap carries the identity and route key in the user info, which [notificationTapped] reads.
  * Not compiled on the linux host this was written on.
  */
 class IosReminderScheduler : ReminderScheduler {
     private val center = UNUserNotificationCenter.currentNotificationCenter()
+    private val applying = Mutex()
 
-    override suspend fun replaceAll(channel: ReminderChannelNames, reminders: List<HostReminder>) {
+    override suspend fun replaceAll(channel: ReminderChannelNames, reminders: List<HostReminder>): Unit =
+        withContext(NonCancellable) { applying.withLock { schedule(reminders) } }
+
+    private suspend fun schedule(reminders: List<HostReminder>) {
         val wanted = reminders.map { PREFIX + it.key }.toSet()
         val gone = pendingIdentifiers().filter { it.startsWith(PREFIX) && it !in wanted }
         if (gone.isNotEmpty()) {

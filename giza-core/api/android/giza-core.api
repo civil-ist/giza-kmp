@@ -7625,12 +7625,14 @@ public final class mobi/giza/compose/extension/HostReminder$Companion {
 public abstract interface class mobi/giza/compose/extension/HostReminders {
 	public static final field CHANNEL_ID Ljava/lang/String;
 	public static final field Companion Lmobi/giza/compose/extension/HostReminders$Companion;
+	public static final field MAX I
 	public abstract fun channel (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun declared ()Lkotlinx/coroutines/flow/Flow;
 }
 
 public final class mobi/giza/compose/extension/HostReminders$Companion {
 	public static final field CHANNEL_ID Ljava/lang/String;
+	public static final field MAX I
 }
 
 public final class mobi/giza/compose/extension/HostRemindersKt {

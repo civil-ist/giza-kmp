@@ -123,11 +123,14 @@ GizaApp(navController, runtime, ui = GizaUiExtensions(colorSchemes = CivilistCol
 - **Profile rows:** `GizaUiExtensions.profileActions` adds rows to the active profile screen; a
   `HostProfileAction`'s `supportingText` is a line under its label, read in composition.
 - **Reminders:** `GizaExtensions(reminders = HostReminders)` declares daily notifications as a flow of
-  `HostReminder`s -- a key, the identity, a local time, a title and text from the host's strings, and a
-  route key. The runtime keeps each platform's schedule equal to the newest list: Android's inexact
+  `HostReminder`s -- a key (`[A-Za-z0-9._-]`, at most 64), the identity's key as 64 lowercase hex, a
+  local time in whole minutes, a title and text from the host's strings, and a route key; anything else
+  is refused when it is built. At most `HostReminders.MAX` (32) are scheduled, the first of a longer
+  list. The runtime keeps each platform's schedule equal to the newest list: Android's inexact
   alarms on a channel of their own (`host_reminders`), restored after a reboot or a change of zone;
   iOS's repeating calendar triggers; the desktop's timers while it runs. A tap opens
-  `GizaUiExtensions.notificationRoute(routeKey, key)` for that identity. **The words are fixed text**,
+  `GizaUiExtensions.notificationRoute(routeKey, key)` once that identity is the active one; a key it
+  returns null for, or a route that throws, opens nothing. **The words are fixed text**,
   never what a person wrote: a reminder shows on a locked screen. `GizaApp` starts `runtime.reminders`;
   a host without the library's screens reads it itself.
 - **Colours:** `GizaColorSchemes`, the six schemes and the brand pair. Spacing, type, shape and motion
