@@ -12,6 +12,7 @@ import com.vitorpamplona.crypto.random.RandomInstance
 import com.vitorpamplona.marmot.appComponents.AccountDevicesV1
 import com.vitorpamplona.marmot.appComponents.AdminPolicyV1
 import com.vitorpamplona.marmot.appComponents.AppComponentIds
+import com.vitorpamplona.marmot.appComponents.DeviceRosterRules
 import com.vitorpamplona.marmot.appComponents.EncryptedMediaPolicyV2
 import com.vitorpamplona.marmot.appComponents.GroupProfileV1
 import com.vitorpamplona.marmot.appComponents.GroupLifecycleV1
@@ -76,6 +77,7 @@ import mobi.giza.compose.database.model.Participant
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.database.model.types.FrostSigningStage
 import mobi.giza.compose.exceptions.MarmotCommitPendingException
+import mobi.giza.compose.exceptions.MarmotConvergencePendingException
 import mobi.giza.compose.exceptions.MarmotKeyPackageProfileException
 import mobi.giza.compose.exceptions.MarmotMissingChatGroupException
 import mobi.giza.compose.extensions.exporterSecret
@@ -1318,6 +1320,82 @@ abstract class MarmotOutboundDao(
             throw MarmotKeyPackageProfileException(
                 "${memberName(peerPublicKey)}'s key package is from an older Marmot profile or missing required features; ask them to update"
             )
+        }
+    }
+
+    /**
+     * Stages an exempt self-update commit adding any missing [GIZA_ORDINARY_SUPPORTED_COMPONENTS]
+     * (such as `0x800d` `AccountDevicesV1`) to this account's own MLS leaf in [localChatRoom].
+     *
+     * Governed rooms wrap the commit in an [OwnCommitEvent] (`kind:30371`) validated via
+     * [GovernanceGate.admit]; ungoverned rooms stage a standard gated commit. Returns true when
+     * a commit obligation was durably staged for broadcast.
+     */
+    internal suspend fun refreshOwnLeafCapabilities(
+        localChatRoom: LocalChatRoom,
+        relays: List<String>,
+    ): Boolean {
+        if (relays.isEmpty()) return false
+        if (localChatRoom.chatRoom.leftGroupAt != null || localChatRoom.chatRoom.deletedAt != null) return false
+        if (localChatRoom.chatRoom.marmotProfile() != MarmotProfile.CURRENT) return false
+        val engine = database.marmotEngine
+        val routingId = localChatRoom.routingId
+        engine.ensureRestored()
+        val group = engine.groupFor(routingId) ?: return false
+        val isMember = group.members().any {
+            it.first == group.leafIndex &&
+                group.memberIdentityHex(it.first)?.equals(localChatRoom.chatRoom.userPublicKey, ignoreCase = true) == true
+        }
+        if (!isMember) return false
+        val state = group.currentGroupState()
+        if (!state.isCurrentProfile || state.isDisbanded) return false
+        if (DeviceRosterRules.rosterOf(group.view().extensions) != null) return false
+        if (engine.groupManager.ownLeafMissingComponents(routingId).isEmpty()) return false
+        if (!engine.canPrepareLocalCommit(routingId)) return false
+        if (!engine.inbound.convergenceStatus(routingId).allowsOutboundWork) return false
+
+        if (GovernanceGate.isGoverned(group)) {
+            return GovernanceManager.prepareExemptLeafRefreshCommit(
+                database = database,
+                localChatRoom = localChatRoom,
+                relays = relays,
+            ) != null
+        }
+
+        return try {
+            var staged = false
+            engine.prepareGatedCommit(
+                routingId = routingId,
+                relays = relays,
+                persistInTransaction = { commitResult, preparedObligationId ->
+                    publishCommit(
+                        chatRoomId = localChatRoom.chatRoom.id,
+                        routingId = routingId,
+                        userPublicKey = localChatRoom.chatRoom.userPublicKey,
+                        commitResult = commitResult,
+                        peerKeyPackageEventId = MarmotCommitResult.NO_INVITEE,
+                        obligationId = preparedObligationId,
+                        relays = relays,
+                    )
+                    staged = true
+                },
+            ) { mgr, id ->
+                mgr.stageLeafRefresh(id)
+            }
+            staged
+        } catch (_: MarmotCommitPendingException) {
+            false
+        } catch (_: MarmotConvergencePendingException) {
+            false
+        } catch (_: MarmotMissingChatGroupException) {
+            false
+        } catch (e: IllegalStateException) {
+            if (e.message?.contains("Live group state changed") == true) {
+                false
+            } else {
+                logger.w("Skipping leaf capability refresh for ${localChatRoom.chatRoom.id.take(8)}…: ${e.message}")
+                false
+            }
         }
     }
 

@@ -1,7 +1,9 @@
 package mobi.giza.compose.managers
 
 import co.touchlab.kermit.Logger
+import com.vitorpamplona.marmot.appComponents.AccountDevicesV1
 import com.vitorpamplona.marmot.mip00KeyPackages.KeyPackageFetcher
+import com.vitorpamplona.marmot.mip00KeyPackages.KeyPackageUtils
 import com.vitorpamplona.quartz.marmot.mip00KeyPackages.KeyPackageEvent
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
@@ -66,6 +68,11 @@ class NotaryEngine(
 
     companion object {
         private const val TAG = "NotaryEngine"
+
+        internal fun hasRequiredOrdinaryComponents(tlsEncodedKeyPackage: ByteArray): Boolean = runCatching {
+            val kp = KeyPackageUtils.decodeKeyPackage(tlsEncodedKeyPackage)
+            AccountDevicesV1.advertised(kp.leafNode.extensions).containsAll(GIZA_ORDINARY_SUPPORTED_COMPONENTS)
+        }.getOrDefault(false)
 
         private fun defaultElapsedMillis(): () -> Long {
             val origin = TimeSource.Monotonic.markNow()
@@ -508,7 +515,10 @@ class NotaryEngine(
         val missingProfileBatches = marmotRepository.observeActiveMarmotKeyPackageBundles(
             publicKey = signer.pubKey
         ).distinctUntilChanged().map { activeBundles ->
-            val covered = activeBundles.map { it.profileOrLegacy }.toSet()
+            val covered = activeBundles.filter { bundle ->
+                bundle.profileOrLegacy != MarmotProfile.CURRENT ||
+                    hasRequiredOrdinaryComponents(bundle.tlsEncodedMarmotKeyPackage)
+            }.map { it.profileOrLegacy }.toSet()
             val missing = MarmotProfile.PUBLISHED.filterNot { it in covered }.toSet()
             if (missing.isEmpty()) emptyList() else listOf(missing)
         }

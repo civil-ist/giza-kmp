@@ -135,6 +135,23 @@ data class StoredApprovalPrompt(
 )
 
 @Serializable
+data class StoredPendingLeafRefresh(
+    @SerialName("routing_id") val routingId: String,
+    @SerialName("room_id") val roomId: String,
+    @SerialName("source_epoch") val sourceEpoch: Long,
+    @SerialName("outer_event_id") val outerEventId: String,
+    @SerialName("outer_event_json") val outerEventJson: String,
+    @SerialName("inner_commit_event_id") val innerCommitEventId: String,
+    @SerialName("framed_commit_hex") val framedCommitHex: String,
+    @SerialName("prior_state_hex") val priorStateHex: String,
+    @SerialName("pending_state_hex") val pendingStateHex: String,
+) {
+    override fun toString(): String =
+        "StoredPendingLeafRefresh(routingId=${routingId.take(8)}…, roomId=${roomId.take(8)}…, " +
+            "sourceEpoch=$sourceEpoch, outerEventId=${outerEventId.take(8)}…, state=<secret>)"
+}
+
+@Serializable
 private data class PersistedBridgeIndex(
     val version: Int = 1,
     @SerialName("owner_pubkey") val ownerPubkey: String? = null,
@@ -147,6 +164,7 @@ private data class PersistedBridgeIndex(
     val pendingPublishes: List<StoredOutboundPublish> = emptyList(),
     val approvalPrompts: List<StoredApprovalPrompt> = emptyList(),
     val pendingInboundDeliveries: List<BridgeInboundMessage> = emptyList(),
+    @SerialName("pending_leaf_refreshes") val pendingLeafRefreshes: Map<String, StoredPendingLeafRefresh> = emptyMap(),
 )
 
 @Serializable
@@ -775,6 +793,55 @@ class BridgeMlsStateStore(
      * Never silently evicts existing pending publishes; callers enforce ingress backpressure via
      * [pendingChatPublishCount] / [pendingProtocolPublishCount] BEFORE encrypting.
      */
+    fun saveGroupStateAndPendingLeafRefresh(
+        nostrGroupId: String,
+        groupState: ByteArray?,
+        pending: StoredPendingLeafRefresh,
+    ) {
+        val staged = stagedSenderRatchets
+        val updatedRatchets = if (!staged.isNullOrEmpty()) {
+            state.senderRatchets + staged
+        } else {
+            state.senderRatchets
+        }
+        val updatedGroups = if (groupState != null) {
+            state.groups + (nostrGroupId to groupState.toHexKey())
+        } else {
+            state.groups
+        }
+        val key = pending.routingId.lowercase()
+        val prevState = state
+        state = state.copy(
+            groups = updatedGroups,
+            senderRatchets = updatedRatchets,
+            pendingLeafRefreshes = state.pendingLeafRefreshes + (key to pending),
+        )
+        try {
+            persist()
+            stagedSenderRatchets = null
+        } catch (err: Throwable) {
+            if (!Files.exists(indexFile) || runCatching { loadIndex() }.getOrNull() != state) {
+                state = prevState
+            } else {
+                stagedSenderRatchets = null
+            }
+            throw err
+        }
+    }
+
+    fun pendingLeafRefresh(routingId: HexKey): StoredPendingLeafRefresh? =
+        state.pendingLeafRefreshes[routingId.lowercase()]
+
+    fun allPendingLeafRefreshes(): List<StoredPendingLeafRefresh> =
+        state.pendingLeafRefreshes.values.toList()
+
+    fun removePendingLeafRefresh(routingId: HexKey) {
+        val key = routingId.lowercase()
+        if (key !in state.pendingLeafRefreshes) return
+        state = state.copy(pendingLeafRefreshes = state.pendingLeafRefreshes - key)
+        persist()
+    }
+
     fun saveGroupStateAndEnqueuePendingPublish(
         nostrGroupId: String,
         groupState: ByteArray?,
