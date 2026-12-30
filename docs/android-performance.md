@@ -255,6 +255,12 @@ re-running during an MLS sync.
      - formatted timestamps, from one cached formatter
    - Expose it as a `StateFlow` of `@Immutable` types with `ImmutableList`.
    - Composition reads it and computes nothing.
+   - **Done (first cut):** `ChatMessageListUIState.Loaded` carries `partitioned`,
+     `approvalDecisions`, `answeredRequests` and `settledRequests`. The view model builds the
+     state on `Dispatchers.Default`, conflated, and the transcript, the room screen and the thread
+     panel read those fields instead of computing them in composition. The quoted-reply index,
+     reaction tallies, participants by key and timestamps remain for Phase 3.1, which builds the
+     row model.
 6. **Store the rumor id.**
    - Compute `rumorEventId` once, when the payload is filed, and store it in a column.
    - Reactions and aliases share one upstream with `shareIn` instead of two full loads that each

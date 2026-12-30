@@ -327,9 +327,7 @@ fun ChatTranscript(
                     }
                 }
 
-                val partitioned = remember(chatRoomDetailMessageListUIState.chatMessageList) {
-                    ChatThreads.partitionTranscript(chatRoomDetailMessageListUIState.chatMessageList)
-                }
+                val partitioned = chatRoomDetailMessageListUIState.partitioned
                 val awaitingYou = viewModel.proposalsAwaitingYou
                 val ceremoniesAwaitingYou = viewModel.ceremoniesAwaitingYou
                 val leadingHeaderCount =
@@ -499,16 +497,10 @@ fun ChatTranscript(
                         // -- the rows are what a line rendered days later has --
                         // and both rules live on ChatMessage, where they can be
                         // stated once and tested.
-                        val messages = chatRoomDetailMessageListUIState
-                            .chatMessageList
-                            .map { it.chatMessage }
-
-                        val answeredRequests = ChatMessage.answeredRequests(messages)
-                        val settledRequests = ChatMessage.settledRequests(messages)
-
-                        val approvalDecisions = remember(chatRoomDetailMessageListUIState.chatMessageList) {
-                            AgentApprovals.resolveDecisions(chatRoomDetailMessageListUIState.chatMessageList)
-                        }
+                        // Worked out where the list is built (docs/android-performance.md, Phase 2.5).
+                        val answeredRequests = chatRoomDetailMessageListUIState.answeredRequests
+                        val settledRequests = chatRoomDetailMessageListUIState.settledRequests
+                        val approvalDecisions = chatRoomDetailMessageListUIState.approvalDecisions
                         var nowEpochSec by remember { mutableLongStateOf(Clock.System.now().epochSeconds) }
                         val nextApprovalExpiry = remember(partitioned.mainMessages, approvalDecisions, nowEpochSec) {
                             AgentApprovals.pendingApprovals(

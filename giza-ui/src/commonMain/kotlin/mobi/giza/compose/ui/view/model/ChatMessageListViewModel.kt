@@ -1,5 +1,8 @@
 package mobi.giza.compose.ui.view.model
 
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.firstOrNull
 import com.vitorpamplona.marmot.groups.currentGroupState
 
@@ -832,12 +835,18 @@ class ChatMessageListViewModel(
         feedObserver = viewModelScope.launch(Dispatchers.IO) {
             chatRepository.observeChatMessageListByChatRoomId(
                 localChatRoom.chatRoom.id
-            ).distinctUntilChanged().collect { chatMessages ->
-                logger.d("getChatMessageListByChatRoomId: ${chatMessages.size} message(s)")
-                chatMessageListUIState = ChatMessageListUIState.Loaded(
-                    chatMessageList = chatMessages
-                )
-            }
+            ).distinctUntilChanged()
+                // Built off the main thread with everything the transcript derives from it, so
+                // composition reads the partition and the decisions instead of working them out
+                // (docs/android-performance.md, Phase 2.5). Conflated: a burst of writes builds
+                // the newest list, not every one in between.
+                .map { chatMessages -> ChatMessageListUIState.Loaded(chatMessageList = chatMessages) }
+                .flowOn(Dispatchers.Default)
+                .conflate()
+                .collect { loaded ->
+                    logger.d("getChatMessageListByChatRoomId: ${loaded.chatMessageList.size} message(s)")
+                    chatMessageListUIState = loaded
+                }
         }
     }
 

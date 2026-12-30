@@ -322,15 +322,13 @@ fun ChatRoomMessagingScreen(
                     }
                 }
 
-                val loadedMessages = (chatMessageListViewModel.chatMessageListUIState as? ChatMessageListUIState.Loaded)
-                    ?.chatMessageList
-                val activeThread = remember(loadedMessages, chatMessageListViewModel.activeThreadRootEventId) {
-                    if (loadedMessages == null || chatMessageListViewModel.activeThreadRootEventId == null) {
+                val loadedState = chatMessageListViewModel.chatMessageListUIState as? ChatMessageListUIState.Loaded
+                val loadedMessages = loadedState?.chatMessageList
+                val activeThread = remember(loadedState, chatMessageListViewModel.activeThreadRootEventId) {
+                    if (loadedState == null || chatMessageListViewModel.activeThreadRootEventId == null) {
                         null
                     } else {
-                        chatMessageListViewModel.resolveActiveThread(
-                            ChatThreads.partitionTranscript(loadedMessages)
-                        )
+                        chatMessageListViewModel.resolveActiveThread(loadedState.partitioned)
                     }
                 }
 
@@ -353,13 +351,13 @@ fun ChatRoomMessagingScreen(
                 // here -- pruned, or not synced yet -- leaves the room showing and says so.
                 val threadNotFound = stringResource(Res.string.thread_not_found)
                 val threadNotice = rememberNotifier(rememberCoroutineScope())
-                LaunchedEffect(loadedMessages != null) {
-                    val messages = loadedMessages ?: return@LaunchedEffect
+                LaunchedEffect(loadedState != null) {
+                    val loaded = loadedState ?: return@LaunchedEffect
                     val root = initialThreadRootEventId
                     if (initialThreadOpened || root == null) return@LaunchedEffect
                     initialThreadOpened = true
                     chatMessageListViewModel.openThread(root)
-                    if (chatMessageListViewModel.resolveActiveThread(ChatThreads.partitionTranscript(messages)) == null) {
+                    if (chatMessageListViewModel.resolveActiveThread(loaded.partitioned) == null) {
                         chatMessageListViewModel.closeThread()
                         threadNotice(threadNotFound)
                     }
@@ -468,12 +466,9 @@ fun ChatRoomMessagingScreen(
                                 }
                             }
 
-                            val roomMessages = (chatMessageListViewModel.chatMessageListUIState as? ChatMessageListUIState.Loaded)
-                                ?.chatMessageList
-                                .orEmpty()
-                            val roomApprovalDecisions = remember(roomMessages) {
-                                AgentApprovals.resolveDecisions(roomMessages)
-                            }
+                            val roomState = chatMessageListViewModel.chatMessageListUIState as? ChatMessageListUIState.Loaded
+                            val roomMessages = roomState?.chatMessageList.orEmpty()
+                            val roomApprovalDecisions = roomState?.approvalDecisions.orEmpty()
                             var approvalClockEpochSec by remember { mutableLongStateOf(Clock.System.now().epochSeconds) }
                             val pendingRoomApprovals = remember(roomMessages, roomApprovalDecisions, approvalClockEpochSec) {
                                 AgentApprovals.pendingApprovals(

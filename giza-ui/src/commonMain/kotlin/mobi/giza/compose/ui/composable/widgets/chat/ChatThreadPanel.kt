@@ -276,12 +276,11 @@ private fun ChatThreadContent(
     val clipboardManager = LocalClipboardManager.current
     val snackbarHostState = LocalSnackbarHostState.current
     val coroutineScope = rememberCoroutineScope()
-    val allRoomMessages = (viewModel.chatMessageListUIState as? ChatMessageListUIState.Loaded)
-        ?.chatMessageList
-        ?: thread.replies
-    val approvalDecisions = remember(allRoomMessages) {
-        AgentApprovals.resolveDecisions(allRoomMessages)
-    }
+    val roomState = viewModel.chatMessageListUIState as? ChatMessageListUIState.Loaded
+    // The room's decisions, worked out where the list is built (docs/android-performance.md,
+    // Phase 2.5); a thread shown without its room's list decides from its own replies.
+    val approvalDecisions = roomState?.approvalDecisions
+        ?: remember(thread.replies) { AgentApprovals.resolveDecisions(thread.replies) }
     var nowEpochSec by remember(rootEventId) { mutableLongStateOf(Clock.System.now().epochSeconds) }
     val pendingInThread = remember(thread.replies, approvalDecisions, nowEpochSec) {
         AgentApprovals.pendingApprovals(
