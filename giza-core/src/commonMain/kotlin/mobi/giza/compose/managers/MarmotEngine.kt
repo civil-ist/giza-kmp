@@ -825,6 +825,27 @@ class MarmotEngine(
         pendingLazySubscriptionSync = false
     }
 
+    /**
+     * Before a Welcome rejoins a room this profile was removed from or left: drop the group
+     * this engine may still hold in memory under any of the room's [routingIds], so the next
+     * [groupFor] loads the joined state from the row rather than handing back the ended
+     * membership -- one whose tree no longer has us in it, or no tree at all. In memory
+     * only; the row is the caller's to rewrite.
+     */
+    internal suspend fun forgetEndedMembership(routingIds: Collection<HexKey>) {
+        ensureRestored()
+        withStateTransitionLock {
+            routingIds.forEach { routingId ->
+                if (groupManager.getGroup(routingId) != null) {
+                    withContext(NonCancellable + RoutedMlsGroupStateStore.InMemoryEvictionContext(routingId)) {
+                        groupManager.removeGroupState(routingId)
+                    }
+                }
+                forgetKnownOrdinaryRoom(routingId)
+            }
+        }
+    }
+
     internal suspend fun leaveIsolatedOrUnreadableRoom(
         chatRoomId: String,
         routingId: HexKey,
