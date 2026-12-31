@@ -18,8 +18,7 @@ internal object ScenarioCapabilities {
         "prepare_reinit_commit" to "Giza has no operation that starts a ReInit",
         "complete_reinit" to "Giza has no operation that starts a ReInit",
         "observe_group_ciphersuite" to "Giza mints every group on MlsCiphersuite.DEFAULT (0x0001) and offers no other",
-        "advance_time" to "virtual time: marmot-kmp's convergence passes run on a monotonic real clock",
-        "await_quiescence" to "virtual time: marmot-kmp's convergence passes run on a monotonic real clock",
+        "await_quiescence" to "waiting until every client is quiescent is not modelled; the scenario clock moves only on advance_time",
         "interrupt_relay" to "a real-socket relay outage has no meaning on the in-memory bus",
         "race_group_profiles" to "an app-runtime stimulus (concurrent calls released at one barrier); no vector at this pin uses it",
         "race_invite_profile" to "an app-runtime stimulus (concurrent calls released at one barrier); no vector at this pin uses it",
@@ -41,7 +40,7 @@ internal object ScenarioCapabilities {
         "reorder_messages", "set_partition", "clear_partition", "restart_client", "in_group", "assert",
         "probe_bidirectional_decryptability", "barrier", "update_group_data", "update_group_profile",
         "set_account_devices_support", "require_account_devices", "expect_require_account_devices_error",
-        "remove_own_account_devices",
+        "remove_own_account_devices", "advance_time",
     )
 
     private val supportedOutcomes = setOf(

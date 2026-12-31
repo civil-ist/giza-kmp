@@ -18,6 +18,7 @@ import com.vitorpamplona.marmot.mip00KeyPackages.KeyPackageRotationManager
 import com.vitorpamplona.marmot.mip03GroupMessages.GroupEventEncryption
 import com.vitorpamplona.marmot.protocolCore.ConvergenceResolution
 import com.vitorpamplona.marmot.protocolCore.LocalOutboundGate
+import com.vitorpamplona.marmot.protocolCore.MarmotConvergenceEngine
 import com.vitorpamplona.marmot.protocolCore.MarmotPublishGate
 import com.vitorpamplona.marmot.protocolCore.MarmotPublishObligation
 import com.vitorpamplona.marmot.protocolCore.PublishOutcome
@@ -126,6 +127,14 @@ class MarmotEngine(
      * whether a founding Add can require `0x800d`.
      */
     val ordinarySupportedComponents: List<Int> = GIZA_ORDINARY_SUPPORTED_COMPONENTS,
+    /**
+     * Local monotonic milliseconds for convergence passes: when a pass stops collecting input.
+     * Null is marmot-kmp's own monotonic clock. A test hands in a virtual one so a pass closes
+     * when the test advances time, never by waiting (CLAUDE.md, "fast, parallel-safe tests"); it
+     * must then advance it, as [awaitSettled] gives up rather than wait on a clock that never
+     * moves. A device-group engine's manager keeps marmot-kmp's clock.
+     */
+    convergenceClock: (() -> Long)? = null,
 ) {
     private val logger = Logger.withTag("MarmotEngine")
 
@@ -216,6 +225,9 @@ class MarmotEngine(
     val inbound = manager?.inboundProcessor ?: MarmotInboundProcessor(
         groupManager,
         KeyPackageRotationManager(supportedComponents = ordinarySupportedComponents),
+        convergence = convergenceClock
+            ?.let { clock -> MarmotConvergenceEngine(groupManager, monotonicNowMs = clock) }
+            ?: MarmotConvergenceEngine(groupManager),
     )
     val outbound = manager?.outboundProcessor ?: MarmotOutboundProcessor(groupManager)
 

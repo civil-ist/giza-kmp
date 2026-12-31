@@ -26,6 +26,9 @@ internal class GizaScenarioRunner(private val vector: ScenarioVector) {
     private val bus = ScenarioRelayBus { clients.keys }
     private val clients = linkedMapOf<String, GizaScenarioClient>()
     private val byKey = mutableMapOf<HexKey, String>()
+
+    /** The scenario's time, in milliseconds: moved only by `advance_time`. */
+    private var nowMs = 0L
     val trace = ScenarioTrace(vector.name)
 
     /** Scenario group label to the room id every member keys it on. One group unless `in_group` names others. */
@@ -50,6 +53,7 @@ internal class GizaScenarioRunner(private val vector: ScenarioVector) {
                     labelOf = { key -> byKey[key] ?: key.take(8) },
                     account = vector.accountOf.getValue(label),
                     welcomeRecipients = ::welcomeRecipients,
+                    convergenceClock = { nowMs },
                 )
             }
             // A member is named by its account: what MDK's observations report, and for a vector
@@ -146,6 +150,9 @@ internal class GizaScenarioRunner(private val vector: ScenarioVector) {
             "restart_client" -> client(step.string("client")).restart()
             "assert" -> assertion(step.obj("assertion"))
             "probe_bidirectional_decryptability" -> probe(index, step.strings("clients"))
+            // Time passes for every client at once. A pass whose cutoff it crosses closes then and is
+            // resolved at the client's next tick, as MDK's convergence clock does.
+            "advance_time" -> nowMs += step.long("delta_ms")
             "set_account_devices_support" -> {
                 val c = client(step.string("client"))
                 c.setAccountDevicesSupport(step.bool("supported"))

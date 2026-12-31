@@ -69,7 +69,9 @@ treats a partition as an allowlist, and resolves fault selectors against the que
 goes to the client that published the KeyPackage it consumed, or else to every device of the
 recipient account. At each
 tick, an open convergence pass is closed with `MarmotEngine.resolveConvergenceNow`, the app's
-own early settle. marmot-kmp states that closing a pass early changes when its batch resolves,
+own early settle. Every client's engine reads one scenario clock (`MarmotEngine`'s
+`convergenceClock`), as MDK's harness shares one convergence clock, and only `advance_time` moves
+it. marmot-kmp states that closing a pass early changes when its batch resolves,
 never what it resolves to.
 
 **Mapping choices** (each is written at its step in `GizaScenarioRunner`):
@@ -118,16 +120,16 @@ never what it resolves to.
 
 | | Vectors |
 | --- | --- |
-| Pass (30) | `conversation`, `three-client-message-exchange`, `current-profile-required-set`, `invite-member`, `invite-publish-fail`, `drop-queued`, `queue-faults`, `delayed-past-epoch-app-message`, `latecomer-forward-secrecy`, `leaver-removal-secrecy`, `multigroup-isolation`, `partition-clear-leave`, `concurrent-invite-fork-recovery`, `membership-fork-recovery-incident`, `restart-delivery-faults` |
-| | Account devices: `account-devices-founding`, `-activation`, `-activation-needs-support`, `-activation-loses-to-unsupported-invite`, `-activation-wins-over-unsupported-invite`, `-leaf-limit-boundary` |
+| Pass (31) | `conversation`, `three-client-message-exchange`, `current-profile-required-set`, `invite-member`, `invite-publish-fail`, `drop-queued`, `queue-faults`, `delayed-past-epoch-app-message`, `latecomer-forward-secrecy`, `leaver-removal-secrecy`, `multigroup-isolation`, `partition-clear-leave`, `concurrent-invite-fork-recovery`, `membership-fork-recovery-incident`, `restart-delivery-faults` |
+| | Account devices: `account-devices-founding`, `-activation`, `-activation-needs-support`, `-activation-loses-to-unsupported-invite`, `-activation-wins-over-unsupported-invite`, `-leaf-limit-boundary`, `-sibling-mutual-removal-race` |
 | | Renames: `group-data-update`, `group-profile-update`, `group-data-fork-recovery`, `fork-recovery-incident`, `admin-handover`, `admin-policy-update`, `deferred-tick-catchup`, `incremental-growth`, `late-welcome-backfill` |
 | Diverge (4) | `publish-fail`: Giza's founding Add installs at once (`PublishBeforeApplyJvmTest`). MDK rolls a founding no relay took back to the creator alone, at epoch 0. |
 | | `readd-after-eviction`: a removed member who is invited back never rejoins. Its old room row stays, with `leftGroupAt` set, and the Welcome path ignores any room the device already holds (`NostrDao`, "Chat Room already exists"). |
 | | `route-equivalence`: runs now that a client can restart and rename. After bob's restart, marmot-kmp reports no contested convergence pass, where MDK reports one settling at epoch 2. Not yet investigated. |
 | | `account-devices-own-device-removal-loses-to-admin-remove`: the admin's removal wins, as in MDK. alice-phone reports no decisive rule because the losing commit removes its own leaf, and marmot-kmp builds no candidate branch for a commit that removes the local member, so only one branch is ranked. MDK ranks both and reports `tip_priority`. |
-| Refused (7) | **Witness scores (3):** marmot-kmp's `ConvergenceResolution` gives the decisive rule (its wire names are MDK's) and the canonical epoch, so `convergence_decision` is compared on those. It does not expose `witness_quorum_met` or app-witness scores. |
+| Refused (6) | **Witness scores (3):** marmot-kmp's `ConvergenceResolution` gives the decisive rule (its wire names are MDK's) and the canonical epoch, so `convergence_decision` is compared on those. It does not expose `witness_quorum_met` or app-witness scores. |
 | | **Ciphersuite (2):** Giza mints every group on `0x0001`, and has no operation that starts a ReInit. |
-| | **Virtual time (2):** `cross-route-own-commit-recovery` awaits quiescence, and `account-devices-sibling-mutual-removal-race` advances time; marmot-kmp's convergence passes read a real monotonic clock. |
+| | **Quiescence (1):** `cross-route-own-commit-recovery` awaits quiescence, which the adapter does not model yet; `advance_time` it does. |
 
 `ScenarioCapabilities` refuses a whole vector before its first step, with every reason. A
 vector is never run partway and passed on what it reached. `ScenarioVectorPinsJvmTest` runs

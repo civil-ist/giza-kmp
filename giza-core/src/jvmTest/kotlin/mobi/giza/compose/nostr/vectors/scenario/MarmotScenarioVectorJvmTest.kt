@@ -76,7 +76,7 @@ class MarmotScenarioVectorJvmTest(private val file: String) {
 
         private const val CIPHERSUITE = "Giza mints every group on MlsCiphersuite.DEFAULT"
         private const val WITNESS = "does not expose it"
-        private const val TIME = "virtual time"
+        private const val QUIESCENCE = "quiescent is not modelled"
 
         internal val EXPECTED: Map<String, Status> = mapOf(
             // Pass: run as MDK's engine harness runs them, every outcome met.
@@ -113,6 +113,7 @@ class MarmotScenarioVectorJvmTest(private val file: String) {
             "account-devices-activation.v1.json" to Status.PASSES,
             "account-devices-founding.v1.json" to Status.PASSES,
             "account-devices-leaf-limit-boundary.v1.json" to Status.PASSES,
+            "account-devices-sibling-mutual-removal-race.v1.json" to Status.PASSES,
 
             // Diverge: Giza does something else, on purpose or not. The README says which.
             // The founding Add installs at once (PublishBeforeApplyJvmTest); MDK rolls a founding
@@ -130,11 +131,10 @@ class MarmotScenarioVectorJvmTest(private val file: String) {
             "account-devices-own-device-removal-loses-to-admin-remove.v1.json" to Status.DIVERGES("alice-phone settled [alice-phone: rule null at epoch 2]"),
 
             // Refused before the first step.
-            "cross-route-own-commit-recovery.v1.json" to Status.REFUSED(TIME),
+            "cross-route-own-commit-recovery.v1.json" to Status.REFUSED(QUIESCENCE),
             "convergence-committer-selected.v1.json" to Status.REFUSED(WITNESS),
             "convergence-witness-selected.v1.json" to Status.REFUSED(WITNESS),
             "convergence-incident.v1.json" to Status.REFUSED(WITNESS),
-            "account-devices-sibling-mutual-removal-race.v1.json" to Status.REFUSED(TIME),
             "pq-native-founding-and-messaging.v1.json" to Status.REFUSED(CIPHERSUITE),
             "pq-reinit-0x0001-to-0x0020-convergence.v1.json" to Status.REFUSED(CIPHERSUITE),
         )

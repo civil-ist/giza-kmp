@@ -12024,8 +12024,8 @@ public final class mobi/giza/compose/managers/MarmotEngine {
 	public static final field HISTORY_RECOVERY_MAX_DELAY_MS J
 	public static final field MAX_SETTLE_WAIT_TICKS I
 	public static final field SETTLE_TICK_MS J
-	public fun <init> (Lmobi/giza/compose/database/GizaDatabase;Lkotlinx/coroutines/CoroutineScope;Lmobi/giza/compose/managers/DeviceGroupStores;Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function1;Ljava/util/List;)V
-	public synthetic fun <init> (Lmobi/giza/compose/database/GizaDatabase;Lkotlinx/coroutines/CoroutineScope;Lmobi/giza/compose/managers/DeviceGroupStores;Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function1;Ljava/util/List;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (Lmobi/giza/compose/database/GizaDatabase;Lkotlinx/coroutines/CoroutineScope;Lmobi/giza/compose/managers/DeviceGroupStores;Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function1;Ljava/util/List;Lkotlin/jvm/functions/Function0;)V
+	public synthetic fun <init> (Lmobi/giza/compose/database/GizaDatabase;Lkotlinx/coroutines/CoroutineScope;Lmobi/giza/compose/managers/DeviceGroupStores;Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function1;Ljava/util/List;Lkotlin/jvm/functions/Function0;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun awaitSettled (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun canPrepareLocalCommit (Ljava/lang/String;Lcom/vitorpamplona/marmot/protocolCore/LocalOutboundGate;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun canPrepareLocalCommit$default (Lmobi/giza/compose/managers/MarmotEngine;Ljava/lang/String;Lcom/vitorpamplona/marmot/protocolCore/LocalOutboundGate;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;

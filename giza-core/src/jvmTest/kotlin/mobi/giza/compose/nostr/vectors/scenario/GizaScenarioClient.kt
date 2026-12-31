@@ -64,6 +64,12 @@ internal class GizaScenarioClient(
      * failing that every device of the recipient account. Null leaves it to [labelOf].
      */
     private val welcomeRecipients: (keyPackageEventId: String?, recipient: HexKey?) -> Set<String>? = { _, _ -> null },
+    /**
+     * The scenario's clock, shared by every client as MDK's harness shares one convergence clock:
+     * a pass closes when `advance_time` moves it past the pass's cutoff, or at a tick. Null is the
+     * engine's own clock.
+     */
+    private val convergenceClock: (() -> Long)? = null,
 ) {
     val keyPair = mdkIdentity(account)
     val hex: HexKey = keyPair.pubKey.toHexKey()
@@ -90,7 +96,7 @@ internal class GizaScenarioClient(
         // Every engine this database makes, the first and each relaunch, advertises what the
         // client's build supports at that moment (MarmotEngine.ordinarySupportedComponents).
         db.prepareMarmotEngineForIdentity(identityToken = this) { database ->
-            MarmotEngine(database, ordinarySupportedComponents = supportedComponents)
+            MarmotEngine(database, ordinarySupportedComponents = supportedComponents, convergenceClock = convergenceClock)
         }
     }
 
