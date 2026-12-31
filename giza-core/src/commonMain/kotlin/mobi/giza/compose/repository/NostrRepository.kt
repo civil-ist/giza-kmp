@@ -322,6 +322,13 @@ interface NostrRepository {
 
     suspend fun getNostrEvent(publicKey: HexKey, kind: Kind): NostrEvent?
 
+    /**
+     * Queues our newest inbox and outbox lists to every relay `InboxPublishing` names that they
+     * have not been sent to; the number queued. Zero by default, for a repository that keeps none
+     * (docs/nip17-inbox-routing.md, Phase 3).
+     */
+    suspend fun ensureOwnListsAnnounced(publicKey: HexKey): Int = 0
+
     suspend fun observeNostrFeed(): Flow<List<LocalNostrEvent>>
 
     suspend fun observeNostrFeed(synchronizationFilter: SynchronizationFilter): Flow<List<LocalNostrEvent>>

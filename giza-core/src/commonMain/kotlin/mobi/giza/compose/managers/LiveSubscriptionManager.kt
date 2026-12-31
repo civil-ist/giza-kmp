@@ -420,6 +420,19 @@ class LiveSubscriptionManager(
 
         launch { followMemberInboxes(publicKey = publicKey, syncState = syncState) }
 
+        // Our own lists, where other people look for them: once per foreground, and only to
+        // relays they have not reached (docs/nip17-inbox-routing.md, Phase 3).
+        launch {
+            try {
+                val queued = nostrRepository.ensureOwnListsAnnounced(publicKey)
+                if (queued > 0) logger.i("Announcing our inbox and outbox lists to $queued more relay(s)")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                logger.w(throwable = t) { "Could not queue our inbox and outbox lists" }
+            }
+        }
+
         launch { followPeerSignals(publicKey = publicKey, keyPair = keyPair) }
 
         launch { followGroupMembership(publicKey = publicKey, keyPair = keyPair) }
