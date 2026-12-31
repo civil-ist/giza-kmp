@@ -166,9 +166,7 @@ class ProfilePreviewViewModel(
                         DirectMessagePeerSync.profileRequests(profilePublicKey)
                     )
                 }
-                nostrRepository.queueNegentropySynchronizeRequest(
-                    DirectMessagePeerSync.requests(profilePublicKey)
-                )
+                DirectMessagePeerSync.queue(nostrRepository, profilePublicKey)
             } catch (e: Exception) {
                 logger.e("could not ask the relays about $profilePublicKey", e)
                 lookupTimeout?.cancel()

@@ -1318,8 +1318,12 @@ class LinkPreviewSendJvmTest {
                     override var autoReconnect: Boolean = false
                     override suspend fun close() = Unit
                     override suspend fun ensureSocketConnectionOrThrow() {
-                        connectEntered.complete(Unit)
-                        releaseConnect.await()
+                        // Only the broadcast relay is held: other sockets -- the inbox lookups a
+                        // Welcome queues (docs/nip17-inbox-routing.md) -- must not stand in for it.
+                        if (wssUrl.trimEnd('/') == relayUrl.trimEnd('/')) {
+                            connectEntered.complete(Unit)
+                            releaseConnect.await()
+                        }
                         onSocketConnectionOpened?.invoke(wssUrl)
                     }
                     override suspend fun sendMESSAGE(text: String, ensureSessionBeforeSend: Boolean) = Unit

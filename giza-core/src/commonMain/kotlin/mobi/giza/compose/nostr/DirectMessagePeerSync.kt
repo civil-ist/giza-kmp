@@ -83,6 +83,17 @@ object DirectMessagePeerSync {
     }
 
     /**
+     * Everything opening a conversation with [peerPublicKey] asks for: [requests] on the DM
+     * relays, and the peer's inbox wherever they announced it ([InboxDiscovery]), which for
+     * someone who never used this library is nowhere on the DM relays
+     * (docs/nip17-inbox-routing.md, Phase 1).
+     */
+    suspend fun queue(nostrRepository: mobi.giza.compose.repository.NostrRepository, peerPublicKey: HexKey) {
+        nostrRepository.queueNegentropySynchronizeRequest(requests(peerPublicKey))
+        nostrRepository.queueSynchronizeNostrEventIfAbsent(InboxDiscovery.requests(listOf(peerPublicKey)))
+    }
+
+    /**
      * What a group has to have published to be part of a confederation: its profile, the inbox
      * key its admins hold and where its mail goes (docs/confederation-without-coordinator.md, D5).
      */

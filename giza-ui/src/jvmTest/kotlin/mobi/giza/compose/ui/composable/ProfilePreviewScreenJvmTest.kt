@@ -239,6 +239,7 @@ class ProfilePreviewScreenJvmTest {
         override suspend fun observeProfileWithPublicKey(publicKey: String): Flow<Profile?> = flowOf(null)
         override suspend fun queueSynchronizeNostrEvent(synchronizeNostrEventRequests: List<SynchronizeNostrEventRequest>) = Unit
         override suspend fun queueNegentropySynchronizeRequest(negentropySynchronizeRequests: List<NegentropySynchronizeRequest>) = Unit
+        override suspend fun queueSynchronizeNostrEventIfAbsent(synchronizeNostrEventRequests: List<SynchronizeNostrEventRequest>) = Unit
     }
 
     /** No room with the person, and no key package for them. */

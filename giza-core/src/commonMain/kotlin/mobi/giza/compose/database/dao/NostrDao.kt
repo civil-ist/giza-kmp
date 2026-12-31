@@ -1,5 +1,7 @@
 package mobi.giza.compose.database.dao
 
+import com.vitorpamplona.quartz.nip65RelayList.AdvertisedRelayListEvent
+import mobi.giza.compose.nostr.InboxDiscovery
 import mobi.giza.compose.managers.DisappearingMessageSweeper
 import mobi.giza.compose.managers.applicationSenderIdentity
 import mobi.giza.compose.managers.ConfederationFormation
@@ -595,6 +597,8 @@ abstract class NostrDao(
             )
         }
 
+        followOutboxForInbox(nostrEvent, level, activeKeyPair)
+
         // Index nostrEvent
         logger.i("Index Nostr Event: ${nostrEvent.id}")
         return indexNostrEvent(
@@ -607,6 +611,25 @@ abstract class NostrDao(
             hostKeySeed = hostKeySeed,
             signer = signer,
         )
+    }
+
+    /**
+     * A peer's outbox list (kind 10002), found at level 0, for a peer whose inbox we still lack:
+     * ask the relays it says they write to for that inbox. One hop -- the requests are level 1 --
+     * and never for ourselves, whose own lists the sign-in sync follows
+     * (docs/nip17-inbox-routing.md, Phase 1).
+     */
+    private suspend fun followOutboxForInbox(nostrEvent: NostrEvent, level: Int, activeKeyPair: KeyPair) {
+        if (nostrEvent.kind != AdvertisedRelayListEvent.KIND || level != 0) return
+        val self = activeKeyPair.pubKey.toHex()
+        if (nostrEvent.pubKey.equals(self, ignoreCase = true)) return
+        val candidates = database.nostrEventDao().getNostrEventsByPublicKeyAndKind(
+            publicKey = nostrEvent.pubKey.lowercase(),
+            kind = DmRelayListEvent.KIND,
+        )
+        if (!InboxDiscovery.needsLookup(candidates, nostrEvent.pubKey)) return
+        val requests = InboxDiscovery.outboxRequests(nostrEvent.pubKey, nostrEvent.tags, ownerPublicKey = self)
+        if (requests.isNotEmpty()) database.synchronizeNostrEventRequestDao().insertIfAbsent(requests)
     }
 
     private suspend fun queueMissingDmRelayListSync(
@@ -626,6 +649,18 @@ abstract class NostrDao(
                 if (DmRelayRouting.extractVerifiedEvent(candidates, publicKey) == null) {
                     logger.w("We don't have a chatMessageRelayListEvent for the pubkey $publicKey")
                     profilePublicKeysToSync.getOrPut(relayURL) { mutableSetOf() }.add(publicKey)
+                }
+                // And wherever else they may have announced it, or announced a newer one: the
+                // relay a wrap came in on holds a member's inbox only by chance
+                // (docs/nip17-inbox-routing.md, Phase 1). One row a day per peer per relay.
+                if (InboxDiscovery.needsLookup(candidates, publicKey)) {
+                    database.synchronizeNostrEventRequestDao().insertIfAbsent(
+                        InboxDiscovery.requests(
+                            peers = listOf(publicKey),
+                            hints = listOfNotNull(relayURL, participant.relayHint),
+                            ownerPublicKey = userPublicKey,
+                        )
+                    )
                 }
             }
     }
