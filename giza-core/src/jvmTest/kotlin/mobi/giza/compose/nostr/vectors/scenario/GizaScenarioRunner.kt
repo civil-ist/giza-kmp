@@ -103,6 +103,8 @@ internal class GizaScenarioRunner(private val vector: ScenarioVector) {
                 val leaver = client(step.string("client"))
                 leaver.publishingUntagged { leaver.chat.leaveChatRoom(leaver.requireRoom(room())) {} }
             }
+            "update_group_data", "update_group_profile" ->
+                rename(step.string("client"), step.stringOrNull("name"), step.stringOrNull("description"), step.string("pending"))
             "update_admin_policy" -> updateAdmins(step.string("client"), step.strings("admins"), step.string("pending"))
             "expect_update_admin_policy_error" -> expectError(index, step.string("client"), "update_admin_policy", step.string("error")) {
                 updateAdmins(step.string("client"), step.strings("admins"), null)
@@ -264,6 +266,20 @@ internal class GizaScenarioRunner(private val vector: ScenarioVector) {
             promote.forEach { c.chat.promoteMember(room, it) }
             demote.forEach { c.chat.demoteMember(room, it) }
         }
+    }
+
+    /**
+     * MDK's `update_group_data` and `update_group_profile` are one change to Giza: a commit of
+     * the group profile (`renameGroup`), gated as every admin change is. A field the step leaves
+     * out is kept, as MDK keeps it. The `Room id:` line Giza keeps in the description is the
+     * engine's to carry over, and is left out of what an observation reports.
+     */
+    private suspend fun rename(label: String, name: String?, description: String?, publication: String) {
+        val c = client(label)
+        val roomId = room()
+        val group = c.liveGroup(roomId) ?: throw ScenarioStepFailure("$label holds no group")
+        if (!group.isLocalAdmin()) throw ExpectedRefusal("not_group_admin")
+        c.publishing(publication, roomId) { c.chat.renameGroup(c.requireRoom(roomId), name, description) }
     }
 
     private suspend fun expectError(index: Int, label: String, operation: String, error: String, attempt: suspend () -> Unit) {

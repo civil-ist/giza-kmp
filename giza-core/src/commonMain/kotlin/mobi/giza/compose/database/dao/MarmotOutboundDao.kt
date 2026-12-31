@@ -96,6 +96,7 @@ import mobi.giza.compose.nostr.media.AttachmentMessageReplacedException
 import com.vitorpamplona.marmot.groups.MarmotEpochMovedException
 import mobi.giza.compose.managers.GovernanceGate
 import mobi.giza.compose.managers.GovernanceManager
+import mobi.giza.compose.managers.MarmotGroupProfileEdit
 import mobi.giza.compose.managers.GovernanceMarker
 import mobi.giza.compose.managers.ChronicleManager
 import mobi.giza.compose.managers.GIZA_ORDINARY_SUPPORTED_COMPONENTS
@@ -1516,6 +1517,52 @@ abstract class MarmotOutboundDao(
                 "The group already says this"
             }
             manager.stageAppDataUpdate(id, EncryptedMediaPolicyV2.COMPONENT_ID, policy)
+        }
+    }
+
+    /**
+     * Renames [localChatRoom], changes its description, or both, as an admin: one commit
+     * carrying an `app_data_update` of the group profile (`marmot.group.profile.v1`, `0x8001`),
+     * which is how the current profile changes one GroupContext component without rewriting the
+     * rest, and how MDK renames a group.
+     *
+     * [name] and [description] are what a person reads, and null keeps what the group says. The
+     * description's addressing lines -- the `Room id:` every joiner keys the room on, a keyed
+     * room's `Shared key path:` -- are carried over ([MarmotGroupProfileEdit]); a rename never
+     * drops them. Nothing happens when the profile already says it.
+     *
+     * Like [setPeerToPeerFiles]: refused for a member who is not an admin, the same refusal as
+     * every admin-gated change; proposed for the group's signature in a governed room; anywhere
+     * else through the publish gate, so a second change before the first is accepted throws
+     * [MarmotCommitPendingException]. The profile is read again from the state the commit is
+     * built on, so a change to it that landed in between is kept. Every device, this one
+     * included, follows the new profile onto the room when the commit is applied
+     * ([MarmotInboundManager.processGroupMembershipChanges]).
+     */
+    suspend fun renameGroup(localChatRoom: LocalChatRoom, name: String?, description: String?) =
+        runWithGateRollbackOnFailure { renameGroupTx(localChatRoom, name, description) }
+
+    @Transaction
+    open suspend fun renameGroupTx(localChatRoom: LocalChatRoom, name: String?, description: String?) {
+        require(localChatRoom.chatRoom.marmotProfile() == MarmotProfile.CURRENT) { "Only a current-profile room can be renamed" }
+        val group = database.marmotEngine.groupFor(localChatRoom.routingId)
+            ?: throw MarmotMissingChatGroupException("No live group for ${localChatRoom.chatRoom.id}")
+        check(group.isLocalAdmin()) { "Only an admin can rename this group" }
+        val current = group.currentGroupState().profile
+        if (MarmotGroupProfileEdit.edit(current, name, description) == current) return
+
+        if (GovernanceGate.isGoverned(group)) {
+            GovernanceManager.propose(database, localChatRoom, localChatRoom.chatRoom.userPublicKey) { copy ->
+                val profile = MarmotGroupProfileEdit.edit(copy.currentGroupState().profile, name, description)
+                copy.proposeAppDataUpdate(GroupProfileV1.COMPONENT_ID, profile.encode())
+            }
+            return
+        }
+
+        publishGatedCommit(localChatRoom) { manager, id ->
+            val live = manager.getGroup(id) ?: throw MarmotMissingChatGroupException("No live group for $id")
+            val profile = MarmotGroupProfileEdit.edit(live.currentGroupState().profile, name, description)
+            manager.stageAppDataUpdate(id, GroupProfileV1.COMPONENT_ID, profile.encode())
         }
     }
 

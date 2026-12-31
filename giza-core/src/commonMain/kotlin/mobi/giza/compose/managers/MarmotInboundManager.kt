@@ -2,6 +2,7 @@ package mobi.giza.compose.managers
 
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.marmot.GroupEventResult
+import com.vitorpamplona.marmot.appComponents.GroupProfileV1
 import com.vitorpamplona.marmot.foundation.appEvents.MarmotAppEvent
 import com.vitorpamplona.marmot.groups.currentAdminIdentities
 import com.vitorpamplona.marmot.groups.currentGroupState
@@ -144,6 +145,9 @@ object MarmotInboundManager {
         priorIncarnations: Map<HexKey, String>? = null,
         commitMembershipDelta: Set<HexKey> = emptySet(),
         accountInternalDeviceChange: Boolean = false,
+        // The group profile before the commit, for the room to follow a rename; null where the
+        // caller has no prior state to compare, and then the room's name is left as it is.
+        priorProfile: PriorProfile? = null,
         // The commit's own time, which its captions are dated by; null for a change this device
         // made or one with no commit behind it, dated now (docs/message-timestamps.md, F3).
         commitCreatedAt: Instant?,
@@ -350,6 +354,10 @@ object MarmotInboundManager {
             }
         }
 
+        if (priorProfile != null && !disbanded && !removedUs) {
+            followGroupProfile(database, localChatRoom, mlsGroup, priorProfile.profile, captionAt)
+        }
+
         when {
             disbanded -> announceLine(database, localChatRoom, captionAt, ChatMessage.TYPE_GROUP_DISBANDED, "The group was disbanded")
             removedUs -> announceLine(database, localChatRoom, captionAt, ChatMessage.TYPE_MEMBER_LEFT, "You were removed from the group")
@@ -370,6 +378,38 @@ object MarmotInboundManager {
             userPublicKey = userPublicKey,
             stillAdmin = !disbanded && !removedUs && userPublicKey in mlsGroup.currentAdminIdentities(),
         )
+    }
+
+    /**
+     * The group profile a commit was applied over. A wrapper, because a group with no profile
+     * component (`null` inside) is a state to compare against, and an absent argument is not.
+     */
+    class PriorProfile(val profile: GroupProfileV1?)
+
+    /**
+     * The room follows its group's profile when a commit changed it: the bare name into
+     * `subject` (docs/group-name-braces.md), the description as the group holds it, as a
+     * Welcome writes them, and one caption. Only a change the commit made moves the room, so a
+     * room whose name was set on purpose apart from the profile -- a ceremony's subject -- keeps
+     * it until somebody renames the group.
+     */
+    private suspend fun followGroupProfile(
+        database: GizaDatabase,
+        localChatRoom: LocalChatRoom,
+        mlsGroup: MlsGroup,
+        prior: GroupProfileV1?,
+        captionAt: Instant,
+    ) {
+        val now = mlsGroup.currentGroupState().profile ?: return
+        if (now == prior) return
+        val name = mlsGroup.roomName()?.let(MarmotGroupName::bare)
+        database.chatRoomDao().followGroupProfile(localChatRoom.chatRoom.id, subject = name, description = mlsGroup.roomDescription())
+        if (now.name != prior?.name) {
+            announceLine(database, localChatRoom, captionAt, ChatMessage.TYPE_GROUP_RENAMED,
+                name?.let { "The group is now called ${MarmotGroupName.display(it)}" } ?: "The group no longer has a name")
+        } else {
+            announceLine(database, localChatRoom, captionAt, ChatMessage.TYPE_GROUP_RENAMED, "The group's description changed")
+        }
     }
 
     private suspend fun memberName(database: GizaDatabase, publicKey: HexKey): String =

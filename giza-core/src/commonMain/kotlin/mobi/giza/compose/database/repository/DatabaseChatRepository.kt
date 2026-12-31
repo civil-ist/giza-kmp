@@ -2390,6 +2390,10 @@ class DatabaseChatRepository(
         database.marmotOutboundDao().setPeerToPeerFiles(localChatRoom, allowed)
     }
 
+    override suspend fun renameGroup(localChatRoom: LocalChatRoom, name: String?, description: String?) {
+        database.marmotOutboundDao().renameGroup(localChatRoom, name, description)
+    }
+
     override suspend fun disbandChatRoom(localChatRoom: LocalChatRoom) {
         database.marmotOutboundDao().disband(localChatRoom)
     }

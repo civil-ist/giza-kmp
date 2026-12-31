@@ -74,10 +74,10 @@ class MarmotScenarioVectorJvmTest(private val file: String) {
         @Parameterized.Parameters(name = "{0}")
         fun vectors(): List<String> = ScenarioVector.all().map { it.file }
 
-        private const val RENAME = "Giza has no operation that renames a group"
         private const val ACCOUNT_DEVICES = "Giza's supported components are fixed per build"
         private const val CIPHERSUITE = "Giza mints every group on MlsCiphersuite.DEFAULT"
         private const val WITNESS = "does not expose it"
+        private const val TIME = "virtual time"
 
         internal val EXPECTED: Map<String, Status> = mapOf(
             // Pass: run as MDK's engine harness runs them, every outcome met.
@@ -96,6 +96,16 @@ class MarmotScenarioVectorJvmTest(private val file: String) {
             "queue-faults.v1.json" to Status.PASSES,
             "restart-delivery-faults.v1.json" to Status.PASSES,
             "three-client-message-exchange.v1.json" to Status.PASSES,
+            // Pass since Giza renames a group (MarmotOutboundDao.renameGroup).
+            "admin-handover.v1.json" to Status.PASSES,
+            "admin-policy-update.v1.json" to Status.PASSES,
+            "deferred-tick-catchup.v1.json" to Status.PASSES,
+            "group-data-fork-recovery.v1.json" to Status.PASSES,
+            "group-data-update.v1.json" to Status.PASSES,
+            "group-profile-update.v1.json" to Status.PASSES,
+            "fork-recovery-incident.v1.json" to Status.PASSES,
+            "incremental-growth.v1.json" to Status.PASSES,
+            "late-welcome-backfill.v1.json" to Status.PASSES,
 
             // Diverge: Giza does something else, on purpose or not. The README says which.
             // The founding Add installs at once (PublishBeforeApplyJvmTest); MDK rolls a founding
@@ -104,19 +114,12 @@ class MarmotScenarioVectorJvmTest(private val file: String) {
             // A member removed and invited again keeps its old room row, and the Welcome path
             // ignores a room the device already holds (NostrDao, "Chat Room already exists").
             "readd-after-eviction.v1.json" to Status.DIVERGES("carol is not in room"),
+            // Runs since restart_client and the renames both landed. Bob's restart leaves no
+            // contested pass for marmot-kmp to report, where MDK reports one at epoch 2.
+            "route-equivalence.v1.json" to Status.DIVERGES("convergence_decision_mismatch: bob settled []"),
 
             // Refused before the first step.
-            "admin-handover.v1.json" to Status.REFUSED(RENAME),
-            "admin-policy-update.v1.json" to Status.REFUSED(RENAME),
-            "deferred-tick-catchup.v1.json" to Status.REFUSED(RENAME),
-            "group-data-fork-recovery.v1.json" to Status.REFUSED(RENAME),
-            "group-data-update.v1.json" to Status.REFUSED(RENAME),
-            "group-profile-update.v1.json" to Status.REFUSED(RENAME),
-            "fork-recovery-incident.v1.json" to Status.REFUSED(RENAME),
-            "incremental-growth.v1.json" to Status.REFUSED(RENAME),
-            "late-welcome-backfill.v1.json" to Status.REFUSED(RENAME),
-            "route-equivalence.v1.json" to Status.REFUSED(RENAME),
-            "cross-route-own-commit-recovery.v1.json" to Status.REFUSED(RENAME),
+            "cross-route-own-commit-recovery.v1.json" to Status.REFUSED(TIME),
             "convergence-committer-selected.v1.json" to Status.REFUSED(WITNESS),
             "convergence-witness-selected.v1.json" to Status.REFUSED(WITNESS),
             "convergence-incident.v1.json" to Status.REFUSED(WITNESS),

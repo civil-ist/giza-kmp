@@ -85,6 +85,14 @@ never what it resolves to.
   runs. As in MDK's `HarnessClient::restart`, the bus and the client's inbox survive, and its
   unobserved event window is dropped. A commit no relay acknowledged stays a publication, because
   Giza keeps its obligation on disk and a relay's OK can still install it.
+- Each client's account key is the one MDK's harness gives that label
+  (`deterministic_nostr_keys(pad32(label))`). Same-depth branches are separated by
+  `tip_committer`, the smaller key, so a vector that names the surviving branch holds only on
+  MDK's keys. With random ones, `fork-recovery-incident` passed half the time.
+- MDK's `update_group_data` and `update_group_profile` are both `renameGroup`: one commit of
+  the group profile (`0x8001`) through the publish gate. A field the step leaves out is kept.
+  `race_group_profiles` and `race_invite_profile` are MDK app-runtime stimuli that no vector at
+  this pin uses, and stay refused.
 - A Giza room's description ends with a `Room id:` line. That line is how a joiner keys the
   room, so it is left out of the description an observation reports. An MDK client will show it.
 
@@ -92,13 +100,15 @@ never what it resolves to.
 
 | | Vectors |
 | --- | --- |
-| Pass (15) | `conversation`, `three-client-message-exchange`, `current-profile-required-set`, `invite-member`, `invite-publish-fail`, `drop-queued`, `queue-faults`, `delayed-past-epoch-app-message`, `latecomer-forward-secrecy`, `leaver-removal-secrecy`, `multigroup-isolation`, `partition-clear-leave`, `concurrent-invite-fork-recovery`, `membership-fork-recovery-incident`, `restart-delivery-faults` |
-| Diverge (2) | `publish-fail`: Giza's founding Add installs at once (`PublishBeforeApplyJvmTest`). MDK rolls a founding no relay took back to the creator alone, at epoch 0. |
+| Pass (24) | `conversation`, `three-client-message-exchange`, `current-profile-required-set`, `invite-member`, `invite-publish-fail`, `drop-queued`, `queue-faults`, `delayed-past-epoch-app-message`, `latecomer-forward-secrecy`, `leaver-removal-secrecy`, `multigroup-isolation`, `partition-clear-leave`, `concurrent-invite-fork-recovery`, `membership-fork-recovery-incident`, `restart-delivery-faults` |
+| | Renames: `group-data-update`, `group-profile-update`, `group-data-fork-recovery`, `fork-recovery-incident`, `admin-handover`, `admin-policy-update`, `deferred-tick-catchup`, `incremental-growth`, `late-welcome-backfill` |
+| Diverge (3) | `publish-fail`: Giza's founding Add installs at once (`PublishBeforeApplyJvmTest`). MDK rolls a founding no relay took back to the creator alone, at epoch 0. |
 | | `readd-after-eviction`: a removed member who is invited back never rejoins. Its old room row stays, with `leftGroupAt` set, and the Welcome path ignores any room the device already holds (`NostrDao`, "Chat Room already exists"). |
-| Refused (24) | **Rename (11):** Giza has no operation that renames a group (`update_group_data` / `update_group_profile`). It reads a rename another client makes, but cannot make one. |
-| | **Account devices (8):** `set_account_devices_support` and the `0x800d` steps need a client whose supported components can change, and Giza's are fixed per build. |
+| | `route-equivalence`: runs now that a client can restart and rename. After bob's restart, marmot-kmp reports no contested convergence pass, where MDK reports one settling at epoch 2. Not yet investigated. |
+| Refused (14) | **Account devices (8):** `set_account_devices_support` and the `0x800d` steps need a client whose supported components can change, and Giza's are fixed per build. |
 | | **Witness scores (3):** marmot-kmp's `ConvergenceResolution` gives the decisive rule (its wire names are MDK's) and the canonical epoch, so `convergence_decision` is compared on those. It does not expose `witness_quorum_met` or app-witness scores. |
 | | **Ciphersuite (2):** Giza mints every group on `0x0001`, and has no operation that starts a ReInit. |
+| | **Virtual time (1):** `cross-route-own-commit-recovery` awaits quiescence, and marmot-kmp's convergence passes read a real monotonic clock. |
 
 `ScenarioCapabilities` refuses a whole vector before its first step, with every reason. A
 vector is never run partway and passed on what it reached. `ScenarioVectorPinsJvmTest` runs

@@ -13,8 +13,6 @@ import kotlinx.serialization.json.JsonObject
  */
 internal object ScenarioCapabilities {
     private val unsupportedSteps = mapOf(
-        "update_group_data" to "Giza has no operation that renames a group",
-        "update_group_profile" to "Giza has no operation that renames a group",
         "set_account_devices_support" to "Giza's supported components are fixed per build; a client cannot be restarted without 0x800d",
         "require_account_devices" to "account-devices activation is not driven per scenario client",
         "expect_require_account_devices_error" to "account-devices activation is not driven per scenario client",
@@ -28,8 +26,8 @@ internal object ScenarioCapabilities {
         "await_quiescence" to "virtual time: marmot-kmp's convergence passes run on a monotonic real clock",
         "self_update" to "Giza has no operation that updates its own leaf; it refreshes one only to add a missing component",
         "interrupt_relay" to "a real-socket relay outage has no meaning on the in-memory bus",
-        "race_group_profiles" to "Giza has no operation that renames a group",
-        "race_invite_profile" to "Giza has no operation that renames a group",
+        "race_group_profiles" to "an app-runtime stimulus (concurrent calls released at one barrier); no vector at this pin uses it",
+        "race_invite_profile" to "an app-runtime stimulus (concurrent calls released at one barrier); no vector at this pin uses it",
         "sync_relay_history" to "the in-memory bus keeps no per-relay history",
         "set_client_offline" to "the in-memory bus keeps no per-relay history",
         "reconnect_client" to "the in-memory bus keeps no per-relay history",
@@ -47,7 +45,7 @@ internal object ScenarioCapabilities {
         "remove_members", "leave", "self_update", "update_admin_policy", "expect_update_admin_policy_error",
         "observe_admin_policy", "withhold_message", "release_withheld", "omit_message", "duplicate_message",
         "reorder_messages", "set_partition", "clear_partition", "restart_client", "in_group", "assert",
-        "probe_bidirectional_decryptability", "barrier",
+        "probe_bidirectional_decryptability", "barrier", "update_group_data", "update_group_profile",
     )
 
     private val supportedOutcomes = setOf(

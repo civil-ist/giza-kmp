@@ -51,7 +51,7 @@ internal class GizaScenarioClient(
     private val bus: ScenarioRelayBus,
     private val labelOf: (HexKey) -> String,
 ) {
-    val keyPair = KeyPair()
+    val keyPair = mdkIdentity(label)
     val hex: HexKey = keyPair.pubKey.toHexKey()
     private val signer = NostrSignerInternal(keyPair)
 
@@ -417,6 +417,34 @@ internal class GizaScenarioClient(
     )
 
     companion object {
+        private const val SECP256K1_ORDER = "fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141"
+
+        /**
+         * The account key MDK's engine harness gives the client [label] (`deterministic_nostr_keys`
+         * over `pad32(label)` in client.rs and subject.rs): SHA-256 of a fixed domain, the label
+         * zero-padded or cut to 32 bytes, and a big-endian counter, the first in range.
+         *
+         * Not a nicety. Two same-depth branches are told apart by `tip_committer`, the smaller
+         * account key, so a vector whose outcome names the surviving branch -- a rename race's
+         * `winner-branch` -- was recorded against these keys and holds only on them. With random
+         * keys it passed about half the time.
+         */
+        fun mdkIdentity(label: String): KeyPair {
+            val seed = label.encodeToByteArray().copyOf(32)
+            val order = java.math.BigInteger(SECP256K1_ORDER, 16)
+            var counter = 0L
+            while (true) {
+                val digest = java.security.MessageDigest.getInstance("SHA-256")
+                digest.update("marmot-cgka-conformance-nostr-key-v1".encodeToByteArray())
+                digest.update(seed)
+                digest.update(java.nio.ByteBuffer.allocate(8).putLong(counter).array())
+                val secret = digest.digest()
+                val scalar = java.math.BigInteger(1, secret)
+                if (scalar.signum() > 0 && scalar < order) return KeyPair(privKey = secret)
+                counter++
+            }
+        }
+
         /**
          * The description a person reads. A current-profile Giza room carries its room id as a
          * last line (`MarmotRoomIdentity`) so a joiner keys the room as its creator does; it is
