@@ -25,6 +25,16 @@ internal class ScenarioVector(val file: String, root: JsonObject) {
     val clients: List<String> = scenario.strings("clients")
     val steps: List<JsonObject> = scenario.getValue("steps").jsonArray.map { it.jsonObject }
     val topology: JsonObject? = scenario["topology"] as? JsonObject
+
+    /**
+     * Each client's account: the topology's device entries (`client` to `account`), and every
+     * other client its own. Devices of one account share its credential and key.
+     */
+    val accountOf: Map<String, String> = run {
+        val devices = (topology?.get("devices") as? JsonArray).orEmpty().map { it.jsonObject }
+        val mapped = devices.associate { it.string("client") to it.string("account") }
+        clients.associateWith { mapped[it] ?: it }
+    }
     val expectedOutcomes: List<JsonObject> = (root["expected_outcomes"] as? JsonArray).orEmpty().map { it.jsonObject }
     val expectedTrace: JsonObject? = root["expected_trace"] as? JsonObject
 
@@ -232,6 +242,17 @@ internal object ScenarioExpectations {
                 when {
                     work == null -> fail("missing_pending_work_observation", "no exact observation of $client")
                     !work.isEmpty -> fail("pending_work_remaining", "$client still has $work")
+                }
+            }
+            // MDK's joiner keeps the commit it joined at as pending work (SCENARIOS.md); Giza
+            // files nothing for it. At most that one held commit is allowed, and nothing else.
+            "no_pending_work_except_retained_join_commit" -> {
+                val client = outcome.string("client")
+                val work = trace.observations.lastOrNull { it.client == client && it.pendingWork != null }?.pendingWork
+                when {
+                    work == null -> fail("missing_pending_work_observation", "no exact observation of $client")
+                    work.unacknowledgedPublications != 0 || work.undeliveredInbox != 0 || work.deferredInbound > 1 ->
+                        fail("pending_work_remaining", "$client still has $work")
                 }
             }
             "account_devices_state" -> {

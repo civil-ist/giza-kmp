@@ -35,7 +35,7 @@ class MarmotEngineRelaunchJvmTest {
     private val carol = client("carol")
 
     private fun client(label: String) =
-        GizaScenarioClient(label, bus) { labels[it] ?: it.take(8) }.also { clients[label] = it; labels[it.hex] = label }
+        GizaScenarioClient(label, bus, labelOf = { labels[it] ?: it.take(8) }).also { clients[label] = it; labels[it.hex] = label }
 
     @AfterTest
     fun close() = clients.values.forEach { it.close() }

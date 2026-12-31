@@ -20,8 +20,11 @@ internal class InFlight(
     val transportClass: TransportClass,
     /** The scenario's label for the publication this event belongs to, when it has one. */
     val publication: String?,
-    /** A Welcome is addressed to one client; group traffic goes to everyone but the sender. */
-    val recipient: String?,
+    /**
+     * A Welcome is addressed to the clients that can open it -- the device whose KeyPackage it
+     * consumed, or every device of the account; group traffic goes to everyone but the sender.
+     */
+    val recipients: Set<String>?,
 )
 
 /**
@@ -50,7 +53,7 @@ internal class ScenarioRelayBus(private val clients: () -> Collection<String>) {
         for (item in batch) for (client in clients()) {
             if (client == item.sender) continue
             if (partition?.contains(client) == false) continue
-            if (item.recipient != null && item.recipient != client) continue
+            if (item.recipients != null && client !in item.recipients) continue
             inbox(client).addLast(item)
         }
     }

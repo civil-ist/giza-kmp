@@ -74,7 +74,6 @@ class MarmotScenarioVectorJvmTest(private val file: String) {
         @Parameterized.Parameters(name = "{0}")
         fun vectors(): List<String> = ScenarioVector.all().map { it.file }
 
-        private const val ACCOUNT_DEVICES = "Giza's supported components are fixed per build"
         private const val CIPHERSUITE = "Giza mints every group on MlsCiphersuite.DEFAULT"
         private const val WITNESS = "does not expose it"
         private const val TIME = "virtual time"
@@ -106,6 +105,14 @@ class MarmotScenarioVectorJvmTest(private val file: String) {
             "fork-recovery-incident.v1.json" to Status.PASSES,
             "incremental-growth.v1.json" to Status.PASSES,
             "late-welcome-backfill.v1.json" to Status.PASSES,
+            // Pass since a client's build can gain 0x800d, devices share an account, and a device can
+            // remove its siblings (docs/account-devices-vectors.md).
+            "account-devices-activation-loses-to-unsupported-invite.v1.json" to Status.PASSES,
+            "account-devices-activation-needs-support.v1.json" to Status.PASSES,
+            "account-devices-activation-wins-over-unsupported-invite.v1.json" to Status.PASSES,
+            "account-devices-activation.v1.json" to Status.PASSES,
+            "account-devices-founding.v1.json" to Status.PASSES,
+            "account-devices-leaf-limit-boundary.v1.json" to Status.PASSES,
 
             // Diverge: Giza does something else, on purpose or not. The README says which.
             // The founding Add installs at once (PublishBeforeApplyJvmTest); MDK rolls a founding
@@ -117,20 +124,17 @@ class MarmotScenarioVectorJvmTest(private val file: String) {
             // Runs since restart_client and the renames both landed. Bob's restart leaves no
             // contested pass for marmot-kmp to report, where MDK reports one at epoch 2.
             "route-equivalence.v1.json" to Status.DIVERGES("convergence_decision_mismatch: bob settled []"),
+            // The right branch wins, and alice-phone reports no rule for it: the losing commit
+            // removes alice-phone's own leaf, and marmot-kmp builds no candidate branch for a commit
+            // that removes the local member, so only one branch is ranked. MDK ranks both.
+            "account-devices-own-device-removal-loses-to-admin-remove.v1.json" to Status.DIVERGES("alice-phone settled [alice-phone: rule null at epoch 2]"),
 
             // Refused before the first step.
             "cross-route-own-commit-recovery.v1.json" to Status.REFUSED(TIME),
             "convergence-committer-selected.v1.json" to Status.REFUSED(WITNESS),
             "convergence-witness-selected.v1.json" to Status.REFUSED(WITNESS),
             "convergence-incident.v1.json" to Status.REFUSED(WITNESS),
-            "account-devices-activation-loses-to-unsupported-invite.v1.json" to Status.REFUSED(ACCOUNT_DEVICES),
-            "account-devices-activation-needs-support.v1.json" to Status.REFUSED(ACCOUNT_DEVICES),
-            "account-devices-activation-wins-over-unsupported-invite.v1.json" to Status.REFUSED(ACCOUNT_DEVICES),
-            "account-devices-activation.v1.json" to Status.REFUSED(ACCOUNT_DEVICES),
-            "account-devices-founding.v1.json" to Status.REFUSED(ACCOUNT_DEVICES),
-            "account-devices-leaf-limit-boundary.v1.json" to Status.REFUSED(ACCOUNT_DEVICES),
-            "account-devices-own-device-removal-loses-to-admin-remove.v1.json" to Status.REFUSED(ACCOUNT_DEVICES),
-            "account-devices-sibling-mutual-removal-race.v1.json" to Status.REFUSED(ACCOUNT_DEVICES),
+            "account-devices-sibling-mutual-removal-race.v1.json" to Status.REFUSED(TIME),
             "pq-native-founding-and-messaging.v1.json" to Status.REFUSED(CIPHERSUITE),
             "pq-reinit-0x0001-to-0x0020-convergence.v1.json" to Status.REFUSED(CIPHERSUITE),
         )
