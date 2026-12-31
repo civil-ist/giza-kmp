@@ -1078,8 +1078,46 @@ abstract class GizaDatabase: RoomDatabase() {
     }
 
     /**
+     * Ends this database's Marmot engine as the process ending would, and leaves the next one to
+     * start as a launch starts it.
+     *
+     * The engine is retired with everything it held only in memory -- live groups, convergence
+     * passes, the publish gate's loaded obligations, follow-ups and timers -- and drained, so none
+     * of its work is still running. The identity and factory stay, so the next [marmotEngine] is
+     * built as at launch and restores itself from the rows through `ensureRestored`, which is the
+     * recovery the app runs on its first Marmot call after a cold start. Nothing durable is
+     * touched. The legacy pipeline's process-wide `MlsGroupCache` is left alone: it caches by
+     * state, not by database, and current-profile rooms never read it.
+     */
+    internal suspend fun relaunchMarmotEngine() {
+        while (true) {
+            val current = marmotEngineRef.load()
+            check(current.wipeDepth == 0) { "Database wipe is in progress" }
+            val engine = current.engine ?: break
+            if (
+                marmotEngineRef.compareAndSet(
+                    current,
+                    MarmotEngineSlot(
+                        current.deviceGroupOwner,
+                        current.identityToken,
+                        current.factory,
+                        engine = null,
+                        retiredEngines = current.retiredEngines + engine,
+                        wipeDepth = current.wipeDepth,
+                    ),
+                )
+            ) {
+                engine.cancelForWipe()
+                break
+            }
+        }
+        drainRetiredEngines()
+    }
+
+    /**
      * The Marmot engine for this database's current-profile rooms, made on first use
-     * and living until [wipeData] resets in-memory MLS state. Owned here rather than registered
+     * and living until [wipeData] resets in-memory MLS state or [relaunchMarmotEngine] ends it.
+     * Owned here rather than registered
      * elsewhere because the DAOs that need it are made by Room from this instance and
      * can be handed nothing else. See [MarmotEngine].
      */

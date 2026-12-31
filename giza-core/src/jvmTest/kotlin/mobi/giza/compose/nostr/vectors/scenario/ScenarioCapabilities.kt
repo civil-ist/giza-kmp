@@ -27,7 +27,6 @@ internal object ScenarioCapabilities {
         "advance_time" to "virtual time: marmot-kmp's convergence passes run on a monotonic real clock",
         "await_quiescence" to "virtual time: marmot-kmp's convergence passes run on a monotonic real clock",
         "self_update" to "Giza has no operation that updates its own leaf; it refreshes one only to add a missing component",
-        "restart_client" to "an in-memory database's engine has no relaunch seam (GizaDatabase keeps one engine)",
         "interrupt_relay" to "a real-socket relay outage has no meaning on the in-memory bus",
         "race_group_profiles" to "Giza has no operation that renames a group",
         "race_invite_profile" to "Giza has no operation that renames a group",
@@ -47,7 +46,7 @@ internal object ScenarioCapabilities {
         "send_app_message", "observe", "observe_exact", "invite_members", "expect_invite_members_error",
         "remove_members", "leave", "self_update", "update_admin_policy", "expect_update_admin_policy_error",
         "observe_admin_policy", "withhold_message", "release_withheld", "omit_message", "duplicate_message",
-        "reorder_messages", "set_partition", "clear_partition", "in_group", "assert",
+        "reorder_messages", "set_partition", "clear_partition", "restart_client", "in_group", "assert",
         "probe_bidirectional_decryptability", "barrier",
     )
 

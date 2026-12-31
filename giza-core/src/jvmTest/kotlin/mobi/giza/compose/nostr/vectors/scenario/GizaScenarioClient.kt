@@ -55,11 +55,14 @@ internal class GizaScenarioClient(
     val hex: HexKey = keyPair.pubKey.toHexKey()
     private val signer = NostrSignerInternal(keyPair)
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val db: GizaDatabase = getRoomDatabase(Room.inMemoryDatabaseBuilder<GizaDatabase>())
-    val chat = DatabaseChatRepository(db, scope)
-    private val nostr = DatabaseNostrRepository(db, scope)
-    private val marmot = DatabaseMarmotRepository(db, scope, keyPackageClientName = mobi.giza.compose.TestHost.keyPackageClientName)
+
+    /** What one run of the process holds: [restart] ends it and starts the next over [db]. */
+    private var scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    var chat = DatabaseChatRepository(db, scope)
+        private set
+    private var nostr = DatabaseNostrRepository(db, scope)
+    private var marmot = DatabaseMarmotRepository(db, scope, keyPackageClientName = mobi.giza.compose.TestHost.keyPackageClientName)
 
     /** This client's newest signed KeyPackage, as a relay would hand it to an inviter. */
     lateinit var keyPackage: Event
@@ -80,11 +83,50 @@ internal class GizaScenarioClient(
     val refusals = mutableListOf<String>()
 
     suspend fun start(everyone: List<GizaScenarioClient>) {
-        // The background settler would close passes on the wall clock; the adapter closes them
-        // at tick boundaries instead, through the app's own forced settle.
-        db.marmotEngine.convergenceSettleTickMsForTest = Long.MAX_VALUE / 4
+        holdSettlerForTicks()
         everyone.forEach { MarmotStandIn.seedProfile(db, it.hex, it.label) }
         publishKeyPackage()
+    }
+
+    /**
+     * The background settler would close passes on the wall clock; the adapter closes them at
+     * tick boundaries instead, through the app's own forced settle. A setting of the engine's,
+     * so every engine a relaunch makes needs it again.
+     */
+    private fun holdSettlerForTicks() {
+        db.marmotEngine.convergenceSettleTickMsForTest = Long.MAX_VALUE / 4
+    }
+
+    /**
+     * `restart_client`: the process ends and the app launches again over the same storage.
+     *
+     * Ending it cancels every coroutine this run started -- the repositories' deferred retries
+     * -- and retires the Marmot engine with all it held in memory ([GizaDatabase.relaunchMarmotEngine]).
+     * The launch makes new repositories over the same database, and the engine's first use
+     * restores it from the rows, as the app's first Marmot call after a cold start does.
+     *
+     * What survives is what MDK's restart keeps (client.rs, `HarnessClient::restart`): storage,
+     * and the bus. What this client had published already is on the bus, and what was addressed
+     * to it waits in its inbox. What it drops is its undrained event window, `pending_events`:
+     * whatever happened before the restart that no `observe` read is not reported after it.
+     *
+     * A commit no relay has acknowledged is durable here -- its obligation and its broadcast row
+     * -- and the restored gate holds it again, so it stays a publication: its acknowledgement is a
+     * relay's OK, which reaches a relaunched app as it would have reached the old one. MDK's
+     * harness instead retires a pre-restart pending ref and confirms nothing on an accepted
+     * acknowledgement of it; no vector at this pin acknowledges across a restart.
+     */
+    suspend fun restart() {
+        window.capture()
+        window.clear()
+        scope.cancel()
+        db.relaunchMarmotEngine()
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        chat = DatabaseChatRepository(db, scope)
+        nostr = DatabaseNostrRepository(db, scope)
+        marmot = DatabaseMarmotRepository(db, scope, keyPackageClientName = mobi.giza.compose.TestHost.keyPackageClientName)
+        holdSettlerForTicks()
+        db.marmotEngine.ensureRestored()
     }
 
     fun close() {
