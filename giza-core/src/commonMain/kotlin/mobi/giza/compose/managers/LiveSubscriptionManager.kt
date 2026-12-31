@@ -826,9 +826,10 @@ class LiveSubscriptionManager(
             val hiddenGroups = database?.marmotDeviceGroupStateDao()?.listGroups(publicKey).orEmpty()
             val groupIds = (groupIdsFrom(rooms) + hiddenGroups).distinct().sorted()
             val dmRelays = chatRepository.getDmRelaysForPublicKey(publicKey)
+            val readRelays = (dmRelays + chatRepository.getRetiredInboxRelays(publicKey)).distinctBy { it.url }
 
             queueGiftWrapCatchUp(
-                relayUrls = dmRelays.map { it.url },
+                relayUrls = readRelays.map { it.url },
                 publicKey = publicKey,
                 scope = scope,
                 syncState = syncState,
@@ -959,7 +960,8 @@ class LiveSubscriptionManager(
     }
 
     /**
-     * Keeps `live-giftwrap` open on every relay in [ChatRepository.observeDmRelaysForPublicKey],
+     * Keeps `live-giftwrap` open on every relay in [ChatRepository.observeDmRelaysForPublicKey] and
+     * [ChatRepository.getRetiredInboxRelays] -- our DM relays and those our inbox dropped lately --
      * opening newly added relays and closing removed ones without disturbing active sockets.
      */
     private suspend fun followGiftWrapRelays(
@@ -969,8 +971,11 @@ class LiveSubscriptionManager(
     ): Unit = coroutineScope {
         val subscriptions = mutableMapOf<String, Job>()
 
+        // The retired relays are read inside this map, not combined in: both come from our own
+        // inbox list, so the DM relays re-emit whenever the retired set can change, and the live
+        // subscription opens no later than it did before (docs/nip17-inbox-routing.md, Phase 5).
         chatRepository.observeDmRelaysForPublicKey(publicKey)
-            .map { relays -> relays.map { it.url }.distinct() }
+            .map { relays -> (relays + chatRepository.getRetiredInboxRelays(publicKey)).map { it.url }.distinct() }
             .distinctUntilChanged()
             .collect { relayUrls ->
                 reconcileGiftWrapRelays(

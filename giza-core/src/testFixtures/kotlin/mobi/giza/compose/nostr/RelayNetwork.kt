@@ -31,8 +31,9 @@ import kotlin.time.Clock
  * No sockets: [pump] stands where the broadcast queue, the sync queue and the live gift-wrap
  * subscription stand. It delivers each device's queued broadcasts to the relays they name,
  * answers each device's queued sync requests from the relays they name, and hands each device
- * the wraps addressed to it from the relays its own [DatabaseChatRepository.getDmRelaysForPublicKey]
- * says it reads -- the same list the live subscription and the catch-up follow. Everything a
+ * the wraps addressed to it from the relays its own repository
+ * says it reads (its DM relays and retired inbox relays) -- the same list the live subscription
+ * and the catch-up follow. Everything a
  * device decides, it decides in production code.
  *
  * A relay in [down] accepts nothing and serves nothing. Putting the shared default there is how
@@ -174,7 +175,8 @@ class RelayNetwork {
 
     private suspend fun deliverInbox(device: Device): Boolean {
         var moved = false
-        device.chat.getDmRelaysForPublicKey(device.publicKey).map { it.url }.forEach { url ->
+        (device.chat.getDmRelaysForPublicKey(device.publicKey) + device.chat.getRetiredInboxRelays(device.publicKey))
+            .map { it.url }.distinct().forEach { url ->
             if (url in down) return@forEach
             relays[url].orEmpty().values
                 .filter { it.kind == GiftWrapEvent.KIND && it.tags.any { tag -> tag.size >= 2 && tag[0] == "p" && tag[1] == device.publicKey } }

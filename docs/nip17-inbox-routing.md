@@ -241,6 +241,16 @@ The read side stays our own inbox plus the defaults, with two bounded additions:
 
 **Exit:** moving this profile's inbox loses no wrap sent under the old list (harness test).
 
+**Done:** the grace part. `RetiredInbox` derives the retired relays from our older inbox lists,
+which the event table already keeps, so there is no `RetiredInboxRelay` table and no migration.
+`ChatRepository.getRetiredInboxRelays` feeds the live gift-wrap subscription, the catch-up and
+the manual refresh. Nothing sends to a retired relay. The live subscription picks a relay up
+when our list changes; it is let go when the list changes again or at the next foreground.
+`RetiredInboxJvmTest` pins both.
+
+**Not built:** the misrouted-mail probe. It waits on Phase 0's arrival rows from a device showing
+wraps for us landing on relays we don't read.
+
 ### Phase 6: Say who you can reach (1 PR)
 - **Room info marks a member whose inbox is unknown or stale**, and when one was last found:
   "We haven't found where %1$s reads messages. They may not get yours." The string goes in the

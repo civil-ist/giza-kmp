@@ -223,7 +223,9 @@ class ChatRoomListViewModel(
     fun scheduleSynchronization() {
         logger.d("scheduleSynchronization")
         viewModelScope.launch(Dispatchers.IO) {
-            val dmRelays = chatRepository.getDmRelaysForPublicKey(publicKey)
+            // Our DM relays, and those our inbox dropped lately (docs/nip17-inbox-routing.md, Phase 5).
+            val dmRelays = (chatRepository.getDmRelaysForPublicKey(publicKey) + chatRepository.getRetiredInboxRelays(publicKey))
+                .distinctBy { it.url }
             // Sync Notifications... might want to also run this in the background
             val chatRequestFilter = Nip17Filters.inbox(publicKey)
             nostrRepository.queueNegentropySynchronizeRequest(

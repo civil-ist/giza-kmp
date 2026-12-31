@@ -939,6 +939,12 @@ class DatabaseChatRepository(
             .map { found -> found.flatMapTo(HashSet()) { asked[it.lowercase()].orEmpty() } }
     }
 
+    override suspend fun getRetiredInboxRelays(publicKey: HexKey): List<NormalizedRelayUrl> =
+        mobi.giza.compose.nostr.RetiredInbox.relays(
+            database.nostrEventDao().getNostrEventsByPublicKeyAndKind(publicKey.lowercase(), DmRelayListEvent.KIND),
+            publicKey,
+        )
+
     override suspend fun peersNeedingInboxLookup(publicKeys: List<HexKey>): List<HexKey> =
         publicKeys.filter { publicKey ->
             mobi.giza.compose.nostr.InboxDiscovery.needsLookup(
