@@ -599,6 +599,12 @@ abstract class NostrDao(
         }
 
         followOutboxForInbox(nostrEvent, level, activeKeyPair)
+        // Anyone's inbox, found or moved: their hint in every room is it now (Phase 4).
+        if (nostrEvent.kind == DmRelayListEvent.KIND) {
+            DmRelayRouting.inboxHintFor(database, nostrEvent.pubKey)?.let { hint ->
+                database.participantDao().updateRelayHint(nostrEvent.pubKey, hint)
+            }
+        }
         // A peer's inbox, found or moved: what we sent them while it was unknown is owed there
         // (docs/nip17-inbox-routing.md, Phase 2).
         if (nostrEvent.kind == DmRelayListEvent.KIND && !nostrEvent.pubKey.equals(activeKeyPair.pubKey.toHex(), ignoreCase = true)) {
@@ -1096,13 +1102,13 @@ abstract class NostrDao(
                                     )
 
                                     // Add participants...
-                                    val participants = decryptedGiftWrapPayload.participantPTags(
-                                        NormalizedRelayUrl(relayURL) // TODO: Get relayURL for publicKey profile...
-                                    ).map {
+                                    val participants = decryptedGiftWrapPayload.participantPTags().map {
+                                        // Their inbox, else the sender's hint; never the relay this
+                                        // wrap came in on (docs/nip17-inbox-routing.md, Phase 4).
                                         Participant(
                                             participantPublicKey = it.pubKey,
                                             chatRoomId = decryptedGiftWrapPayload.chatRoomId,
-                                            relayHint = it.relayHint?.url
+                                            relayHint = DmRelayRouting.inboxHintFor(database, it.pubKey) ?: it.relayHint?.url
                                         )
                                     }
 
@@ -3648,13 +3654,13 @@ abstract class NostrDao(
             return database.chatRoomDao().findChatRoomById(existing.chatRoom.id)
         }
 
-        val participants = decryptedGiftWrapPayload.participantPTags(
-            NormalizedRelayUrl(relayURL) // TODO: Get relayURL for publicKey profile...
-        ).map {
+        val participants = decryptedGiftWrapPayload.participantPTags().map {
+            // Their inbox, else the sender's hint; never the relay this wrap came in on
+            // (docs/nip17-inbox-routing.md, Phase 4).
             Participant(
                 participantPublicKey = it.pubKey,
                 chatRoomId = decryptedGiftWrapPayload.chatRoomId,
-                relayHint = it.relayHint?.url
+                relayHint = DmRelayRouting.inboxHintFor(database, it.pubKey) ?: it.relayHint?.url
             )
         }
 

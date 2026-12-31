@@ -93,7 +93,8 @@ abstract class NostrNip17Dao(
                 Participant(
                     participantPublicKey = participantPublicKey,
                     chatRoomId = chatRoomId,
-                    relayHint = relayHint
+                    // Each member's own inbox where it is known (docs/nip17-inbox-routing.md, Phase 4).
+                    relayHint = DmRelayRouting.inboxHintFor(database, participantPublicKey) ?: relayHint
                 )
             }
         )
@@ -146,7 +147,8 @@ abstract class NostrNip17Dao(
                         Participant(
                             participantPublicKey = it.publicKey,
                             chatRoomId = chatRoomId,
-                            relayHint = relayHint
+                            // Each member's own inbox where it is known (docs/nip17-inbox-routing.md, Phase 4).
+                            relayHint = DmRelayRouting.inboxHintFor(database, it.publicKey) ?: relayHint
                         )
                     }
                 )

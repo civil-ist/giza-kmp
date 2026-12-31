@@ -28,6 +28,17 @@ object DmRelayRouting {
     data class Targets(val relays: List<NormalizedRelayUrl>, val inboxKnown: Boolean)
 
     /**
+     * The relay to hint for [publicKey] in a room and in the `p` tags sent there: the first relay
+     * of their verified inbox, or null. Never the relay one of their wraps came in on, which
+     * holds their inbox only by chance (docs/nip17-inbox-routing.md, Phase 4).
+     */
+    suspend fun inboxHintFor(database: GizaDatabase, publicKey: HexKey): String? =
+        extractVerifiedAnnouncedRelays(
+            database.nostrEventDao().getNostrEventsByPublicKeyAndKind(publicKey.lowercase(), DmRelayListEvent.KIND),
+            publicKey,
+        ).firstOrNull()?.url
+
+    /**
      * The one answer to "where does a wrap for [recipient] go", for every producer of one
      * (docs/nip17-inbox-routing.md, Phase 2): each used to read the list itself, so a fix to one
      * missed the rest.

@@ -20,4 +20,11 @@ interface ParticipantDao {
     @Delete
     suspend fun delete(participants: List<Participant>)
 
+
+    /**
+     * [publicKey]'s hint in every room, set to the first relay of their inbox once it is known
+     * (docs/nip17-inbox-routing.md, Phase 4). The number of rows changed.
+     */
+    @Query("UPDATE Participant SET relayHint = :relayHint WHERE lower(participantPublicKey) = lower(:publicKey) AND (relayHint IS NULL OR relayHint != :relayHint)")
+    suspend fun updateRelayHint(publicKey: String, relayHint: String): Int
 }

@@ -3040,6 +3040,7 @@ public abstract interface class mobi/giza/compose/database/dao/ParticipantDao {
 	public abstract fun delete (Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun findParticipantByPublicKey (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun findParticipantsByChatRoomId (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun updateRelayHint (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun upsert (Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 }
 
@@ -15846,6 +15847,7 @@ public final class mobi/giza/compose/nostr/DmRelayRouting {
 	public static final field MAX_ANNOUNCED_DM_RELAYS I
 	public final fun extractVerifiedAnnouncedRelays (Ljava/util/List;Ljava/lang/String;)Ljava/util/List;
 	public final fun extractVerifiedEvent (Ljava/util/List;Ljava/lang/String;)Lmobi/giza/compose/database/model/NostrEvent;
+	public final fun inboxHintFor (Lmobi/giza/compose/database/GizaDatabase;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun parseAnnouncedRelays ([[Ljava/lang/String;)Ljava/util/List;
 	public final fun parseRoomRelays (Ljava/util/List;)Ljava/util/List;
 	public final fun publicRelayOrNull (Ljava/lang/String;)Lcom/vitorpamplona/quartz/nip01Core/relay/normalizer/NormalizedRelayUrl;
