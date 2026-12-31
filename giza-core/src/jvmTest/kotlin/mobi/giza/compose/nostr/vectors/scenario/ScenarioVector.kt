@@ -101,7 +101,17 @@ internal data class Observation(
     val convergence: ConvergenceObservation? = null,
 )
 
-internal data class ConvergenceObservation(val decisiveRule: String?, val selectedTipEpoch: Long)
+/**
+ * A settled pass as vector.rs projects one: the decisive rule, the selected tip's epoch, and the
+ * selected branch's witness quorum and app-witness score. MDK reports no quorum as false, and a
+ * score only when a branch was scored; marmot-kmp's `ConvergenceResolution` reports the same.
+ */
+internal data class ConvergenceObservation(
+    val decisiveRule: String?,
+    val selectedTipEpoch: Long,
+    val witnessQuorumMet: Boolean,
+    val appWitnessScore: Long?,
+)
 
 internal data class AdminPolicyObservation(val client: String, val admins: List<String>)
 
@@ -272,12 +282,21 @@ internal object ScenarioExpectations {
                 val client = outcome.stringOrNull("client")
                 val rule = outcome.stringOrNull("decisive_rule")
                 val epoch = outcome.longOrNull("selected_tip_epoch")
+                val quorum = outcome["witness_quorum_met"]?.jsonPrimitive?.booleanOrNull
+                // A floor, as vector.rs has it: the selected branch scored at least this many.
+                val minScore = outcome.longOrNull("min_app_witness_score")
                 val settled = trace.observations.map { it.client }.distinct()
                     .filter { client == null || it == client }
                     .mapNotNull { c -> trace.observations.lastOrNull { it.client == c && it.convergence != null }?.convergence?.let { c to it } }
-                val matches = settled.any { (_, d) -> (rule == null || rule == d.decisiveRule) && (epoch == null || epoch == d.selectedTipEpoch) }
+                val matches = settled.any { (_, d) ->
+                    (rule == null || rule == d.decisiveRule) &&
+                        (epoch == null || epoch == d.selectedTipEpoch) &&
+                        (quorum == null || quorum == d.witnessQuorumMet) &&
+                        (minScore == null || d.appWitnessScore.let { it != null && it >= minScore })
+                }
                 if (!matches) {
-                    fail("convergence_decision_mismatch", "${client ?: "no client"} settled ${settled.map { (c, d) -> "$c: rule ${d.decisiveRule} at epoch ${d.selectedTipEpoch}" }}; expected rule $rule at epoch $epoch")
+                    val got = settled.map { (c, d) -> "$c: rule ${d.decisiveRule} at epoch ${d.selectedTipEpoch}, quorum ${d.witnessQuorumMet}, score ${d.appWitnessScore}" }
+                    fail("convergence_decision_mismatch", "${client ?: "no client"} settled $got; expected rule $rule at epoch $epoch, quorum $quorum, score at least $minScore")
                 }
             }
             else -> error("outcome type $type passed the capability check but has no comparison")

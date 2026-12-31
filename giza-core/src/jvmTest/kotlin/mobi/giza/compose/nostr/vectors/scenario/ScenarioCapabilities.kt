@@ -84,14 +84,13 @@ internal object ScenarioCapabilities {
 
     /**
      * marmot-kmp's resolution names the decisive rule (`BranchSelector.DecisiveRule`, whose wire
-     * names are MDK's) and the canonical epoch. It exposes no branch id and no witness score.
+     * names are MDK's), the canonical epoch, and the selected branch's witness quorum and score.
+     * `selected_branch_id` is MDK's own: a hash over the commit digests of its OpenMLS candidate
+     * path (`branch_id_for_path_digests`), which names nothing marmot-kmp computes.
      */
-    private fun convergenceDecision(outcome: JsonObject): String? {
-        val unexposed = listOf("selected_branch_id", "witness_quorum_met", "min_app_witness_score").filter { it in outcome }
-        return when {
-            unexposed.isNotEmpty() -> "outcome convergence_decision on $unexposed: marmot-kmp's ConvergenceResolution does not expose it"
-            else -> null
-        }
+    private fun convergenceDecision(outcome: JsonObject): String? = when {
+        "selected_branch_id" in outcome -> "outcome convergence_decision on selected_branch_id: MDK's hash over its OpenMLS candidate path"
+        else -> null
     }
 
     /** `exactly` over a payload count is all the vectors at this pin assert. */

@@ -62,4 +62,20 @@ class ScenarioVectorPinsJvmTest {
         }
         assertTrue(failuresOf(vector).any { it.kind == "convergence_decision_mismatch" })
     }
+
+    @Test
+    fun `a witness quorum the selected branch did not meet fails the run`() {
+        val vector = tampered("convergence-committer-selected.v1.json") { outcome ->
+            if (outcome["type"] == JsonPrimitive("convergence_decision")) JsonObject(outcome + ("witness_quorum_met" to JsonPrimitive(true))) else outcome
+        }
+        assertTrue(failuresOf(vector).any { it.kind == "convergence_decision_mismatch" })
+    }
+
+    @Test
+    fun `an app-witness score above the selected branch's fails the run`() {
+        val vector = tampered("convergence-witness-selected.v1.json") { outcome ->
+            if (outcome["type"] == JsonPrimitive("convergence_decision")) JsonObject(outcome + ("min_app_witness_score" to JsonPrimitive(3))) else outcome
+        }
+        assertTrue(failuresOf(vector).any { it.kind == "convergence_decision_mismatch" })
+    }
 }

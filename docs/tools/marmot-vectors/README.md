@@ -79,6 +79,10 @@ never what it resolves to.
   straight away, as MDK publishes a founding's Welcomes before any acknowledgement.
 - When a vector names no admins, the admins are the creator plus any invitee that later takes
   an admin-gated step. This follows `scenario_initial_admins` in scenario.rs.
+- `convergence_decision` is compared on the decisive rule, the selected tip's epoch, and the
+  selected branch's witness quorum and app-witness score (a floor, as vector.rs has it), all from
+  marmot-kmp's `ConvergenceResolution`. `selected_branch_id` is refused: it is MDK's hash over
+  its OpenMLS candidate path, and no vector at this pin names it.
 - A Giza room's description ends with a `Room id:` line. That line is how a joiner keys the
   room, so it is left out of the description an observation reports. An MDK client will show it.
 
@@ -86,12 +90,11 @@ never what it resolves to.
 
 | | Vectors |
 | --- | --- |
-| Pass (14) | `conversation`, `three-client-message-exchange`, `current-profile-required-set`, `invite-member`, `invite-publish-fail`, `drop-queued`, `queue-faults`, `delayed-past-epoch-app-message`, `latecomer-forward-secrecy`, `leaver-removal-secrecy`, `multigroup-isolation`, `partition-clear-leave`, `concurrent-invite-fork-recovery`, `membership-fork-recovery-incident` |
+| Pass (17) | `conversation`, `three-client-message-exchange`, `current-profile-required-set`, `invite-member`, `invite-publish-fail`, `drop-queued`, `queue-faults`, `delayed-past-epoch-app-message`, `latecomer-forward-secrecy`, `leaver-removal-secrecy`, `multigroup-isolation`, `partition-clear-leave`, `concurrent-invite-fork-recovery`, `membership-fork-recovery-incident`, `convergence-committer-selected`, `convergence-witness-selected`, `convergence-incident` |
 | Diverge (2) | `publish-fail`: Giza's founding Add installs at once (`PublishBeforeApplyJvmTest`). MDK rolls a founding no relay took back to the creator alone, at epoch 0. |
 | | `readd-after-eviction`: a removed member who is invited back never rejoins. Its old room row stays, with `leftGroupAt` set, and the Welcome path ignores any room the device already holds (`NostrDao`, "Chat Room already exists"). |
-| Refused (25) | **Rename (11):** Giza has no operation that renames a group (`update_group_data` / `update_group_profile`). It reads a rename another client makes, but cannot make one. |
+| Refused (22) | **Rename (11):** Giza has no operation that renames a group (`update_group_data` / `update_group_profile`). It reads a rename another client makes, but cannot make one. |
 | | **Account devices (8):** `set_account_devices_support` and the `0x800d` steps need a client whose supported components can change, and Giza's are fixed per build. |
-| | **Witness scores (3):** marmot-kmp's `ConvergenceResolution` gives the decisive rule (its wire names are MDK's) and the canonical epoch, so `convergence_decision` is compared on those. It does not expose `witness_quorum_met` or app-witness scores. |
 | | **Ciphersuite (2):** Giza mints every group on `0x0001`, and has no operation that starts a ReInit. |
 | | **Relaunch (1):** `restart_client` needs a new engine over the same in-memory database, and `GizaDatabase` keeps one. |
 

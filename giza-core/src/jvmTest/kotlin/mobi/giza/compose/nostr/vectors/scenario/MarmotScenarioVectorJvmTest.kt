@@ -77,13 +77,15 @@ class MarmotScenarioVectorJvmTest(private val file: String) {
         private const val RENAME = "Giza has no operation that renames a group"
         private const val ACCOUNT_DEVICES = "Giza's supported components are fixed per build"
         private const val CIPHERSUITE = "Giza mints every group on MlsCiphersuite.DEFAULT"
-        private const val WITNESS = "does not expose it"
         private const val RELAUNCH = "no relaunch seam"
 
         internal val EXPECTED: Map<String, Status> = mapOf(
             // Pass: run as MDK's engine harness runs them, every outcome met.
             "concurrent-invite-fork-recovery.v1.json" to Status.PASSES,
             "conversation.v1.json" to Status.PASSES,
+            "convergence-committer-selected.v1.json" to Status.PASSES,
+            "convergence-incident.v1.json" to Status.PASSES,
+            "convergence-witness-selected.v1.json" to Status.PASSES,
             "current-profile-required-set.v1.json" to Status.PASSES,
             "delayed-past-epoch-app-message.v1.json" to Status.PASSES,
             "drop-queued.v1.json" to Status.PASSES,
@@ -118,9 +120,6 @@ class MarmotScenarioVectorJvmTest(private val file: String) {
             "route-equivalence.v1.json" to Status.REFUSED(RENAME),
             "cross-route-own-commit-recovery.v1.json" to Status.REFUSED(RENAME),
             "restart-delivery-faults.v1.json" to Status.REFUSED(RELAUNCH),
-            "convergence-committer-selected.v1.json" to Status.REFUSED(WITNESS),
-            "convergence-witness-selected.v1.json" to Status.REFUSED(WITNESS),
-            "convergence-incident.v1.json" to Status.REFUSED(WITNESS),
             "account-devices-activation-loses-to-unsupported-invite.v1.json" to Status.REFUSED(ACCOUNT_DEVICES),
             "account-devices-activation-needs-support.v1.json" to Status.REFUSED(ACCOUNT_DEVICES),
             "account-devices-activation-wins-over-unsupported-invite.v1.json" to Status.REFUSED(ACCOUNT_DEVICES),

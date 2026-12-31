@@ -339,7 +339,7 @@ internal class GizaScenarioClient(
             epochChanges = window.epochChanges.toList(),
             canonical = if (exact) group?.let(::canonical) else null,
             pendingWork = if (exact) pendingWork() else null,
-            convergence = decision?.let { ConvergenceObservation(it.decisiveRule?.wireName, it.canonicalEpoch) },
+            convergence = decision?.let { ConvergenceObservation(it.decisiveRule?.wireName, it.canonicalEpoch, it.witnessQuorumMet, it.appWitnessScore) },
         )
         window.clear()
         return observation
