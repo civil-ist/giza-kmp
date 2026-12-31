@@ -87,7 +87,7 @@ never what it resolves to.
 | | Vectors |
 | --- | --- |
 | Pass (14) | `conversation`, `three-client-message-exchange`, `current-profile-required-set`, `invite-member`, `invite-publish-fail`, `drop-queued`, `queue-faults`, `delayed-past-epoch-app-message`, `latecomer-forward-secrecy`, `leaver-removal-secrecy`, `multigroup-isolation`, `partition-clear-leave`, `concurrent-invite-fork-recovery`, `membership-fork-recovery-incident` |
-| Diverge (2) | `publish-fail`: Giza's founding Add installs at once (`PublishBeforeApplyJvmTest`). MDK rolls a founding no relay took back to the creator alone, at epoch 0. |
+| Diverge (2) | `publish-fail`, on purpose: the vector tests MDK's legacy-profile create. That create stays pending until a Welcome is acknowledged, and rolls back to the creator alone at epoch 0 when no relay takes one. On MDK's current profile the founding is canonical at once, with no pending to acknowledge (`cgka-engine` `group_lifecycle.rs`), and the same is true of Giza (`PublishBeforeApplyJvmTest`). |
 | | `readd-after-eviction`: a removed member who is invited back never rejoins. Its old room row stays, with `leftGroupAt` set, and the Welcome path ignores any room the device already holds (`NostrDao`, "Chat Room already exists"). |
 | Refused (25) | **Rename (11):** Giza has no operation that renames a group (`update_group_data` / `update_group_profile`). It reads a rename another client makes, but cannot make one. |
 | | **Account devices (8):** `set_account_devices_support` and the `0x800d` steps need a client whose supported components can change, and Giza's are fixed per build. |

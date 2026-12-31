@@ -98,8 +98,11 @@ class MarmotScenarioVectorJvmTest(private val file: String) {
             "three-client-message-exchange.v1.json" to Status.PASSES,
 
             // Diverge: Giza does something else, on purpose or not. The README says which.
-            // The founding Add installs at once (PublishBeforeApplyJvmTest); MDK rolls a founding
-            // no relay took back to the creator alone at epoch 0.
+            // On purpose. MDK generates this vector on its legacy profile, whose create stays
+            // pending until a Welcome is acknowledged and rolls back to epoch 0 when none is.
+            // MDK's current profile makes the founding canonical at once, with no pending to
+            // acknowledge (cgka-engine group_lifecycle.rs), and so does Giza
+            // (PublishBeforeApplyJvmTest).
             "publish-fail.v1.json" to Status.DIVERGES("observation was [alice, 1, 2, publish-fail"),
             // A member removed and invited again keeps its old room row, and the Welcome path
             // ignores a room the device already holds (NostrDao, "Chat Room already exists").
