@@ -176,6 +176,10 @@ interface ChatRoomDao {
      * than read-modify-write so it cannot overwrite a name another writer has just given the room, and
      * conditional so a backlog read newest first cannot replace the name with an older one.
      */
+    /** The room's name and description as its group profile now says them (a rename). */
+    @Query("UPDATE ChatRoom SET subject = :subject, description = :description WHERE id = :id")
+    suspend fun followGroupProfile(id: String, subject: String?, description: String?)
+
     @Query("UPDATE ChatRoom SET subject = :subject WHERE id = :id AND subject IS NULL")
     suspend fun nameIfUnnamed(id: String, subject: String)
 

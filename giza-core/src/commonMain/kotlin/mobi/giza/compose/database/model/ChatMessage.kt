@@ -861,6 +861,12 @@ data class ChatMessage(
         const val TYPE_ADMIN_REMOVED = "adminRemoved"
 
         /**
+         * The group's name or description changed -- derived like the lines above, from the
+         * group profile (`0x8001`) before and after a commit, on every device that applies it.
+         */
+        const val TYPE_GROUP_RENAMED = "groupRenamed"
+
+        /**
          * An offer to make a member an admin of a keyed room, or their answer to one:
          * this device's own account of what it asked or said, before the group signs
          * anything. docs/member-admin-promotion.md, Phase 8.
@@ -918,6 +924,7 @@ data class ChatMessage(
             TYPE_GROUP_DISBANDED,
             TYPE_ADMIN_ADDED,
             TYPE_ADMIN_REMOVED,
+            TYPE_GROUP_RENAMED,
             TYPE_ADMIN_OFFERED,
             TYPE_CHANGE_NOT_APPLIED,
             TYPE_CHANGE_REJECTED,

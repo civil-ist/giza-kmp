@@ -778,6 +778,14 @@ interface ChatRepository {
         throw UnsupportedOperationException("This repository cannot change a group's media policy")
 
     /**
+     * Renames a current-profile room, changes its description, or both, as an admin: a commit
+     * of the group profile, proposed for the group's signature in a governed room. Null keeps
+     * what the group says. Unsupported by default.
+     */
+    suspend fun renameGroup(localChatRoom: LocalChatRoom, name: String?, description: String?): Unit =
+        throw UnsupportedOperationException("This repository cannot rename a group")
+
+    /**
      * Disbands a current-profile room this device administers. Absorbing: once the
      * disband commit is applied nobody rejoins, and a replacement conversation is a
      * new group.
