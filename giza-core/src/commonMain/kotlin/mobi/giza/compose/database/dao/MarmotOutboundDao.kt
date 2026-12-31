@@ -519,6 +519,7 @@ abstract class MarmotOutboundDao(
                         nostrGroupId = localChatRoom.routingId,
                         keyPackagesBytes = keyPackagesBytes,
                         requireAccountDevices = requireAccountDevices,
+                        requirePqIdentity = MarmotGroupFactory.foundingRequiresPqIdentity(mlsGroup, decodedKeyPackages),
                     )
                 } else {
                     manager.stageAddMembers(
@@ -836,6 +837,7 @@ abstract class MarmotOutboundDao(
                             nostrGroupId = id,
                             keyPackagesBytes = listOf(peerKeyPackage.tlsEncodedMarmotKeyPackage),
                             requireAccountDevices = MarmotGroupFactory.foundingRequiresAccountDevices(live, listOf(keyPackage)),
+                            requirePqIdentity = MarmotGroupFactory.foundingRequiresPqIdentity(live, listOf(keyPackage)),
                         )
                     } else {
                         manager.stageAddMember(id, peerKeyPackage.tlsEncodedMarmotKeyPackage)
@@ -1336,6 +1338,12 @@ abstract class MarmotOutboundDao(
     internal suspend fun refreshOwnLeafCapabilities(
         localChatRoom: LocalChatRoom,
         relays: List<String>,
+        /**
+         * Commit even when the leaf lacks nothing: a self-update, which replaces this device's
+         * encryption key along its path for post-compromise security, as MDK's `self_update` does
+         * (docs/post-quantum-ciphersuites.md, Phase 4).
+         */
+        force: Boolean = false,
     ): Boolean {
         if (relays.isEmpty()) return false
         if (localChatRoom.chatRoom.leftGroupAt != null || localChatRoom.chatRoom.deletedAt != null) return false
@@ -1352,7 +1360,7 @@ abstract class MarmotOutboundDao(
         val state = group.currentGroupState()
         if (!state.isCurrentProfile || state.isDisbanded) return false
         if (DeviceRosterRules.rosterOf(group.view().extensions) != null) return false
-        if (!engine.ownLeafNeedsRefresh(routingId)) return false
+        if (!force && !engine.ownLeafNeedsRefresh(routingId)) return false
         if (!engine.canPrepareLocalCommit(routingId)) return false
         if (!engine.inbound.convergenceStatus(routingId).allowsOutboundWork) return false
 
@@ -1361,6 +1369,7 @@ abstract class MarmotOutboundDao(
                 database = database,
                 localChatRoom = localChatRoom,
                 relays = relays,
+                force = force,
             ) != null
         }
 

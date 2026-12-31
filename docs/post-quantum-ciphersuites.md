@@ -528,3 +528,35 @@ P2 (after P5: only Welcomes over 1 MiB need it)
   fixtures.
 - **Not built:** sending or receiving application messages across the `0x0020` group in a test.
   The shared exporter secret covers the outer layer, and MLS framing is mls-kmp's.
+
+### Phase 4
+
+- `MarmotGroupFactory.create` takes the founding `ciphersuite`. `MarmotGroupCreation` founds on
+  `0x0020` when the creator carries `0x8011` and every invitee has a `0x0020` package in the slot
+  paired with its chosen `0x0001` one (`pairedPostQuantumPackages`). Otherwise it founds on `0x0001`,
+  and a one-member room always does. Keyed rooms' DKG pins name the primary package, and the pair is
+  found from its slot, so pinned founding goes post-quantum too.
+- Both founding Adds pass `requirePqIdentity = MarmotGroupFactory.foundingRequiresPqIdentity(…)`. A
+  `0x0020` group whose creator and invitees all carry `0x8011` requires `{0x8011}`, and a `0x0001`
+  group keeps `{0x8009}`.
+- **Bug found while building, and fixed:** `GovernanceGate` (giza-marmot-core) checked every staged
+  commit's transcript hash and confirmation tag with `MlsCryptoProvider`, which is SHA-256, and
+  opened private messages with mls-kmp's suite-less overloads, which are `0x0001`'s. Every commit in
+  a `0x0020` group would have been refused. All of them now run the group's suite, and Giza's
+  sources compile with none of mls-kmp's "0x0001 whatever the group's suite" deprecations.
+- `selfUpdate` is now an operation: `refreshOwnLeafCapabilities(force = true)`, and the governed
+  path's `prepareExemptLeafRefreshCommit(force = true)`. Nothing schedules it yet. MDK self-updates
+  periodically, and doing the same is a follow-up.
+- **Adapter:** `configure_client_capabilities` is carried out when it matches this build (suites
+  `[1, 32]`, v3 on, ReInit and wrap key off) and sets the client's founding suite. Otherwise it is
+  refused, naming each field that differs. `observe_group_ciphersuite` fills the trace's
+  `CiphersuiteObservation`. `self_update` runs the new operation. `acknowledge_outbound` accepts
+  `selection: welcome`. Scenario clients publish both packages and refill a consumed slot.
+- **Vectors:** all 41 pins hold. The two PQ vectors are refused only for `reinit_supported=true` and
+  `welcome_wrap_key_supported=true`. `PqNativeScenarioJvmTest` runs `pq-native-founding-and-messaging`
+  with those two flags off and the leaf expectation narrowed to `0x8011`, and it **passes**: a
+  `0x0020` group requiring `{0x8011}`, epoch 2, the payloads, exact equivalence and bidirectional
+  decryptability on all three clients.
+- **Not built:** the D5 size fallback (MDK inlines up to 1 MiB, so no realistic founding reaches it),
+  and founding direct messages on `0x0020`. A DM's package is chosen on the screen, and it stays
+  `0x0001`.

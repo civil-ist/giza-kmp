@@ -1,5 +1,9 @@
 package mobi.giza.compose.managers
 
+import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerInternal
+import com.vitorpamplona.marmot.mip01Groups.MlsCiphersuite
+import com.vitorpamplona.marmot.mip00KeyPackages.KeyPackageUtils
+import com.vitorpamplona.marmot.mip00KeyPackages.KeyPackageSlots
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.marmot.appComponents.AppComponentIds
 import mobi.giza.compose.nostr.MarmotProfile
@@ -143,9 +147,20 @@ object MarmotGroupCreation {
             return Outcome.BlockedOn(missing)
         }
 
-        val addable = keyPackages.mapNotNull { (publicKey, keyPackage) ->
+        val classicAddable = keyPackages.mapNotNull { (publicKey, keyPackage) ->
             keyPackage?.let { publicKey to it }
         }
+        // `0x0020` when the creator runs it and every invitee's device has a package of it in the
+        // slot paired with the one chosen above; `0x0001` otherwise, never a mix
+        // (protocol-core/group-setup.md, "Creation flow"; docs/post-quantum-ciphersuites.md, Phase 4).
+        val creatorSigner = signer ?: keyPair.privKey?.let { NostrSignerInternal(keyPair) }
+        val pqAddable = if (profile == MarmotProfile.CURRENT && creatorSigner != null && PqIdentityProofs.carriesProof(creatorSigner)) {
+            pairedPostQuantumPackages(database, classicAddable)
+        } else {
+            null
+        }
+        val suite = if (pqAddable != null) PqIdentityProofs.PQ_SUITE else MlsCiphersuite.DEFAULT
+        val addable = pqAddable ?: classicAddable
 
         // Born needing the group's signature for every change, with the floor of
         // admins it may never go under: there is no later moment to switch the rule
@@ -181,6 +196,7 @@ object MarmotGroupCreation {
                 .filterNot { it == AppComponentIds.NOSTR_WELCOME_WRAP_KEY_V1 },
             leafComponents = { key -> engineManager?.deviceGroups?.ownTagComponents(key).orEmpty() },
             pqKeyPair = database.marmotEngine.pqProofs::keyPairFor,
+            ciphersuite = suite,
         )
         val group = created.group
 
@@ -457,6 +473,34 @@ object MarmotGroupCreation {
      * each, and with a timeout because a member who has never published one would
      * otherwise hold the flow open forever.
      */
+    /**
+     * Each invitee's `0x0020` package from the same device as its chosen `0x0001` one: the newest in
+     * the slot derived from that package's slot, which the `0x0001` package lists the suite for
+     * (foundation/key-packages.md, "Selection and lifecycle", step 1). Null when any invitee has none,
+     * or there are no invitees: a one-member room is founded on `0x0001`, which every device it may
+     * later add has a package of.
+     */
+    internal suspend fun pairedPostQuantumPackages(
+        database: GizaDatabase,
+        classic: List<Pair<HexKey, MarmotKeyPackage>>,
+    ): List<Pair<HexKey, MarmotKeyPackage>>? {
+        if (classic.isEmpty()) return null
+        val pq = PqIdentityProofs.PQ_SUITE.id
+        return classic.map { (publicKey, primary) ->
+            val slot = primary.dTag ?: return null
+            val listsSuite = runCatching {
+                pq in KeyPackageUtils.decodeKeyPackage(primary.tlsEncodedMarmotKeyPackage).leafNode.capabilities.ciphersuites
+            }.getOrDefault(false)
+            if (!listsSuite) return null
+            val pairedSlot = KeyPackageSlots.deriveSuiteSlotHex(slot, pq)
+            val partner = database.marmotKeyPackageDao()
+                .getRecentMarmotKeyPackagesForPublicKeyAndProfile(publicKey, MarmotProfile.CURRENT.wireName, limit = 40)
+                .firstOrNull { it.dTag == pairedSlot && it.ciphersuiteOrDecoded() == pq }
+                ?: return null
+            publicKey to partner
+        }
+    }
+
     suspend fun keyPackagesFor(
         chatRepository: ChatRepository,
         publicKeys: List<HexKey>,

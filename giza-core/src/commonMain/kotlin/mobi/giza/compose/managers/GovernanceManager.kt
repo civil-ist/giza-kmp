@@ -735,6 +735,8 @@ object GovernanceManager {
         localChatRoom: LocalChatRoom,
         relays: List<String>,
         onConfirmed: (suspend () -> Unit)? = null,
+        /** A self-update: commit even when the leaf lacks nothing (MarmotOutboundDao.refreshOwnLeafCapabilities). */
+        force: Boolean = false,
     ): PreparedOwnDeviceCommit? {
         if (relays.isEmpty()) return null
         val engine = database.marmotEngine
@@ -752,7 +754,7 @@ object GovernanceManager {
             val state = live.currentGroupState()
             if (!state.isCurrentProfile || state.isDisbanded) return@withStateTransition null
             if (DeviceRosterRules.rosterOf(live.view().extensions) != null) return@withStateTransition null
-            if (!engine.ownLeafNeedsRefresh(routingId)) return@withStateTransition null
+            if (!force && !engine.ownLeafNeedsRefresh(routingId)) return@withStateTransition null
             if (live.saveState().pendingProposals.isNotEmpty()) {
                 logger.w(
                     "Skipping exempt leaf refresh for ${localChatRoom.chatRoom.id.take(8)}…: " +

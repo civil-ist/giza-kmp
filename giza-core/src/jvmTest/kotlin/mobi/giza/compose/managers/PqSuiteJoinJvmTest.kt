@@ -4,6 +4,7 @@ import androidx.room3.Room
 import com.vitorpamplona.marmot.appComponents.accountIdentityProof.AccountIdentityProofs
 import com.vitorpamplona.marmot.mip00KeyPackages.KeyPackageSlots
 import com.vitorpamplona.marmot.mip00KeyPackages.KeyPackageUtils
+import com.vitorpamplona.marmot.mip00KeyPackages.buildCurrentProfileFrom
 import com.vitorpamplona.marmot.mip01Groups.MlsCiphersuite
 import com.vitorpamplona.quartz.marmot.mip00KeyPackages.KeyPackageEvent
 import com.vitorpamplona.quartz.marmot.mip02Welcome.WelcomeEvent
@@ -133,4 +134,56 @@ class PqSuiteJoinJvmTest {
         val ownLeaf = assertNotNull(db.marmotEngine.groupManager.ownLeaf(routingId))
         assertNotNull(AccountIdentityProofs.verifiedPqPubKey(ownLeaf, pq), "the joined leaf carries 0x8011 under 0x0020")
     }
+
+    /**
+     * The founder adds each invitee's `0x0020` package from the slot paired with the `0x0001` one it
+     * chose, and founds on `0x0001` when any invitee has none (Phase 4).
+     */
+    @Test
+    fun `a founder finds each invitee's paired 0x0020 package, or falls back to 0x0001`(): Unit = runBlocking {
+        val founder = KeyPair()
+        val quantum = KeyPair()
+        val classic = KeyPair()
+        listOf(founder, quantum, classic).forEach { MarmotStandIn.seedProfile(db, it.pubKey.toHexKey()) }
+
+        suspend fun ingest(author: KeyPair, publish: suspend (GizaDatabase) -> Unit) {
+            val theirs = getRoomDatabase(Room.inMemoryDatabaseBuilder<GizaDatabase>())
+            try {
+                publish(theirs)
+                theirs.unsignedNostrEventDao().getAllUnprocessedUnsignedNostrEvents()
+                    .filter { it.kind == KeyPackageEvent.KIND && it.pubKey == author.pubKey.toHexKey() }
+                    .forEach { unsigned ->
+                        val event = NostrSignerSync(author).signNormal<KeyPackageEvent>(
+                            createdAt = unsigned.createdAt.epochSeconds, kind = unsigned.kind, tags = unsigned.tags, content = unsigned.content,
+                        )
+                        MarmotStandIn.storeInApp(db, founder, event)
+                    }
+            } finally {
+                theirs.close()
+            }
+        }
+        ingest(quantum) { DatabaseMarmotRepository(it, scope, keyPackageClientName = TestHost.keyPackageClientName).publishMarmotKeyPackageBundle(NostrSignerInternal(quantum), setOf(MarmotProfile.CURRENT)) }
+        val classicEvent: KeyPackageEvent = NostrSignerSync(classic).sign(
+            KeyPackageEvent.buildCurrentProfileFrom(
+                keyPackage = com.vitorpamplona.marmot.appComponents.CurrentProfileGroupFactory.createKeyPackage(signer = NostrSignerInternal(classic), supportedComponents = GIZA_ORDINARY_SUPPORTED_COMPONENTS).keyPackage,
+                dTagSlot = KeyPackageUtils.generateRandomDTag(),
+                clientName = "classic",
+            ),
+        )
+        MarmotStandIn.storeInApp(db, founder, classicEvent)
+
+        val quantumHex = quantum.pubKey.toHexKey()
+        val classicHex = classic.pubKey.toHexKey()
+        val quantumPrimary = assertNotNull(db.marmotKeyPackageDao().getRecentMarmotKeyPackagesForPublicKey(quantumHex, 10).single { it.ciphersuite == MlsCiphersuite.DEFAULT.id })
+        val classicPrimary = assertNotNull(db.marmotKeyPackageDao().getMarmotKeyPackageById(classicEvent.id))
+
+        val paired = assertNotNull(MarmotGroupCreation.pairedPostQuantumPackages(db, listOf(quantumHex to quantumPrimary)))
+        val partner = paired.single().second
+        assertEquals(pq.id, partner.ciphersuite)
+        assertEquals(KeyPackageSlots.deriveSuiteSlotHex(assertNotNull(quantumPrimary.dTag), pq.id), partner.dTag)
+
+        assertEquals(null, MarmotGroupCreation.pairedPostQuantumPackages(db, listOf(quantumHex to quantumPrimary, classicHex to classicPrimary)), "one classical invitee founds the room on 0x0001")
+        assertEquals(null, MarmotGroupCreation.pairedPostQuantumPackages(db, emptyList()), "a one-member room is founded on 0x0001")
+    }
 }
+
