@@ -202,6 +202,23 @@ object MarmotGroupFactory {
     }
 
     /**
+     * The account that adding [keyPackages] to [group] would leave holding more than
+     * `max_leaves_per_account` leaves, with the count it would reach; null when none would.
+     * The limit binds only a group that requires `0x800d` (account-devices-v1.md, "Leaf limit");
+     * the caller decides whether this one does.
+     */
+    fun accountOverDeviceLimit(group: MlsGroup, keyPackages: List<MlsKeyPackage>): Pair<HexKey, Int>? {
+        val leavesPerAccount = mutableMapOf<HexKey, Int>()
+        (group.members().map { it.second } + keyPackages.map { it.leafNode }).forEach { leaf ->
+            val account = AccountDevicesV1.accountOf(leaf) ?: return@forEach
+            leavesPerAccount[account] = (leavesPerAccount[account] ?: 0) + 1
+        }
+        return leavesPerAccount.entries
+            .firstOrNull { it.value > AccountDevicesV1.MAX_LEAVES_PER_ACCOUNT }
+            ?.let { it.key to it.value }
+    }
+
+    /**
      * Pure read-only check of whether [group] can be activated to require `0x800d`
      * (`AccountDevicesV1`), or the group-level blocker why it cannot.
      */

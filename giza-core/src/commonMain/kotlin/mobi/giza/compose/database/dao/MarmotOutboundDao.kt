@@ -76,10 +76,13 @@ import mobi.giza.compose.database.model.NostrEvent
 import mobi.giza.compose.database.model.Participant
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.database.model.types.FrostSigningStage
+import mobi.giza.compose.exceptions.AccountDeviceLimitException
+import mobi.giza.compose.exceptions.AccountDevicesActivationRefusedException
 import mobi.giza.compose.exceptions.MarmotCommitPendingException
 import mobi.giza.compose.exceptions.MarmotConvergencePendingException
 import mobi.giza.compose.exceptions.MarmotKeyPackageProfileException
 import mobi.giza.compose.exceptions.MarmotMissingChatGroupException
+import mobi.giza.compose.exceptions.NotGroupAdminException
 import mobi.giza.compose.extensions.exporterSecret
 import mobi.giza.compose.extensions.shortened
 import mobi.giza.compose.extensions.toHex
@@ -96,6 +99,7 @@ import mobi.giza.compose.nostr.media.AttachmentMessageReplacedException
 import com.vitorpamplona.marmot.groups.MarmotEpochMovedException
 import mobi.giza.compose.managers.GovernanceGate
 import mobi.giza.compose.managers.GovernanceManager
+import mobi.giza.compose.repository.model.AccountDeviceLeaf
 import mobi.giza.compose.managers.MarmotGroupProfileEdit
 import mobi.giza.compose.managers.GovernanceMarker
 import mobi.giza.compose.managers.ChronicleManager
@@ -503,6 +507,7 @@ abstract class MarmotOutboundDao(
             requireLeafFits(mlsGroup, peerPublicKey, keyPackage)
             keyPackage
         }
+        requireWithinDeviceLimit(mlsGroup, decodedKeyPackages)
 
         val commitResult = when (localChatRoom.chatRoom.marmotProfile()) {
             MarmotProfile.CURRENT -> {
@@ -785,6 +790,7 @@ abstract class MarmotOutboundDao(
         // current-profile room a leaf from an older build is the one failure that
         // is theirs to fix.
         requireLeafFits(mlsGroup, peerPublicKey, keyPackage)
+        requireWithinDeviceLimit(mlsGroup, listOf(keyPackage))
 
         // Say so now, not when the Welcome eventually goes out. On the deferred path
         // that is a relay round trip away and may never happen at all, and until this
@@ -1319,6 +1325,92 @@ abstract class MarmotOutboundDao(
         }
     }
 
+    /**
+     * In a room that requires `0x800d`, or whose founding Add will, refuses an Add that would
+     * leave an account with more leaves than `max_leaves_per_account`: every member would reject
+     * the commit's resulting state, so it is refused here, before anything is staged, with the
+     * account named.
+     */
+    private fun requireWithinDeviceLimit(mlsGroup: MlsGroup, keyPackages: List<MlsKeyPackage>) {
+        val requires = AccountDevicesV1.isRequired(mlsGroup.extensions) ||
+            MarmotGroupFactory.foundingRequiresAccountDevices(mlsGroup, keyPackages, database.marmotEngine.ordinarySupportedComponents)
+        if (!requires) return
+        MarmotGroupFactory.accountOverDeviceLimit(mlsGroup, keyPackages)?.let { (account, leaves) ->
+            throw AccountDeviceLimitException(account, leaves, AccountDevicesV1.MAX_LEAVES_PER_ACCOUNT)
+        }
+    }
+
+    /**
+     * The other leaves of this device's own account in [localChatRoom]: the devices
+     * [removeOwnAccountDevices] can remove. Empty for a room this device is not in.
+     */
+    suspend fun ownAccountLeaves(localChatRoom: LocalChatRoom): List<AccountDeviceLeaf> {
+        val group = database.marmotEngine.groupFor(localChatRoom.routingId) ?: return emptyList()
+        val me = localChatRoom.chatRoom.userPublicKey
+        return group.members()
+            .filter { (_, leaf) -> AccountDevicesV1.accountOf(leaf).equals(me, ignoreCase = true) }
+            .map { (index, leaf) ->
+                AccountDeviceLeaf(
+                    leafIndex = index,
+                    signatureKey = leaf.signatureKey.toHexKey(),
+                    isThisDevice = index == group.leafIndex,
+                )
+            }
+    }
+
+    /**
+     * Removes other devices of this account from [localChatRoom] without admin authority: one
+     * same-account Commit (app-components/account-devices-v1.md, "Same-account operations"). It
+     * carries this user's decision to remove those devices, which is what the component's sender
+     * rules ask of a same-account Remove.
+     *
+     * Refused, before anything is staged, unless the room requires `0x800d` and every leaf named
+     * is a current leaf of this account other than this device's own. Leaving is how this device
+     * removes itself. A governed room takes the commit in an `OwnCommitEvent`, as its exempt
+     * device changes are admitted ([GovernanceGate.isAccountInternalDeviceChange]).
+     */
+    suspend fun removeOwnAccountDevices(localChatRoom: LocalChatRoom, leafIndices: Collection<Int>) {
+        require(localChatRoom.chatRoom.marmotProfile() == MarmotProfile.CURRENT) {
+            "Only a current-profile room can hold several devices of one account"
+        }
+        require(localChatRoom.chatRoom.leftGroupAt == null) { "You have left this group" }
+        val engine = database.marmotEngine
+        val group = engine.groupFor(localChatRoom.routingId)
+            ?: throw MarmotMissingChatGroupException("No live group for ${localChatRoom.chatRoom.id}")
+        require(!group.currentGroupState().isDisbanded) { "This group has been disbanded" }
+        val targets = leafIndices.distinct().sorted()
+        require(targets.isNotEmpty()) { "Name at least one device to remove" }
+        check(AccountDevicesV1.isRequired(group.view().extensions)) {
+            "This group doesn't support several devices per account, so only an admin can remove one of your devices"
+        }
+        val me = localChatRoom.chatRoom.userPublicKey
+        val view = group.view()
+        targets.forEach { index ->
+            require(index != group.leafIndex) { "Leave the group to remove this device" }
+            require(view.memberIdentityHex(index).equals(me, ignoreCase = true)) {
+                "Leaf $index is not one of your devices"
+            }
+        }
+
+        if (GovernanceGate.isGoverned(group)) {
+            GovernanceManager.prepareAccountInternalDeviceCommit(
+                database = database,
+                localChatRoom = localChatRoom,
+                relays = deliveryRelaysForRoom(localChatRoom, group).map { it.url },
+            ) { clone -> targets.forEach(clone::proposeRemove) }
+                ?: throw MarmotCommitPendingException(
+                    "An earlier change to this room is still waiting for a relay to accept it; try again in a moment"
+                )
+            return
+        }
+        runWithGateRollbackOnFailure { removeOwnAccountDevicesTx(localChatRoom, targets) }
+    }
+
+    @Transaction
+    open suspend fun removeOwnAccountDevicesTx(localChatRoom: LocalChatRoom, leafIndices: List<Int>) {
+        publishGatedCommit(localChatRoom) { manager, id -> manager.stageRemoveOwnAccountDevices(id, leafIndices) }
+    }
+
     private suspend fun requireLeafFits(
         mlsGroup: MlsGroup,
         peerPublicKey: HexKey,
@@ -1427,10 +1519,8 @@ abstract class MarmotOutboundDao(
         val group = engine.groupFor(routingId)
             ?: throw MarmotMissingChatGroupException("No live group for ${localChatRoom.chatRoom.id}")
         require(!group.currentGroupState().isDisbanded) { "This group has been disbanded" }
-        require(group.isLocalAdmin()) { "Only an admin can enable multi-device support" }
-        engine.groupManager.accountDevicesActivationBlocker(routingId)?.let { blocker ->
-            throw IllegalStateException("Cannot enable multi-device support: $blocker")
-        }
+        if (!group.isLocalAdmin()) throw NotGroupAdminException("Only an admin can enable multi-device support")
+        MarmotGroupFactory.accountDevicesActivationBlocker(group)?.let { throw AccountDevicesActivationRefusedException(it) }
 
         if (GovernanceGate.isGoverned(group)) {
             val pendingActivation = database.governanceProposalDao().getForRoom(localChatRoom.chatRoom.id).any { proposal ->

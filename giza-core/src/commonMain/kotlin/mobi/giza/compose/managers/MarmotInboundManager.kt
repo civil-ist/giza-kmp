@@ -360,6 +360,11 @@ object MarmotInboundManager {
 
         when {
             disbanded -> announceLine(database, localChatRoom, captionAt, ChatMessage.TYPE_GROUP_DISBANDED, "The group was disbanded")
+            // Another device of this account removed this one: the account is still a member
+            // through that device, so the account was not removed (device-group.md, "Removing
+            // it from chats").
+            removedUs && userPublicKey in mlsGroup.currentMemberIdentities() ->
+                announceLine(database, localChatRoom, captionAt, ChatMessage.TYPE_MEMBER_LEFT, "This device was removed from the group")
             removedUs -> announceLine(database, localChatRoom, captionAt, ChatMessage.TYPE_MEMBER_LEFT, "You were removed from the group")
         }
         if ((disbanded || removedUs) && localChatRoom.chatRoom.leftGroupAt == null) {

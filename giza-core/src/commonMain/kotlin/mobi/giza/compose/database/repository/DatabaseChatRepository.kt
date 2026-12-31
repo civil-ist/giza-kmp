@@ -1,6 +1,7 @@
 package mobi.giza.compose.database.repository
 
 import androidx.room3.withWriteTransaction
+import mobi.giza.compose.repository.model.AccountDeviceLeaf
 import mobi.giza.compose.repository.GroupMadeHere
 import mobi.giza.compose.repository.AdminRoom
 import mobi.giza.compose.nostr.NotesToSelf
@@ -2400,6 +2401,13 @@ class DatabaseChatRepository(
 
     override suspend fun activateAccountDevices(localChatRoom: LocalChatRoom): AccountDevicesActivationResult =
         database.marmotOutboundDao().activateAccountDevices(localChatRoom)
+
+    override suspend fun ownAccountLeaves(localChatRoom: LocalChatRoom): List<AccountDeviceLeaf> =
+        database.marmotOutboundDao().ownAccountLeaves(localChatRoom)
+
+    override suspend fun removeOwnAccountDevices(localChatRoom: LocalChatRoom, leafIndices: Collection<Int>) {
+        database.marmotOutboundDao().removeOwnAccountDevices(localChatRoom, leafIndices)
+    }
 
     override suspend fun softDeleteChatRoom(
         chatRoom: ChatRoom,

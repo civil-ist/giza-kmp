@@ -33,6 +33,7 @@ import mobi.giza.compose.nostr.GroupRelayList
 import mobi.giza.compose.nostr.MarmotProfile
 import mobi.giza.compose.managers.PromotionManager
 import mobi.giza.compose.managers.MemberActionPolicy
+import mobi.giza.compose.repository.model.AccountDeviceLeaf
 import mobi.giza.compose.repository.model.GovernanceStatus
 import mobi.giza.compose.repository.model.MemberActionOption
 import mobi.giza.compose.repository.model.SharesSummary
@@ -797,6 +798,16 @@ interface ChatRepository {
      * either directly by commit or via a governance quorum proposal when governed.
      */
     suspend fun activateAccountDevices(localChatRoom: LocalChatRoom): AccountDevicesActivationResult
+
+    /** The leaves of this device's own account in a current-profile room. Empty by default. */
+    suspend fun ownAccountLeaves(localChatRoom: LocalChatRoom): List<AccountDeviceLeaf> = emptyList()
+
+    /**
+     * Removes other devices of this account from a room that requires `0x800d`, without admin
+     * authority: one same-account commit. Unsupported by default.
+     */
+    suspend fun removeOwnAccountDevices(localChatRoom: LocalChatRoom, leafIndices: Collection<Int>): Unit =
+        throw UnsupportedOperationException("This repository cannot remove devices")
 
     suspend fun softDeleteChatRoom(
         chatRoom: ChatRoom,

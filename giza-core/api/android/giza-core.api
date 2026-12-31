@@ -2754,6 +2754,7 @@ public abstract class mobi/giza/compose/database/dao/MarmotOutboundDao {
 	public static synthetic fun leave$default (Lmobi/giza/compose/database/dao/MarmotOutboundDao;Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/util/List;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public fun leaveTx (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun leaveTx$default (Lmobi/giza/compose/database/dao/MarmotOutboundDao;Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/util/List;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+	public final fun ownAccountLeaves (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun persistCreatedMlsDirectMessageChatRoom (Ljava/lang/String;Ljava/lang/String;Lmobi/giza/compose/managers/MarmotGroupFactory$Created;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lmobi/giza/compose/database/model/MarmotKeyPackage;Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun promote (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/lang/String;[BLkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun promote$default (Lmobi/giza/compose/database/dao/MarmotOutboundDao;Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/lang/String;[BLkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
@@ -2761,6 +2762,8 @@ public abstract class mobi/giza/compose/database/dao/MarmotOutboundDao {
 	public static synthetic fun promoteTx$default (Lmobi/giza/compose/database/dao/MarmotOutboundDao;Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/lang/String;[BLkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public final fun removeMember (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun removeMemberTx (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun removeOwnAccountDevices (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/util/Collection;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun removeOwnAccountDevicesTx (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun renameGroup (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun renameGroupTx (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun setPeerToPeerFiles (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -7812,6 +7815,7 @@ public final class mobi/giza/compose/database/repository/DatabaseChatRepository 
 	public fun observeThreadSummaries (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public fun observeUnreadCounts (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public fun observeUnsealedGiftWrapPayloads (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun ownAccountLeaves (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun parentsOf (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun pendingPromotion (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun promoteMember (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -7823,6 +7827,7 @@ public final class mobi/giza/compose/database/repository/DatabaseChatRepository 
 	public fun refuseSubgroup (Ljava/lang/String;Ljava/util/Set;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun reindexMarmotGroupEvents (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun removeMember (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun removeOwnAccountDevices (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/util/Collection;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun renameGroup (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun requestBlossomServerList (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun requestGroupHistoryIfMissing (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -8201,6 +8206,18 @@ public final class mobi/giza/compose/diagnostics/PerfTrace_androidKt {
 	public static final fun endTraceSection ()V
 }
 
+public final class mobi/giza/compose/exceptions/AccountDeviceLimitException : java/lang/IllegalStateException {
+	public fun <init> (Ljava/lang/String;II)V
+	public final fun getAccount ()Ljava/lang/String;
+	public final fun getLeaves ()I
+	public final fun getLimit ()I
+}
+
+public final class mobi/giza/compose/exceptions/AccountDevicesActivationRefusedException : java/lang/IllegalStateException {
+	public fun <init> (Lmobi/giza/compose/managers/MarmotGroupFactory$AccountDevicesBlocker;)V
+	public final fun getBlocker ()Lmobi/giza/compose/managers/MarmotGroupFactory$AccountDevicesBlocker;
+}
+
 public class mobi/giza/compose/exceptions/GiftWrapImpersonationException : java/lang/Exception {
 	public fun <init> ()V
 	public fun <init> (Ljava/lang/String;Ljava/lang/Throwable;)V
@@ -8332,6 +8349,10 @@ public final class mobi/giza/compose/exceptions/NostrPublishException : java/lan
 	public synthetic fun <init> (Ljava/lang/Throwable;Ljava/lang/String;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public fun getCause ()Ljava/lang/Throwable;
 	public fun getMessage ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/exceptions/NotGroupAdminException : java/lang/IllegalArgumentException {
+	public fun <init> (Ljava/lang/String;)V
 }
 
 public class mobi/giza/compose/exceptions/SignatureException : java/lang/Exception {
@@ -12255,6 +12276,7 @@ public final class mobi/giza/compose/managers/MarmotGroupCreation$Outcome$Failed
 public final class mobi/giza/compose/managers/MarmotGroupFactory {
 	public static final field INSTANCE Lmobi/giza/compose/managers/MarmotGroupFactory;
 	public final fun accountDevicesActivationBlocker (Lcom/vitorpamplona/mls/group/MlsGroup;)Lmobi/giza/compose/managers/MarmotGroupFactory$AccountDevicesBlocker;
+	public final fun accountOverDeviceLimit (Lcom/vitorpamplona/mls/group/MlsGroup;Ljava/util/List;)Lkotlin/Pair;
 	public final fun create (Lcom/vitorpamplona/quartz/nip01Core/crypto/KeyPair;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/Collection;Ljava/util/List;Lmobi/giza/compose/nostr/MarmotProfile;Lcom/vitorpamplona/quartz/nip01Core/signers/NostrSigner;Lcom/vitorpamplona/marmot/appComponents/EncryptedMediaPolicyV2;Ljava/util/List;Lkotlin/jvm/functions/Function1;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun create (Ljava/lang/String;Lcom/vitorpamplona/quartz/nip01Core/signers/NostrSigner;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/Collection;Ljava/util/List;Lmobi/giza/compose/nostr/MarmotProfile;Lcom/vitorpamplona/marmot/appComponents/EncryptedMediaPolicyV2;Ljava/util/List;Lkotlin/jvm/functions/Function1;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun create$default (Lmobi/giza/compose/managers/MarmotGroupFactory;Lcom/vitorpamplona/quartz/nip01Core/crypto/KeyPair;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/util/Collection;Ljava/util/List;Lmobi/giza/compose/nostr/MarmotProfile;Lcom/vitorpamplona/quartz/nip01Core/signers/NostrSigner;Lcom/vitorpamplona/marmot/appComponents/EncryptedMediaPolicyV2;Ljava/util/List;Lkotlin/jvm/functions/Function1;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
@@ -19402,6 +19424,7 @@ public abstract interface class mobi/giza/compose/repository/ChatRepository {
 	public fun observeThreadSummaries (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public fun observeUnreadCounts (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public abstract fun observeUnsealedGiftWrapPayloads (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun ownAccountLeaves (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun parentsOf (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun pendingPromotion (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun promoteMember (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -19413,6 +19436,7 @@ public abstract interface class mobi/giza/compose/repository/ChatRepository {
 	public abstract fun refuseSubgroup (Ljava/lang/String;Ljava/util/Set;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun reindexMarmotGroupEvents (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun removeMember (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun removeOwnAccountDevices (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/util/Collection;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun renameGroup (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun requestBlossomServerList (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun requestGroupHistoryIfMissing (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -19490,7 +19514,9 @@ public final class mobi/giza/compose/repository/ChatRepository$DefaultImpls {
 	public static fun observeThread (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public static fun observeThreadSummaries (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public static fun observeUnreadCounts (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
+	public static fun ownAccountLeaves (Lmobi/giza/compose/repository/ChatRepository;Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static fun proposeAsConfederation (Lmobi/giza/compose/repository/ChatRepository;Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/lang/String;I[[Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static fun removeOwnAccountDevices (Lmobi/giza/compose/repository/ChatRepository;Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/util/Collection;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static fun renameGroup (Lmobi/giza/compose/repository/ChatRepository;Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static fun requestBlossomServerList (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun rotationPreview$default (Lmobi/giza/compose/repository/ChatRepository;Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/lang/String;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
@@ -20062,6 +20088,21 @@ public final class mobi/giza/compose/repository/StoredSigningIdentity {
 	public final fun getLabel ()Ljava/lang/String;
 	public final fun getNpub ()Ljava/lang/String;
 	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/repository/model/AccountDeviceLeaf {
+	public fun <init> (ILjava/lang/String;Z)V
+	public final fun component1 ()I
+	public final fun component2 ()Ljava/lang/String;
+	public final fun component3 ()Z
+	public final fun copy (ILjava/lang/String;Z)Lmobi/giza/compose/repository/model/AccountDeviceLeaf;
+	public static synthetic fun copy$default (Lmobi/giza/compose/repository/model/AccountDeviceLeaf;ILjava/lang/String;ZILjava/lang/Object;)Lmobi/giza/compose/repository/model/AccountDeviceLeaf;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getLeafIndex ()I
+	public final fun getSignatureKey ()Ljava/lang/String;
+	public fun hashCode ()I
+	public final fun isThisDevice ()Z
 	public fun toString ()Ljava/lang/String;
 }
 
