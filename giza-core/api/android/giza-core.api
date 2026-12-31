@@ -8043,6 +8043,7 @@ public final class mobi/giza/compose/database/repository/DatabaseNostrRepository
 	public fun createNewProfile (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/jvm/functions/Function1;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun createNewTextNote (Ljava/lang/String;Ljava/util/List;Ljava/lang/String;Lmobi/giza/compose/database/model/intermdiate/LocalNostrEvent;Lmobi/giza/compose/database/model/intermdiate/LocalNostrEvent;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun deleteConnection (Lmobi/giza/compose/database/model/Connection;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun ensureOwnListsAnnounced (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun filterProfiles (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun forgetLocalAccount (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun getFailedBroadcastNostrEventRequests (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -16147,6 +16148,14 @@ public final class mobi/giza/compose/nostr/InboxDiscovery {
 	public static synthetic fun requests$default (Lmobi/giza/compose/nostr/InboxDiscovery;Ljava/util/Collection;Ljava/util/Collection;Ljava/lang/String;Lkotlin/time/Instant;ILjava/lang/Object;)Ljava/util/List;
 }
 
+public final class mobi/giza/compose/nostr/InboxPublishing {
+	public static final field INSTANCE Lmobi/giza/compose/nostr/InboxPublishing;
+	public final fun ensureAnnounced (Lmobi/giza/compose/database/GizaDatabase;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun getKINDS ()Ljava/util/Set;
+	public final fun relaysFor (I[[Ljava/lang/String;Ljava/util/List;)Ljava/util/List;
+	public final fun relaysFor (Lmobi/giza/compose/database/GizaDatabase;Ljava/lang/String;I[[Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+}
+
 public final class mobi/giza/compose/nostr/InboxRedelivery {
 	public static final field INSTANCE Lmobi/giza/compose/nostr/InboxRedelivery;
 	public final fun getWINDOW-UwyO8pc ()J
@@ -19913,6 +19922,7 @@ public abstract interface class mobi/giza/compose/repository/NostrRepository {
 	public abstract fun createNewProfile (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/jvm/functions/Function1;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun createNewTextNote (Ljava/lang/String;Ljava/util/List;Ljava/lang/String;Lmobi/giza/compose/database/model/intermdiate/LocalNostrEvent;Lmobi/giza/compose/database/model/intermdiate/LocalNostrEvent;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun deleteConnection (Lmobi/giza/compose/database/model/Connection;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun ensureOwnListsAnnounced (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun filterProfiles (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun forgetLocalAccount (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun getFailedBroadcastNostrEventRequests (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -19997,6 +20007,7 @@ public final class mobi/giza/compose/repository/NostrRepository$DefaultImpls {
 	public static fun beginSynchronizeRequestTracking (Lmobi/giza/compose/repository/NostrRepository;Lmobi/giza/compose/database/model/SynchronizeNostrEventRequest;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun broadcastProcessed$default (Lmobi/giza/compose/repository/NostrRepository;Lmobi/giza/compose/database/model/BroadcastNostrEventRequest;Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public static fun claimPendingBroadcastRequest (Lmobi/giza/compose/repository/NostrRepository;Lmobi/giza/compose/database/model/BroadcastNostrEventRequest;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static fun ensureOwnListsAnnounced (Lmobi/giza/compose/repository/NostrRepository;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static fun getFailedBroadcastNostrEventRequests (Lmobi/giza/compose/repository/NostrRepository;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static fun getInFlightBroadcastNostrEventRequestIds (Lmobi/giza/compose/repository/NostrRepository;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun getNegentropicNostrFeedIds$default (Lmobi/giza/compose/repository/NostrRepository;[Lmobi/giza/compose/database/model/types/SynchronizationFilter;ZLkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;

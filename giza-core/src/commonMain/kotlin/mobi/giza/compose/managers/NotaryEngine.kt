@@ -141,6 +141,14 @@ class NotaryEngine(
     private suspend fun publishRelaysFor(event: Event): List<String> = when (event.kind) {
         MetadataEvent.KIND -> mobi.giza.compose.nostr.Relays.eventFinderRelaySet.map { it.url }
         KeyPackageEvent.KIND -> keyPackagePublishRelaysFor(event.pubKey)
+        // Our inbox and outbox lists go where other people look for them, not only where this
+        // library does (docs/nip17-inbox-routing.md, Phase 3).
+        in mobi.giza.compose.nostr.InboxPublishing.KINDS -> {
+            val ownWrite = nostrRepository.getNostrEvent(event.pubKey, AdvertisedRelayListEvent.KIND)
+                ?.let { SignInSync.writeRelaysOf(it.tags, alreadyAsked = emptyList()) }
+                .orEmpty()
+            mobi.giza.compose.nostr.InboxPublishing.relaysFor(event.kind, event.tags, ownWrite).map { it.url }
+        }
         else -> mobi.giza.compose.nostr.Relays.DefaultDMRelayList.map { it.url }
     }
 

@@ -199,6 +199,17 @@ to Phase 6, where it is shown. `InboxRoutingJvmTest` is green with no shared def
 
 **Exit:** a stock Amethyst account finds this profile's 10050 and its DM arrives.
 
+**Done:** `InboxPublishing.relaysFor`, used by `NotaryEngine.publishRelaysFor` for kinds 10050
+and 10002. `InboxPublishing.ensureAnnounced`, run once per foreground through
+`NostrRepository.ensureOwnListsAnnounced`, re-broadcasts the newest stored, signed list to each
+relay it has not reached. That includes a list another client wrote for an imported key.
+`InboxPublishingJvmTest` pins both.
+
+**Dropped:** offering to add the default DM relays to an imported profile's 10050. Delivery
+does not need it: senders using this library already write to the defaults plus the list, and
+other clients write to the list, which this app reads. The device check against Amethyst is
+still to do.
+
 ### Phase 4: Honest relay hints (1 PR)
 - **A participant's hint is the first relay of their verified 10050**, or none. It is never the
   relay a wrap came in on. Set it when the room is made and update it when their 10050

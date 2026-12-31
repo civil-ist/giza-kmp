@@ -2906,6 +2906,9 @@ class DatabaseNostrRepository(
         )
     }
 
+    override suspend fun ensureOwnListsAnnounced(publicKey: HexKey): Int =
+        mobi.giza.compose.nostr.InboxPublishing.ensureAnnounced(database, publicKey)
+
     override suspend fun queueSynchronizeNostrEventIfAbsent(
         synchronizeNostrEventRequests: List<mobi.giza.compose.database.model.SynchronizeNostrEventRequest>,
     ) {
