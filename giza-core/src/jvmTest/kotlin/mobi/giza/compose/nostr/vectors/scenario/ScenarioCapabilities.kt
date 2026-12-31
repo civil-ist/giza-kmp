@@ -13,24 +13,15 @@ import kotlinx.serialization.json.JsonObject
  */
 internal object ScenarioCapabilities {
     private val unsupportedSteps = mapOf(
-        "update_group_data" to "Giza has no operation that renames a group",
-        "update_group_profile" to "Giza has no operation that renames a group",
-        "set_account_devices_support" to "Giza's supported components are fixed per build; a client cannot be restarted without 0x800d",
-        "require_account_devices" to "account-devices activation is not driven per scenario client",
-        "expect_require_account_devices_error" to "account-devices activation is not driven per scenario client",
-        "remove_own_account_devices" to "Giza runs one device per account in these scenarios",
         "configure_client_capabilities" to "Giza mints every group on MlsCiphersuite.DEFAULT (0x0001) and offers no other",
         "exchange_reinit_offers" to "Giza has no operation that starts a ReInit",
         "prepare_reinit_commit" to "Giza has no operation that starts a ReInit",
         "complete_reinit" to "Giza has no operation that starts a ReInit",
         "observe_group_ciphersuite" to "Giza mints every group on MlsCiphersuite.DEFAULT (0x0001) and offers no other",
-        "advance_time" to "virtual time: marmot-kmp's convergence passes run on a monotonic real clock",
-        "await_quiescence" to "virtual time: marmot-kmp's convergence passes run on a monotonic real clock",
-        "self_update" to "Giza has no operation that updates its own leaf; it refreshes one only to add a missing component",
-        "restart_client" to "an in-memory database's engine has no relaunch seam (GizaDatabase keeps one engine)",
+        "await_quiescence" to "waiting until every client is quiescent is not modelled; the scenario clock moves only on advance_time",
         "interrupt_relay" to "a real-socket relay outage has no meaning on the in-memory bus",
-        "race_group_profiles" to "Giza has no operation that renames a group",
-        "race_invite_profile" to "Giza has no operation that renames a group",
+        "race_group_profiles" to "an app-runtime stimulus (concurrent calls released at one barrier); no vector at this pin uses it",
+        "race_invite_profile" to "an app-runtime stimulus (concurrent calls released at one barrier); no vector at this pin uses it",
         "sync_relay_history" to "the in-memory bus keeps no per-relay history",
         "set_client_offline" to "the in-memory bus keeps no per-relay history",
         "reconnect_client" to "the in-memory bus keeps no per-relay history",
@@ -38,7 +29,6 @@ internal object ScenarioCapabilities {
 
     private val unsupportedOutcomes = mapOf(
         "scenario_input_ledger" to "Giza keeps no per-input disposition ledger",
-        "no_pending_work_except_retained_join_commit" to "names an MDK-specific retained-commit wart",
         "clients_not_equivalent" to "no vector at this pin uses it",
     )
 
@@ -47,24 +37,32 @@ internal object ScenarioCapabilities {
         "send_app_message", "observe", "observe_exact", "invite_members", "expect_invite_members_error",
         "remove_members", "leave", "self_update", "update_admin_policy", "expect_update_admin_policy_error",
         "observe_admin_policy", "withhold_message", "release_withheld", "omit_message", "duplicate_message",
-        "reorder_messages", "set_partition", "clear_partition", "in_group", "assert",
-        "probe_bidirectional_decryptability", "barrier",
+        "reorder_messages", "set_partition", "clear_partition", "restart_client", "in_group", "assert",
+        "probe_bidirectional_decryptability", "barrier", "update_group_data", "update_group_profile",
+        "set_account_devices_support", "require_account_devices", "expect_require_account_devices_error",
+        "remove_own_account_devices", "advance_time",
     )
 
     private val supportedOutcomes = setOf(
         "pending_resolution", "expected_error", "admin_policy", "client_state", "application_payload_multiset",
         "group_profile", "clients_converged", "clients_exactly_equivalent", "no_pending_work",
-        "account_devices_state", "group_ciphersuite", "clients_bidirectionally_decryptable", "client_epoch_changes", "convergence_decision",
+        "account_devices_state", "group_ciphersuite", "no_pending_work_except_retained_join_commit", "clients_bidirectionally_decryptable", "client_epoch_changes", "convergence_decision",
     )
 
     /** Why [vector] cannot run, or an empty list when it can. */
     fun refusals(vector: ScenarioVector): List<String> {
         val reasons = linkedSetOf<String>()
-        if (vector.topology != null) reasons += "declares a topology: Giza runs one device per account and one relay"
+        // Clients whose build has gained 0x800d by this point in the vector.
+        val gained = mutableSetOf<String>()
         fun step(step: JsonObject) {
             val type = step.string("type")
             when {
                 type == "in_group" -> step(step.obj("action"))
+                type == "set_account_devices_support" -> if (step.bool("supported")) gained += step.string("client")
+                // The one self-update Giza makes adds what its build supports and its leaf lacks.
+                type == "self_update" -> if (step.string("client") !in gained) {
+                    reasons += "self_update: Giza has no operation that updates its own leaf; it refreshes one only to add a missing component"
+                }
                 type == "assert" -> assertion(step.obj("assertion"))?.let { reasons += it }
                 type in unsupportedSteps -> reasons += "$type: ${unsupportedSteps.getValue(type)}"
                 type !in supportedSteps -> reasons += "$type: not in Scenario IR v2/v3 as this adapter knows it"

@@ -69,9 +69,13 @@ class NotaryEngine(
     companion object {
         private const val TAG = "NotaryEngine"
 
-        internal fun hasRequiredOrdinaryComponents(tlsEncodedKeyPackage: ByteArray): Boolean = runCatching {
+        /** Whether a KeyPackage advertises every component in [supported], so it need not be rotated. */
+        internal fun hasRequiredOrdinaryComponents(
+            tlsEncodedKeyPackage: ByteArray,
+            supported: List<Int> = GIZA_ORDINARY_SUPPORTED_COMPONENTS,
+        ): Boolean = runCatching {
             val kp = KeyPackageUtils.decodeKeyPackage(tlsEncodedKeyPackage)
-            AccountDevicesV1.advertised(kp.leafNode.extensions).containsAll(GIZA_ORDINARY_SUPPORTED_COMPONENTS)
+            AccountDevicesV1.advertised(kp.leafNode.extensions).containsAll(supported)
         }.getOrDefault(false)
 
         private fun defaultElapsedMillis(): () -> Long {

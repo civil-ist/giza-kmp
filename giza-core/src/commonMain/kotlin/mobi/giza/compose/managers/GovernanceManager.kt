@@ -725,7 +725,7 @@ object GovernanceManager {
     /**
      * Prepares and durably stages an exempt leaf-capability refresh commit (`stageLeafRefresh`)
      * inside an [OwnCommitEvent] (`kind:30371`) envelope for a governed current-profile room
-     * whose own leaf is missing one or more components in [GIZA_ORDINARY_SUPPORTED_COMPONENTS].
+     * whose own leaf is missing one or more components in [MarmotEngine.ordinarySupportedComponents].
      *
      * Does NOT require `AccountDevicesV1` to already be enabled on the room, because advertising
      * `0x800d` on every member's leaf is a prerequisite for enabling it.

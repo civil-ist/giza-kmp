@@ -177,7 +177,7 @@ object MarmotGroupCreation {
             relays = Relays.DefaultDMRelayList.map { it.url },
             profile = profile,
             signer = signer,
-            supportedComponents = (engineManager?.supportedComponents ?: GIZA_ORDINARY_SUPPORTED_COMPONENTS)
+            supportedComponents = (engineManager?.supportedComponents ?: database.marmotEngine.ordinarySupportedComponents)
                 .filterNot { it == AppComponentIds.NOSTR_WELCOME_WRAP_KEY_V1 },
             leafComponents = { key -> engineManager?.deviceGroups?.ownTagComponents(key).orEmpty() },
         )

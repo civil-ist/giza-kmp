@@ -32,7 +32,10 @@ import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import mobi.giza.compose.database.repository.DatabaseChatRepository
 import mobi.giza.compose.database.repository.DatabaseMarmotRepository
 import mobi.giza.compose.database.repository.DatabaseNostrRepository
+import mobi.giza.compose.managers.GIZA_ORDINARY_SUPPORTED_COMPONENTS
+import mobi.giza.compose.managers.MarmotEngine
 import mobi.giza.compose.managers.MarmotRoomIdentity
+import mobi.giza.compose.managers.NotaryEngine
 import mobi.giza.compose.managers.MarmotStandIn
 import mobi.giza.compose.nostr.MarmotProfile
 import mobi.giza.compose.nostr.Relays
@@ -50,16 +53,62 @@ internal class GizaScenarioClient(
     val label: String,
     private val bus: ScenarioRelayBus,
     private val labelOf: (HexKey) -> String,
+    /**
+     * The account this client is a device of: the scenario's topology names it, and a client of a
+     * vector without one is its own account. Devices of one account share its key, as MDK's harness
+     * seeds the key from the account label (subject.rs, `new_with_topology_and_witness_mode`).
+     */
+    val account: String = label,
+    /**
+     * Who a Welcome sealed here goes to: the client that published the KeyPackage it consumed, or
+     * failing that every device of the recipient account. Null leaves it to [labelOf].
+     */
+    private val welcomeRecipients: (keyPackageEventId: String?, recipient: HexKey?) -> Set<String>? = { _, _ -> null },
+    /**
+     * The scenario's clock, shared by every client as MDK's harness shares one convergence clock:
+     * a pass closes when `advance_time` moves it past the pass's cutoff, or at a tick. Null is the
+     * engine's own clock.
+     */
+    private val convergenceClock: (() -> Long)? = null,
 ) {
-    val keyPair = KeyPair()
+    val keyPair = mdkIdentity(account)
     val hex: HexKey = keyPair.pubKey.toHexKey()
     private val signer = NostrSignerInternal(keyPair)
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val db: GizaDatabase = getRoomDatabase(Room.inMemoryDatabaseBuilder<GizaDatabase>())
-    val chat = DatabaseChatRepository(db, scope)
-    private val nostr = DatabaseNostrRepository(db, scope)
-    private val marmot = DatabaseMarmotRepository(db, scope, keyPackageClientName = mobi.giza.compose.TestHost.keyPackageClientName)
+
+    /**
+     * Whether this client's build advertises `0x800d`. MDK's harness clients do not until
+     * `set_account_devices_support` turns it on and restarts them (client.rs,
+     * `harness_supported_app_components`), so neither do these.
+     */
+    var supportsAccountDevices: Boolean = false
+        private set
+
+    private val supportedComponents: List<Int>
+        get() = if (supportsAccountDevices) {
+            GIZA_ORDINARY_SUPPORTED_COMPONENTS
+        } else {
+            GIZA_ORDINARY_SUPPORTED_COMPONENTS - AccountDevicesV1.COMPONENT_ID
+        }
+
+    init {
+        // Every engine this database makes, the first and each relaunch, advertises what the
+        // client's build supports at that moment (MarmotEngine.ordinarySupportedComponents).
+        db.prepareMarmotEngineForIdentity(identityToken = this) { database ->
+            MarmotEngine(database, ordinarySupportedComponents = supportedComponents, convergenceClock = convergenceClock)
+        }
+    }
+
+    /** Every KeyPackage event this client has published, for routing the Welcomes that consume them. */
+    val publishedKeyPackageIds = mutableSetOf<String>()
+
+    /** What one run of the process holds: [restart] ends it and starts the next over [db]. */
+    private var scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    var chat = DatabaseChatRepository(db, scope)
+        private set
+    private var nostr = DatabaseNostrRepository(db, scope)
+    private var marmot = DatabaseMarmotRepository(db, scope, keyPackageClientName = mobi.giza.compose.TestHost.keyPackageClientName)
 
     /** This client's newest signed KeyPackage, as a relay would hand it to an inviter. */
     lateinit var keyPackage: Event
@@ -80,11 +129,80 @@ internal class GizaScenarioClient(
     val refusals = mutableListOf<String>()
 
     suspend fun start(everyone: List<GizaScenarioClient>) {
-        // The background settler would close passes on the wall clock; the adapter closes them
-        // at tick boundaries instead, through the app's own forced settle.
-        db.marmotEngine.convergenceSettleTickMsForTest = Long.MAX_VALUE / 4
-        everyone.forEach { MarmotStandIn.seedProfile(db, it.hex, it.label) }
+        holdSettlerForTicks()
+        everyone.distinctBy { it.hex }.forEach { MarmotStandIn.seedProfile(db, it.hex, it.account) }
         publishKeyPackage()
+    }
+
+    /**
+     * The background settler would close passes on the wall clock; the adapter closes them at
+     * tick boundaries instead, through the app's own forced settle. A setting of the engine's,
+     * so every engine a relaunch makes needs it again.
+     */
+    private fun holdSettlerForTicks() {
+        db.marmotEngine.convergenceSettleTickMsForTest = Long.MAX_VALUE / 4
+        // Likewise the own-leaf refresh: `self_update` takes it, never the wall clock.
+        db.marmotEngine.leafCapabilityRefreshBaseDelayMsForTest = Long.MAX_VALUE / 4
+    }
+
+    /**
+     * `set_account_devices_support`: the client switches to a build that does or does not
+     * advertise `0x800d`, which takes effect when it restarts, as MDK's harness does it
+     * (subject.rs, `set_account_devices_support`). On the way up its notary would find its
+     * KeyPackage no longer says what the build supports and publish one that does
+     * (`NotaryEngine.hasRequiredOrdinaryComponents`); that is done here, as the notary does not run.
+     */
+    suspend fun setAccountDevicesSupport(supported: Boolean) {
+        supportsAccountDevices = supported
+        restart()
+        val active = db.marmotKeyPackageBundleDao().getAllMarmotKeyPackageBundles(hex).filter { !it.consumed && !it.rotated }
+        if (active.none { NotaryEngine.hasRequiredOrdinaryComponents(it.tlsEncodedMarmotKeyPackage, supportedComponents) }) {
+            publishKeyPackage()
+        }
+    }
+
+    /**
+     * `self_update`, in the one shape Giza makes: the refresh that adds what the build supports
+     * and the leaf does not advertise (`MarmotOutboundDao.refreshOwnLeafCapabilities`).
+     */
+    suspend fun selfUpdate(publication: String?, roomId: String) {
+        val room = requireRoom(roomId)
+        publishing(publication, roomId) {
+            val staged = db.marmotOutboundDao().refreshOwnLeafCapabilities(room, Relays.DefaultDMRelayList.map { it.url })
+            if (!staged) throw ScenarioStepFailure("$label's leaf already advertises what its build supports: Giza makes no other self-update")
+        }
+    }
+
+    /**
+     * `restart_client`: the process ends and the app launches again over the same storage.
+     *
+     * Ending it cancels every coroutine this run started -- the repositories' deferred retries
+     * -- and retires the Marmot engine with all it held in memory ([GizaDatabase.relaunchMarmotEngine]).
+     * The launch makes new repositories over the same database, and the engine's first use
+     * restores it from the rows, as the app's first Marmot call after a cold start does.
+     *
+     * What survives is what MDK's restart keeps (client.rs, `HarnessClient::restart`): storage,
+     * and the bus. What this client had published already is on the bus, and what was addressed
+     * to it waits in its inbox. What it drops is its undrained event window, `pending_events`:
+     * whatever happened before the restart that no `observe` read is not reported after it.
+     *
+     * A commit no relay has acknowledged is durable here -- its obligation and its broadcast row
+     * -- and the restored gate holds it again, so it stays a publication: its acknowledgement is a
+     * relay's OK, which reaches a relaunched app as it would have reached the old one. MDK's
+     * harness instead retires a pre-restart pending ref and confirms nothing on an accepted
+     * acknowledgement of it; no vector at this pin acknowledges across a restart.
+     */
+    suspend fun restart() {
+        window.capture()
+        window.clear()
+        scope.cancel()
+        db.relaunchMarmotEngine()
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        chat = DatabaseChatRepository(db, scope)
+        nostr = DatabaseNostrRepository(db, scope)
+        marmot = DatabaseMarmotRepository(db, scope, keyPackageClientName = mobi.giza.compose.TestHost.keyPackageClientName)
+        holdSettlerForTicks()
+        db.marmotEngine.ensureRestored()
     }
 
     fun close() {
@@ -103,6 +221,7 @@ internal class GizaScenarioClient(
         db.nostrDao().publishNostrEvent(unsigned, signed.toRow(), Relays.DefaultDMRelayList.map { it.url }, keyPair)
         handled += signed.id
         keyPackage = signed
+        publishedKeyPackageIds += signed.id
     }
 
     /** A Welcome consumes the package it was made for; the notary would publish the next one. */
@@ -198,7 +317,9 @@ internal class GizaScenarioClient(
                 handled += wrapId
                 val wrap = checkNotNull(db.nostrEventDao().getNostrEventById(wrapId)).toEvent()
                 val recipient = (wrap as? GiftWrapEvent ?: GiftWrapEvent(wrap.id, wrap.pubKey, wrap.createdAt, wrap.tags, wrap.content, wrap.sig)).recipientPubKey()
-                bus.publish(InFlight(wrap, label, TransportClass.WELCOME, publication, recipient?.let(labelOf)))
+                val consumed = payload.tags.firstOrNull { it.size > 1 && it[0] == "e" }?.get(1)
+                val recipients = welcomeRecipients(consumed, recipient) ?: recipient?.let { setOf(labelOf(it)) }
+                bus.publish(InFlight(wrap, label, TransportClass.WELCOME, publication, recipients))
             }
         }
     }
@@ -330,7 +451,8 @@ internal class GizaScenarioClient(
         val observation = Observation(
             client = label,
             epoch = group?.epoch ?: 0,
-            memberCount = group?.currentMemberIdentities()?.size ?: 0,
+            // Leaves, not accounts: MDK counts an account's devices one by one.
+            memberCount = group?.members()?.size ?: 0,
             groupName = state?.profile?.name.orEmpty(),
             groupDescription = publicDescription(state?.profile?.description),
             receivedPayloads = window.payloads.toList(),
@@ -375,6 +497,34 @@ internal class GizaScenarioClient(
     )
 
     companion object {
+        private const val SECP256K1_ORDER = "fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141"
+
+        /**
+         * The account key MDK's engine harness gives the client [label] (`deterministic_nostr_keys`
+         * over `pad32(label)` in client.rs and subject.rs): SHA-256 of a fixed domain, the label
+         * zero-padded or cut to 32 bytes, and a big-endian counter, the first in range.
+         *
+         * Not a nicety. Two same-depth branches are told apart by `tip_committer`, the smaller
+         * account key, so a vector whose outcome names the surviving branch -- a rename race's
+         * `winner-branch` -- was recorded against these keys and holds only on them. With random
+         * keys it passed about half the time.
+         */
+        fun mdkIdentity(label: String): KeyPair {
+            val seed = label.encodeToByteArray().copyOf(32)
+            val order = java.math.BigInteger(SECP256K1_ORDER, 16)
+            var counter = 0L
+            while (true) {
+                val digest = java.security.MessageDigest.getInstance("SHA-256")
+                digest.update("marmot-cgka-conformance-nostr-key-v1".encodeToByteArray())
+                digest.update(seed)
+                digest.update(java.nio.ByteBuffer.allocate(8).putLong(counter).array())
+                val secret = digest.digest()
+                val scalar = java.math.BigInteger(1, secret)
+                if (scalar.signum() > 0 && scalar < order) return KeyPair(privKey = secret)
+                counter++
+            }
+        }
+
         /**
          * The description a person reads. A current-profile Giza room carries its room id as a
          * last line (`MarmotRoomIdentity`) so a joiner keys the room as its creator does; it is

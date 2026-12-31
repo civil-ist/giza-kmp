@@ -14,7 +14,6 @@ import com.vitorpamplona.marmot.GroupEventResult
 import com.vitorpamplona.marmot.appComponents.AccountDevicesV1
 import com.vitorpamplona.marmot.groups.MarmotGroupPolicy
 import com.vitorpamplona.marmot.groups.currentAdminIdentities
-import mobi.giza.compose.managers.GIZA_ORDINARY_SUPPORTED_COMPONENTS
 import mobi.giza.compose.managers.GovernanceGate
 import mobi.giza.compose.managers.MarmotGroupName
 import mobi.giza.compose.nostr.frost.GovernanceEvents
@@ -1384,7 +1383,7 @@ abstract class NostrDao(
                                             joinedState.isCurrentProfile &&
                                             !joinedState.isDisbanded &&
                                             ownLeaf != null &&
-                                            !AccountDevicesV1.advertised(ownLeaf.extensions).containsAll(GIZA_ORDINARY_SUPPORTED_COMPONENTS)
+                                            !AccountDevicesV1.advertised(ownLeaf.extensions).containsAll(database.marmotEngine.ordinarySupportedComponents)
                                         ) {
                                             database.marmotEngine.rearmLeafCapabilityRefreshOnRoomJoin(userPublicKey)
                                         }
@@ -1909,6 +1908,7 @@ abstract class NostrDao(
         // Who administered the room before this event, for the captions a commit's
         // change to it earns. A copy, taken before the engine moves the group.
         val priorAdmins = mlsGroup.currentAdminIdentities()
+        val priorProfile = MarmotInboundManager.PriorProfile(mlsGroup.currentGroupState().profile)
         val priorIncarnations = PromotionManager.allMemberIncarnations(mlsGroup)
         val priorState = mlsGroup.saveState()
         val priorOuterKeys = listOf(mlsGroup.exporterSecret()) + engine.groupManager.retainedExporterSecrets(routingId)
@@ -1963,6 +1963,7 @@ abstract class NostrDao(
             // The live group the manager holds, which the commit just moved.
             mlsGroup = postEventGroup,
             priorAdmins = priorAdmins,
+            priorProfile = priorProfile,
             priorIncarnations = priorIncarnations,
             commitMembershipDelta = commitMembershipDelta,
             accountInternalDeviceChange = accountInternalDeviceChange,
@@ -2042,6 +2043,7 @@ abstract class NostrDao(
                     upsertMarmotGroupEvent(groupEvent, chatRoomId, activeKeyPair)
                     // Before processing moves this very instance.
                     val priorAdmins = mlsGroup.currentAdminIdentities()
+                    val priorProfile = MarmotInboundManager.PriorProfile(mlsGroup.currentGroupState().profile)
                     val priorState = mlsGroup.saveState()
                     val priorOuterKeys = listOf(mlsGroup.exporterSecret()) +
                         MarmotInboundManager.retainedExporterSecrets(mlsGroup.roomId())
@@ -2074,6 +2076,7 @@ abstract class NostrDao(
                             activeKeyPair = activeKeyPair,
                             mlsGroup = mlsGroup,
                             priorAdmins = priorAdmins,
+                            priorProfile = priorProfile,
                             hostKeySeed = hostKeySeed,
                             signer = signer,
                         )
@@ -2131,6 +2134,7 @@ abstract class NostrDao(
         activeKeyPair: KeyPair,
         mlsGroup: MlsGroup,
         priorAdmins: Set<HexKey>? = null,
+        priorProfile: MarmotInboundManager.PriorProfile? = null,
         priorIncarnations: Map<HexKey, String>? = null,
         commitMembershipDelta: Set<HexKey> = emptySet(),
         accountInternalDeviceChange: Boolean = false,
@@ -2145,6 +2149,7 @@ abstract class NostrDao(
                     mlsGroup = mlsGroup,
                     localChatRoom = localChatRoom,
                     priorAdmins = priorAdmins,
+                    priorProfile = priorProfile,
                     priorIncarnations = priorIncarnations,
                     commitMembershipDelta = commitMembershipDelta,
                     accountInternalDeviceChange = accountInternalDeviceChange,

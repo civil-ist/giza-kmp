@@ -189,14 +189,33 @@ object MarmotGroupFactory {
     fun foundingRequiresAccountDevices(
         group: MlsGroup,
         keyPackages: List<MlsKeyPackage>,
+        /** What the creator's engine supports: a creator that does not support `0x800d` never requires it. */
+        supportedComponents: List<Int> = GIZA_ORDINARY_SUPPORTED_COMPONENTS,
     ): Boolean {
-        if (AccountDevicesV1.COMPONENT_ID !in GIZA_ORDINARY_SUPPORTED_COMPONENTS) return false
+        if (AccountDevicesV1.COMPONENT_ID !in supportedComponents) return false
         if (!group.currentGroupState().isCurrentProfile) return false
         if (group.epoch != 0L || group.members().size != 1) return false
         if (AccountDevicesV1.isRequired(group.extensions)) return false
         if (keyPackages.isEmpty()) return false
         val leaves = group.members().map { it.second } + keyPackages.map { it.leafNode }
         return leaves.all { AccountDevicesV1.isAdvertisedBy(it) }
+    }
+
+    /**
+     * The account that adding [keyPackages] to [group] would leave holding more than
+     * `max_leaves_per_account` leaves, with the count it would reach; null when none would.
+     * The limit binds only a group that requires `0x800d` (account-devices-v1.md, "Leaf limit");
+     * the caller decides whether this one does.
+     */
+    fun accountOverDeviceLimit(group: MlsGroup, keyPackages: List<MlsKeyPackage>): Pair<HexKey, Int>? {
+        val leavesPerAccount = mutableMapOf<HexKey, Int>()
+        (group.members().map { it.second } + keyPackages.map { it.leafNode }).forEach { leaf ->
+            val account = AccountDevicesV1.accountOf(leaf) ?: return@forEach
+            leavesPerAccount[account] = (leavesPerAccount[account] ?: 0) + 1
+        }
+        return leavesPerAccount.entries
+            .firstOrNull { it.value > AccountDevicesV1.MAX_LEAVES_PER_ACCOUNT }
+            ?.let { it.key to it.value }
     }
 
     /**

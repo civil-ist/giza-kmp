@@ -18,6 +18,7 @@ import com.vitorpamplona.marmot.mip00KeyPackages.KeyPackageRotationManager
 import com.vitorpamplona.marmot.mip03GroupMessages.GroupEventEncryption
 import com.vitorpamplona.marmot.protocolCore.ConvergenceResolution
 import com.vitorpamplona.marmot.protocolCore.LocalOutboundGate
+import com.vitorpamplona.marmot.protocolCore.MarmotConvergenceEngine
 import com.vitorpamplona.marmot.protocolCore.MarmotPublishGate
 import com.vitorpamplona.marmot.protocolCore.MarmotPublishObligation
 import com.vitorpamplona.marmot.protocolCore.PublishOutcome
@@ -118,6 +119,22 @@ class MarmotEngine(
     internal val deviceStores: DeviceGroupStores? = null,
     managerFactory: (MlsGroupStateStore, RoomPublishObligationStore) -> MarmotManager? = { _, _ -> null },
     private val restorePreflight: (suspend () -> Unit)? = null,
+    /**
+     * The app components this host's leaves and KeyPackages advertise in ordinary rooms. A host
+     * names its own set; a device-group engine's manager keeps its own list for the device group.
+     * Everything that asks "does my leaf, or my KeyPackage, support what this build supports" reads
+     * it from here, so one engine answers consistently: its KeyPackages, its own-leaf refresh, and
+     * whether a founding Add can require `0x800d`.
+     */
+    val ordinarySupportedComponents: List<Int> = GIZA_ORDINARY_SUPPORTED_COMPONENTS,
+    /**
+     * Local monotonic milliseconds for convergence passes: when a pass stops collecting input.
+     * Null is marmot-kmp's own monotonic clock. A test hands in a virtual one so a pass closes
+     * when the test advances time, never by waiting (CLAUDE.md, "fast, parallel-safe tests"); it
+     * must then advance it, as [awaitSettled] gives up rather than wait on a clock that never
+     * moves. A device-group engine's manager keeps marmot-kmp's clock.
+     */
+    convergenceClock: (() -> Long)? = null,
 ) {
     private val logger = Logger.withTag("MarmotEngine")
 
@@ -204,10 +221,13 @@ class MarmotEngine(
     private val obligationStore = RoomPublishObligationStore(database) { active }
     // The factory receives these exact stores, so an injected manager cannot write through another pair.
     internal val manager = managerFactory(store, obligationStore)
-    val groupManager = manager?.groupManager ?: MlsGroupManager(store, GIZA_ORDINARY_SUPPORTED_COMPONENTS)
+    val groupManager = manager?.groupManager ?: MlsGroupManager(store, ordinarySupportedComponents)
     val inbound = manager?.inboundProcessor ?: MarmotInboundProcessor(
         groupManager,
-        KeyPackageRotationManager(supportedComponents = GIZA_ORDINARY_SUPPORTED_COMPONENTS),
+        KeyPackageRotationManager(supportedComponents = ordinarySupportedComponents),
+        convergence = convergenceClock
+            ?.let { clock -> MarmotConvergenceEngine(groupManager, monotonicNowMs = clock) }
+            ?: MarmotConvergenceEngine(groupManager),
     )
     val outbound = manager?.outboundProcessor ?: MarmotOutboundProcessor(groupManager)
 
@@ -1610,7 +1630,7 @@ class MarmotEngine(
     /**
      * Scans active current-profile ordinary rooms owned by [ownerPublicKey] and stages up to
      * [MAX_LEAF_REFRESHES_PER_PASS] exempt self-update commits for any room whose own leaf is
-     * missing components in [GIZA_ORDINARY_SUPPORTED_COMPONENTS] (e.g., `0x800d`).
+     * missing components in [ordinarySupportedComponents] (e.g., `0x800d`).
      *
      * Runs independently of Device Groups so single-device accounts also upgrade their leaves.
      */
@@ -3311,9 +3331,8 @@ class MarmotEngine(
         val chatRoomId = database.marmotRoutingDao().chatRoomIdFor(obligation.groupId)
         val localChatRoom = database.chatRoomDao().findChatRoomById(chatRoomId) ?: return@withSideEffectsLock
         val group = groupManager.getGroup(obligation.groupId) ?: return@withSideEffectsLock
-        val priorIncarnations = runCatching {
-            PromotionManager.allMemberIncarnations(MlsGroup.restore(obligation.priorState))
-        }.getOrNull()
+        val priorGroup = runCatching { MlsGroup.restore(obligation.priorState) }.getOrNull()
+        val priorIncarnations = priorGroup?.let { runCatching { PromotionManager.allMemberIncarnations(it) }.getOrNull() }
         val validCommit = GovernanceGate.isValidFramedCommit(
             priorState = obligation.priorState,
             framedCommitBytes = obligation.outboundBytes,
@@ -3342,6 +3361,7 @@ class MarmotEngine(
             priorIncarnations = priorIncarnations,
             commitMembershipDelta = commitMembershipDelta,
             accountInternalDeviceChange = accountInternalDeviceChange,
+            priorProfile = priorGroup?.let { MarmotInboundManager.PriorProfile(it.currentGroupState().profile) },
             // This device's own commit, dated now.
             commitCreatedAt = null,
         )

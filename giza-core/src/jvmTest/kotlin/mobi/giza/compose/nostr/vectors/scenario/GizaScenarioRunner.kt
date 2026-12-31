@@ -6,6 +6,9 @@ import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
 import kotlinx.serialization.json.JsonObject
+import mobi.giza.compose.exceptions.AccountDeviceLimitException
+import mobi.giza.compose.exceptions.AccountDevicesActivationRefusedException
+import mobi.giza.compose.exceptions.NotGroupAdminException
 import mobi.giza.compose.database.model.MarmotKeyPackage
 import mobi.giza.compose.managers.MarmotGroupFactory
 import mobi.giza.compose.nostr.MarmotProfile
@@ -23,6 +26,9 @@ internal class GizaScenarioRunner(private val vector: ScenarioVector) {
     private val bus = ScenarioRelayBus { clients.keys }
     private val clients = linkedMapOf<String, GizaScenarioClient>()
     private val byKey = mutableMapOf<HexKey, String>()
+
+    /** The scenario's time, in milliseconds: moved only by `advance_time`. */
+    private var nowMs = 0L
     val trace = ScenarioTrace(vector.name)
 
     /** Scenario group label to the room id every member keys it on. One group unless `in_group` names others. */
@@ -41,9 +47,18 @@ internal class GizaScenarioRunner(private val vector: ScenarioVector) {
     suspend fun run(): ScenarioTrace {
         try {
             vector.clients.forEach { label ->
-                clients[label] = GizaScenarioClient(label, bus) { key -> byKey[key] ?: key.take(8) }
+                clients[label] = GizaScenarioClient(
+                    label = label,
+                    bus = bus,
+                    labelOf = { key -> byKey[key] ?: key.take(8) },
+                    account = vector.accountOf.getValue(label),
+                    welcomeRecipients = ::welcomeRecipients,
+                    convergenceClock = { nowMs },
+                )
             }
-            clients.values.forEach { byKey[it.hex] = it.label }
+            // A member is named by its account: what MDK's observations report, and for a vector
+            // without a topology the account is the client.
+            clients.values.forEach { byKey[it.hex] = it.account }
             clients.values.forEach { it.start(clients.values.toList()) }
             vector.steps.forEachIndexed { index, step ->
                 group = DEFAULT_GROUP
@@ -61,6 +76,16 @@ internal class GizaScenarioRunner(private val vector: ScenarioVector) {
         } finally {
             clients.values.forEach { runCatching { it.close() } }
         }
+    }
+
+    /**
+     * The client that published the KeyPackage a Welcome consumed, as a relay query for it would
+     * find; failing that, every device of the recipient account, of which only the one holding the
+     * package can open it (`NostrDao`, "no local MarmotKeyPackageBundle matches").
+     */
+    private fun welcomeRecipients(keyPackageEventId: String?, recipient: HexKey?): Set<String>? {
+        keyPackageEventId?.let { id -> clients.values.firstOrNull { id in it.publishedKeyPackageIds }?.let { return setOf(it.label) } }
+        return recipient?.let { hex -> clients.values.filter { it.hex == hex }.map { it.label }.toSet().ifEmpty { null } }
     }
 
     private fun refusalNote(): String {
@@ -103,6 +128,8 @@ internal class GizaScenarioRunner(private val vector: ScenarioVector) {
                 val leaver = client(step.string("client"))
                 leaver.publishingUntagged { leaver.chat.leaveChatRoom(leaver.requireRoom(room())) {} }
             }
+            "update_group_data", "update_group_profile" ->
+                rename(step.string("client"), step.stringOrNull("name"), step.stringOrNull("description"), step.string("pending"))
             "update_admin_policy" -> updateAdmins(step.string("client"), step.strings("admins"), step.string("pending"))
             "expect_update_admin_policy_error" -> expectError(index, step.string("client"), "update_admin_policy", step.string("error")) {
                 updateAdmins(step.string("client"), step.strings("admins"), null)
@@ -120,8 +147,27 @@ internal class GizaScenarioRunner(private val vector: ScenarioVector) {
             "reorder_messages" -> bus.reorder(step.getValue("order").let { it as kotlinx.serialization.json.JsonArray }.map { it as JsonObject })
             "set_partition" -> bus.setPartition(step.strings("allow").toSet())
             "clear_partition" -> bus.setPartition(null)
+            "restart_client" -> client(step.string("client")).restart()
             "assert" -> assertion(step.obj("assertion"))
             "probe_bidirectional_decryptability" -> probe(index, step.strings("clients"))
+            // Time passes for every client at once. A pass whose cutoff it crosses closes then and is
+            // resolved at the client's next tick, as MDK's convergence clock does.
+            "advance_time" -> nowMs += step.long("delta_ms")
+            "set_account_devices_support" -> {
+                val c = client(step.string("client"))
+                c.setAccountDevicesSupport(step.bool("supported"))
+                c.captureAll()
+            }
+            "self_update" -> client(step.string("client")).let { c ->
+                c.selfUpdate(step.stringOrNull("pending"), room())
+                c.captureAll()
+            }
+            "require_account_devices" -> requireAccountDevices(step.string("client"), step.stringOrNull("pending"))
+            "expect_require_account_devices_error" ->
+                expectError(index, step.string("client"), "require_account_devices", step.string("error")) {
+                    requireAccountDevices(step.string("client"), null)
+                }
+            "remove_own_account_devices" -> removeOwnDevices(step.string("client"), step.strings("devices"), step.stringOrNull("pending"))
             else -> throw ScenarioStepFailure("$type passed the capability check but has no execution")
         }
     }
@@ -152,6 +198,8 @@ internal class GizaScenarioRunner(private val vector: ScenarioVector) {
             adminPublicKeys = admins,
             relays = Relays.DefaultDMRelayList.map { it.url },
             profile = MarmotProfile.CURRENT,
+            // The creator's leaf advertises what its build does, as MarmotGroupCreation mints it.
+            supportedComponents = creator.db.marmotEngine.ordinarySupportedComponents,
         )
         checkNotNull(
             creator.chat.getOrCreateChatRoom(
@@ -197,8 +245,12 @@ internal class GizaScenarioRunner(private val vector: ScenarioVector) {
             "reached_no_endpoint" -> false
             else -> throw ScenarioStepFailure("unknown outcome $outcome")
         }
-        step.stringOrNull("selection")?.let { if (it != "all") throw ScenarioStepFailure("selection $it is not supported") }
+        // MDK's `welcome` selection acknowledges Welcome artifacts only. A Giza publication that is
+        // nothing but Welcomes is a founding's, whose Welcomes go out with no commit to wait on.
+        val selection = step.stringOrNull("selection") ?: "all"
+        if (selection != "all" && selection != "welcome") throw ScenarioStepFailure("selection $selection is not supported")
         val matching = c.publications.filter { publication == null || it.label == publication }
+            .filter { selection == "all" || (it.commitEventId == null && it.welcomePayloadIds.isNotEmpty()) }
         if (publication != null && matching.isEmpty()) throw ScenarioStepFailure("publication_not_found: $publication")
         matching.forEach { c.acknowledge(it, accepted) }
         clients.values.forEach { it.captureAll() }
@@ -227,7 +279,50 @@ internal class GizaScenarioRunner(private val vector: ScenarioVector) {
         if (inviteeLabels.size > 1) throw ScenarioStepFailure("Giza adds one member per commit after the founding; the step invites $inviteeLabels")
         val invitee = client(inviteeLabels.single())
         val keyPackage: MarmotKeyPackage = inviter.fetchKeyPackage(invitee)
-        inviter.publishing(publication, roomId) { inviter.chat.inviteMember(room, invitee.hex, keyPackage) }
+        try {
+            inviter.publishing(publication, roomId) { inviter.chat.inviteMember(room, invitee.hex, keyPackage) }
+        } catch (e: AccountDeviceLimitException) {
+            throw ExpectedRefusal("account_devices_leaf_limit_exceeded")
+        }
+    }
+
+    /**
+     * MDK's `require_account_devices`: an admin's activation commit (`activateAccountDevices`). Its
+     * refusals are the app's own, typed: a blocker is `account_devices_activation_refused`, as MDK
+     * calls every blocker but a non-admin, which is `not_group_admin`.
+     */
+    private suspend fun requireAccountDevices(label: String, publication: String?) {
+        val c = client(label)
+        val roomId = room()
+        val room = c.requireRoom(roomId)
+        try {
+            c.publishing(publication, roomId) { c.chat.activateAccountDevices(room) }
+        } catch (e: AccountDevicesActivationRefusedException) {
+            throw ExpectedRefusal("account_devices_activation_refused")
+        } catch (e: NotGroupAdminException) {
+            throw ExpectedRefusal("not_group_admin")
+        }
+    }
+
+    /**
+     * MDK's `remove_own_account_devices`: one same-account commit removing the named devices of the
+     * client's own account. MDK names a device by its leaf's signature key (client.rs,
+     * `own_leaf_signature_key`); so does this, reading each named device's own leaf.
+     */
+    private suspend fun removeOwnDevices(label: String, deviceLabels: List<String>, publication: String?) {
+        val c = client(label)
+        val roomId = room()
+        val room = c.requireRoom(roomId)
+        val signatureKeys = deviceLabels.map { device ->
+            val group = client(device).liveGroup(roomId) ?: throw ScenarioStepFailure("$device holds no group")
+            group.members().single { it.first == group.leafIndex }.second.signatureKey.toHexKey()
+        }
+        val leaves = c.chat.ownAccountLeaves(room)
+        val targets = signatureKeys.map { key ->
+            leaves.firstOrNull { it.signatureKey == key }?.leafIndex
+                ?: throw ScenarioStepFailure("$label sees no leaf of its account with ${key.take(8)}")
+        }
+        c.publishing(publication, roomId) { c.chat.removeOwnAccountDevices(room, targets) }
     }
 
     private suspend fun removeMembers(removerLabel: String, memberLabels: List<String>, publication: String) {
@@ -263,6 +358,20 @@ internal class GizaScenarioRunner(private val vector: ScenarioVector) {
             promote.forEach { c.chat.promoteMember(room, it) }
             demote.forEach { c.chat.demoteMember(room, it) }
         }
+    }
+
+    /**
+     * MDK's `update_group_data` and `update_group_profile` are one change to Giza: a commit of
+     * the group profile (`renameGroup`), gated as every admin change is. A field the step leaves
+     * out is kept, as MDK keeps it. The `Room id:` line Giza keeps in the description is the
+     * engine's to carry over, and is left out of what an observation reports.
+     */
+    private suspend fun rename(label: String, name: String?, description: String?, publication: String) {
+        val c = client(label)
+        val roomId = room()
+        val group = c.liveGroup(roomId) ?: throw ScenarioStepFailure("$label holds no group")
+        if (!group.isLocalAdmin()) throw ExpectedRefusal("not_group_admin")
+        c.publishing(publication, roomId) { c.chat.renameGroup(c.requireRoom(roomId), name, description) }
     }
 
     private suspend fun expectError(index: Int, label: String, operation: String, error: String, attempt: suspend () -> Unit) {

@@ -74,11 +74,9 @@ class MarmotScenarioVectorJvmTest(private val file: String) {
         @Parameterized.Parameters(name = "{0}")
         fun vectors(): List<String> = ScenarioVector.all().map { it.file }
 
-        private const val RENAME = "Giza has no operation that renames a group"
-        private const val ACCOUNT_DEVICES = "Giza's supported components are fixed per build"
         private const val CIPHERSUITE = "Giza mints every group on MlsCiphersuite.DEFAULT"
         private const val WITNESS = "does not expose it"
-        private const val RELAUNCH = "no relaunch seam"
+        private const val QUIESCENCE = "quiescent is not modelled"
 
         internal val EXPECTED: Map<String, Status> = mapOf(
             // Pass: run as MDK's engine harness runs them, every outcome met.
@@ -95,7 +93,27 @@ class MarmotScenarioVectorJvmTest(private val file: String) {
             "multigroup-isolation.v1.json" to Status.PASSES,
             "partition-clear-leave.v1.json" to Status.PASSES,
             "queue-faults.v1.json" to Status.PASSES,
+            "restart-delivery-faults.v1.json" to Status.PASSES,
             "three-client-message-exchange.v1.json" to Status.PASSES,
+            // Pass since Giza renames a group (MarmotOutboundDao.renameGroup).
+            "admin-handover.v1.json" to Status.PASSES,
+            "admin-policy-update.v1.json" to Status.PASSES,
+            "deferred-tick-catchup.v1.json" to Status.PASSES,
+            "group-data-fork-recovery.v1.json" to Status.PASSES,
+            "group-data-update.v1.json" to Status.PASSES,
+            "group-profile-update.v1.json" to Status.PASSES,
+            "fork-recovery-incident.v1.json" to Status.PASSES,
+            "incremental-growth.v1.json" to Status.PASSES,
+            "late-welcome-backfill.v1.json" to Status.PASSES,
+            // Pass since a client's build can gain 0x800d, devices share an account, and a device can
+            // remove its siblings (docs/account-devices-vectors.md).
+            "account-devices-activation-loses-to-unsupported-invite.v1.json" to Status.PASSES,
+            "account-devices-activation-needs-support.v1.json" to Status.PASSES,
+            "account-devices-activation-wins-over-unsupported-invite.v1.json" to Status.PASSES,
+            "account-devices-activation.v1.json" to Status.PASSES,
+            "account-devices-founding.v1.json" to Status.PASSES,
+            "account-devices-leaf-limit-boundary.v1.json" to Status.PASSES,
+            "account-devices-sibling-mutual-removal-race.v1.json" to Status.PASSES,
 
             // Diverge: Giza does something else, on purpose or not. The README says which.
             // The founding Add installs at once (PublishBeforeApplyJvmTest); MDK rolls a founding
@@ -104,31 +122,19 @@ class MarmotScenarioVectorJvmTest(private val file: String) {
             // A member removed and invited again keeps its old room row, and the Welcome path
             // ignores a room the device already holds (NostrDao, "Chat Room already exists").
             "readd-after-eviction.v1.json" to Status.DIVERGES("carol is not in room"),
+            // Runs since restart_client and the renames both landed. Bob's restart leaves no
+            // contested pass for marmot-kmp to report, where MDK reports one at epoch 2.
+            "route-equivalence.v1.json" to Status.DIVERGES("convergence_decision_mismatch: bob settled []"),
+            // The right branch wins, and alice-phone reports no rule for it: the losing commit
+            // removes alice-phone's own leaf, and marmot-kmp builds no candidate branch for a commit
+            // that removes the local member, so only one branch is ranked. MDK ranks both.
+            "account-devices-own-device-removal-loses-to-admin-remove.v1.json" to Status.DIVERGES("alice-phone settled [alice-phone: rule null at epoch 2]"),
 
             // Refused before the first step.
-            "admin-handover.v1.json" to Status.REFUSED(RENAME),
-            "admin-policy-update.v1.json" to Status.REFUSED(RENAME),
-            "deferred-tick-catchup.v1.json" to Status.REFUSED(RENAME),
-            "group-data-fork-recovery.v1.json" to Status.REFUSED(RENAME),
-            "group-data-update.v1.json" to Status.REFUSED(RENAME),
-            "group-profile-update.v1.json" to Status.REFUSED(RENAME),
-            "fork-recovery-incident.v1.json" to Status.REFUSED(RENAME),
-            "incremental-growth.v1.json" to Status.REFUSED(RENAME),
-            "late-welcome-backfill.v1.json" to Status.REFUSED(RENAME),
-            "route-equivalence.v1.json" to Status.REFUSED(RENAME),
-            "cross-route-own-commit-recovery.v1.json" to Status.REFUSED(RENAME),
-            "restart-delivery-faults.v1.json" to Status.REFUSED(RELAUNCH),
+            "cross-route-own-commit-recovery.v1.json" to Status.REFUSED(QUIESCENCE),
             "convergence-committer-selected.v1.json" to Status.REFUSED(WITNESS),
             "convergence-witness-selected.v1.json" to Status.REFUSED(WITNESS),
             "convergence-incident.v1.json" to Status.REFUSED(WITNESS),
-            "account-devices-activation-loses-to-unsupported-invite.v1.json" to Status.REFUSED(ACCOUNT_DEVICES),
-            "account-devices-activation-needs-support.v1.json" to Status.REFUSED(ACCOUNT_DEVICES),
-            "account-devices-activation-wins-over-unsupported-invite.v1.json" to Status.REFUSED(ACCOUNT_DEVICES),
-            "account-devices-activation.v1.json" to Status.REFUSED(ACCOUNT_DEVICES),
-            "account-devices-founding.v1.json" to Status.REFUSED(ACCOUNT_DEVICES),
-            "account-devices-leaf-limit-boundary.v1.json" to Status.REFUSED(ACCOUNT_DEVICES),
-            "account-devices-own-device-removal-loses-to-admin-remove.v1.json" to Status.REFUSED(ACCOUNT_DEVICES),
-            "account-devices-sibling-mutual-removal-race.v1.json" to Status.REFUSED(ACCOUNT_DEVICES),
             "pq-native-founding-and-messaging.v1.json" to Status.REFUSED(CIPHERSUITE),
             "pq-reinit-0x0001-to-0x0020-convergence.v1.json" to Status.REFUSED(CIPHERSUITE),
         )
