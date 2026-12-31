@@ -49,7 +49,8 @@ data class AmbiguousEpochRecoveryReport(
  *    - **Confederation ceremonies:** Clears ephemeral `dealerSeeds` / `recoveryNonces` and marks
  *      non-`COMPLETE` `ConfederationCeremony` rows `FAILED`.
  *    - **MLS rooms:** Quarantines all live MLS state (`ChatRoom.mlsGroupState = NULL`, clears
- *      `MarmotSenderRatchet`, `MarmotRetainedEpochSecret`, and `MarmotPublishObligation`) so an
+ *      `MarmotSenderRatchet`, `MarmotRetainedEpochSecret`, `MarmotConvergenceWindow`, and
+ *      `MarmotPublishObligation`) so an
  *      ambiguous pre-removal epoch or pre-ratchet state can NEVER be reopened or used to send
  *      messages; rooms require authoritative MLS rejoin while DKG shares, chat room metadata,
  *      profiles, and message history survive intact.
@@ -408,6 +409,10 @@ object DatabaseStateRollbackRecovery {
         if (clearedSenderRatchets > 0) {
             connection.execSQL("DELETE FROM `MarmotSenderRatchet`")
         }
+
+        // A room's convergence window holds the private state of its recent epochs: it goes with
+        // the state it extends.
+        connection.execSQL("DELETE FROM `MarmotConvergenceWindow`")
 
         val clearedRetainedSecrets = countQuery("SELECT COUNT(*) FROM `MarmotRetainedEpochSecret`") +
             countQuery("SELECT COUNT(*) FROM `MarmotDeviceGroupRetainedEpoch`")

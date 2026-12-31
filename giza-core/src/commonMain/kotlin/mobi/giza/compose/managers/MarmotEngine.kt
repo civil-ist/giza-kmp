@@ -880,6 +880,7 @@ class MarmotEngine(
                     }
                     database.marmotRetainedEpochSecretDao().deleteForChatRoomId(chatRoomId)
                     database.marmotSenderRatchetDao().deleteForChatRoomId(chatRoomId)
+                    database.marmotConvergenceWindowDao().deleteForChatRoomId(chatRoomId)
                     database.marmotDeviceGroupBlobDao().upsert(
                         MarmotDeviceGroupBlob(
                             ownerPublicKey = PENDING_WAL_SCRUB_OWNER,
@@ -3456,6 +3457,7 @@ class MarmotEngine(
                                         database.chatRoomDao().upsert(prior)
                                         if (prior.mlsGroupState == null) {
                                             database.marmotSenderRatchetDao().deleteForChatRoomId(snap.roomId)
+                                            database.marmotConvergenceWindowDao().deleteForChatRoomId(snap.roomId)
                                             database.marmotRetainedEpochSecretDao().deleteForChatRoomId(snap.roomId)
                                         }
                                     }
@@ -3471,6 +3473,7 @@ class MarmotEngine(
                                             ),
                                         )
                                         database.marmotSenderRatchetDao().deleteForChatRoomId(snap.roomId)
+                                        database.marmotConvergenceWindowDao().deleteForChatRoomId(snap.roomId)
                                         database.marmotRetainedEpochSecretDao().deleteForChatRoomId(snap.roomId)
                                     }
                                 }
