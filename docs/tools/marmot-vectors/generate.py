@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Regenerate MarmotVectorFixtures.kt from the upstream Marmot vector files.
+"""Regenerate the upstream Marmot vectors Giza's tests run.
 
-Fetches each file at the commit pinned below, checks it parses as JSON, and writes it verbatim
-into one Kotlin object in giza-core's commonTest, with the SHA-256 of its bytes. See README.md.
+Fetches each file at the commit pinned below and checks it parses as JSON. The byte fixtures go
+verbatim into one Kotlin object in giza-core's commonTest, with the SHA-256 of their bytes; MDK's
+scenario vectors go verbatim into giza-core's jvmTest resources, with a SHA256SUMS beside them.
+See README.md.
 
     python3 docs/tools/marmot-vectors/generate.py
 
@@ -36,6 +38,54 @@ FIXTURES = [
     ("SAFE_AAD", MARMOT_TS, MARMOT_TS_COMMIT, f"{MARMOT_TS_DIR}/safe-aad-rust.json"),
     ("MEDIA_V2", MARMOT_TS, MARMOT_TS_COMMIT, f"{MARMOT_TS_DIR}/media-v2-rust.json"),
 ]
+
+# MDK's portable scenario vectors, for the jvmTest adapter (MarmotScenarioVectorJvmTest). The
+# subject-pinned `*.generated-input.json` and the manifest are not scenario vectors.
+SCENARIO_DIR = "crates/cgka-conformance-simulator/vectors"
+SCENARIOS = [
+    "account-devices-activation-loses-to-unsupported-invite.v1.json",
+    "account-devices-activation-needs-support.v1.json",
+    "account-devices-activation-wins-over-unsupported-invite.v1.json",
+    "account-devices-activation.v1.json",
+    "account-devices-founding.v1.json",
+    "account-devices-leaf-limit-boundary.v1.json",
+    "account-devices-own-device-removal-loses-to-admin-remove.v1.json",
+    "account-devices-sibling-mutual-removal-race.v1.json",
+    "admin-handover.v1.json",
+    "admin-policy-update.v1.json",
+    "concurrent-invite-fork-recovery.v1.json",
+    "convergence-committer-selected.v1.json",
+    "convergence-witness-selected.v1.json",
+    "conversation.v1.json",
+    "cross-route-own-commit-recovery.v1.json",
+    "current-profile-required-set.v1.json",
+    "deferred-tick-catchup.v1.json",
+    "delayed-past-epoch-app-message.v1.json",
+    "drop-queued.v1.json",
+    "group-data-fork-recovery.v1.json",
+    "group-data-update.v1.json",
+    "group-profile-update.v1.json",
+    "incidents/convergence-incident.v1.json",
+    "incidents/fork-recovery-incident.v1.json",
+    "incidents/membership-fork-recovery-incident.v1.json",
+    "incremental-growth.v1.json",
+    "invite-member.v1.json",
+    "invite-publish-fail.v1.json",
+    "late-welcome-backfill.v1.json",
+    "latecomer-forward-secrecy.v1.json",
+    "leaver-removal-secrecy.v1.json",
+    "multigroup-isolation.v1.json",
+    "partition-clear-leave.v1.json",
+    "pq-native-founding-and-messaging.v1.json",
+    "pq-reinit-0x0001-to-0x0020-convergence.v1.json",
+    "publish-fail.v1.json",
+    "queue-faults.v1.json",
+    "readd-after-eviction.v1.json",
+    "restart-delivery-faults.v1.json",
+    "route-equivalence.v1.json",
+    "three-client-message-exchange.v1.json",
+]
+SCENARIO_OUT = pathlib.Path("giza-core/src/jvmTest/resources/marmot-vectors/scenarios")
 
 OUT = pathlib.Path("giza-core/src/commonTest/kotlin/mobi/giza/compose/nostr/vectors/MarmotVectorFixtures.kt")
 
@@ -136,7 +186,27 @@ def main() -> int:
     OUT.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_text("\n".join(lines), encoding="utf-8")
     print(f"wrote {OUT}")
+
+    write_scenarios()
     return 0
+
+
+def write_scenarios() -> None:
+    """MDK's scenario vectors, byte for byte, flattened: `incidents/x` becomes `x`."""
+    SCENARIO_OUT.mkdir(parents=True, exist_ok=True)
+    for stale in SCENARIO_OUT.glob("*.json"):
+        stale.unlink()
+    sums = []
+    for path in SCENARIOS:
+        raw = fetch(MDK, MDK_COMMIT, f"{SCENARIO_DIR}/{path}")
+        if "scenario" not in json.loads(raw):
+            raise SystemExit(f"{path} is not a scenario vector")
+        name = pathlib.PurePosixPath(path).name
+        (SCENARIO_OUT / name).write_bytes(raw)
+        sums.append(f"{hashlib.sha256(raw).hexdigest()}  {name}")
+    header = f"# {MDK}@{MDK_COMMIT}/{SCENARIO_DIR}, written by docs/tools/marmot-vectors/generate.py"
+    (SCENARIO_OUT / "SHA256SUMS").write_text("\n".join([header] + sums) + "\n", encoding="utf-8")
+    print(f"wrote {len(sums)} scenario vectors to {SCENARIO_OUT}")
 
 
 if __name__ == "__main__":

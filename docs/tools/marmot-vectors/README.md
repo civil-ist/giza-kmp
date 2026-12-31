@@ -5,10 +5,12 @@ Conformance vectors from other Marmot implementations, run against this app's co
 material in the repository made by MDK, the engine White Noise is built on. Every other
 interop test here pairs the app with marmot-kmp, which is Amethyst's library.
 
-`generate.py` fetches each file at a pinned commit and writes it verbatim into
-`MarmotVectorFixtures.kt`, with the SHA-256 of its bytes. `commonTest` has no resource loading
-that works on the JVM, Android and iOS alike, so the files go in as Kotlin strings. The
-Welcome is 134 KB and a JVM string constant holds at most 64 KB, so it is chunked.
+`generate.py` fetches each file at a pinned commit. The byte fixtures go verbatim into
+`MarmotVectorFixtures.kt`, with the SHA-256 of their bytes: `commonTest` has no resource loading
+that works on the JVM, Android and iOS alike, so they go in as Kotlin strings, and the 134 KB
+Welcome is chunked because a JVM string constant holds at most 64 KB. MDK's 41 scenario vectors
+go verbatim into `giza-core/src/jvmTest/resources/marmot-vectors/scenarios/`, with a `SHA256SUMS`
+the loader checks.
 
 ```bash
 python3 docs/tools/marmot-vectors/generate.py
@@ -43,6 +45,61 @@ events from 142 accounts, created 28 to 31 December) listed `0x8009` in its tag.
 `KeyPackageUtils.isCryptographicallyValid`, the check `NostrDao` runs before it stores one. That
 was a one-off probe. Real accounts' KeyPackages are not fixtures, so nothing here pins them.
 
+## Scenario vectors
+
+`giza-core/src/jvmTest/kotlin/mobi/giza/compose/nostr/vectors/scenario/` runs MDK's portable
+scenario vectors (Scenario IR v2 and v3) against the app. `MarmotScenarioVectorJvmTest` has one
+case per vector, and each is pinned to what it does today. A change in either direction fails:
+a vector that breaks, and one that starts passing and should have its pin moved.
+
+**What a client is.** Every scenario client is a whole Giza app: an in-memory `GizaDatabase`,
+its repositories and its `MarmotEngine`. Nothing runs in the background, so the adapter takes
+each step a worker would take, using the calls the workers make:
+
+| Step | Call |
+| --- | --- |
+| a queued message is sent | `encryptAndSendMarmotInnerEvent` |
+| a Welcome is sealed | `sealGiftWrapPayload` |
+| a relay OK or refusal arrives | `broadcastProcessed`, which installs or drops a commit |
+| inbound traffic arrives | `storeNostrEvent` |
+
+`ScenarioRelayBus` is MDK's packet bus (`src/bus.rs`) for Nostr events. It keeps one queue,
+fans each event out to everyone but its sender, delivers a Welcome only to its recipient,
+treats a partition as an allowlist, and resolves fault selectors against the queue. At each
+tick, an open convergence pass is closed with `MarmotEngine.resolveConvergenceNow`, the app's
+own early settle. marmot-kmp states that closing a pass early changes when its batch resolves,
+never what it resolves to.
+
+**Mapping choices** (each is written at its step in `GizaScenarioRunner`):
+
+- A group is minted by `MarmotGroupFactory` and filed the way the app files a group another
+  client made. That gives an ordinary room governed by its admins' commits, with no threshold
+  key behind it.
+- The invitees go in one founding Add, which installs at once. Its Welcomes are sealed
+  straight away, as MDK publishes a founding's Welcomes before any acknowledgement.
+- When a vector names no admins, the admins are the creator plus any invitee that later takes
+  an admin-gated step. This follows `scenario_initial_admins` in scenario.rs.
+- A Giza room's description ends with a `Room id:` line. That line is how a joiner keys the
+  room, so it is left out of the description an observation reports. An MDK client will show it.
+
+**Results at this pin.**
+
+| | Vectors |
+| --- | --- |
+| Pass (14) | `conversation`, `three-client-message-exchange`, `current-profile-required-set`, `invite-member`, `invite-publish-fail`, `drop-queued`, `queue-faults`, `delayed-past-epoch-app-message`, `latecomer-forward-secrecy`, `leaver-removal-secrecy`, `multigroup-isolation`, `partition-clear-leave`, `concurrent-invite-fork-recovery`, `membership-fork-recovery-incident` |
+| Diverge (2) | `publish-fail`: Giza's founding Add installs at once (`PublishBeforeApplyJvmTest`). MDK rolls a founding no relay took back to the creator alone, at epoch 0. |
+| | `readd-after-eviction`: a removed member who is invited back never rejoins. Its old room row stays, with `leftGroupAt` set, and the Welcome path ignores any room the device already holds (`NostrDao`, "Chat Room already exists"). |
+| Refused (25) | **Rename (11):** Giza has no operation that renames a group (`update_group_data` / `update_group_profile`). It reads a rename another client makes, but cannot make one. |
+| | **Account devices (8):** `set_account_devices_support` and the `0x800d` steps need a client whose supported components can change, and Giza's are fixed per build. |
+| | **Witness scores (3):** marmot-kmp's `ConvergenceResolution` gives the decisive rule (its wire names are MDK's) and the canonical epoch, so `convergence_decision` is compared on those. It does not expose `witness_quorum_met` or app-witness scores. |
+| | **Ciphersuite (2):** Giza mints every group on `0x0001`, and has no operation that starts a ReInit. |
+| | **Relaunch (1):** `restart_client` needs a new engine over the same in-memory database, and `GizaDatabase` keeps one. |
+
+`ScenarioCapabilities` refuses a whole vector before its first step, with every reason. A
+vector is never run partway and passed on what it reached. `ScenarioVectorPinsJvmTest` runs
+vectors whose expectations were altered, and checks that the run fails, so a pass is not
+vacuous.
+
 ## Moving a pin
 
 Change `MDK_COMMIT` or `MARMOT_TS_COMMIT`, rerun the script and read the diff. A fixture whose
@@ -51,8 +108,7 @@ in either directory is a candidate to add to `FIXTURES` and to a test.
 
 ## What is not here
 
-- **MDK's scenario vectors** (`vectors/*.v1.json`: 38 portable scripted group scenarios with
-  expected traces). They drive several engines over real databases, which needs `jvmTest` and
-  an adapter turning the scenario steps into `MarmotEngine` calls.
+- **MDK's subject-pinned generated inputs** (`*.generated-input.json`). They are pinned to MDK
+  as the subject, and are not scenario vectors.
 - **A live MDK peer.** MDK's process orchestrator speaks a line-based JSON protocol
   (`marmot-convergence-node-v1`), but its node server wraps MDK's own app.
