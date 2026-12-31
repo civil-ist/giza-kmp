@@ -270,15 +270,8 @@ abstract class MarmotOutboundDao(
      * back: every manager operation persists itself, and a state saved from a
      * second instance would be a stale one. See MarmotEngine.
      */
-    private suspend fun dmRelaysForUser(userPublicKey: HexKey): List<NormalizedRelayUrl> {
-        val candidates = database.nostrEventDao().getNostrEventsByPublicKeyAndKind(
-            publicKey = userPublicKey.lowercase(),
-            kind = DmRelayListEvent.KIND,
-        )
-        return DmRelayRouting.unionWithDefaults(
-            DmRelayRouting.extractVerifiedAnnouncedRelays(candidates, userPublicKey)
-        )
-    }
+    private suspend fun dmRelaysForUser(userPublicKey: HexKey): List<NormalizedRelayUrl> =
+        DmRelayRouting.targetsFor(database, userPublicKey).relays
 
     private suspend fun deliveryRelaysForRoom(
         localChatRoom: LocalChatRoom,

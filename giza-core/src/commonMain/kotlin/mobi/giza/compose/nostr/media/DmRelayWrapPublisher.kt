@@ -92,14 +92,7 @@ class DmRelayWrapPublisher(
         )
 
         /** Giza's default DM relays with [publicKey]'s verified kind-10050 list, as every NIP-17 wrap uses. */
-        suspend fun dmRelaysOf(database: GizaDatabase, publicKey: HexKey): List<String> {
-            val candidates = database.nostrEventDao().getNostrEventsByPublicKeyAndKind(
-                publicKey = publicKey.lowercase(),
-                kind = DmRelayListEvent.KIND,
-            )
-            return DmRelayRouting.unionWithDefaults(
-                DmRelayRouting.extractVerifiedAnnouncedRelays(candidates, publicKey),
-            ).map { it.url }
-        }
+        suspend fun dmRelaysOf(database: GizaDatabase, publicKey: HexKey): List<String> =
+            DmRelayRouting.targetsFor(database, publicKey).relays.map { it.url }
     }
 }

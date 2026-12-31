@@ -1677,11 +1677,7 @@ class DatabaseChatRepository(
             .sumOf { (recipient, wrapId) ->
                 if (settingsStore.isBroadcastEventRevoked(wrapId)) return@sumOf 0
                 val tried = attempts.filter { it.nostrEventId == wrapId }.mapTo(HashSet()) { it.relayURL }
-                val announced = DmRelayRouting.extractVerifiedAnnouncedRelays(
-                    database.nostrEventDao().getNostrEventsByPublicKeyAndKind(recipient, DmRelayListEvent.KIND),
-                    recipient,
-                )
-                val fresh = DmRelayRouting.unionWithDefaults(announced).map { it.url }.filter { it !in tried }
+                val fresh = DmRelayRouting.targetsFor(database, recipient).relays.map { it.url }.filter { it !in tried }
                 if (fresh.isEmpty()) return@sumOf 0
                 val ids = database.broadcastNostrEventRequestDao().insert(
                     fresh.map { mobi.giza.compose.database.model.BroadcastNostrEventRequest(nostrEventId = wrapId, relayURL = it, createdAt = now, updatedAt = now) }

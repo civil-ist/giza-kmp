@@ -250,6 +250,11 @@ object MarmotInboundManager {
             database.synchronizeNostrEventRequestDao().insert(
                 mobi.giza.compose.nostr.MemberProfileSync.profileRequests(listOf(newParticipant.participantPublicKey))
             )
+            // Their inbox wherever they announced it, not only on our DM relays
+            // (docs/nip17-inbox-routing.md, Phase 1).
+            database.synchronizeNostrEventRequestDao().insertIfAbsent(
+                mobi.giza.compose.nostr.InboxDiscovery.requests(listOf(newParticipant.participantPublicKey))
+            )
         }
         // Handle membership changes...
         database.participantDao().delete(excludedParticipants)

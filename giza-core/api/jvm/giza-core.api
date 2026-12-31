@@ -1872,6 +1872,7 @@ public abstract class mobi/giza/compose/database/dao/ChatMessageDao {
 }
 
 public abstract interface class mobi/giza/compose/database/dao/ChatMessageNostrEventRelationDao {
+	public abstract fun getChatMessageIdsByNostrEventId (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun upsert (Lmobi/giza/compose/database/model/ChatMessageNostrEventRelation;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 }
 
@@ -2212,6 +2213,7 @@ public abstract interface class mobi/giza/compose/database/dao/FrostSigningSessi
 
 public abstract interface class mobi/giza/compose/database/dao/GiftWrapMessageDao {
 	public abstract fun getAllGiftWrapMessages (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun getSentToSince (Ljava/lang/String;Lkotlin/time/Instant;Lkotlin/time/Instant;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun getUnopenedAddressedTo (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun upsert (Lmobi/giza/compose/database/model/GiftWrapMessage;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 }
@@ -15749,10 +15751,24 @@ public final class mobi/giza/compose/nostr/DmRelayRouting {
 	public final fun parseAnnouncedRelays ([[Ljava/lang/String;)Ljava/util/List;
 	public final fun parseRoomRelays (Ljava/util/List;)Ljava/util/List;
 	public final fun publicRelayOrNull (Ljava/lang/String;)Lcom/vitorpamplona/quartz/nip01Core/relay/normalizer/NormalizedRelayUrl;
+	public final fun targetsFor (Lmobi/giza/compose/database/GizaDatabase;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun unionRoomRelays (Ljava/util/List;Ljava/util/List;Ljava/util/List;)Ljava/util/List;
 	public static synthetic fun unionRoomRelays$default (Lmobi/giza/compose/nostr/DmRelayRouting;Ljava/util/List;Ljava/util/List;Ljava/util/List;ILjava/lang/Object;)Ljava/util/List;
 	public final fun unionWithDefaults (Ljava/util/List;Ljava/util/List;)Ljava/util/List;
 	public static synthetic fun unionWithDefaults$default (Lmobi/giza/compose/nostr/DmRelayRouting;Ljava/util/List;Ljava/util/List;ILjava/lang/Object;)Ljava/util/List;
+}
+
+public final class mobi/giza/compose/nostr/DmRelayRouting$Targets {
+	public fun <init> (Ljava/util/List;Z)V
+	public final fun component1 ()Ljava/util/List;
+	public final fun component2 ()Z
+	public final fun copy (Ljava/util/List;Z)Lmobi/giza/compose/nostr/DmRelayRouting$Targets;
+	public static synthetic fun copy$default (Lmobi/giza/compose/nostr/DmRelayRouting$Targets;Ljava/util/List;ZILjava/lang/Object;)Lmobi/giza/compose/nostr/DmRelayRouting$Targets;
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getInboxKnown ()Z
+	public final fun getRelays ()Ljava/util/List;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
 }
 
 public final class mobi/giza/compose/nostr/FailedBroadcastRetryTracker {
@@ -16032,6 +16048,13 @@ public final class mobi/giza/compose/nostr/InboxDiscovery {
 	public static synthetic fun relaysToAsk$default (Lmobi/giza/compose/nostr/InboxDiscovery;Ljava/util/Collection;ILjava/lang/Object;)Ljava/util/List;
 	public final fun requests (Ljava/util/Collection;Ljava/util/Collection;Ljava/lang/String;Lkotlin/time/Instant;)Ljava/util/List;
 	public static synthetic fun requests$default (Lmobi/giza/compose/nostr/InboxDiscovery;Ljava/util/Collection;Ljava/util/Collection;Ljava/lang/String;Lkotlin/time/Instant;ILjava/lang/Object;)Ljava/util/List;
+}
+
+public final class mobi/giza/compose/nostr/InboxRedelivery {
+	public static final field INSTANCE Lmobi/giza/compose/nostr/InboxRedelivery;
+	public final fun getWINDOW-UwyO8pc ()J
+	public final fun redeliver (Lmobi/giza/compose/database/GizaDatabase;Ljava/lang/String;Lkotlin/time/Instant;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public static synthetic fun redeliver$default (Lmobi/giza/compose/nostr/InboxRedelivery;Lmobi/giza/compose/database/GizaDatabase;Ljava/lang/String;Lkotlin/time/Instant;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 }
 
 public final class mobi/giza/compose/nostr/KeyPackageByIdSync {

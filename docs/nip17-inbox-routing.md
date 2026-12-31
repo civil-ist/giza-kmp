@@ -173,6 +173,16 @@ Pinned in `InboxDiscoveryJvmTest`. The device check is still to do.
 
 **Exit:** the Phase 0 test passes with no shared default relay.
 
+**Done:** `DmRelayRouting.targetsFor` (relays plus `inboxKnown`), used by
+`persistAndBroadcastGiftWrap`, `DmRelayWrapPublisher.dmRelaysOf`, `MarmotOutboundDao` and
+`sendAgain`. `InboxRedelivery` runs when a peer's 10050 is stored (`NostrDao`). It queues every
+wrap sent to them within seven days, unexpired and unrevoked, to the relays not yet tried, and
+links each new broadcast to its line. The Marmot member paths (`MarmotInboundManager`,
+`SiblingRoomMaterializer`) ask through `InboxDiscovery` too. "Inbox unknown" is derived when
+read, from the recipient having no verified list, not stored as a column. The status text moves
+to Phase 6, where it is shown. `InboxRoutingJvmTest` is green with no shared default;
+`InboxRedeliveryJvmTest` pins the rest.
+
 ### Phase 3: Announce our inbox where others look (1 PR)
 - **Publish our 10050 widely.** It goes to:
   - the default DM relays

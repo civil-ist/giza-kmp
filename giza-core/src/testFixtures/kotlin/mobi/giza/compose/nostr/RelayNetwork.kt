@@ -188,7 +188,8 @@ class RelayNetwork {
         return moved
     }
 
-    private suspend fun ingest(device: Device, event: Event, relay: String, level: Int) {
+    /** [event] handed to [device] as if [relay] had sent it: the real ingestion path. */
+    suspend fun ingest(device: Device, event: Event, relay: String, level: Int = 0) {
         val nostrEvent = NostrEvent.fromEvent(event) ?: return
         device.db.nostrDao().storeNostrEvent(
             nostrEvent = nostrEvent,
