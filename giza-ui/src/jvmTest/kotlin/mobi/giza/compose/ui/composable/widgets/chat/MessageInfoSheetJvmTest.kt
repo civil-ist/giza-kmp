@@ -4,6 +4,8 @@ import mobi.giza.compose.setHostedContent
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.onAllNodesWithText
@@ -99,6 +101,37 @@ class MessageInfoSheetJvmTest {
             onAllNodesWithText("Not sent").onFirst().assertExists()
             onNodeWithText("Send again").assertExists().performClick()
             assertEquals(1, sendAgainClicks)
+        }
+
+    /** docs/nip17-inbox-routing.md, Phase 6: a recipient whose inbox is unknown is told apart. */
+    @Test
+    fun `a recipient whose inbox was not found says so, and one whose was says nothing`() =
+        runDesktopComposeUiTest(width = 500, height = 900) {
+            val inboxUnknown = "We haven't found where they read messages. It goes there once we do."
+            val message = baseMessage(
+                requests = listOf(
+                    BroadcastNostrEventRequest(id = 1L, nostrEventId = aliceWrap, status = BroadcastStatus.PENDING, relayURL = "wss://relay.example.com"),
+                ),
+            )
+            var unknown by androidx.compose.runtime.mutableStateOf(setOf(alice))
+            setHostedContent {
+                GizaTheme {
+                    Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                        MessageInfoSheetContent(
+                            message = message,
+                            nameFor = { "Alice" },
+                            onSendAgain = {},
+                            recipientsWithoutInbox = unknown,
+                        )
+                    }
+                }
+            }
+            waitForIdle()
+            onNodeWithText(inboxUnknown).assertExists()
+
+            unknown = emptySet()
+            waitForIdle()
+            onNodeWithText(inboxUnknown).assertDoesNotExist()
         }
 
     /** docs/message-timestamps.md, Phase 4: somebody else's message, heard late, says when it arrived. */

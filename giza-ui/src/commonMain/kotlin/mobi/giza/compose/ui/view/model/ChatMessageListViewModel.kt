@@ -415,9 +415,26 @@ class ChatMessageListViewModel(
         openMessageActionsFor = chatMessageId
     }
 
+    /**
+     * The recipients of this NIP-17 room whose inbox this device has not found, read when a message's
+     * info is opened (docs/nip17-inbox-routing.md, Phase 6).
+     */
+    var recipientsWithoutInbox: Set<HexKey> by mutableStateOf(emptySet())
+        private set
+
     fun openDeliveryInfo(chatMessageId: Long?) {
         deliveryInfoFor = chatMessageId
         openMessageActionsFor = null
+        if (chatMessageId != null && localChatRoom.chatRoom.mlsGroupState == null) {
+            viewModelScope.launch(Dispatchers.IO) {
+                val members = localChatRoom.localParticipants.map { it.participant.participantPublicKey }
+                    .filter { !it.equals(localChatRoom.chatRoom.userPublicKey, ignoreCase = true) }
+                val unknown = runCatching { chatRepository.peersWithoutInbox(members) }
+                    .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it else logger.w(throwable = it) { "Couldn't read the members' inboxes" } }
+                    .getOrDefault(emptySet())
+                withContext(Dispatchers.Main) { recipientsWithoutInbox = unknown }
+            }
+        }
     }
 
     /**

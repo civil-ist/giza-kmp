@@ -945,6 +945,9 @@ class DatabaseChatRepository(
             publicKey,
         )
 
+    override suspend fun peersWithoutInbox(publicKeys: List<HexKey>): Set<HexKey> =
+        publicKeys.filterTo(HashSet()) { !DmRelayRouting.targetsFor(database, it).inboxKnown }
+
     override suspend fun peersNeedingInboxLookup(publicKeys: List<HexKey>): List<HexKey> =
         publicKeys.filter { publicKey ->
             mobi.giza.compose.nostr.InboxDiscovery.needsLookup(

@@ -940,6 +940,8 @@
     <string name="anyone_on_nostr_will_be_able_to_write_to_the_group">Anyone on nostr will be able to write to the group, and every admin will be able to read what it is sent.</string>
     <string name="the_group_signs_where_it_receives_messages">The group signs where it receives messages, so it takes a quorum. Nothing is opened until it has.</string>
     <string name="message_relays">Message relays</string>
+    <string name="member_inbox_unknown">We haven't found where %1$s reads messages. They may not get yours yet.</string>
+    <string name="recipient_inbox_unknown">We haven't found where they read messages. It goes there once we do.</string>
     <string name="one_wss_address_per_line">One wss:// address per line</string>
     <string name="every_relay_has_to_be_a_public_wss_address">Every relay has to be a public wss:// address</string>
     <string name="senders_apps_deliver_to_these_relays">Senders' apps deliver to these relays. Choose ones that turn away spam: they are the group's first line against being flooded.</string>

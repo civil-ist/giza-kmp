@@ -165,6 +165,12 @@ sealed interface ChatRoomDetailUIState {
          * when stepping down is open. docs/member-row-actions.md, D1 and D2.
          */
         val memberActions: Map<HexKey, List<MemberActionOption>> = emptyMap(),
+        /**
+         * Members of a NIP-17 room whose inbox this device has not found, so what is sent to them
+         * may not reach them yet (docs/nip17-inbox-routing.md, Phase 6). Empty for a keyed room,
+         * whose messages go to the room's relays.
+         */
+        val membersWithoutInbox: Set<HexKey> = emptySet(),
         /** How **Leave group** goes when this device is an admin; null when it is not. */
         val adminLeave: AdminLeave? = null,
         /** Where a keyed room stands on needing the group's signature; null for any other room. */

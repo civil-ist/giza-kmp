@@ -312,6 +312,7 @@ fun ChatTranscript(
                                 isNotesToSelf = viewModel.localChatRoom.isNotesToSelf,
                                 message = shown,
                                 nameFor = { viewModel.nameFor(it) },
+                                recipientsWithoutInbox = viewModel.recipientsWithoutInbox,
                                 onSendAgain = {
                                     viewModel.sendAgain(shownId) { result ->
                                         val notice = result.fold(
