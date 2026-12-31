@@ -68,6 +68,11 @@ class ProfilePreviewViewModelJvmTest {
             if (refuse) throw IllegalStateException("the queue is closed")
             effects += "neg:" + negentropySynchronizeRequests.map { it.purpose }.distinct().joinToString()
         }
+
+        override suspend fun queueSynchronizeNostrEventIfAbsent(synchronizeNostrEventRequests: List<SynchronizeNostrEventRequest>) {
+            if (refuse) throw IllegalStateException("the queue is closed")
+            effects += "req:" + synchronizeNostrEventRequests.map { it.purpose }.distinct().joinToString()
+        }
     }
 
     /** The key package the device holds for the peer, and the room it already has with them. */
@@ -80,8 +85,9 @@ class ProfilePreviewViewModelJvmTest {
     }
 
     private val profileAsk = "req:${DirectMessagePeerSync.PROFILE_PURPOSE}"
-    private val chatAsk = "neg:${DirectMessagePeerSync.PURPOSE}"
-    private val bothAsks = listOf(profileAsk, chatAsk)
+    /** Opening a chat asks the DM relays, and for the peer's inbox wherever it is (docs/nip17-inbox-routing.md). */
+    private val chatAsks = listOf("neg:${DirectMessagePeerSync.PURPOSE}", "req:${mobi.giza.compose.nostr.InboxDiscovery.PURPOSE}")
+    private val bothAsks = listOf(profileAsk) + chatAsks
 
     @BeforeTest
     fun setUp() {
@@ -110,7 +116,7 @@ class ProfilePreviewViewModelJvmTest {
         val viewModel = viewModel(recorder)
 
         viewModel.initiate()
-        await { recorder.effects.size == 2 }
+        await { recorder.effects.size == bothAsks.size }
 
         assertEquals(bothAsks, recorder.effects)
         assertEquals(ProfilePreviewUIState.Loading, viewModel.profilePreviewUIState)
@@ -127,7 +133,7 @@ class ProfilePreviewViewModelJvmTest {
         val viewModel = viewModel(recorder)
 
         viewModel.initiate()
-        await { recorder.effects.size == 2 }
+        await { recorder.effects.size == bothAsks.size }
         delay(50)
 
         assertEquals(ProfilePreviewUIState.Loading, viewModel.profilePreviewUIState)
@@ -143,7 +149,7 @@ class ProfilePreviewViewModelJvmTest {
         await { viewModel.profilePreviewUIState is ProfilePreviewUIState.Loaded }
 
         assertEquals(loaded(Readiness.Checking), viewModel.profilePreviewUIState)
-        await { recorder.effects.size == 2 }
+        await { recorder.effects.size == bothAsks.size }
         assertEquals(bothAsks, recorder.effects)
     }
 
@@ -169,7 +175,7 @@ class ProfilePreviewViewModelJvmTest {
 
         viewModel.retry()
         assertEquals(ProfilePreviewUIState.Loading, viewModel.profilePreviewUIState)
-        await { recorder.effects.size == 4 }
+        await { recorder.effects.size == 2 * bothAsks.size }
         assertEquals(bothAsks + bothAsks, recorder.effects)
 
         // And the clock was restarted with it.
@@ -271,8 +277,8 @@ class ProfilePreviewViewModelJvmTest {
 
         viewModel.retry()
         assertEquals(loaded(Readiness.Checking), viewModel.profilePreviewUIState)
-        await { recorder.effects.size == 3 }
-        assertEquals(bothAsks + chatAsk, recorder.effects)
+        await { recorder.effects.size == bothAsks.size + chatAsks.size }
+        assertEquals(bothAsks + chatAsks, recorder.effects)
 
         await { viewModel.profilePreviewUIState == loaded(Readiness.NotYetOnGiza) }
     }
