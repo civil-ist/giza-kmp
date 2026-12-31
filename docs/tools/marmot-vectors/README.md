@@ -86,9 +86,8 @@ never what it resolves to.
 
 | | Vectors |
 | --- | --- |
-| Pass (14) | `conversation`, `three-client-message-exchange`, `current-profile-required-set`, `invite-member`, `invite-publish-fail`, `drop-queued`, `queue-faults`, `delayed-past-epoch-app-message`, `latecomer-forward-secrecy`, `leaver-removal-secrecy`, `multigroup-isolation`, `partition-clear-leave`, `concurrent-invite-fork-recovery`, `membership-fork-recovery-incident` |
-| Diverge (2) | `publish-fail`: Giza's founding Add installs at once (`PublishBeforeApplyJvmTest`). MDK rolls a founding no relay took back to the creator alone, at epoch 0. |
-| | `readd-after-eviction`: a removed member who is invited back never rejoins. Its old room row stays, with `leftGroupAt` set, and the Welcome path ignores any room the device already holds (`NostrDao`, "Chat Room already exists"). |
+| Pass (15) | `conversation`, `three-client-message-exchange`, `current-profile-required-set`, `invite-member`, `invite-publish-fail`, `drop-queued`, `queue-faults`, `delayed-past-epoch-app-message`, `latecomer-forward-secrecy`, `leaver-removal-secrecy`, `multigroup-isolation`, `partition-clear-leave`, `concurrent-invite-fork-recovery`, `membership-fork-recovery-incident`, `readd-after-eviction` |
+| Diverge (1) | `publish-fail`: Giza's founding Add installs at once (`PublishBeforeApplyJvmTest`). MDK rolls a founding no relay took back to the creator alone, at epoch 0. |
 | Refused (25) | **Rename (11):** Giza has no operation that renames a group (`update_group_data` / `update_group_profile`). It reads a rename another client makes, but cannot make one. |
 | | **Account devices (8):** `set_account_devices_support` and the `0x800d` steps need a client whose supported components can change, and Giza's are fixed per build. |
 | | **Witness scores (3):** marmot-kmp's `ConvergenceResolution` gives the decisive rule (its wire names are MDK's) and the canonical epoch, so `convergence_decision` is compared on those. It does not expose `witness_quorum_met` or app-witness scores. |

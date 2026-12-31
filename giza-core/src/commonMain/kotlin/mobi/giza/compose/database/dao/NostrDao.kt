@@ -1246,15 +1246,47 @@ abstract class NostrDao(
                                             inviteePublicKey = activeKeyPair.pubKey.toHex(),
                                             inviterPublicKey = decryptedGiftWrapPayload.publicKey,
                                         )
-                                    // A room this device holds already ignores a welcome.
-                                    } else if (localChatRoom == null && !confederationsId) {
+                                    // A room this device is still in ignores a welcome; one it
+                                    // was removed from or left is joined again -- see below.
+                                    } else if ((localChatRoom == null || localChatRoom.chatRoom.leftGroupAt != null) && !confederationsId) {
                                         logger.d("processWelcome: welcomeBytes=${welcomeBytes.size}B profile=${if (group.currentGroupState() != null) "current" else "legacy"} epoch=${group.epoch}")
 
+                                        // Removed by a commit or left by a SelfRemove, this
+                                        // profile keeps the room's row -- its history, its id --
+                                        // with `leftGroupAt` set and nothing it can decrypt
+                                        // with. A Welcome since is a fresh membership at the
+                                        // Welcome's epoch: the row comes back to life under the
+                                        // joined state, and what the engine still holds of the
+                                        // ended one goes first, so the joined state is the only
+                                        // one loaded. The Welcome itself was validated above
+                                        // exactly as a first join's is.
+                                        val rejoinedRoom = localChatRoom?.chatRoom
+                                        if (rejoinedRoom != null) {
+                                            logger.i("Rejoining ${nostrGroupId.take(12)} at epoch ${group.epoch}: a Welcome arrived after this profile left it")
+                                            database.marmotEngine.forgetEndedMembership(
+                                                (database.marmotRoutingDao().findByChatRoomId(nostrGroupId).map { it.routingId } + routingId).distinct()
+                                            )
+                                            database.marmotRetainedEpochSecretDao().deleteForChatRoomId(nostrGroupId)
+                                            database.marmotSenderRatchetDao().deleteForChatRoomId(nostrGroupId)
+                                            database.participantDao().delete(
+                                                database.participantDao().findParticipantsByChatRoomId(nostrGroupId)
+                                            )
+                                        }
 
-                                        // TODO: Save the chat room We can now s
                                         val userPublicKey = activeKeyPair.pubKey.toHex()
                                         database.chatRoomDao().upsert(
-                                            ChatRoom(
+                                            rejoinedRoom?.copy(
+                                                subject = group.roomName()?.let(MarmotGroupName::bare),
+                                                description = group.roomDescription(),
+                                                initialGiftWrapPayloadId = decryptedGiftWrapPayload.id,
+                                                // As for a first join: the group's clock on when
+                                                // this membership began. What was said while this
+                                                // profile was out is not ours to read.
+                                                joinedGroupAt = decryptedGiftWrapPayload.createdAt,
+                                                leftGroupAt = null,
+                                                mlsGroupState = group.saveState().encodeTls().toHex(),
+                                                updatedAt = Clock.System.now(),
+                                            ) ?: ChatRoom(
                                                 id = nostrGroupId,
                                                 userPublicKey = userPublicKey,
                                                 // Bare, as a room this device makes is, whoever

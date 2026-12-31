@@ -38,7 +38,11 @@ internal class GizaScenarioRunner(private val vector: ScenarioVector) {
     private fun roomOrNull() = rooms[group]
     private fun room() = rooms[group] ?: throw ScenarioStepFailure("group $group has not been created")
 
-    suspend fun run(): ScenarioTrace {
+    /**
+     * Plays the vector. [inspect], when given, sees the clients after the last step and before
+     * they close, for a test that asks about the app's own rows as well as the trace.
+     */
+    suspend fun run(inspect: (suspend (Map<String, GizaScenarioClient>) -> Unit)? = null): ScenarioTrace {
         try {
             vector.clients.forEach { label ->
                 clients[label] = GizaScenarioClient(label, bus) { key -> byKey[key] ?: key.take(8) }
@@ -57,6 +61,7 @@ internal class GizaScenarioRunner(private val vector: ScenarioVector) {
                     return trace
                 }
             }
+            inspect?.invoke(clients)
             return trace
         } finally {
             clients.values.forEach { runCatching { it.close() } }

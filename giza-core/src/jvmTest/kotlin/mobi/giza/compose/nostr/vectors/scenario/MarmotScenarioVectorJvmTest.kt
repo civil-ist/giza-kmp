@@ -95,15 +95,13 @@ class MarmotScenarioVectorJvmTest(private val file: String) {
             "multigroup-isolation.v1.json" to Status.PASSES,
             "partition-clear-leave.v1.json" to Status.PASSES,
             "queue-faults.v1.json" to Status.PASSES,
+            "readd-after-eviction.v1.json" to Status.PASSES,
             "three-client-message-exchange.v1.json" to Status.PASSES,
 
             // Diverge: Giza does something else, on purpose or not. The README says which.
             // The founding Add installs at once (PublishBeforeApplyJvmTest); MDK rolls a founding
             // no relay took back to the creator alone at epoch 0.
             "publish-fail.v1.json" to Status.DIVERGES("observation was [alice, 1, 2, publish-fail"),
-            // A member removed and invited again keeps its old room row, and the Welcome path
-            // ignores a room the device already holds (NostrDao, "Chat Room already exists").
-            "readd-after-eviction.v1.json" to Status.DIVERGES("carol is not in room"),
 
             // Refused before the first step.
             "admin-handover.v1.json" to Status.REFUSED(RENAME),
