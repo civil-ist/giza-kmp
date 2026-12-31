@@ -1,8 +1,32 @@
 # Running MDK's eight account-devices vectors
 
-Status: in progress. Background: Giza and MDK share the account-devices data model (`0x800d`, `0x800e`,
-`0x800f`) and receiver rules, since marmot-kmp mirrors MDK's classifier. What blocks the vectors is the adapter, a
-global supported-component list, and a missing remove-own-device operation.
+Status: done. Background: Giza and MDK share the account-devices data model (`0x800d`, `0x800e`, `0x800f`) and
+receiver rules, since marmot-kmp mirrors MDK's classifier. What blocked the vectors was the adapter, a global
+supported-component list, and a missing remove-own-device operation.
+
+## Outcome
+
+Seven of the eight pass. `account-devices-own-device-removal-loses-to-admin-remove` diverges on a report only: the
+admin's removal wins, as in MDK, but alice-phone reports no decisive rule. The losing commit removes alice-phone's own
+leaf, and marmot-kmp builds no candidate branch for a commit that removes the local member, so only one branch is
+ranked. Closing that is a marmot-kmp change. Every vector that passed before still passes, with clients that start
+without `0x800d` and a shared virtual clock.
+
+Where the build departed from the plan below:
+
+- **Phase 1.** `MarmotManager` still gets marmot-kmp's default list, so a device-group engine keeps advertising
+  `0x8014` on leaves it refreshes. That change alters what device-group KeyPackages carry, so it gets its own check.
+- **Phase 2.**
+  - A founding Add over the leaf limit fails closed, with the typed `AccountDeviceLimitException`, instead of quietly
+    not requiring `0x800d`. That matches MDK and the existing tests.
+  - The new exceptions subclass the types they replace (`IllegalStateException`, `IllegalArgumentException`), so
+    callers that caught the old types still catch them.
+  - The UI shows the exception's message, so no catalogue string was added.
+- **Phases 3–4** landed as one commit. The adapter also needed MDK's `welcome` acknowledgement selection, and the
+  creator's leaf minted with the creator's own components.
+- **Phase 5.** The scenario clock is shared by every vector, not only `advance_time` ones. Nothing else moved.
+- Merging #243 and #244 made `route-equivalence` runnable. It diverges on a convergence report after a restart, and
+  is pinned that way without investigation.
 
 ## Goal
 
