@@ -114,4 +114,13 @@ class InboxDiscoveryJvmTest {
         assertTrue(hop.all { it.level == 1 })
         assertEquals(listOf(DmRelayListEvent.KIND), hop.single().synchronizationFilters.single().kinds?.toList())
     }
+
+    @Test
+    fun `peers without an inbox are those with no verified list held`() = runBlocking {
+        val list = bob.announceInbox(listOf(r2), on = emptyList())
+        assertEquals(setOf(bob.publicKey), alice.chat.peersWithoutInbox(listOf(bob.publicKey)))
+
+        alice.db.nostrEventDao().upsert(assertNotNull(NostrEvent.fromEvent(list)))
+        assertEquals(emptySet(), alice.chat.peersWithoutInbox(listOf(bob.publicKey)))
+    }
 }

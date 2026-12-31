@@ -34,6 +34,7 @@ import mobi.giza.compose.resources.message_not_sent
 import mobi.giza.compose.resources.message_sending
 import mobi.giza.compose.resources.message_sent
 import mobi.giza.compose.resources.recipient_cited_it
+import mobi.giza.compose.resources.recipient_inbox_unknown
 import mobi.giza.compose.resources.recipient_reacted
 import mobi.giza.compose.resources.recipient_sent_receipt
 import mobi.giza.compose.resources.recipient_received_nearby
@@ -63,9 +64,17 @@ fun MessageInfoSheet(
     onSendAgain: () -> Unit,
     onDismiss: () -> Unit,
     isNotesToSelf: Boolean = false,
+    /** Recipients whose inbox this device has not found (docs/nip17-inbox-routing.md, Phase 6). */
+    recipientsWithoutInbox: Set<HexKey> = emptySet(),
 ) {
     ModalBottomSheet(onDismiss = onDismiss) {
-        MessageInfoSheetContent(message = message, nameFor = nameFor, onSendAgain = onSendAgain, isNotesToSelf = isNotesToSelf)
+        MessageInfoSheetContent(
+            message = message,
+            nameFor = nameFor,
+            onSendAgain = onSendAgain,
+            isNotesToSelf = isNotesToSelf,
+            recipientsWithoutInbox = recipientsWithoutInbox,
+        )
     }
 }
 
@@ -76,6 +85,7 @@ internal fun MessageInfoSheetContent(
     nameFor: (HexKey) -> String,
     onSendAgain: () -> Unit,
     isNotesToSelf: Boolean = false,
+    recipientsWithoutInbox: Set<HexKey> = emptySet(),
 ) {
     val status = message.deliveryStatus
     val line = message.chatMessage
@@ -123,7 +133,19 @@ internal fun MessageInfoSheetContent(
             legs.forEach { (recipient, leg) ->
                 ListItem(
                     headlineContent = { Text(nameFor(recipient.recipientPublicKey)) },
-                    supportingContent = { Text(legText(leg, recipient.confirmedByKind)) },
+                    supportingContent = {
+                        Column {
+                            Text(legText(leg, recipient.confirmedByKind))
+                            // Sent to the default DM relays alone, and on to their inbox once found.
+                            if (recipient.recipientPublicKey in recipientsWithoutInbox) {
+                                Text(
+                                    stringResource(Res.string.recipient_inbox_unknown),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    },
                     trailingContent = { DeliveryStatusIcon(leg.asStatus()) },
                     colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surface),
                 )

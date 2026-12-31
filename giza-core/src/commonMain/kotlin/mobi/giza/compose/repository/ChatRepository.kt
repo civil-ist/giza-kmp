@@ -354,6 +354,13 @@ interface ChatRepository {
     suspend fun getRetiredInboxRelays(publicKey: HexKey): List<NormalizedRelayUrl> = emptyList()
 
     /**
+     * Which of [publicKeys] have no inbox (kind 10050) this device could find: a wrap for them
+     * goes to the default DM relays alone, and on to their inbox once it is found
+     * (docs/nip17-inbox-routing.md, Phase 6). Empty by default.
+     */
+    suspend fun peersWithoutInbox(publicKeys: List<HexKey>): Set<HexKey> = emptySet()
+
+    /**
      * Which of [publicKeys] need their inbox (kind 10050) asked for: none is held, or the one held
      * is stale (`InboxDiscovery.needsLookup`). Empty by default, for a repository that keeps none.
      */

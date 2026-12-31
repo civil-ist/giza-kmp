@@ -220,6 +220,18 @@ class ChatRoomDetailViewModel(
                     memberActions = runCatching { chatRepository.memberActionOptions(localChatRoom) }
                         .onFailure { if (it is CancellationException) throw it else logger.w(throwable = it) { "Couldn't read $chatRoomId's member actions" } }
                         .getOrElse { emptyMap() },
+                    membersWithoutInbox = if (localChatRoom.chatRoom.mlsGroupState == null) {
+                        runCatching {
+                            chatRepository.peersWithoutInbox(
+                                localChatRoom.localParticipants.map { it.participant.participantPublicKey }
+                                    .filter { !it.equals(localChatRoom.chatRoom.userPublicKey, ignoreCase = true) }
+                            )
+                        }
+                            .onFailure { if (it is CancellationException) throw it else logger.w(throwable = it) { "Couldn't read $chatRoomId's members' inboxes" } }
+                            .getOrDefault(emptySet())
+                    } else {
+                        emptySet()
+                    },
                     adminLeave = group?.takeIf { roomIsOpen }?.let { AdminGovernance.adminLeave(it, me) },
                     governance = runCatching { chatRepository.governanceStatus(chatRoomId) }
                         .onFailure { if (it is CancellationException) throw it }

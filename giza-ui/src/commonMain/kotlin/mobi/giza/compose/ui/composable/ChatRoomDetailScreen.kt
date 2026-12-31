@@ -184,6 +184,7 @@ import mobi.giza.compose.resources.leave_group_explainer
 import mobi.giza.compose.resources.let_anyone_on_nostr_write_to_the_group_privately
 import mobi.giza.compose.resources.member_of_confederation
 import mobi.giza.compose.resources.member_removal_requested
+import mobi.giza.compose.resources.member_inbox_unknown
 import mobi.giza.compose.resources.members_count
 import mobi.giza.compose.resources.multi_device_enable_action
 import mobi.giza.compose.resources.multi_device_enable_confirm_body
@@ -1962,6 +1963,17 @@ private fun LazyListScope.membersSection(
                                 text = about,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        // docs/nip17-inbox-routing.md, Phase 6.
+                        if (memberPublicKey in uiState.membersWithoutInbox) {
+                            Text(
+                                text = stringResource(
+                                    Res.string.member_inbox_unknown,
+                                    localParticipant.profile?.humanReadableNameOrPubkey() ?: memberPublicKey.take(8),
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
                             )
                         }
                     }

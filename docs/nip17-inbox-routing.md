@@ -261,6 +261,14 @@ wraps for us landing on relays we don't read.
 
 **Exit:** the PR Reviews room shows each member's inbox state on the moto g.
 
+**Done:** `ChatRepository.peersWithoutInbox`. In a NIP-17 room, the room-info member row says
+"We haven't found where %1$s reads messages. They may not get yours yet." Each recipient row in
+the message info sheet says "We haven't found where they read messages. It goes there once we
+do." This is Phase 2's "finding their inbox" status, shown where delivery is already explained.
+Keyed rooms show neither, because their messages go to the room's relays. Pinned in
+`MessageInfoSheetJvmTest` and `InboxDiscoveryJvmTest`. The sheet doesn't yet mark which relay
+rows were a recipient's inbox. The device check is still to do.
+
 ## Order and size
 
 | Phase | Depends on | PRs | Risk |
