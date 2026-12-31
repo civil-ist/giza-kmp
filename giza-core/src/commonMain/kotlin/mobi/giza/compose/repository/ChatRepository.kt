@@ -347,6 +347,13 @@ interface ChatRepository {
     suspend fun getChatMessageRelayForPublicKey(publicKey: HexKey): DmRelayListEvent?
 
     /**
+     * Relays our inbox ([publicKey]'s kind 10050) dropped within `RetiredInbox.GRACE`, which peers
+     * holding the older list still write to. Read beside [getDmRelaysForPublicKey], never sent to
+     * (docs/nip17-inbox-routing.md, Phase 5). None by default, for a repository that keeps none.
+     */
+    suspend fun getRetiredInboxRelays(publicKey: HexKey): List<NormalizedRelayUrl> = emptyList()
+
+    /**
      * Which of [publicKeys] need their inbox (kind 10050) asked for: none is held, or the one held
      * is stale (`InboxDiscovery.needsLookup`). Empty by default, for a repository that keeps none.
      */

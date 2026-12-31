@@ -7776,6 +7776,7 @@ public final class mobi/giza/compose/database/repository/DatabaseChatRepository 
 	public fun getMarmotKeyPackageForPublicKey (Ljava/lang/String;Lmobi/giza/compose/nostr/MarmotProfile;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun getOrCreateChatRoom (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun getPublicKeysWithMarmotKeyPackage (Lmobi/giza/compose/nostr/MarmotProfile;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun getRetiredInboxRelays (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun governanceStatus (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun groupDmRow (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun groupKeyState (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -16452,6 +16453,13 @@ public final class mobi/giza/compose/nostr/Relays {
 	public final fun getYabu ()Lcom/vitorpamplona/quartz/nip01Core/relay/normalizer/NormalizedRelayUrl;
 }
 
+public final class mobi/giza/compose/nostr/RetiredInbox {
+	public static final field INSTANCE Lmobi/giza/compose/nostr/RetiredInbox;
+	public final fun getGRACE-UwyO8pc ()J
+	public final fun relays (Ljava/util/List;Ljava/lang/String;Lkotlin/time/Instant;)Ljava/util/List;
+	public static synthetic fun relays$default (Lmobi/giza/compose/nostr/RetiredInbox;Ljava/util/List;Ljava/lang/String;Lkotlin/time/Instant;ILjava/lang/Object;)Ljava/util/List;
+}
+
 public final class mobi/giza/compose/nostr/RetiredKinds {
 	public static final field INSTANCE Lmobi/giza/compose/nostr/RetiredKinds;
 	public static final field TRANSACTION_PROPOSAL I
@@ -19399,6 +19407,7 @@ public abstract interface class mobi/giza/compose/repository/ChatRepository {
 	public abstract fun getOrCreateChatRoom (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun getPublicKeysWithMarmotKeyPackage (Lmobi/giza/compose/nostr/MarmotProfile;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun getPublicKeysWithMarmotKeyPackage$default (Lmobi/giza/compose/repository/ChatRepository;Lmobi/giza/compose/nostr/MarmotProfile;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+	public fun getRetiredInboxRelays (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun governanceStatus (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun groupDmRow (Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun groupKeyState (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -19502,6 +19511,7 @@ public final class mobi/giza/compose/repository/ChatRepository$DefaultImpls {
 	public static synthetic fun getMarmotKeyPackageForPublicKey$default (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;Lmobi/giza/compose/nostr/MarmotProfile;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
 	public static fun getPublicKeysWithMarmotKeyPackage (Lmobi/giza/compose/repository/ChatRepository;Lmobi/giza/compose/nostr/MarmotProfile;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun getPublicKeysWithMarmotKeyPackage$default (Lmobi/giza/compose/repository/ChatRepository;Lmobi/giza/compose/nostr/MarmotProfile;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;
+	public static fun getRetiredInboxRelays (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static fun groupDmRow (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static fun groupRelayLists (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static fun groupSignedEvents (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;ILkotlin/coroutines/Continuation;)Ljava/lang/Object;
