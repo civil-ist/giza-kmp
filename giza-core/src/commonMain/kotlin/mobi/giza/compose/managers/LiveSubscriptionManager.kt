@@ -41,6 +41,7 @@ import mobi.giza.compose.network.relays.isRelayBackPressure
 import mobi.giza.compose.network.sockets.NostrIncomingMessage
 import mobi.giza.compose.network.sockets.endsLiveSubscription
 import mobi.giza.compose.nostr.DmRelayRouting
+import mobi.giza.compose.nostr.InboxDiscovery
 import mobi.giza.compose.nostr.MemberProfileSync
 import mobi.giza.compose.nostr.Nip17Filters
 import mobi.giza.compose.nostr.Relays
@@ -188,6 +189,9 @@ class LiveSubscriptionManager(
          * would be re-sent several times per join.
          */
         private val GROUP_CHANGE_DEBOUNCE = 500.milliseconds
+
+        /** Room relay hints asked alongside the defaults and indexers when looking for members' inboxes. */
+        private const val MAX_INBOX_HINT_RELAYS = 5
 
         private val INITIAL_AUTH_REQUIRED_REOPEN_DELAY = 500.milliseconds
 
@@ -368,6 +372,8 @@ class LiveSubscriptionManager(
     private class ForegroundSyncState {
         val mutex = Mutex()
         val askedProfileKeys = mutableSetOf<HexKey>()
+        /** Members whose inbox this foreground session has already looked at ([followMemberInboxes]). */
+        val askedInboxKeys = mutableSetOf<HexKey>()
         val inFlightProfileKeys = mutableSetOf<HexKey>()
         val caughtUpGiftWrapRelays = mutableSetOf<String>()
         val inFlightGiftWrapRelays = mutableSetOf<String>()
@@ -411,6 +417,8 @@ class LiveSubscriptionManager(
                 syncState = syncState,
             )
         }
+
+        launch { followMemberInboxes(publicKey = publicKey, syncState = syncState) }
 
         launch { followPeerSignals(publicKey = publicKey, keyPair = keyPair) }
 
@@ -888,6 +896,52 @@ class LiveSubscriptionManager(
                     scope = this@coroutineScope,
                     syncState = syncState,
                 )
+            }
+    }
+
+    /**
+     * Asks for the inbox (kind 10050) of every member of every room this account is in, where
+     * none is held or the one held is stale -- wherever they announced it ([InboxDiscovery]).
+     *
+     * Not tied to the member's name: [followUnresolvedMemberProfiles] asks only for people this
+     * device cannot name, and a named member with no inbox is the common case it misses. Each
+     * member is looked at once per foreground session; [InboxDiscovery]'s day-bucketed ids make
+     * the requests themselves idempotent (docs/nip17-inbox-routing.md, Phase 1).
+     */
+    @OptIn(FlowPreview::class)
+    private suspend fun followMemberInboxes(
+        publicKey: HexKey,
+        syncState: ForegroundSyncState,
+    ) {
+        val self = publicKey.lowercase()
+        chatRepository.observeChatRoomSummaryListByPublicKey(publicKey)
+            .map { rooms ->
+                val members = rooms.flatMap { it.localParticipants }.map { it.participant }
+                    .filter { !it.participantPublicKey.equals(self, ignoreCase = true) }
+                members.map { it.participantPublicKey.lowercase() }.distinct().sorted() to
+                    members.mapNotNull { it.relayHint }.distinct().sorted().take(MAX_INBOX_HINT_RELAYS)
+            }
+            .distinctUntilChanged()
+            .debounce(GROUP_CHANGE_DEBOUNCE)
+            .collect { (members, hints) ->
+                val unseen = syncState.mutex.withLock {
+                    members.filter { syncState.askedInboxKeys.add(it) }
+                }
+                if (unseen.isEmpty()) return@collect
+                try {
+                    val needed = chatRepository.peersNeedingInboxLookup(unseen)
+                    if (needed.isEmpty()) return@collect
+                    logger.i("Asking for the inbox of ${needed.size} member(s)")
+                    nostrRepository.queueSynchronizeNostrEventIfAbsent(
+                        InboxDiscovery.requests(needed, hints = hints, ownerPublicKey = publicKey)
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    // Looked at again next foreground: the session's set is what is forgotten.
+                    syncState.mutex.withLock { syncState.askedInboxKeys.removeAll(unseen.toSet()) }
+                    logger.w(throwable = t) { "Could not queue inbox discovery for ${unseen.size} member(s)" }
+                }
             }
     }
 

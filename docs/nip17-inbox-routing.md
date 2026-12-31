@@ -138,6 +138,14 @@ One place decides where to look: `InboxDiscovery` in `giza-core/nostr/`.
 
 **Exit:** on the moto g, every PR Reviews member has a verified 10050 stored.
 
+**Done:** `InboxDiscovery` (`nostr/InboxDiscovery.kt`): REQs to the defaults, the indexers and
+hints, ids bucketed by day so repeats collapse, and `needsLookup` for missing or day-old lists.
+`DirectMessagePeerSync.queue` (chat screen and profile preview), the missing-list path in
+`NostrDao.queueMissingDmRelayListSync` (hinting the arrival relay and the room hint), the hop in
+`NostrDao.followOutboxForInbox` (a peer's 10002 at level 0), and
+`LiveSubscriptionManager.followMemberInboxes` over `ChatRepository.peersNeedingInboxLookup`.
+Pinned in `InboxDiscoveryJvmTest`. The device check is still to do.
+
 ### Phase 2: Deliver to the inbox once it is known (2 PRs)
 - **One routing function:** `DmRelayRouting.targetsFor(recipient)`, used by every wrap
   producer:

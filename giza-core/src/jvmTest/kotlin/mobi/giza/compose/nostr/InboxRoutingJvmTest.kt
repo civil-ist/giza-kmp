@@ -41,7 +41,7 @@ class InboxRoutingJvmTest {
 
     /** What the chat screen does on opening a conversation with [peer], then the message itself. */
     private suspend fun RelayNetwork.Device.startChatAndSend(peer: RelayNetwork.Device, text: String): LocalChatRoom {
-        nostr.queueNegentropySynchronizeRequest(DirectMessagePeerSync.requests(peer.publicKey))
+        DirectMessagePeerSync.queue(nostr, peer.publicKey)
         val room = assertNotNull(db.nostrNip17Dao().createNip17ChatRoom(publicKey, listOf(peer.publicKey)))
         chat.sendChatMessage(text = text, localChatRoom = room)
         return room

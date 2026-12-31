@@ -184,15 +184,14 @@ class ChatRoomMessagingViewModel(
     }
 
     /**
-     * Ask the DM relays for everything needed to start a chat with [chatRoomId] (a pubkey here):
-     * the peer's metadata, their MLS key package and their DM relay list. The filter and
+     * Ask for everything needed to start a chat with [chatRoomId] (a pubkey here): the peer's
+     * metadata, their MLS key package and their DM relay list, the last also wherever else they
+     * announced it (docs/nip17-inbox-routing.md, Phase 1). The filter and
      * the reasons behind it live in `DirectMessagePeerSync`, which the profile preview
      * queues too.
      */
     private suspend fun scheduleProfileAndKeyPackageSync() {
-        nostrRepository.queueNegentropySynchronizeRequest(
-            DirectMessagePeerSync.requests(chatRoomId)
-        )
+        DirectMessagePeerSync.queue(nostrRepository, chatRoomId)
     }
 
 

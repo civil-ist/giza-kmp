@@ -347,6 +347,12 @@ interface ChatRepository {
     suspend fun getChatMessageRelayForPublicKey(publicKey: HexKey): DmRelayListEvent?
 
     /**
+     * Which of [publicKeys] need their inbox (kind 10050) asked for: none is held, or the one held
+     * is stale (`InboxDiscovery.needsLookup`). Empty by default, for a repository that keeps none.
+     */
+    suspend fun peersNeedingInboxLookup(publicKeys: List<HexKey>): List<HexKey> = emptyList()
+
+    /**
      * Which of [publicKeys] this device holds a chat message relay list (kind 10050) for, re-emitted
      * as lists arrive. Empty by default, for a repository that keeps none.
      */

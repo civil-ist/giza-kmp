@@ -7737,6 +7737,7 @@ public final class mobi/giza/compose/database/repository/DatabaseChatRepository 
 	public fun observeUnreadCounts (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public fun observeUnsealedGiftWrapPayloads (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun parentsOf (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun peersNeedingInboxLookup (Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun pendingPromotion (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun promoteMember (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun proposeAsConfederation (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/lang/String;I[[Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -15681,6 +15682,7 @@ public final class mobi/giza/compose/nostr/DirectMessagePeerSync {
 	public final fun getKINDS ()[Ljava/lang/Integer;
 	public final fun profileRequests (Ljava/lang/String;[Ljava/lang/Integer;)Ljava/util/List;
 	public static synthetic fun profileRequests$default (Lmobi/giza/compose/nostr/DirectMessagePeerSync;Ljava/lang/String;[Ljava/lang/Integer;ILjava/lang/Object;)Ljava/util/List;
+	public final fun queue (Lmobi/giza/compose/repository/NostrRepository;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun requests (Ljava/lang/String;)Ljava/util/List;
 }
 
@@ -16014,6 +16016,22 @@ public final class mobi/giza/compose/nostr/ImageHeaders$Size {
 	public final fun getWidth ()I
 	public fun hashCode ()I
 	public fun toString ()Ljava/lang/String;
+}
+
+public final class mobi/giza/compose/nostr/InboxDiscovery {
+	public static final field INSTANCE Lmobi/giza/compose/nostr/InboxDiscovery;
+	public static final field MAX_AUTHORS_PER_REQUEST I
+	public static final field PURPOSE Ljava/lang/String;
+	public final fun getKINDS ()[Ljava/lang/Integer;
+	public final fun getSTALE_AFTER-UwyO8pc ()J
+	public final fun needsLookup (Ljava/util/List;Ljava/lang/String;Lkotlin/time/Instant;)Z
+	public static synthetic fun needsLookup$default (Lmobi/giza/compose/nostr/InboxDiscovery;Ljava/util/List;Ljava/lang/String;Lkotlin/time/Instant;ILjava/lang/Object;)Z
+	public final fun outboxRequests (Ljava/lang/String;[[Ljava/lang/String;Ljava/lang/String;Lkotlin/time/Instant;)Ljava/util/List;
+	public static synthetic fun outboxRequests$default (Lmobi/giza/compose/nostr/InboxDiscovery;Ljava/lang/String;[[Ljava/lang/String;Ljava/lang/String;Lkotlin/time/Instant;ILjava/lang/Object;)Ljava/util/List;
+	public final fun relaysToAsk (Ljava/util/Collection;)Ljava/util/List;
+	public static synthetic fun relaysToAsk$default (Lmobi/giza/compose/nostr/InboxDiscovery;Ljava/util/Collection;ILjava/lang/Object;)Ljava/util/List;
+	public final fun requests (Ljava/util/Collection;Ljava/util/Collection;Ljava/lang/String;Lkotlin/time/Instant;)Ljava/util/List;
+	public static synthetic fun requests$default (Lmobi/giza/compose/nostr/InboxDiscovery;Ljava/util/Collection;Ljava/util/Collection;Ljava/lang/String;Lkotlin/time/Instant;ILjava/lang/Object;)Ljava/util/List;
 }
 
 public final class mobi/giza/compose/nostr/KeyPackageByIdSync {
@@ -19277,6 +19295,7 @@ public abstract interface class mobi/giza/compose/repository/ChatRepository {
 	public fun observeUnreadCounts (Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public abstract fun observeUnsealedGiftWrapPayloads (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun parentsOf (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public fun peersNeedingInboxLookup (Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun pendingPromotion (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun promoteMember (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public fun proposeAsConfederation (Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/lang/String;I[[Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -19363,6 +19382,7 @@ public final class mobi/giza/compose/repository/ChatRepository$DefaultImpls {
 	public static fun observeThread (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public static fun observeThreadSummaries (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
 	public static fun observeUnreadCounts (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;)Lkotlinx/coroutines/flow/Flow;
+	public static fun peersNeedingInboxLookup (Lmobi/giza/compose/repository/ChatRepository;Ljava/util/List;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static fun proposeAsConfederation (Lmobi/giza/compose/repository/ChatRepository;Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/lang/String;I[[Ljava/lang/String;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static fun requestBlossomServerList (Lmobi/giza/compose/repository/ChatRepository;Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static synthetic fun rotationPreview$default (Lmobi/giza/compose/repository/ChatRepository;Lmobi/giza/compose/database/model/intermdiate/LocalChatRoom;Ljava/lang/String;Lkotlin/coroutines/Continuation;ILjava/lang/Object;)Ljava/lang/Object;

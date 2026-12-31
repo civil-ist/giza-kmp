@@ -939,6 +939,14 @@ class DatabaseChatRepository(
             .map { found -> found.flatMapTo(HashSet()) { asked[it.lowercase()].orEmpty() } }
     }
 
+    override suspend fun peersNeedingInboxLookup(publicKeys: List<HexKey>): List<HexKey> =
+        publicKeys.filter { publicKey ->
+            mobi.giza.compose.nostr.InboxDiscovery.needsLookup(
+                database.nostrEventDao().getNostrEventsByPublicKeyAndKind(publicKey.lowercase(), DmRelayListEvent.KIND),
+                publicKey,
+            )
+        }
+
     override suspend fun getChatMessageRelayForPublicKey(publicKey: HexKey): DmRelayListEvent? {
         val candidates = database.nostrEventDao().getNostrEventsByPublicKeyAndKind(
             publicKey = publicKey.lowercase(),
