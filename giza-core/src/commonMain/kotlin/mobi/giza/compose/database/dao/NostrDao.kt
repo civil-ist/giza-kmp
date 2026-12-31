@@ -829,9 +829,10 @@ abstract class NostrDao(
             // kind:30443 frames its KeyPackage in an MLSMessage; a legacy one does
             // not; MlsGroup.proposeAdd reads only the bare form. Unframing once
             // here is what lets every consumer of this row stay as it is.
-            val keyPackageBytes = KeyPackageUtils.decodeKeyPackage(
+            val decodedKeyPackage = KeyPackageUtils.decodeKeyPackage(
                 Base64.decode(source = keyPackageEvent.keyPackageBase64())
-            ).toTlsBytes()
+            )
+            val keyPackageBytes = decodedKeyPackage.toTlsBytes()
 
             if (database.profileDao().getProfileByPublicKey(keyPackageEvent.pubKey) == null) {
                 logger.d("Skipping KeyPackage index for ${keyPackageEvent.pubKey.take(8)}…: Profile not yet created")
@@ -844,6 +845,10 @@ abstract class NostrDao(
                     publicKey = keyPackageEvent.pubKey,
                     tlsEncodedMarmotKeyPackage = keyPackageBytes,
                     profile = if (keyPackageEvent.isCurrentProfile()) MarmotProfile.CURRENT.wireName else MarmotProfile.LEGACY.wireName,
+                    // The suite and slot, so a room picks a package it can add and P3 can pair
+                    // a device's slots (docs/post-quantum-ciphersuites.md, Phase 0).
+                    ciphersuite = decodedKeyPackage.cipherSuite,
+                    dTag = keyPackageEvent.dTag(),
                     createdAt = Instant.fromEpochSeconds(keyPackageEvent.createdAt)
                 )
             )

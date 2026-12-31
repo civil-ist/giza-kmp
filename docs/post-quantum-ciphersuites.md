@@ -8,7 +8,8 @@ Written against `ec19100a9` on 2026-12-31, on top of the scenario vectors
 ([tools/marmot-vectors/README.md](./tools/marmot-vectors/README.md)). Sources are pinned:
 the Marmot spec at [`2f213a42`][spec], MDK at [`6116c08a`][mdk] (the vectors' pin), and quartz
 2.38.0, marmot-kmp 3.8.0, mls-kmp 1.7.0 and crypto-kmp 2.2.0 (`gradle/libs.versions.toml`). **This
-is a plan only. Nothing here is built yet.**
+is a plan, being built one phase per commit on `claude/post-quantum-plan-2a3183`.**
+[What was built](#what-was-built) lists each phase's commit and where it departs from the plan.
 
 [spec]: https://github.com/marmot-protocol/marmot/tree/2f213a42850c67d60b731e7b6a6c2161bdc13956
 [mdk]: https://github.com/marmot-protocol/mdk/tree/6116c08a7b86fcf4a6efb01096529144136029de
@@ -447,3 +448,23 @@ P6 (upstream, from day one) ─────┘
 [sim-subject]: https://github.com/marmot-protocol/mdk/blob/6116c08a7b86fcf4a6efb01096529144136029de/crates/cgka-conformance-simulator/src/subject.rs#L1860
 [sim-observe]: https://github.com/marmot-protocol/mdk/blob/6116c08a7b86fcf4a6efb01096529144136029de/crates/cgka-conformance-simulator/src/subject.rs#L2403
 [sim-oracle]: https://github.com/marmot-protocol/mdk/blob/6116c08a7b86fcf4a6efb01096529144136029de/crates/cgka-conformance-simulator/src/vector.rs#L626
+
+## What was built
+
+### Phase 0
+
+- `MarmotKeyPackage` gains `ciphersuite` and `dTag` (Room v80, an auto-migration). `NostrDao`
+  fills them at intake. A row from before the column is decoded by `ciphersuiteOrDecoded()`,
+  never assumed to be `0x0001`, so no backfill runs.
+- `ChatRepository` gains suite-taking `get`/`observeMarmotKeyPackageForPublicKey`.
+  `DatabaseChatRepository` searches a peer's 40 newest packages for one of the room's suite, and
+  its suite-less calls mean `0x0001`, the only suite this app's rooms run so far. The add-member
+  screen passes the room's own suite. `keyPackagesFor` (founding) keeps `0x0001` until P4.
+- `MediaSecrets.fromExporterSecret` and `MarmotInboundManager.retainedExporterSecrets` take the
+  group's suite. **Departure:** the retained epoch's suite comes from the live group (a group
+  keeps its suite for life) rather than from a new column. P7 revisits this, since `G_old`
+  outlives its routing after a ReInit.
+- **Not built:** the size and timing measurements move to P3, where Giza first mints `0x0020`.
+- `KeyPackageSuiteSelectionJvmTest`: the older `0x0001` package wins for a `0x0001` room over a
+  newer `0x0020` one, a pre-column row is decoded, and the media secret follows the suite.
+

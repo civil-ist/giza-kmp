@@ -8,6 +8,7 @@ import com.vitorpamplona.marmot.groups.currentGroupState
 import com.vitorpamplona.marmot.mip03GroupMessages.GroupEventEncryption
 import com.vitorpamplona.mls.codec.TlsReader
 import com.vitorpamplona.mls.codec.TlsWriter
+import com.vitorpamplona.mls.crypto.MlsCipherSuite
 import com.vitorpamplona.mls.framing.ContentType
 import com.vitorpamplona.mls.framing.MlsMessage
 import com.vitorpamplona.mls.framing.PrivateMessage
@@ -61,6 +62,9 @@ object MarmotInboundManager {
     const val EPOCH_RETENTION_WINDOW = 5
 
     private val retainedEpochs = mutableMapOf<HexKey, MutableList<RetainedEpochSecrets>>()
+
+    /** Each retained group's suite, whose KDF [retainedExporterSecrets] derives with: fixed for a group's life. */
+    private val retainedSuites = mutableMapOf<HexKey, MlsCipherSuite>()
 
     private val commitTracker = CommitOrdering.EpochCommitTracker()
 
@@ -568,7 +572,7 @@ object MarmotInboundManager {
         // silently reverts to the pre-commit extensions (including
         // admin list).
         if (result.contentType == ContentType.COMMIT && mlsGroup.epoch != preEpoch) {
-            pushRetainedEpoch(nostrGroupId, retainedBefore)
+            pushRetainedEpoch(nostrGroupId, retainedBefore, mlsGroup.cipherSuite)
             persistGroup(
                 database,
                 mlsGroup
@@ -722,7 +726,7 @@ object MarmotInboundManager {
                             val decrypted = mlsGroup.decrypt(mlsMessage.toTlsBytes())
                             if (decrypted.contentType == ContentType.COMMIT) {
                                 if (mlsGroup.epoch != preEpoch) {
-                                    pushRetainedEpoch(groupId, retainedBefore)
+                                    pushRetainedEpoch(groupId, retainedBefore, mlsGroup.cipherSuite)
                                     persistGroup(database, mlsGroup)
                                 }
                                 GroupEventResult.CommitProcessed(groupId, mlsGroup.epoch)
@@ -834,7 +838,8 @@ object MarmotInboundManager {
 
         pushRetainedEpoch(
             nostrGroupId = mlsGroup.roomId(),
-            retainedBefore
+            retainedBefore,
+            mlsGroup.cipherSuite,
         )
         persistGroup(
             database,
@@ -937,7 +942,9 @@ object MarmotInboundManager {
     private fun pushRetainedEpoch(
         nostrGroupId: HexKey,
         retainedBefore: RetainedEpochSecrets,
+        suite: MlsCipherSuite,
     ) {
+        retainedSuites[nostrGroupId] = suite
         val retained = retainedEpochs.getOrPut(nostrGroupId) { mutableListOf() }
         retained.add(retainedBefore)
 
@@ -961,6 +968,7 @@ object MarmotInboundManager {
      */
     fun retainedExporterSecrets(nostrGroupId: HexKey): List<ByteArray> {
         val retained = retainedEpochs[nostrGroupId] ?: return emptyList()
+        val suite = retainedSuites[nostrGroupId] ?: MlsCipherSuite.DEFAULT
         return retained
             .filter { it.exporterSecret.isNotEmpty() }
             .sortedByDescending { it.epoch }
@@ -970,6 +978,7 @@ object MarmotInboundManager {
                     "marmot",
                     "group-event".encodeToByteArray(),
                     32,
+                    suite,
                 )
             }
     }

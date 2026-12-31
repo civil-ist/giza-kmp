@@ -97,6 +97,13 @@ class AddMemberToChatRoomConfirmationViewModelJvmTest {
             roomProfile: MarmotProfile,
         ): Flow<MarmotKeyPackage?> = keyPackageFlow
 
+        // The screen asks for the room's suite; this fake holds one package and no suites.
+        override suspend fun observeMarmotKeyPackageForPublicKey(
+            publicKey: HexKey,
+            roomProfile: MarmotProfile,
+            ciphersuite: Int,
+        ): Flow<MarmotKeyPackage?> = keyPackageFlow
+
         override suspend fun inviteMember(localChatRoom: LocalChatRoom, peerPublicKey: HexKey, peerKeyPackage: MarmotKeyPackage) {
             invited += peerPublicKey
         }

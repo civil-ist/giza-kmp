@@ -368,7 +368,7 @@ class MediaRuntime(
             if (e == currentEpoch) {
                 currentSecret
             } else {
-                retained[e]?.exporterSecret?.takeIf { it.isNotEmpty() }?.let(MediaSecrets::fromExporterSecret)
+                retained[e]?.exporterSecret?.takeIf { it.isNotEmpty() }?.let { MediaSecrets.fromExporterSecret(it, group.cipherSuite) }
             }
         }
     }
