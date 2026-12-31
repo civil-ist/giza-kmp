@@ -1,6 +1,7 @@
 package mobi.giza.compose.database.repository
 
 import androidx.room3.withWriteTransaction
+import com.vitorpamplona.marmot.mip01Groups.MlsCiphersuite
 import mobi.giza.compose.repository.GroupMadeHere
 import mobi.giza.compose.repository.AdminRoom
 import mobi.giza.compose.nostr.NotesToSelf
@@ -980,19 +981,30 @@ class DatabaseChatRepository(
         )
     }
 
+    /** Without a suite: the room is one of this app's, and every room it can add a member to runs `0x0001` until it founds on others. */
     override suspend fun getMarmotKeyPackageForPublicKey(publicKey: HexKey, roomProfile: MarmotProfile): MarmotKeyPackage? =
-        when (roomProfile) {
-            MarmotProfile.LEGACY -> database.marmotKeyPackageDao().getMarmotKeyPackageForPublicKey(publicKey)
-            MarmotProfile.CURRENT -> database.marmotKeyPackageDao()
-                .getMarmotKeyPackageForPublicKeyAndProfile(publicKey, MarmotProfile.CURRENT.wireName)
-        }
+        getMarmotKeyPackageForPublicKey(publicKey, roomProfile, MlsCiphersuite.DEFAULT.id)
 
     override suspend fun observeMarmotKeyPackageForPublicKey(publicKey: HexKey, roomProfile: MarmotProfile): Flow<MarmotKeyPackage?> =
+        observeMarmotKeyPackageForPublicKey(publicKey, roomProfile, MlsCiphersuite.DEFAULT.id)
+
+    override suspend fun getMarmotKeyPackageForPublicKey(publicKey: HexKey, roomProfile: MarmotProfile, ciphersuite: Int): MarmotKeyPackage? =
         when (roomProfile) {
-            MarmotProfile.LEGACY -> database.marmotKeyPackageDao().observeMarmotKeyPackageForPublicKey(publicKey)
+            MarmotProfile.LEGACY -> database.marmotKeyPackageDao().getRecentMarmotKeyPackagesForPublicKey(publicKey, KEY_PACKAGE_CANDIDATES)
             MarmotProfile.CURRENT -> database.marmotKeyPackageDao()
-                .observeMarmotKeyPackageForPublicKeyAndProfile(publicKey, MarmotProfile.CURRENT.wireName)
-        }
+                .getRecentMarmotKeyPackagesForPublicKeyAndProfile(publicKey, MarmotProfile.CURRENT.wireName, KEY_PACKAGE_CANDIDATES)
+        }.newestOfSuite(ciphersuite)
+
+    override suspend fun observeMarmotKeyPackageForPublicKey(publicKey: HexKey, roomProfile: MarmotProfile, ciphersuite: Int): Flow<MarmotKeyPackage?> =
+        when (roomProfile) {
+            MarmotProfile.LEGACY -> database.marmotKeyPackageDao().observeRecentMarmotKeyPackagesForPublicKey(publicKey, KEY_PACKAGE_CANDIDATES)
+            MarmotProfile.CURRENT -> database.marmotKeyPackageDao()
+                .observeRecentMarmotKeyPackagesForPublicKeyAndProfile(publicKey, MarmotProfile.CURRENT.wireName, KEY_PACKAGE_CANDIDATES)
+        }.map { it.newestOfSuite(ciphersuite) }.distinctUntilChanged()
+
+    /** The rows come newest first; a row from before the suite column is decoded to learn its suite. */
+    private fun List<MarmotKeyPackage>.newestOfSuite(ciphersuite: Int): MarmotKeyPackage? =
+        firstOrNull { it.ciphersuiteOrDecoded() == ciphersuite }
 
     override suspend fun observeMarmotKeyPackageById(
         keyPackageEventId: HexKey,
@@ -2467,5 +2479,8 @@ class DatabaseChatRepository(
     companion object {
         const val TAG = "DatabaseChatRepository"
         private const val MAX_CONCURRENT_SEAL_RECIPIENTS = 3
+
+        /** How many of a peer's newest packages are searched for one of the room's suite: a few devices, two slots each. */
+        private const val KEY_PACKAGE_CANDIDATES = 40
     }
 }

@@ -1,5 +1,8 @@
 package mobi.giza.compose.managers
 
+import mobi.giza.compose.database.keyPackageSuite
+import mobi.giza.compose.database.primarySuite
+import mobi.giza.compose.database.primaryKeyPackage
 import com.vitorpamplona.quartz.marmot.mip00KeyPackages.KeyPackageEvent
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerSync
@@ -47,7 +50,7 @@ class DkgKeyPackagePinningJvmTest {
             val marmotRepo = DatabaseMarmotRepository(participant.db, CoroutineScope(Dispatchers.Default), keyPackageClientName = mobi.giza.compose.TestHost.keyPackageClientName)
             marmotRepo.publishMarmotKeyPackageBundle(participant.keys)
             val unsigned = participant.db.unsignedNostrEventDao().getAllUnprocessedUnsignedNostrEvents()
-                .single { it.kind == KeyPackageEvent.KIND && it.pubKey == participant.publicKey }
+                .primaryKeyPackage(participant.publicKey)
             val signedKp = NostrSignerSync(participant.keys).signNormal<KeyPackageEvent>(
                 createdAt = unsigned.createdAt.epochSeconds,
                 kind = unsigned.kind,
@@ -138,12 +141,12 @@ class DkgKeyPackagePinningJvmTest {
 
             marmotRepo.publishMarmotKeyPackageBundle(participant.keys)
             val olderBundle = participant.db.marmotKeyPackageBundleDao()
-                .getAllMarmotKeyPackageBundles(participant.publicKey)
+                .getAllMarmotKeyPackageBundles(participant.publicKey).primarySuite()
                 .single()
 
             marmotRepo.publishMarmotKeyPackageBundle(participant.keys)
             val newerBundle = participant.db.marmotKeyPackageBundleDao()
-                .getAllMarmotKeyPackageBundles(participant.publicKey)
+                .getAllMarmotKeyPackageBundles(participant.publicKey).primarySuite()
                 .single { it.id != olderBundle.id }
 
             // Simulate pre-fix state: older bundle in same dTag slot is still rotated=false, newer is consumed.

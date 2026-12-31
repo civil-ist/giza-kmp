@@ -1,6 +1,7 @@
 package mobi.giza.compose.nostr.media
 
 import com.vitorpamplona.mls.group.MlsGroup
+import com.vitorpamplona.mls.crypto.MlsCipherSuite
 import com.vitorpamplona.mls.schedule.KeySchedule
 
 /**
@@ -19,9 +20,13 @@ object MediaSecrets {
     /** The current epoch, and its media secret. */
     fun current(group: MlsGroup): Pair<Long, ByteArray> = group.epoch to group.exporterSecret(LABEL, CONTEXT, LENGTH)
 
-    /** The media secret of an epoch whose exporter secret this device retained. */
-    fun fromExporterSecret(exporterSecret: ByteArray): ByteArray {
+    /**
+     * The media secret of an epoch whose exporter secret this device retained, in [suite]: the
+     * group's. MLS-Exporter runs the suite's KDF, so a `0x0020` group's secret is not the
+     * SHA-256 derivation (docs/post-quantum-ciphersuites.md, Phase 0).
+     */
+    fun fromExporterSecret(exporterSecret: ByteArray, suite: MlsCipherSuite): ByteArray {
         require(exporterSecret.isNotEmpty()) { "an epoch retained without its exporter secret cannot open media" }
-        return KeySchedule.mlsExporter(exporterSecret, LABEL, CONTEXT, LENGTH)
+        return KeySchedule.mlsExporter(exporterSecret, LABEL, CONTEXT, LENGTH, suite)
     }
 }

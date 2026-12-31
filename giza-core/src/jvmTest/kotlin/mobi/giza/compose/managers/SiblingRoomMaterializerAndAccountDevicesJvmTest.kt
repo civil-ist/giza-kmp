@@ -599,7 +599,7 @@ class SiblingRoomMaterializerAndAccountDevicesJvmTest {
     }
 
     @Test
-    fun ordinaryRoomsKeep0x800dAndDeviceTagsExclude0x8014AndAutoRequire0x800dOnCompatibleFoundingAdd() =
+    fun ordinaryRoomsKeep0x800dAndDeviceTagsCarry0x8014AndAutoRequire0x800dOnCompatibleFoundingAdd() =
         runBlocking<Unit> {
             val account = KeyPair()
             val devA = Device(account).also { it.boot() }
@@ -626,7 +626,8 @@ class SiblingRoomMaterializerAndAccountDevicesJvmTest {
                 AppDataDictionary.fromExtensions(dmGroup.view().leafNode(dmGroup.view().myLeafIndex)!!.extensions),
             )
             val dmLeafComponents = ComponentsList.supportedOrRequired(dmLeafDict)
-            assertFalse(AppComponentIds.NOSTR_WELCOME_WRAP_KEY_V1 in dmLeafComponents)
+            // Ordinary rooms take kind 442 Welcomes (docs/post-quantum-ciphersuites.md, Phase 5).
+            assertTrue(AppComponentIds.NOSTR_WELCOME_WRAP_KEY_V1 in dmLeafComponents)
             assertTrue(AccountDevicesV1.COMPONENT_ID in dmLeafComponents)
             assertTrue(dmLeafDict.contains(AppComponentIds.DEVICE_TAG_V1))
             assertTrue(AccountDevicesV1.isRequired(dmGroup.view().extensions))
@@ -654,7 +655,8 @@ class SiblingRoomMaterializerAndAccountDevicesJvmTest {
                 ),
             )
             val groupLeafComponents = ComponentsList.supportedOrRequired(groupLeafDict)
-            assertFalse(AppComponentIds.NOSTR_WELCOME_WRAP_KEY_V1 in groupLeafComponents)
+            // Ordinary rooms take kind 442 Welcomes (docs/post-quantum-ciphersuites.md, Phase 5).
+            assertTrue(AppComponentIds.NOSTR_WELCOME_WRAP_KEY_V1 in groupLeafComponents)
             assertTrue(AccountDevicesV1.COMPONENT_ID in groupLeafComponents)
             assertTrue(groupLeafDict.contains(AppComponentIds.DEVICE_TAG_V1))
             assertTrue(AccountDevicesV1.isRequired(createdGroup.view().extensions))
@@ -1078,7 +1080,8 @@ class SiblingRoomMaterializerAndAccountDevicesJvmTest {
                 AppDataDictionary.fromExtensions(dmGroup.view().leafNode(dmGroup.view().myLeafIndex)!!.extensions),
             )
             assertTrue(leafDict.contains(AppComponentIds.DEVICE_TAG_V1))
-            assertFalse(AppComponentIds.NOSTR_WELCOME_WRAP_KEY_V1 in ComponentsList.supportedOrRequired(leafDict))
+            // Ordinary rooms take kind 442 Welcomes (docs/post-quantum-ciphersuites.md, Phase 5).
+            assertTrue(AppComponentIds.NOSTR_WELCOME_WRAP_KEY_V1 in ComponentsList.supportedOrRequired(leafDict))
         } finally {
             closeDatabases()
             JvmKeyStore.lock()

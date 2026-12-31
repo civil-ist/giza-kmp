@@ -1,5 +1,6 @@
 package mobi.giza.compose.managers
 
+import mobi.giza.compose.database.primaryKeyPackage
 import com.vitorpamplona.crypto.random.RandomInstance
 import com.vitorpamplona.marmot.appComponents.GroupProfileV1
 import com.vitorpamplona.marmot.client.InMemoryMlsGroupStateStore
@@ -77,7 +78,7 @@ internal class MarmotClientStandIn(val keyPair: KeyPair = KeyPair()) {
         val userHex = user.pubKey.toHexKey()
         marmotRepository.publishMarmotKeyPackageBundle(user, setOf(MarmotProfile.CURRENT))
         val unsigned = db.unsignedNostrEventDao().getAllUnprocessedUnsignedNostrEvents()
-            .single { it.kind == KeyPackageEvent.KIND && it.pubKey == userHex }
+            .primaryKeyPackage(userHex)
         val ourEvent = NostrSignerSync(user).signNormal<KeyPackageEvent>(
             createdAt = unsigned.createdAt.epochSeconds,
             kind = unsigned.kind,

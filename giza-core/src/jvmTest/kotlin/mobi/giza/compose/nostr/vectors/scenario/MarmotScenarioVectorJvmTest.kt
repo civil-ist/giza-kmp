@@ -76,7 +76,7 @@ class MarmotScenarioVectorJvmTest(private val file: String) {
 
         private const val RENAME = "Giza has no operation that renames a group"
         private const val ACCOUNT_DEVICES = "Giza's supported components are fixed per build"
-        private const val CIPHERSUITE = "Giza mints every group on MlsCiphersuite.DEFAULT"
+        private const val CIPHERSUITE = "reinit_supported=true: Giza has no operation that starts or follows a ReInit"
         private const val WITNESS = "does not expose it"
         private const val RELAUNCH = "no relaunch seam"
 

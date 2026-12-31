@@ -1,5 +1,10 @@
 package mobi.giza.compose.nostr.vectors.scenario
 
+import com.vitorpamplona.mls.group.MlsGroup
+import com.vitorpamplona.mls.components.ComponentsList
+import com.vitorpamplona.mls.components.AppDataDictionary
+import com.vitorpamplona.marmot.appComponents.AccountDevicesV1
+import com.vitorpamplona.marmot.mip01Groups.MlsCiphersuite
 import com.vitorpamplona.marmot.groups.currentAdminIdentities
 import com.vitorpamplona.marmot.groups.isLocalAdmin
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
@@ -122,6 +127,23 @@ internal class GizaScenarioRunner(private val vector: ScenarioVector) {
             "clear_partition" -> bus.setPartition(null)
             "assert" -> assertion(step.obj("assertion"))
             "probe_bidirectional_decryptability" -> probe(index, step.strings("clients"))
+            // The capability table let it through only when every field matches this build
+            // (ScenarioCapabilities.configureRefusal), so what is left is the founding suite.
+            "configure_client_capabilities" -> step.intOrNull("ciphersuite")?.let { id ->
+                client(step.string("client")).foundingSuite = MlsCiphersuite.fromId(id) ?: throw ScenarioStepFailure("unknown ciphersuite $id")
+            }
+            "observe_group_ciphersuite" -> step.strings("clients").forEach { label ->
+                val group = client(label).liveGroup(room()) ?: throw ScenarioStepFailure("$label holds no group to observe")
+                trace.ciphersuites += ciphersuiteOf(label, group)
+            }
+            "self_update" -> {
+                val c = client(step.string("client"))
+                val roomId = room()
+                c.publishing(step.stringOrNull("pending"), roomId) {
+                    val staged = c.db.marmotOutboundDao().refreshOwnLeafCapabilities(c.requireRoom(roomId), Relays.DefaultDMRelayList.map { it.url }, force = true)
+                    if (!staged) throw ScenarioStepFailure("${c.label} could not stage a self-update")
+                }
+            }
             else -> throw ScenarioStepFailure("$type passed the capability check but has no execution")
         }
     }
@@ -144,6 +166,7 @@ internal class GizaScenarioRunner(private val vector: ScenarioVector) {
         val roomId = KeyPair().pubKey.toHexKey()
         rooms[group] = roomId
 
+        val suite = creator.foundingSuite
         val created = MarmotGroupFactory.create(
             creator = creator.keyPair,
             roomId = roomId,
@@ -152,6 +175,8 @@ internal class GizaScenarioRunner(private val vector: ScenarioVector) {
             adminPublicKeys = admins,
             relays = Relays.DefaultDMRelayList.map { it.url },
             profile = MarmotProfile.CURRENT,
+            pqKeyPair = creator.db.marmotEngine.pqProofs::keyPairFor,
+            ciphersuite = suite,
         )
         checkNotNull(
             creator.chat.getOrCreateChatRoom(
@@ -163,7 +188,7 @@ internal class GizaScenarioRunner(private val vector: ScenarioVector) {
         creator.chat.reconcileAdmins(roomId)
         clients.values.forEach { it.window.track(roomId); it.window.capture() }
 
-        val packages = invitees.map { it.hex to creator.fetchKeyPackage(it) }
+        val packages = invitees.map { it.hex to creator.fetchKeyPackage(it, suite) }
         creator.publishing(step.string("pending"), roomId) {
             if (packages.isNotEmpty()) {
                 val notAdded = creator.chat.addMembers(creator.requireRoom(roomId), packages)
@@ -171,6 +196,15 @@ internal class GizaScenarioRunner(private val vector: ScenarioVector) {
             }
         }
         creator.window.rebase(roomId)
+    }
+
+    /** What `observe_group_ciphersuite` reports: the suite, its required components, and the components every leaf advertises. */
+    private fun ciphersuiteOf(label: String, group: MlsGroup): CiphersuiteObservation {
+        val suite = group.cipherSuite
+        val required = ComponentsList.supportedOrRequired(AppDataDictionary.fromExtensionsOrEmpty(group.extensions)).sorted()
+        val advertised = group.members().map { AccountDevicesV1.advertised(it.second.extensions).toSet() }
+            .reduceOrNull { a, b -> a intersect b }.orEmpty().sorted()
+        return CiphersuiteObservation(label, suite.id, suite.isPostQuantum, required, advertised)
     }
 
     private fun inferredAdmins(create: JsonObject): List<String> {
@@ -197,8 +231,11 @@ internal class GizaScenarioRunner(private val vector: ScenarioVector) {
             "reached_no_endpoint" -> false
             else -> throw ScenarioStepFailure("unknown outcome $outcome")
         }
-        step.stringOrNull("selection")?.let { if (it != "all") throw ScenarioStepFailure("selection $it is not supported") }
-        val matching = c.publications.filter { publication == null || it.label == publication }
+        // `welcome` picks the publications that carry Welcomes: a founding's, whose Welcomes this
+        // adapter holds until acknowledged (GizaScenarioClient.publishing).
+        val selection = step.stringOrNull("selection") ?: "all"
+        if (selection != "all" && selection != "welcome") throw ScenarioStepFailure("selection $selection is not supported")
+        val matching = c.publications.filter { (publication == null || it.label == publication) && (selection == "all" || it.welcomePayloadIds.isNotEmpty()) }
         if (publication != null && matching.isEmpty()) throw ScenarioStepFailure("publication_not_found: $publication")
         matching.forEach { c.acknowledge(it, accepted) }
         clients.values.forEach { it.captureAll() }
@@ -226,7 +263,8 @@ internal class GizaScenarioRunner(private val vector: ScenarioVector) {
         if (!group.isLocalAdmin()) throw ExpectedRefusal("not_group_admin")
         if (inviteeLabels.size > 1) throw ScenarioStepFailure("Giza adds one member per commit after the founding; the step invites $inviteeLabels")
         val invitee = client(inviteeLabels.single())
-        val keyPackage: MarmotKeyPackage = inviter.fetchKeyPackage(invitee)
+        val groupSuite = inviter.liveGroup(roomId)?.cipherSuite?.id?.let { MlsCiphersuite.fromId(it) } ?: MlsCiphersuite.DEFAULT
+        val keyPackage: MarmotKeyPackage = inviter.fetchKeyPackage(invitee, groupSuite)
         inviter.publishing(publication, roomId) { inviter.chat.inviteMember(room, invitee.hex, keyPackage) }
     }
 

@@ -419,7 +419,8 @@ class NotaryRetryJvmTest {
                 completed += "marmot"
                 marmotQueue.value = emptyList()
             }
-            override suspend fun publishMarmotKeyPackageBundle(signer: NostrSigner, profiles: Set<MarmotProfile>) {
+            // The notary fills missing slots (docs/post-quantum-ciphersuites.md, Phase 3).
+            override suspend fun refillMarmotKeyPackageSlots(signer: NostrSigner, profiles: Set<MarmotProfile>) {
                 if (keyPackageAttempts.incrementAndGet() == 1) {
                     throw SignerExceptions.TimedOutException("key package timeout")
                 }

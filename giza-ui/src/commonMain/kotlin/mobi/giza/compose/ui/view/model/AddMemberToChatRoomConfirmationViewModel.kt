@@ -1,5 +1,6 @@
 package mobi.giza.compose.ui.view.model
 
+import com.vitorpamplona.marmot.mip01Groups.MlsCiphersuite
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -123,9 +124,13 @@ class AddMemberToChatRoomConfirmationViewModel(
             // The package has to fit the room: a current-profile room can add only a
             // current-profile leaf, and the newest package of any profile is, while a
             // peer publishes both, deliberately the legacy one.
-            val roomProfile = runCatching { localChatRoom.chatRoom.toMlsGroup() }.getOrNull()
+            val roomGroup = runCatching { localChatRoom.chatRoom.toMlsGroup() }.getOrNull()
+            val roomProfile = roomGroup
                 ?.let { if (it.currentGroupState().isCurrentProfile) MarmotProfile.CURRENT else MarmotProfile.LEGACY }
                 ?: MarmotProfile.LEGACY
+            // And it has to be in the group's suite: a peer on MDK publishes one per suite, and
+            // either can be the newer (docs/post-quantum-ciphersuites.md, Phase 0).
+            val roomSuite = roomGroup?.cipherSuite?.id ?: MlsCiphersuite.DEFAULT.id
             val profileFlow = runCatching {
                 nostrRepository.observeProfileWithPublicKey(profilePublicKey)
             }.getOrNull()
@@ -133,7 +138,7 @@ class AddMemberToChatRoomConfirmationViewModel(
                 ?: flowOf(initialProfile)
 
             combine(
-                chatRepository.observeMarmotKeyPackageForPublicKey(profilePublicKey, roomProfile)
+                chatRepository.observeMarmotKeyPackageForPublicKey(profilePublicKey, roomProfile, roomSuite)
                     .distinctUntilChanged(),
                 profileFlow.distinctUntilChanged(),
             ) { marmotKeyPackage, observedProfile ->

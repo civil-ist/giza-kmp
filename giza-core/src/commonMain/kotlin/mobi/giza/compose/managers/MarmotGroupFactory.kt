@@ -10,6 +10,8 @@ import com.vitorpamplona.marmot.groups.MarmotGroupPolicy
 import com.vitorpamplona.marmot.groups.currentGroupState
 import com.vitorpamplona.marmot.mip01Groups.MarmotGroupData
 import com.vitorpamplona.marmot.mip01Groups.MlsCiphersuite
+import com.vitorpamplona.crypto.mldsa.MlDsaKeyPair
+import com.vitorpamplona.marmot.appComponents.accountIdentityProof.AccountIdentityProofs
 import com.vitorpamplona.mls.components.AppDataDictionary
 import com.vitorpamplona.mls.components.ComponentData
 import com.vitorpamplona.mls.components.ComponentsList
@@ -81,8 +83,16 @@ object MarmotGroupFactory {
         profile: MarmotProfile = MarmotProfile.DEFAULT_FOR_NEW_ROOMS,
         signer: NostrSigner? = null,
         encryptedMedia: EncryptedMediaPolicyV2? = GroupMediaPolicy.forNewGroups(),
-        supportedComponents: List<Int> = GIZA_ORDINARY_SUPPORTED_COMPONENTS,
+        supportedComponents: List<Int> = PqIdentityProofs.ORDINARY_COMPONENTS,
         leafComponents: (signatureKey: ByteArray) -> List<ComponentData> = { emptyList() },
+        /**
+         * The creator's ML-DSA keypair for its leaf's `0x8011` proof, given its signer; null, or
+         * returning null, founds a leaf with the `0x8009` proof alone
+         * (docs/post-quantum-ciphersuites.md, Phase 1).
+         */
+        pqKeyPair: (suspend (NostrSigner) -> MlDsaKeyPair?)? = null,
+        /** The group's suite, fixed for its life. `0x0020` needs [pqKeyPair] to answer: its leaves sign with ML-DSA and carry `0x8011`. */
+        ciphersuite: MlsCiphersuite = MlsCiphersuite.DEFAULT,
     ): Created {
         val creatorHex = creator.pubKey.toHexKey()
         val effectiveSigner = signer ?: creator.privKey?.let { NostrSignerInternal(creator) }
@@ -98,6 +108,8 @@ object MarmotGroupFactory {
             encryptedMedia = encryptedMedia,
             supportedComponents = supportedComponents,
             leafComponents = leafComponents,
+            pqKeyPair = pqKeyPair,
+            ciphersuite = ciphersuite,
         )
     }
 
@@ -111,8 +123,16 @@ object MarmotGroupFactory {
         relays: List<String>,
         profile: MarmotProfile = MarmotProfile.DEFAULT_FOR_NEW_ROOMS,
         encryptedMedia: EncryptedMediaPolicyV2? = GroupMediaPolicy.forNewGroups(),
-        supportedComponents: List<Int> = GIZA_ORDINARY_SUPPORTED_COMPONENTS,
+        supportedComponents: List<Int> = PqIdentityProofs.ORDINARY_COMPONENTS,
         leafComponents: (signatureKey: ByteArray) -> List<ComponentData> = { emptyList() },
+        /**
+         * The creator's ML-DSA keypair for its leaf's `0x8011` proof, given its signer; null, or
+         * returning null, founds a leaf with the `0x8009` proof alone
+         * (docs/post-quantum-ciphersuites.md, Phase 1).
+         */
+        pqKeyPair: (suspend (NostrSigner) -> MlDsaKeyPair?)? = null,
+        /** The group's suite, fixed for its life. `0x0020` needs [pqKeyPair] to answer: its leaves sign with ML-DSA and carry `0x8011`. */
+        ciphersuite: MlsCiphersuite = MlsCiphersuite.DEFAULT,
     ): Created {
         val creatorHex = creatorPublicKey
         val admins = (listOf(creatorHex) + adminPublicKeys.filterNot { it == creatorHex }).distinct()
@@ -139,6 +159,10 @@ object MarmotGroupFactory {
                 val activeSigner = requireNotNull(signer) {
                     "A current-profile room needs an identity that can sign: its leaf carries an account identity proof"
                 }
+                val pq = pqKeyPair?.invoke(activeSigner)
+                require(!ciphersuite.isPostQuantum || pq != null) {
+                    "A ${ciphersuite.code} room needs a post-quantum identity: its leaves carry 0x8011"
+                }
                 val routingId = RandomInstance.bytes(32)
                 // The routing id is an address; the room id is what every member keys
                 // the room on and what a joiner has to be told. It rides in the
@@ -161,8 +185,12 @@ object MarmotGroupFactory {
                     retention = null,
                     // "Allow peer-to-peer files", on by default (docs/p2p-media-webtorrent.md, D6).
                     encryptedMedia = encryptedMedia,
-                    ciphersuite = MlsCiphersuite.DEFAULT,
-                    supportedComponents = supportedComponents,
+                    ciphersuite = ciphersuite,
+                    supportedComponents = CurrentProfileGroupFactory.withPqAdvertisement(supportedComponents, carriesV3 = pq != null),
+                    // Every suite the creator runs, so the group can tell when all its leaves could
+                    // move to `0x0020` (docs/post-quantum-ciphersuites.md, Phase 3).
+                    supportedCiphersuites = if (pq != null) listOf(MlsCiphersuite.DEFAULT.id, PqIdentityProofs.PQ_SUITE.id) else emptyList(),
+                    pqIdentity = pq,
                     leafComponents = leafComponents,
                 )
                 Created(group = group, routingId = routingId.toHexKey(), profile = profile)
@@ -234,6 +262,21 @@ object MarmotGroupFactory {
      * thing at `addMember` and refuses with the missing numbers; this is the same
      * answer a step earlier, so the refusal can name an actionable reason instead.
      */
+    /**
+     * Whether a founding Add makes [group] require `{0x8011}` in place of `{0x8009}`
+     * (`account-identity-proof-v3.md`, "New group selection"): a post-quantum group whose
+     * creator leaf and every founding package carry a valid `0x8011`. A `0x0001` group keeps
+     * `{0x8009}`, as marmot-kmp's `KEEP_V2` does while White Noise before MDK 0.24 is about
+     * (docs/post-quantum-ciphersuites.md, Phase 4).
+     */
+    fun foundingRequiresPqIdentity(group: MlsGroup, keyPackages: List<MlsKeyPackage>): Boolean {
+        val suite = MlsCiphersuite.fromId(group.cipherSuite.id) ?: return false
+        if (!suite.isPostQuantum) return false
+        if (!group.currentGroupState().isCurrentProfile) return false
+        if (group.members().any { !AccountIdentityProofs.carriesValidV3(it.second, suite) }) return false
+        return keyPackages.isNotEmpty() && keyPackages.all { AccountIdentityProofs.carriesValidV3(it.leafNode, suite) }
+    }
+
     fun leafFits(group: MlsGroup, keyPackage: MlsKeyPackage): Boolean {
         val capabilities = keyPackage.leafNode.capabilities
         return if (group.currentGroupState().isCurrentProfile) {

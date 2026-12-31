@@ -1,5 +1,8 @@
 package mobi.giza.compose.nostr.vectors.scenario
 
+import mobi.giza.compose.database.model.MarmotKeyPackage
+import mobi.giza.compose.database.keyPackageSuite
+import com.vitorpamplona.marmot.mip01Groups.MlsCiphersuite
 import androidx.room3.Room
 import com.vitorpamplona.marmot.appComponents.AccountDevicesV1
 import com.vitorpamplona.marmot.groups.currentAdminIdentities
@@ -61,9 +64,17 @@ internal class GizaScenarioClient(
     private val nostr = DatabaseNostrRepository(db, scope)
     private val marmot = DatabaseMarmotRepository(db, scope, keyPackageClientName = mobi.giza.compose.TestHost.keyPackageClientName)
 
-    /** This client's newest signed KeyPackage, as a relay would hand it to an inviter. */
-    lateinit var keyPackage: Event
-        private set
+    /** This client's newest signed KeyPackage of each suite, as a relay would hand it to an inviter. */
+    private val keyPackages = mutableMapOf<Int, Event>()
+
+    /** The `0x0001` package, in the primary slot. */
+    val keyPackage: Event get() = keyPackages.getValue(MlsCiphersuite.DEFAULT.id)
+
+    /**
+     * The suite `create_group` founds on: `configure_client_capabilities`'s `ciphersuite`, MDK's
+     * engine default `0x0001` until then (docs/post-quantum-ciphersuites.md, D3).
+     */
+    var foundingSuite: MlsCiphersuite = MlsCiphersuite.DEFAULT
 
     /** A commit, or a founding's Welcomes, waiting for `acknowledge_outbound`. */
     class Publication(val label: String?, val roomId: String, val commitEventId: String?, val welcomePayloadIds: List<String>)
@@ -84,6 +95,8 @@ internal class GizaScenarioClient(
         // at tick boundaries instead, through the app's own forced settle.
         db.marmotEngine.convergenceSettleTickMsForTest = Long.MAX_VALUE / 4
         everyone.forEach { MarmotStandIn.seedProfile(db, it.hex, it.label) }
+        // As the host binds the active profile: its leaves carry `0x8011` and list `0x0020`.
+        db.marmotEngine.accountSigner = signer
         publishKeyPackage()
     }
 
@@ -96,26 +109,37 @@ internal class GizaScenarioClient(
 
     private suspend fun publishKeyPackage() {
         marmot.publishMarmotKeyPackageBundle(keyPair, setOf(MarmotProfile.CURRENT))
-        val unsigned = db.unsignedNostrEventDao().observeUnsignedNostrEvents(hex).first().single { it.kind == KeyPackageEvent.KIND }
-        val signed = NostrSignerSync(keyPair).signNormal<KeyPackageEvent>(
-            createdAt = unsigned.createdAt.epochSeconds, kind = unsigned.kind, tags = unsigned.tags, content = unsigned.content,
-        )
-        db.nostrDao().publishNostrEvent(unsigned, signed.toRow(), Relays.DefaultDMRelayList.map { it.url }, keyPair)
-        handled += signed.id
-        keyPackage = signed
+        signQueuedKeyPackages()
     }
 
-    /** A Welcome consumes the package it was made for; the notary would publish the next one. */
-    private suspend fun republishConsumedKeyPackage() {
-        val bundles = db.marmotKeyPackageBundleDao().getAllMarmotKeyPackageBundles(hex)
-        if (bundles.none { !it.consumed && !it.rotated }) publishKeyPackage()
-    }
-
-    /** [invitee]'s current package, ingested here as a relay query would deliver it. */
-    suspend fun fetchKeyPackage(invitee: GizaScenarioClient) =
-        storeInbound(invitee.keyPackage).let {
-            checkNotNull(db.marmotKeyPackageDao().getMarmotKeyPackageById(invitee.keyPackage.id)) { "$label did not index ${invitee.label}'s KeyPackage" }
+    /** Signs and publishes every kind:30443 the app queued and this adapter has not: one per suite slot. */
+    private suspend fun signQueuedKeyPackages() {
+        val queued = db.unsignedNostrEventDao().observeUnsignedNostrEvents(hex).first()
+            .filter { it.kind == KeyPackageEvent.KIND && it.pubKey == hex }
+        for (unsigned in queued) {
+            val signed = NostrSignerSync(keyPair).signNormal<KeyPackageEvent>(
+                createdAt = unsigned.createdAt.epochSeconds, kind = unsigned.kind, tags = unsigned.tags, content = unsigned.content,
+            )
+            if (signed.id in handled) continue
+            db.nostrDao().publishNostrEvent(unsigned, signed.toRow(), Relays.DefaultDMRelayList.map { it.url }, keyPair)
+            handled += signed.id
+            val suite = unsigned.keyPackageSuite() ?: continue
+            keyPackages[suite] = signed
         }
+    }
+
+    /** A Welcome consumes the package it was made for; the notary refills that slot. */
+    private suspend fun republishConsumedKeyPackage() {
+        marmot.refillMarmotKeyPackageSlots(signer, setOf(MarmotProfile.CURRENT))
+        signQueuedKeyPackages()
+    }
+
+    /** [invitee]'s current package of [suite], ingested here (with its other slots) as a relay query would deliver them. */
+    suspend fun fetchKeyPackage(invitee: GizaScenarioClient, suite: MlsCiphersuite = MlsCiphersuite.DEFAULT): MarmotKeyPackage {
+        invitee.keyPackages.values.forEach { storeInbound(it) }
+        val wanted = invitee.keyPackages[suite.id] ?: throw ScenarioStepFailure("${invitee.label} publishes no ${suite.code} KeyPackage")
+        return checkNotNull(db.marmotKeyPackageDao().getMarmotKeyPackageById(wanted.id)) { "$label did not index ${invitee.label}'s KeyPackage" }
+    }
 
     // --- Rooms ---------------------------------------------------------------------------
 

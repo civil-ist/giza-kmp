@@ -34,6 +34,24 @@ interface MarmotKeyPackageDao {
     @Query("SELECT * FROM MarmotKeyPackage WHERE publicKey = :publicKey AND profile = :profile ORDER BY createdAt DESC LIMIT 1")
     fun observeMarmotKeyPackageForPublicKeyAndProfile(publicKey: HexKey, profile: String): Flow<MarmotKeyPackage?>
 
+    /**
+     * The newest packages of one profile, newest first, for a caller that picks among them by
+     * suite: an MDK device publishes a `0x0001` and a `0x0020` package into two slots, and the
+     * newer of the two is whichever its startup jitter published last
+     * (docs/post-quantum-ciphersuites.md, Phase 0).
+     */
+    @Query("SELECT * FROM MarmotKeyPackage WHERE publicKey = :publicKey AND profile = :profile ORDER BY createdAt DESC LIMIT :limit")
+    suspend fun getRecentMarmotKeyPackagesForPublicKeyAndProfile(publicKey: HexKey, profile: String, limit: Int): List<MarmotKeyPackage>
+
+    @Query("SELECT * FROM MarmotKeyPackage WHERE publicKey = :publicKey AND profile = :profile ORDER BY createdAt DESC LIMIT :limit")
+    fun observeRecentMarmotKeyPackagesForPublicKeyAndProfile(publicKey: HexKey, profile: String, limit: Int): Flow<List<MarmotKeyPackage>>
+
+    @Query("SELECT * FROM MarmotKeyPackage WHERE publicKey = :publicKey ORDER BY createdAt DESC LIMIT :limit")
+    suspend fun getRecentMarmotKeyPackagesForPublicKey(publicKey: HexKey, limit: Int): List<MarmotKeyPackage>
+
+    @Query("SELECT * FROM MarmotKeyPackage WHERE publicKey = :publicKey ORDER BY createdAt DESC LIMIT :limit")
+    fun observeRecentMarmotKeyPackagesForPublicKey(publicKey: HexKey, limit: Int): Flow<List<MarmotKeyPackage>>
+
     @Query("SELECT * FROM MarmotKeyPackage WHERE id = :id ORDER BY createdAt DESC")
     suspend fun getMarmotKeyPackageById(id: HexKey): MarmotKeyPackage?
 

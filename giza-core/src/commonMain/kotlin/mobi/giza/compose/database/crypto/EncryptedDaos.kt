@@ -12,6 +12,7 @@ import mobi.giza.compose.database.dao.DkgSessionDao
 import mobi.giza.compose.database.dao.FrostSigningSessionDao
 import mobi.giza.compose.database.dao.GovernanceProposalDao
 import mobi.giza.compose.database.dao.GroupDmDao
+import mobi.giza.compose.database.dao.AccountPqSeedDao
 import mobi.giza.compose.database.dao.InboxKeyDao
 import mobi.giza.compose.database.dao.KeyShareDao
 import mobi.giza.compose.database.dao.MarmotCommitResultDao
@@ -21,6 +22,7 @@ import mobi.giza.compose.database.dao.MarmotRetainedEpochSecretDao
 import mobi.giza.compose.database.dao.MarmotSenderRatchetDao
 import mobi.giza.compose.database.dao.ShareRefreshDao
 import mobi.giza.compose.database.dao.ShareRepairDao
+import mobi.giza.compose.database.model.AccountPqSeed
 import mobi.giza.compose.database.model.ChatRoom
 import mobi.giza.compose.database.model.ConfederationCeremony
 import mobi.giza.compose.database.model.DkgSession
@@ -89,6 +91,9 @@ internal object RowSecretCodec {
                 "ncryptsecSignaturePrivateKey",
                 bundle.id,
             ),
+            ncryptsecWrapPrivateKey = bundle.ncryptsecWrapPrivateKey?.let {
+                cipher.encryptText(it, "MarmotKeyPackageBundle", "ncryptsecWrapPrivateKey", bundle.id)
+            },
         )
 
     fun decryptKeyPackageBundle(cipher: DatabaseSecretCipher, bundle: MarmotKeyPackageBundle): MarmotKeyPackageBundle =
@@ -111,7 +116,16 @@ internal object RowSecretCodec {
                 "ncryptsecSignaturePrivateKey",
                 bundle.id,
             ),
+            ncryptsecWrapPrivateKey = bundle.ncryptsecWrapPrivateKey?.let {
+                cipher.decryptText(it, "MarmotKeyPackageBundle", "ncryptsecWrapPrivateKey", bundle.id)
+            },
         )
+
+    fun encryptAccountPqSeed(cipher: DatabaseSecretCipher, row: AccountPqSeed): AccountPqSeed =
+        row.copy(seed = cipher.encryptBytes(row.seed, "AccountPqSeed", "seed", row.publicKey))
+
+    fun decryptAccountPqSeed(cipher: DatabaseSecretCipher, row: AccountPqSeed): AccountPqSeed =
+        row.copy(seed = cipher.decryptBytes(row.seed, "AccountPqSeed", "seed", row.publicKey))
 
     fun encryptRetainedEpochSecret(
         cipher: DatabaseSecretCipher,
@@ -504,6 +518,20 @@ internal class EncryptedMarmotKeyPackageBundleDao(
     override suspend fun upsert(marmotKeyPackageBundle: MarmotKeyPackageBundle) {
         val cipher = holder.ensureReady(database)
         delegate.upsert(RowSecretCodec.encryptKeyPackageBundle(cipher, marmotKeyPackageBundle))
+    }
+}
+
+internal class EncryptedAccountPqSeedDao(
+    private val database: GizaDatabase,
+    private val delegate: AccountPqSeedDao,
+    private val holder: DatabaseSecretCipherHolder,
+) : AccountPqSeedDao by delegate {
+    override suspend fun get(publicKey: HexKey): AccountPqSeed? =
+        delegate.get(publicKey)?.let { RowSecretCodec.decryptAccountPqSeed(holder.requireCipher(), it) }
+
+    override suspend fun upsert(row: AccountPqSeed) {
+        val cipher = holder.ensureReady(database)
+        delegate.upsert(RowSecretCodec.encryptAccountPqSeed(cipher, row))
     }
 }
 

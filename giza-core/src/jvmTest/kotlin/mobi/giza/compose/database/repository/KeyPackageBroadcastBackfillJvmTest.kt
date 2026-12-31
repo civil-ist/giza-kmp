@@ -1,5 +1,8 @@
 package mobi.giza.compose.database.repository
 
+import mobi.giza.compose.database.keyPackageSuite
+import mobi.giza.compose.database.primarySuite
+import mobi.giza.compose.database.primaryKeyPackage
 import androidx.room3.Room
 import com.vitorpamplona.quartz.marmot.mip00KeyPackages.KeyPackageEvent
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
@@ -36,7 +39,7 @@ class KeyPackageBroadcastBackfillJvmTest {
     private suspend fun signQueuedKeyPackage(user: KeyPair): Pair<mobi.giza.compose.database.model.UnsignedNostrEvent, NostrEvent> {
         val userHex = user.pubKey.toHexKey()
         val unsigned = db.unsignedNostrEventDao().getAllUnprocessedUnsignedNostrEvents()
-            .single { it.kind == KeyPackageEvent.KIND && it.pubKey == userHex }
+            .primaryKeyPackage(userHex)
         val signed = NostrSignerSync(user).signNormal<KeyPackageEvent>(
             createdAt = unsigned.createdAt.epochSeconds,
             kind = unsigned.kind,
@@ -113,7 +116,7 @@ class KeyPackageBroadcastBackfillJvmTest {
             activeKeyPair = user,
         )
 
-        val bundle = db.marmotKeyPackageBundleDao().getAllMarmotKeyPackageBundles(userHex).single()
+        val bundle = db.marmotKeyPackageBundleDao().getAllMarmotKeyPackageBundles(userHex).primarySuite().single()
         marmotRepository.rotateMarmotKeyPackageBundle(bundle)
 
         val added = marmotRepository.ensureActiveKeyPackageBroadcasts(

@@ -1,5 +1,6 @@
 package mobi.giza.compose.database.repository
 
+import com.vitorpamplona.crypto.xwing.XWing
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.marmot.appComponents.CurrentProfileGroupFactory
 import com.vitorpamplona.marmot.mip00KeyPackages.KeyPackageUtils
@@ -26,7 +27,9 @@ import mobi.giza.compose.database.model.MarmotKeyPackageBundle
 import mobi.giza.compose.database.model.UnsignedNostrEvent
 import mobi.giza.compose.exceptions.MarmotMissingChatGroupException
 import mobi.giza.compose.extensions.toHex
-import mobi.giza.compose.managers.GIZA_ORDINARY_SUPPORTED_COMPONENTS
+import mobi.giza.compose.managers.PqIdentityProofs
+import com.vitorpamplona.marmot.mip00KeyPackages.KeyPackageSlots
+import com.vitorpamplona.marmot.mip01Groups.MlsCiphersuite
 import mobi.giza.compose.nostr.DeliveryReceipt
 import mobi.giza.compose.nostr.MarmotDirectMessage
 import mobi.giza.compose.nostr.MarmotProfile
@@ -76,6 +79,21 @@ class DatabaseMarmotRepository(
     override suspend fun publishMarmotKeyPackageBundle(
         signer: NostrSigner,
         profiles: Set<MarmotProfile>,
+    ) = publish(signer, profiles, mintPrimary = true)
+
+    override suspend fun refillMarmotKeyPackageSlots(
+        signer: NostrSigner,
+        profiles: Set<MarmotProfile>,
+    ) = publish(signer, profiles, mintPrimary = false)
+
+    /**
+     * [mintPrimary] mints the `0x0001` package even when its slot holds a current one, as a
+     * rotation asks; every other slot is minted only when it has no current package.
+     */
+    private suspend fun publish(
+        signer: NostrSigner,
+        profiles: Set<MarmotProfile>,
+        mintPrimary: Boolean,
     ) {
         require(signer.isWriteable()) { "Publishing a key package needs an identity that can sign" }
         require(profiles.all { it in MarmotProfile.PUBLISHED }) { "This app no longer publishes ${profiles - MarmotProfile.PUBLISHED} key packages" }
@@ -85,26 +103,53 @@ class DatabaseMarmotRepository(
         val now = TimeUtils.now()
 
         if (MarmotProfile.CURRENT in profiles) {
-            val bundle = CurrentProfileGroupFactory.createKeyPackage(
-                signer = signer,
-                supportedComponents = GIZA_ORDINARY_SUPPORTED_COMPONENTS,
-            )
+            // With the `0x8011` proof beside `0x8009` when the account signs on this device
+            // (docs/post-quantum-ciphersuites.md, Phase 1). A seed store that cannot answer throws:
+            // nothing is minted rather than a package under a second key.
+            val pqKeyPair = database.marmotEngine.pqProofs.keyPairFor(signer)
+            val components = PqIdentityProofs.advertisedComponents(signer)
+            val suites = PqIdentityProofs.supportedCiphersuites(signer)
             val existingForProfile = database.marmotKeyPackageBundleDao()
                 .getAllMarmotKeyPackageBundles(publicKey)
                 .filter { it.profileOrLegacy == MarmotProfile.CURRENT }
-            val dTag = existingForProfile.firstOrNull { it.dTag != null }?.dTag
+            // `0x0001` in the primary slot, minted once and reused; each further suite in the slot
+            // derived from it, so an inviter pairs the two as one device (foundation/key-packages.md,
+            // "Devices and publication slots"; docs/post-quantum-ciphersuites.md, Phase 3).
+            val primary = existingForProfile
+                .firstOrNull { it.dTag != null && PqIdentityProofs.suiteOf(it) == MlsCiphersuite.DEFAULT.id }?.dTag
                 ?: KeyPackageUtils.generateRandomDTag()
-            val latestSlotCreatedAt = existingForProfile
-                .filter { it.dTag == dTag }
-                .maxOfOrNull { it.createdAt.epochSeconds }
-            val createdAt = latestSlotCreatedAt?.let { maxOf(now, it + 1L) } ?: now
-            val template = KeyPackageEvent.buildCurrentProfileFrom(
-                keyPackage = bundle.keyPackage,
-                dTagSlot = dTag,
-                clientName = keyPackageClientName,
-                createdAt = createdAt,
-            )
-            queueKeyPackage(publicKey, template, bundle, MarmotProfile.CURRENT, dTag)
+            for (suiteId in suites) {
+                val slot = if (suiteId == MlsCiphersuite.DEFAULT.id) primary else KeyPackageSlots.deriveSuiteSlotHex(primary, suiteId)
+                val covered = existingForProfile.any {
+                    it.dTag == slot && !it.consumed && !it.rotated && PqIdentityProofs.isCurrentFor(it, suiteId, signer)
+                }
+                if (covered && !(mintPrimary && suiteId == MlsCiphersuite.DEFAULT.id)) continue
+                // A fresh X-Wing key for this package alone, so an inviter can send its Welcome as
+                // kind 442 (nostr-welcome-wrap-key-v1.md; docs/post-quantum-ciphersuites.md, Phase 5).
+                val wrapKey = XWing.generateKeyPair()
+                val bundle = CurrentProfileGroupFactory.createKeyPackage(
+                    signer = signer,
+                    lastResort = true,
+                    ciphersuite = checkNotNull(MlsCiphersuite.fromId(suiteId)),
+                    supportedComponents = components,
+                    joinsFromTreeReference = false,
+                    welcomeWrapKey = wrapKey,
+                    supportedCiphersuites = suites,
+                    pqIdentity = pqKeyPair,
+                ) { emptyList() }
+                val latestSlotCreatedAt = existingForProfile
+                    .filter { it.dTag == slot }
+                    .maxOfOrNull { it.createdAt.epochSeconds }
+                val createdAt = latestSlotCreatedAt?.let { maxOf(now, it + 1L) } ?: now
+                val template = KeyPackageEvent.buildCurrentProfileFrom(
+                    keyPackage = bundle.keyPackage,
+                    dTagSlot = slot,
+                    clientName = keyPackageClientName,
+                    createdAt = createdAt,
+                )
+                queueKeyPackage(publicKey, template, bundle, MarmotProfile.CURRENT, slot, wrapPrivateKey = wrapKey.privateKey)
+                wrapKey.privateKey.fill(0)
+            }
         }
     }
 
@@ -121,6 +166,7 @@ class DatabaseMarmotRepository(
         bundle: KeyPackageBundle,
         profile: MarmotProfile,
         dTag: String,
+        wrapPrivateKey: ByteArray? = null,
     ) {
         database.unsignedNostrEventDao().upsert(
             UnsignedNostrEvent(
@@ -157,6 +203,7 @@ class DatabaseMarmotRepository(
                 ncryptsecSignaturePrivateKey = bundle.signaturePrivateKey.toHex(),
                 profile = profile.wireName,
                 dTag = dTag,
+                ncryptsecWrapPrivateKey = wrapPrivateKey?.toHex(),
                 createdAt = Instant.fromEpochSeconds(template.createdAt),
             )
         )

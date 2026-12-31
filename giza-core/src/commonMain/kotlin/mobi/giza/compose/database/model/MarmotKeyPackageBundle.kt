@@ -52,6 +52,12 @@ data class MarmotKeyPackageBundle(
      * a row from before the column, whose slot was random and is not reused.
      */
     val dTag: String? = null,
+    /**
+     * The private half of the KeyPackage's `0x8014` X-Wing wrap key, hex, which opens a kind 442
+     * Welcome sent to it (docs/post-quantum-ciphersuites.md, Phase 5). Null for a package minted
+     * before the column, which carries no wrap key and gets kind 444 only. Encrypted at rest.
+     */
+    val ncryptsecWrapPrivateKey: String? = null,
     override val createdAt: Instant = Clock.System.now(),
     override val updatedAt: Instant = Clock.System.now(),
     override val savedAt: Instant = Clock.System.now(),
@@ -70,6 +76,7 @@ data class MarmotKeyPackageBundle(
         if (rotated != other.rotated) return false
         if (profile != other.profile) return false
         if (dTag != other.dTag) return false
+        if (ncryptsecWrapPrivateKey != other.ncryptsecWrapPrivateKey) return false
         if (id != other.id) return false
         if (publicKey != other.publicKey) return false
         if (!tlsEncodedMarmotKeyPackage.contentEquals(other.tlsEncodedMarmotKeyPackage)) return false
@@ -90,6 +97,7 @@ data class MarmotKeyPackageBundle(
         result = 31 * result + rotated.hashCode()
         result = 31 * result + (profile?.hashCode() ?: 0)
         result = 31 * result + (dTag?.hashCode() ?: 0)
+        result = 31 * result + (ncryptsecWrapPrivateKey?.hashCode() ?: 0)
         result = 31 * result + id.hashCode()
         result = 31 * result + publicKey.hashCode()
         result = 31 * result + tlsEncodedMarmotKeyPackage.contentHashCode()

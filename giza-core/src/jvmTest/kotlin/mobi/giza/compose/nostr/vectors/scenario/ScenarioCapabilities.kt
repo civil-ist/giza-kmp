@@ -19,14 +19,11 @@ internal object ScenarioCapabilities {
         "require_account_devices" to "account-devices activation is not driven per scenario client",
         "expect_require_account_devices_error" to "account-devices activation is not driven per scenario client",
         "remove_own_account_devices" to "Giza runs one device per account in these scenarios",
-        "configure_client_capabilities" to "Giza mints every group on MlsCiphersuite.DEFAULT (0x0001) and offers no other",
         "exchange_reinit_offers" to "Giza has no operation that starts a ReInit",
         "prepare_reinit_commit" to "Giza has no operation that starts a ReInit",
         "complete_reinit" to "Giza has no operation that starts a ReInit",
-        "observe_group_ciphersuite" to "Giza mints every group on MlsCiphersuite.DEFAULT (0x0001) and offers no other",
         "advance_time" to "virtual time: marmot-kmp's convergence passes run on a monotonic real clock",
         "await_quiescence" to "virtual time: marmot-kmp's convergence passes run on a monotonic real clock",
-        "self_update" to "Giza has no operation that updates its own leaf; it refreshes one only to add a missing component",
         "restart_client" to "an in-memory database's engine has no relaunch seam (GizaDatabase keeps one engine)",
         "interrupt_relay" to "a real-socket relay outage has no meaning on the in-memory bus",
         "race_group_profiles" to "Giza has no operation that renames a group",
@@ -48,8 +45,31 @@ internal object ScenarioCapabilities {
         "remove_members", "leave", "self_update", "update_admin_policy", "expect_update_admin_policy_error",
         "observe_admin_policy", "withhold_message", "release_withheld", "omit_message", "duplicate_message",
         "reorder_messages", "set_partition", "clear_partition", "in_group", "assert",
-        "probe_bidirectional_decryptability", "barrier",
+        "probe_bidirectional_decryptability", "barrier", "configure_client_capabilities", "observe_group_ciphersuite",
     )
+
+    /**
+     * What this build runs, which a scenario client cannot change: `configure_client_capabilities`
+     * is carried out only where it asks for exactly this (docs/post-quantum-ciphersuites.md, D3).
+     */
+    internal val BUILD_CIPHERSUITES = listOf(0x0001, 0x0020)
+    private const val BUILD_REINIT = false
+    private const val BUILD_WELCOME_WRAP_KEY = true
+    private const val BUILD_ACCOUNT_IDENTITY_PROOF_V3 = true
+
+    /** Why [step] asks for capabilities this build does not have, or null. */
+    private fun configureRefusal(step: JsonObject): String? {
+        val wrong = buildList {
+            step.intOrNull("ciphersuite")?.let { if (it !in BUILD_CIPHERSUITES) add("ciphersuite=$it") }
+            if (step.containsKey("supported_ciphersuites") && step.intsOrEmpty("supported_ciphersuites").sorted() != BUILD_CIPHERSUITES) {
+                add("supported_ciphersuites=${step.intsOrEmpty("supported_ciphersuites")}")
+            }
+            step.boolOrNull("reinit_supported")?.let { if (it != BUILD_REINIT) add("reinit_supported=$it: Giza has no operation that starts or follows a ReInit") }
+            step.boolOrNull("welcome_wrap_key_supported")?.let { if (it != BUILD_WELCOME_WRAP_KEY) add("welcome_wrap_key_supported=$it: ordinary rooms take no kind 442 Welcome yet") }
+            step.boolOrNull("account_identity_proof_v3_supported")?.let { if (it != BUILD_ACCOUNT_IDENTITY_PROOF_V3) add("account_identity_proof_v3_supported=$it") }
+        }
+        return if (wrong.isEmpty()) null else "configure_client_capabilities: this build's capabilities are fixed, and the step asks for ${wrong.joinToString("; ")}"
+    }
 
     private val supportedOutcomes = setOf(
         "pending_resolution", "expected_error", "admin_policy", "client_state", "application_payload_multiset",
@@ -66,6 +86,7 @@ internal object ScenarioCapabilities {
             when {
                 type == "in_group" -> step(step.obj("action"))
                 type == "assert" -> assertion(step.obj("assertion"))?.let { reasons += it }
+                type == "configure_client_capabilities" -> configureRefusal(step)?.let { reasons += it }
                 type in unsupportedSteps -> reasons += "$type: ${unsupportedSteps.getValue(type)}"
                 type !in supportedSteps -> reasons += "$type: not in Scenario IR v2/v3 as this adapter knows it"
             }

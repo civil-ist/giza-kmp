@@ -1009,6 +1009,11 @@ class SecurityValidationWave3JvmTest {
                 raw.execSQL("ALTER TABLE `GroupKeyState` ADD COLUMN `parentChatRoomId` TEXT")
                 raw.execSQL("ALTER TABLE `GroupKeyState` ADD COLUMN `birthCertificateJson` TEXT")
                 raw.execSQL("ALTER TABLE `ChatRoom` ADD COLUMN `parentChatRoomId` TEXT")
+                // v80's KeyPackage suite and slot, and v81's ML-DSA seeds (docs/post-quantum-ciphersuites.md).
+                raw.execSQL("ALTER TABLE `MarmotKeyPackage` DROP COLUMN `ciphersuite`")
+                raw.execSQL("ALTER TABLE `MarmotKeyPackage` DROP COLUMN `dTag`")
+                raw.execSQL("DROP TABLE IF EXISTS `AccountPqSeed`")
+                raw.execSQL("ALTER TABLE `MarmotKeyPackageBundle` DROP COLUMN `ncryptsecWrapPrivateKey`")
                 DatabaseStateEpochAuth.writeRow(raw, currentEpoch, legacyV1StateMac)
                 raw.execSQL("PRAGMA user_version = 59")
             }

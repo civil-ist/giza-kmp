@@ -11,6 +11,7 @@ import com.vitorpamplona.quartz.nip17Dm.settings.DmRelayListEvent
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
 import mobi.giza.compose.database.model.ChatMessage
 import mobi.giza.compose.database.model.ChatReaction
 import mobi.giza.compose.database.model.ChatRoom
@@ -376,6 +377,29 @@ interface ChatRepository {
         publicKey: HexKey,
         roomProfile: MarmotProfile = MarmotProfile.LEGACY,
     ): Flow<MarmotKeyPackage?>
+
+    /**
+     * A peer's usable KeyPackage for a room on [roomProfile] whose group runs [ciphersuite].
+     *
+     * A KeyPackage fits only a group of its own suite, and an MDK device publishes one per suite
+     * into two slots, so "the newest" alone picks either at random
+     * (docs/post-quantum-ciphersuites.md, Phase 0). The default narrows the newest one, for
+     * repositories that keep a single package per peer; one whose bytes do not decode is left
+     * for `addMember` to refuse, as it was before suites.
+     */
+    suspend fun getMarmotKeyPackageForPublicKey(
+        publicKey: HexKey,
+        roomProfile: MarmotProfile,
+        ciphersuite: Int,
+    ): MarmotKeyPackage? =
+        getMarmotKeyPackageForPublicKey(publicKey, roomProfile)?.takeIf { it.fitsSuite(ciphersuite) }
+
+    suspend fun observeMarmotKeyPackageForPublicKey(
+        publicKey: HexKey,
+        roomProfile: MarmotProfile,
+        ciphersuite: Int,
+    ): Flow<MarmotKeyPackage?> =
+        observeMarmotKeyPackageForPublicKey(publicKey, roomProfile).map { it?.takeIf { kp -> kp.fitsSuite(ciphersuite) } }
 
     /**
      * Observes a specific KeyPackage row identified by [keyPackageEventId] and owned by [publicKey],

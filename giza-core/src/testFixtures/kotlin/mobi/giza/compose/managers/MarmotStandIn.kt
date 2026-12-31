@@ -1,5 +1,9 @@
 package mobi.giza.compose.managers
 
+import com.vitorpamplona.crypto.mldsa.MlDsa44
+import com.vitorpamplona.crypto.mldsa.MlDsaKeyPair
+import com.vitorpamplona.marmot.mip01Groups.MlsCiphersuite
+import mobi.giza.compose.database.primaryKeyPackage
 import com.vitorpamplona.crypto.random.RandomInstance
 import com.vitorpamplona.marmot.MarmotInboundProcessor
 import com.vitorpamplona.marmot.MarmotOutboundProcessor
@@ -53,6 +57,9 @@ internal class MarmotStandIn(val keyPair: KeyPair = KeyPair()) {
     }
 
     val manager = MlsGroupManager(store)
+
+    /** This client's account-level ML-DSA-44 key, behind its leaves' `0x8011` proofs. */
+    val pqKeyPair: MlDsaKeyPair = MlDsa44.generateKeyPair()
     val inbound = MarmotInboundProcessor(manager, KeyPackageRotationManager())
     val outbound = MarmotOutboundProcessor(manager)
 
@@ -85,14 +92,27 @@ internal class MarmotStandIn(val keyPair: KeyPair = KeyPair()) {
         CurrentProfileGroupFactory.createKeyPackage(signer).also { bundle = it }
 
     /** A current-profile group of this client's own, tracked. Returns its routing id. */
-    suspend fun createGroup(name: String, description: String = ""): String {
+    suspend fun createGroup(name: String, description: String = ""): String = createGroup(name, description, MlsCiphersuite.DEFAULT)
+
+    /**
+     * The same on [ciphersuite]: a `0x0020` group as MDK founds one, its creator leaf listing both
+     * suites and carrying `0x8011` under this client's own ML-DSA key [pqKeyPair].
+     */
+    suspend fun createGroup(name: String, description: String, ciphersuite: MlsCiphersuite): String {
         val routingId = RandomInstance.bytes(32)
         val group = CurrentProfileGroupFactory.createGroup(
             signer = signer,
             nostrGroupId = routingId,
             relays = Relays.DefaultDMRelayList.map { it.url },
             profile = GroupProfileV1(name = name, description = description),
-        )
+            additionalAdmins = emptyList(),
+            retention = null,
+            encryptedMedia = null,
+            ciphersuite = ciphersuite,
+            supportedComponents = CurrentProfileGroupFactory.withPqAdvertisement(CurrentProfileGroupFactory.SUPPORTED_COMPONENTS, carriesV3 = true),
+            supportedCiphersuites = listOf(MlsCiphersuite.DEFAULT.id, MlsCiphersuite.MLS_128_MLKEM768X25519_CHACHA20POLY1305_SHA384_MLDSA44.id),
+            pqIdentity = pqKeyPair,
+        ) { emptyList() }
         val hex = routingId.toHexKey()
         manager.adoptGroup(hex, group)
         inbound.trackGroup(hex)
@@ -109,7 +129,7 @@ internal class MarmotStandIn(val keyPair: KeyPair = KeyPair()) {
         val userHex = user.pubKey.toHexKey()
         marmotRepository.publishMarmotKeyPackageBundle(user, setOf(MarmotProfile.CURRENT))
         val unsigned = db.unsignedNostrEventDao().getAllUnprocessedUnsignedNostrEvents()
-            .single { it.kind == KeyPackageEvent.KIND && it.pubKey == userHex }
+            .primaryKeyPackage(userHex)
         val ourEvent = NostrSignerSync(user).signNormal<KeyPackageEvent>(
             createdAt = unsigned.createdAt.epochSeconds, kind = unsigned.kind, tags = unsigned.tags, content = unsigned.content,
         )

@@ -99,6 +99,7 @@ import mobi.giza.compose.managers.GovernanceManager
 import mobi.giza.compose.managers.GovernanceMarker
 import mobi.giza.compose.managers.ChronicleManager
 import mobi.giza.compose.managers.GIZA_ORDINARY_SUPPORTED_COMPONENTS
+import mobi.giza.compose.managers.PqIdentityProofs
 import mobi.giza.compose.managers.MarmotGroupFactory
 import mobi.giza.compose.managers.MarmotInboundManager
 import mobi.giza.compose.managers.MarmotInboundManager.EPOCH_RETENTION_WINDOW
@@ -159,9 +160,10 @@ abstract class MarmotOutboundDao(
             relays = relays,
             profile = profile,
             signer = signer,
-            supportedComponents = (engineManager?.supportedComponents ?: GIZA_ORDINARY_SUPPORTED_COMPONENTS)
-                .filterNot { it == AppComponentIds.NOSTR_WELCOME_WRAP_KEY_V1 },
+            // With `0x8014`: ordinary rooms take kind 442 Welcomes (docs/post-quantum-ciphersuites.md, Phase 5).
+            supportedComponents = engineManager?.supportedComponents ?: PqIdentityProofs.ORDINARY_COMPONENTS,
             leafComponents = { key -> engineManager?.deviceGroups?.ownTagComponents(key).orEmpty() },
+            pqKeyPair = database.marmotEngine.pqProofs::keyPairFor,
         )
         return runWithGateRollbackOnFailure {
             persistCreatedMlsDirectMessageChatRoom(
@@ -518,6 +520,7 @@ abstract class MarmotOutboundDao(
                         nostrGroupId = localChatRoom.routingId,
                         keyPackagesBytes = keyPackagesBytes,
                         requireAccountDevices = requireAccountDevices,
+                        requirePqIdentity = MarmotGroupFactory.foundingRequiresPqIdentity(mlsGroup, decodedKeyPackages),
                     )
                 } else {
                     manager.stageAddMembers(
@@ -835,6 +838,7 @@ abstract class MarmotOutboundDao(
                             nostrGroupId = id,
                             keyPackagesBytes = listOf(peerKeyPackage.tlsEncodedMarmotKeyPackage),
                             requireAccountDevices = MarmotGroupFactory.foundingRequiresAccountDevices(live, listOf(keyPackage)),
+                            requirePqIdentity = MarmotGroupFactory.foundingRequiresPqIdentity(live, listOf(keyPackage)),
                         )
                     } else {
                         manager.stageAddMember(id, peerKeyPackage.tlsEncodedMarmotKeyPackage)
@@ -1335,6 +1339,12 @@ abstract class MarmotOutboundDao(
     internal suspend fun refreshOwnLeafCapabilities(
         localChatRoom: LocalChatRoom,
         relays: List<String>,
+        /**
+         * Commit even when the leaf lacks nothing: a self-update, which replaces this device's
+         * encryption key along its path for post-compromise security, as MDK's `self_update` does
+         * (docs/post-quantum-ciphersuites.md, Phase 4).
+         */
+        force: Boolean = false,
     ): Boolean {
         if (relays.isEmpty()) return false
         if (localChatRoom.chatRoom.leftGroupAt != null || localChatRoom.chatRoom.deletedAt != null) return false
@@ -1351,7 +1361,7 @@ abstract class MarmotOutboundDao(
         val state = group.currentGroupState()
         if (!state.isCurrentProfile || state.isDisbanded) return false
         if (DeviceRosterRules.rosterOf(group.view().extensions) != null) return false
-        if (engine.groupManager.ownLeafMissingComponents(routingId).isEmpty()) return false
+        if (!force && !engine.ownLeafNeedsRefresh(routingId)) return false
         if (!engine.canPrepareLocalCommit(routingId)) return false
         if (!engine.inbound.convergenceStatus(routingId).allowsOutboundWork) return false
 
@@ -1360,9 +1370,11 @@ abstract class MarmotOutboundDao(
                 database = database,
                 localChatRoom = localChatRoom,
                 relays = relays,
+                force = force,
             ) != null
         }
 
+        val pqProof = engine.ownLeafPqProof(routingId)
         return try {
             var staged = false
             engine.prepareGatedCommit(
@@ -1381,7 +1393,11 @@ abstract class MarmotOutboundDao(
                     staged = true
                 },
             ) { mgr, id ->
-                mgr.stageLeafRefresh(id)
+                // The leaf carries `0x8011` from here on (docs/post-quantum-ciphersuites.md, Phase 1),
+                // over the key it still holds: a proof made for another key would be refused by every peer.
+                val proof = pqProof?.takeIf { (_, key) -> mgr.ownLeafSignatureKey(id)?.contentEquals(key) == true }?.first
+                if (pqProof != null && proof == null) throw IllegalStateException("Live group state changed under the leaf's post-quantum proof")
+                mgr.stageLeafRefresh(id, proof)
             }
             staged
         } catch (_: MarmotCommitPendingException) {

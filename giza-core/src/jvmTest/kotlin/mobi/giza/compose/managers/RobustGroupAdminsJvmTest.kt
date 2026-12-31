@@ -1,5 +1,7 @@
 package mobi.giza.compose.managers
 
+import mobi.giza.compose.database.keyPackageSuite
+import mobi.giza.compose.database.primarySuite
 import mobi.giza.compose.repository.model.GovernanceStatus
 import androidx.room3.Room
 import com.vitorpamplona.marmot.groups.currentAdminIdentities
@@ -71,7 +73,7 @@ class RobustGroupAdminsJvmTest {
             // legacy room invites with the current-profile package since the legacy
             // slot was retired (docs/marmot-v2.md, Phase 9).
             marmotRepository.publishMarmotKeyPackageBundle(keyPair)
-            val bundle = db.marmotKeyPackageBundleDao().getAllMarmotKeyPackageBundles(publicKey).single()
+            val bundle = db.marmotKeyPackageBundleDao().getAllMarmotKeyPackageBundles(publicKey).primarySuite().single()
             keyPackage = MarmotKeyPackage(
                 id = bundle.id,
                 publicKey = publicKey,

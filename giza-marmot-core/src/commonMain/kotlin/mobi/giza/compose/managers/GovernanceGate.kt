@@ -8,7 +8,8 @@ import com.vitorpamplona.marmot.groups.currentGroupState
 import com.vitorpamplona.marmot.mip03GroupMessages.GroupEventEncryption
 import com.vitorpamplona.mls.codec.TlsReader
 import com.vitorpamplona.mls.codec.TlsWriter
-import com.vitorpamplona.mls.crypto.MlsCryptoProvider
+import com.vitorpamplona.mls.DelicateMlsApi
+import com.vitorpamplona.mls.crypto.MlsCipherSuite
 import com.vitorpamplona.mls.framing.ContentType
 import com.vitorpamplona.mls.framing.FramedContent
 import com.vitorpamplona.mls.framing.Framing
@@ -119,6 +120,7 @@ object GovernanceGate {
      * [pendingState] are supplied cryptographically proves RFC 9420 transcript-hash and
      * confirmation-tag binding for that exact `priorState -> pendingState` transition.
      */
+    @OptIn(DelicateMlsApi::class)
     fun isValidFramedCommit(
         priorState: MlsGroupState?,
         framedCommitBytes: ByteArray,
@@ -160,10 +162,10 @@ object GovernanceGate {
                     if (privReader.hasRemaining || priv.contentType != ContentType.COMMIT) return@runCatching false
                     if (priorState == null) return@runCatching true
                     val beforeGroup = MlsGroup.restore(priorState)
-                    val senderData = PrivateMessageCodec.openSenderData(priv, priorState.epochSecrets.senderDataSecret)
-                    val secretTree = SecretTree(priorState.encryptionSecret, beforeGroup.view().leafCount)
+                    val senderData = PrivateMessageCodec.openSenderData(priv, priorState.epochSecrets.senderDataSecret, priorState.suite())
+                    val secretTree = SecretTree(priorState.encryptionSecret, beforeGroup.view().leafCount, suite = priorState.suite())
                     val keyNonce = secretTree.handshakeKeyNonceForGeneration(senderData.leafIndex, senderData.generation)
-                    val opened = PrivateMessageCodec.openContent(priv, senderData, keyNonce)
+                    val opened = PrivateMessageCodec.openContent(priv, senderData, keyNonce, priorState.suite())
                     opened.content.commit()
                     Triple(opened.content, opened.signature, opened.confirmationTag)
                 }
@@ -187,14 +189,14 @@ object GovernanceGate {
                     framedContent,
                     signature,
                 )
-                val expectedConfirmedHash = MlsCryptoProvider.hash(
+                val expectedConfirmedHash = priorState.suite().hash(
                     priorState.interimTranscriptHash + confirmedInput,
                 )
                 if (!expectedConfirmedHash.contentEquals(pendingState.groupContext.confirmedTranscriptHash)) {
                     return@runCatching false
                 }
                 val tag = confirmationTag ?: return@runCatching false
-                val expectedTag = MlsCryptoProvider.hkdfExtract(
+                val expectedTag = priorState.suite().hkdfExtract(
                     salt = pendingState.epochSecrets.confirmationKey,
                     ikm = pendingState.groupContext.confirmedTranscriptHash,
                 )
@@ -202,7 +204,7 @@ object GovernanceGate {
                     return@runCatching false
                 }
                 val interimInput = TlsWriter().apply { putOpaqueVarInt(tag) }.toByteArray()
-                val expectedInterimHash = MlsCryptoProvider.hash(
+                val expectedInterimHash = priorState.suite().hash(
                     pendingState.groupContext.confirmedTranscriptHash + interimInput,
                 )
                 if (!expectedInterimHash.contentEquals(pendingState.interimTranscriptHash)) {
@@ -246,16 +248,13 @@ object GovernanceGate {
                         ContentType.COMMIT -> mlsBytes
                         ContentType.APPLICATION -> {
                             val beforeGroup = MlsGroup.restore(priorState)
-                            val senderData = PrivateMessageCodec.openSenderData(
-                                priv,
-                                priorState.epochSecrets.senderDataSecret,
-                            )
-                            val secretTree = SecretTree(priorState.encryptionSecret, beforeGroup.view().leafCount)
+                            val senderData = PrivateMessageCodec.openSenderData(priv, priorState.epochSecrets.senderDataSecret, priorState.suite())
+                            val secretTree = SecretTree(priorState.encryptionSecret, beforeGroup.view().leafCount, suite = priorState.suite())
                             val keyNonce = secretTree.applicationKeyNonceForGeneration(
                                 senderData.leafIndex,
                                 senderData.generation,
                             )
-                            val opened = PrivateMessageCodec.openContent(priv, senderData, keyNonce)
+                            val opened = PrivateMessageCodec.openContent(priv, senderData, keyNonce, priorState.suite())
                             if (opened.content.contentType != ContentType.APPLICATION) return@runCatching null
                             if (!opened.content.groupId.contentEquals(priorState.groupContext.groupId) ||
                                 opened.content.epoch != priorState.groupContext.epoch
@@ -345,10 +344,10 @@ object GovernanceGate {
             WireFormat.PRIVATE_MESSAGE -> {
                 val priv = PrivateMessage.decodeTls(TlsReader(message.payload))
                 if (priv.contentType != ContentType.COMMIT) return@runCatching emptySet()
-                val senderData = PrivateMessageCodec.openSenderData(priv, priorState.epochSecrets.senderDataSecret)
-                val secretTree = SecretTree(priorState.encryptionSecret, beforeView.leafCount)
+                val senderData = PrivateMessageCodec.openSenderData(priv, priorState.epochSecrets.senderDataSecret, priorState.suite())
+                val secretTree = SecretTree(priorState.encryptionSecret, beforeView.leafCount, suite = priorState.suite())
                 val keyNonce = secretTree.handshakeKeyNonceForGeneration(senderData.leafIndex, senderData.generation)
-                val opened = PrivateMessageCodec.openContent(priv, senderData, keyNonce)
+                val opened = PrivateMessageCodec.openContent(priv, senderData, keyNonce, priorState.suite())
                 val sender = opened.content.sender.leafIndex.takeIf { opened.content.sender.senderType == SenderType.MEMBER }
                 opened.content.commit() to sender
             }
@@ -356,7 +355,7 @@ object GovernanceGate {
         }
 
         val pendingByRef = priorState.pendingProposals.mapNotNull { pending ->
-            pending.proposalRef?.toHexKey()?.let { it to pending }
+            pending.proposalRef(priorState.suite())?.toHexKey()?.let { it to pending }
         }.toMap()
         val affected = mutableSetOf<HexKey>()
         for (item in commit.proposals) {
@@ -483,10 +482,10 @@ object GovernanceGate {
                     val privReader = TlsReader(message.payload)
                     val priv = PrivateMessage.decodeTls(privReader)
                     if (privReader.hasRemaining || priv.contentType != ContentType.COMMIT) return@runCatching false
-                    val senderData = PrivateMessageCodec.openSenderData(priv, priorState.epochSecrets.senderDataSecret)
-                    val secretTree = SecretTree(priorState.encryptionSecret, beforeView.leafCount)
+                    val senderData = PrivateMessageCodec.openSenderData(priv, priorState.epochSecrets.senderDataSecret, priorState.suite())
+                    val secretTree = SecretTree(priorState.encryptionSecret, beforeView.leafCount, suite = priorState.suite())
                     val keyNonce = secretTree.handshakeKeyNonceForGeneration(senderData.leafIndex, senderData.generation)
-                    val opened = PrivateMessageCodec.openContent(priv, senderData, keyNonce)
+                    val opened = PrivateMessageCodec.openContent(priv, senderData, keyNonce, priorState.suite())
                     if (opened.content.contentType != ContentType.COMMIT) return@runCatching false
                     if (opened.content.sender.senderType != SenderType.MEMBER) return@runCatching false
                     opened.content.commit() to opened.content.sender.leafIndex
@@ -495,7 +494,7 @@ object GovernanceGate {
             }
 
             val pendingByRef = priorState.pendingProposals.mapNotNull { pending ->
-                pending.proposalRef?.toHexKey()?.let { it to pending }
+                pending.proposalRef(priorState.suite())?.toHexKey()?.let { it to pending }
             }.toMap()
             val proposals = commit.proposals.map { item ->
                 when (item) {
@@ -630,3 +629,11 @@ object GovernanceGate {
         }
     }
 }
+
+/**
+ * The group's suite, whose KDF, hash and AEAD every check above has to run: a `0x0020` group's
+ * transcript hash is SHA-384 and its messages ChaCha20-Poly1305, and mls-kmp's suite-less
+ * overloads are `0x0001`'s whatever the group (docs/post-quantum-ciphersuites.md, Phase 4).
+ */
+private fun MlsGroupState.suite(): MlsCipherSuite = MlsCipherSuite.forId(groupContext.cipherSuite)
+
