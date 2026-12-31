@@ -220,6 +220,13 @@ still to do.
 
 **Exit:** on the moto g, this profile's hint in PR Reviews is `relay.primal.net`.
 
+**Done:** `DmRelayRouting.inboxHintFor`. A room built from an inbound wrap hints each member at
+their inbox, else at the sender's own `p`-tag hint, never at the relay it arrived on. A room made
+here hints each member at their inbox, else at the room's default hint (the first default DM
+relay, where every wrap goes anyway). `ParticipantDao.updateRelayHint` corrects every room's
+hint when anyone's 10050 is stored, our own included. `InboxHintsJvmTest` pins the hints and the
+`p` tags they become.
+
 ### Phase 5: A reader's safety net, measured first (1 PR, maybe none)
 The read side stays our own inbox plus the defaults, with two bounded additions:
 - **Grace for a moved inbox (always).** When our 10050 drops a relay, keep reading `#p=us` there
