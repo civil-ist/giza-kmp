@@ -8,8 +8,10 @@ Written against `ec19100a9` on 2026-12-31, on top of the scenario vectors
 ([tools/marmot-vectors/README.md](./tools/marmot-vectors/README.md)). Sources are pinned:
 the Marmot spec at [`2f213a42`][spec], MDK at [`6116c08a`][mdk] (the vectors' pin), and quartz
 2.38.0, marmot-kmp 3.8.0, mls-kmp 1.7.0 and crypto-kmp 2.2.0 (`gradle/libs.versions.toml`). **This
-is a plan, being built one phase per commit on `claude/post-quantum-plan-2a3183`.**
-[What was built](#what-was-built) lists each phase's commit and where it departs from the plan.
+is a plan, built through Phase 5 on `claude/post-quantum-plan-2a3183`, one commit per phase:
+P0, P1, P3, P4 and P5.** P2 (tree by reference) was moved later, because MDK inlines trees up to
+1 MiB. P6–P8 (ReInit) wait on an upstream marmot-kmp release. [What was built](#what-was-built)
+lists each phase and where it departs from the plan.
 
 [spec]: https://github.com/marmot-protocol/marmot/tree/2f213a42850c67d60b731e7b6a6c2161bdc13956
 [mdk]: https://github.com/marmot-protocol/mdk/tree/6116c08a7b86fcf4a6efb01096529144136029de
@@ -455,6 +457,14 @@ P2 (after P5: only Welcomes over 1 MiB need it)
 [sim-oracle]: https://github.com/marmot-protocol/mdk/blob/6116c08a7b86fcf4a6efb01096529144136029de/crates/cgka-conformance-simulator/src/vector.rs#L626
 
 ## What was built
+
+Each phase ran the full CLAUDE.md check (`giza-core`, `giza-ui` and `composeApp` JVM tests, the
+Android compiles and `giza-agent-bridge:test`), green before its commit. No device run has been made.
+
+**What is left:** P2 (join from, then send by, a referenced tree); sending kind 442; deriving the
+ML-DSA seed from the phrase (D2, which waits on the tag name); periodic self-updates;
+device-group managers' `pqIdentity`; founding direct messages on `0x0020`; the upstream ReInit
+release (P6) and P7–P8 on top of it; and device runs for speed on Android and iOS.
 
 ### Phase 0
 
