@@ -574,6 +574,11 @@ abstract class NostrDao(
                 // Already here from a relay: the mesh copy is still worth recording, so the line can
                 // say it came over Bluetooth too (docs/bluetooth-mesh.md, D7).
                 meshPeer?.let { recordMeshArrival(nostrEvent.id, it) }
+                // Every relay that delivers a gift wrap, not only the first: whether a peer's
+                // inbox carried it is what routing is judged by (docs/nip17-inbox-routing.md).
+                if (meshPeer == null && nostrEvent.kind == GiftWrapEvent.KIND) {
+                    database.nostrEventRelayDao().insertIfAbsent(NostrEventRelay(relayURL = relayURL, nostrEventId = nostrEvent.id))
+                }
                 return StoreNostrEventOutcome()
             }
         }
