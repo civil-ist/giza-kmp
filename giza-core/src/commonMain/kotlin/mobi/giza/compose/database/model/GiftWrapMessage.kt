@@ -10,10 +10,12 @@ import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.Kind
 import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import com.vitorpamplona.quartz.nip01Core.crypto.KeyPair
+import com.vitorpamplona.quartz.nip01Core.crypto.verify
 import com.vitorpamplona.quartz.nip01Core.relay.normalizer.NormalizedRelayUrl
 import com.vitorpamplona.quartz.nip01Core.signers.NostrSigner
 import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerInternal
 import com.vitorpamplona.quartz.nip01Core.tags.people.PTag
+import com.vitorpamplona.quartz.nip59Giftwrap.seals.SealEvent
 import com.vitorpamplona.quartz.nip59Giftwrap.wraps.GiftWrapEvent
 import kotlin.time.Clock
 import kotlin.time.Instant
@@ -160,6 +162,15 @@ data class GiftWrapMessage(
                     )?.let { giftWrapSeal ->
 
                         logger.d("giftWrapSeal: id=${giftWrapSeal.id.take(8)}… kind=${giftWrapSeal.kind}")
+                        // The wrap's signature is a throwaway key's, so it vouches for nothing
+                        // inside. The seal's id is the key its message is filed under: unchecked,
+                        // a correspondent could claim an earlier message's id and rewrite it in
+                        // place (GiftWrapForgeryTest). DeviceGroupDelivery checks the same before
+                        // caching a seal for the remote-signer path.
+                        if (giftWrapSeal.kind != SealEvent.KIND || !giftWrapSeal.verify()) {
+                            logger.w("GiftWrap $id carries a seal that is not a signed kind:${SealEvent.KIND}; not opened")
+                            return null
+                        }
                         return GiftWrapSeal(
                             id = giftWrapSeal.id,
                             publicKey = giftWrapSeal.pubKey,
