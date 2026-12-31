@@ -52,6 +52,7 @@ import mobi.giza.compose.database.model.MarmotCommitResult
 import mobi.giza.compose.database.model.MarmotKeyPackageBundle
 import mobi.giza.compose.database.model.MarmotPublishObligation
 import mobi.giza.compose.database.model.MarmotRetainedEpochSecret
+import mobi.giza.compose.database.model.MarmotConvergenceWindow
 import mobi.giza.compose.database.model.MarmotSenderRatchet
 import mobi.giza.compose.database.model.NostrEvent
 import mobi.giza.compose.database.model.Profile
@@ -126,6 +127,7 @@ class DatabaseSecretEncryptionJvmTest {
         val encryptionSecret: ByteArray = "RETAINED-ENCRYPTION-SECRET-32BY!".encodeToByteArray(),
         val exporterSecret: ByteArray = "RETAINED-EXPORTER-SECRET-32BYTE!".encodeToByteArray(),
         val ratchetRecord: ByteArray = "SENDER-RATCHET-SECRET-RECORD-40BYTES!!!!".encodeToByteArray(),
+        val convergenceWindow: ByteArray = "CONVERGENCE-WINDOW-RETAINED-PARENT-STATES".encodeToByteArray(),
         val dkgRound1: String = "e5".repeat(32),
         val dkgRound2: String = "f6".repeat(32),
         val dkgShare: String = "07".repeat(32),
@@ -173,6 +175,7 @@ class DatabaseSecretEncryptionJvmTest {
             encryptionSecret,
             exporterSecret,
             ratchetRecord,
+            convergenceWindow,
             obligationBytes,
             preCommitExporterSecret,
         )
@@ -219,6 +222,9 @@ class DatabaseSecretEncryptionJvmTest {
                 applicationGeneration = 3,
                 record = f.ratchetRecord,
             ),
+        )
+        db.marmotConvergenceWindowDao().upsert(
+            MarmotConvergenceWindow(chatRoomId = f.roomId, record = f.convergenceWindow),
         )
         db.dkgSessionDao().upsert(
             DkgSession(
@@ -388,6 +394,9 @@ class DatabaseSecretEncryptionJvmTest {
         val ratchet = requireNotNull(db.marmotSenderRatchetDao().forChatRoomId(f.roomId))
         assertContentEquals(f.ratchetRecord, ratchet.record)
 
+        val window = requireNotNull(db.marmotConvergenceWindowDao().forChatRoomId(f.roomId))
+        assertContentEquals(f.convergenceWindow, window.record)
+
         val dkg = requireNotNull(db.dkgSessionDao().getSessionById("dkg-1", f.user))
         assertEquals(f.dkgRound1, dkg.round1Random)
         assertEquals(f.dkgRound2, dkg.round2AuxRandom)
@@ -425,7 +434,7 @@ class DatabaseSecretEncryptionJvmTest {
     }
 
     @Test
-    fun `R12 - all 16 MLS and FROST secret tables are AEAD-encrypted on disk and survive restart under JvmKeyStore`(): Unit = runBlocking {
+    fun `R12 - all 17 MLS and FROST secret tables are AEAD-encrypted on disk and survive restart under JvmKeyStore`(): Unit = runBlocking {
         val appDir = newDir("giza-r12-roundtrip")
         JvmKeyStore.unlock("strong-passphrase-1".toCharArray(), appDir)
         val f = SecretFixture()
@@ -446,6 +455,7 @@ class DatabaseSecretEncryptionJvmTest {
             assertTrue(DatabaseSecretCipher.isEncryptedBytes(rawRetained.encryptionSecret))
             assertTrue(DatabaseSecretCipher.isEncryptedBytes(rawRetained.exporterSecret))
             assertTrue(DatabaseSecretCipher.isEncryptedBytes(requireNotNull(db1.rawMarmotSenderRatchetDao().forChatRoomId(f.roomId)).record))
+            assertTrue(DatabaseSecretCipher.isEncryptedBytes(requireNotNull(db1.rawMarmotConvergenceWindowDao().forChatRoomId(f.roomId)).record))
         } finally {
             db1.close()
         }
@@ -518,6 +528,9 @@ class DatabaseSecretEncryptionJvmTest {
                     applicationGeneration = 3,
                     record = f.ratchetRecord,
                 ),
+            )
+            legacyDb.rawMarmotConvergenceWindowDao().upsert(
+                MarmotConvergenceWindow(chatRoomId = f.roomId, record = f.convergenceWindow),
             )
             legacyDb.rawDkgSessionDao().upsert(
                 DkgSession(
@@ -869,6 +882,7 @@ class DatabaseSecretEncryptionJvmTest {
                 conn.execSQL("DELETE FROM MarmotKeyPackageBundle")
                 conn.execSQL("DELETE FROM MarmotRetainedEpochSecret")
                 conn.execSQL("DELETE FROM MarmotSenderRatchet")
+                conn.execSQL("DELETE FROM MarmotConvergenceWindow")
                 conn.execSQL("DELETE FROM DkgSession")
                 conn.execSQL("DELETE FROM KeyShareGeneration")
                 conn.execSQL("DELETE FROM ShareRefreshSession")
@@ -1704,6 +1718,7 @@ class DatabaseSecretEncryptionJvmTest {
             conn.execSQL("DELETE FROM MarmotKeyPackageBundle")
             conn.execSQL("DELETE FROM MarmotRetainedEpochSecret")
             conn.execSQL("DELETE FROM MarmotSenderRatchet")
+            conn.execSQL("DELETE FROM MarmotConvergenceWindow")
             conn.execSQL("DELETE FROM DkgSession")
             conn.execSQL("DELETE FROM KeyShareGeneration")
             conn.execSQL("DELETE FROM ShareRefreshSession")

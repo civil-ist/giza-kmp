@@ -12,8 +12,8 @@ import com.vitorpamplona.mls.group.RetainedEpochSecrets
 import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CancellationException
-import mobi.giza.compose.PlatformLock
 import mobi.giza.compose.database.GizaDatabase
+import mobi.giza.compose.database.model.MarmotConvergenceWindow
 import mobi.giza.compose.database.model.MarmotRetainedEpochSecret
 import mobi.giza.compose.database.model.MarmotSenderRatchet
 import mobi.giza.compose.extensions.toHex
@@ -61,8 +61,6 @@ class RoomMlsGroupStateStore(
     private val active: () -> Boolean = { true },
 ) : EngineMlsGroupStateStore {
     private val logger = Logger.withTag("RoomMlsGroupStateStore")
-    private val convergenceWindowLock = PlatformLock()
-    private val convergenceWindows = mutableMapOf<String, ByteArray>()
 
     private fun checkActive() = check(active()) { "The profile's Marmot engine has been retired" }
 
@@ -134,11 +132,10 @@ class RoomMlsGroupStateStore(
             // that tree is what just went. The record would be refused on its binder
             // anyway; going now means no restore has to reason about it.
             database.marmotSenderRatchetDao().deleteForChatRoomId(chatRoomId)
+            // The window is the private state of the epochs before this one: it goes with them.
+            database.marmotConvergenceWindowDao().deleteForChatRoomId(chatRoomId)
         }
         database.scrubFreedPages()
-        convergenceWindowLock.withLock {
-            convergenceWindows.remove(nostrGroupId.lowercase())
-        }
     }
 
     override suspend fun listGroups(): List<String> {
@@ -280,9 +277,20 @@ class RoomMlsGroupStateStore(
     }
 
     /**
-     * Retains ordinary-room convergence windows in memory for live fork convergence
-     * (including governed envelope verification against retained parent states).
-     * Durable cross-restart Room storage is a separate schema-migration follow-up.
+     * The room's convergence window, durable, so a fork whose other half arrives after a restart
+     * settles the way this process would have settled it (marmot-kmp's "restart equivalence").
+     * Until this was a row, a restart left the engine holding only the tip: the competitor of the
+     * Commit this device last applied authenticated against nothing retained, read as an echo, and
+     * the device stayed on its own branch for good (docs/marmot-convergence-window.md).
+     *
+     * Written inside a monotonic state advance, as the device group's window and every other piece
+     * of MLS secret state are, so restoring an older database copy cannot bring back an older
+     * window beside a newer state. The library also checks on restore that the window ends at the
+     * state the room restored to and drops it otherwise, so a window a crash left one Commit behind
+     * costs only the fork it would have settled, never a wrong state.
+     *
+     * A record that does not decode is declined (false) rather than stored: convergence then works
+     * within this process only, which is what the interface promises for a store that keeps nothing.
      */
     override suspend fun saveConvergenceWindow(nostrGroupId: String, window: ByteArray): Boolean {
         checkActive()
@@ -292,16 +300,17 @@ class RoomMlsGroupStateStore(
             return false
         }
         if (runCatching { DeviceGroupStores.validateConvergenceWindow(window) }.isFailure) {
+            logger.w("The convergence window for $nostrGroupId did not decode; it is not saved")
             return false
         }
-        convergenceWindowLock.withLock {
-            convergenceWindows[nostrGroupId.lowercase()] = window.copyOf()
+        database.withMonotonicStateAdvance {
+            database.marmotConvergenceWindowDao().upsert(
+                MarmotConvergenceWindow(chatRoomId = chatRoomId, record = window.copyOf()),
+            )
         }
         return true
     }
 
     override suspend fun loadConvergenceWindow(nostrGroupId: String): ByteArray? =
-        convergenceWindowLock.withLock {
-            convergenceWindows[nostrGroupId.lowercase()]?.copyOf()
-        }
+        database.marmotConvergenceWindowDao().forChatRoomId(chatRoomIdFor(nostrGroupId))?.record
 }

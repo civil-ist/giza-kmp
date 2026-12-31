@@ -1647,6 +1647,11 @@ object DatabaseSecretMigration {
             secretColumns = listOf("record"),
         ),
         BlobTableSpec(
+            table = "MarmotConvergenceWindow",
+            pkColumns = listOf(PkColumn("chatRoomId")),
+            secretColumns = listOf("record"),
+        ),
+        BlobTableSpec(
             table = "MarmotPublishObligation",
             pkColumns = listOf(PkColumn("obligationId")),
             secretColumns = listOf("bytes"),

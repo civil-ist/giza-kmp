@@ -28,6 +28,7 @@ import mobi.giza.compose.database.crypto.EncryptedMarmotDeviceGroupStateDao
 import mobi.giza.compose.database.crypto.EncryptedMarmotKeyPackageBundleDao
 import mobi.giza.compose.database.crypto.EncryptedMarmotPublishObligationDao
 import mobi.giza.compose.database.crypto.EncryptedMarmotRetainedEpochSecretDao
+import mobi.giza.compose.database.crypto.EncryptedMarmotConvergenceWindowDao
 import mobi.giza.compose.database.crypto.EncryptedMarmotSenderRatchetDao
 import mobi.giza.compose.database.crypto.EncryptedShareRefreshDao
 import mobi.giza.compose.database.crypto.EncryptedShareRepairDao
@@ -82,6 +83,7 @@ import mobi.giza.compose.database.dao.MarmotRetainedEpochSecretDao
 import mobi.giza.compose.database.dao.MarmotDeviceGroupBlobDao
 import mobi.giza.compose.database.dao.MarmotDeviceGroupRetainedEpochDao
 import mobi.giza.compose.database.dao.MarmotDeviceGroupStateDao
+import mobi.giza.compose.database.dao.MarmotConvergenceWindowDao
 import mobi.giza.compose.database.dao.MarmotSenderRatchetDao
 import mobi.giza.compose.database.dao.MentionDao
 import mobi.giza.compose.database.dao.NegentropySynchronizeRequestDao
@@ -178,6 +180,7 @@ import mobi.giza.compose.database.model.MarmotPublishObligation
 import mobi.giza.compose.database.model.MarmotOutboundGate
 import mobi.giza.compose.managers.MarmotEngine
 import mobi.giza.compose.database.model.MarmotRetainedEpochSecret
+import mobi.giza.compose.database.model.MarmotConvergenceWindow
 import mobi.giza.compose.database.model.MarmotSenderRatchet
 import mobi.giza.compose.database.model.Mention
 import mobi.giza.compose.database.model.NegentropySynchronizeRequest
@@ -472,6 +475,7 @@ internal class LinkPreviewDispatchRegistry {
         MarmotOutboundGate::class,
         MarmotRetainedEpochSecret::class,
         MarmotSenderRatchet::class,
+        MarmotConvergenceWindow::class,
         Mention::class,
         NegentropySynchronizeRequest::class,
         NegentropySynchronizeResult::class,
@@ -491,7 +495,7 @@ internal class LinkPreviewDispatchRegistry {
         UnsignedNostrEvent::class,
         Zap::class
     ],
-    version = 79,
+    version = 80,
     autoMigrations = [
         // v2 only adds the DkgSession/DkgParticipantMessage tables, so Room can
         // generate the migration itself — nothing existing changes shape.
@@ -903,6 +907,11 @@ internal class LinkPreviewDispatchRegistry {
         // or is shown quietly (docs/p2p-group-calls.md, G6); and `groupNoticeSeen`, off: whether
         // the person was told everyone in a group call sees their address (G9).
         AutoMigration(from = 78, to = 79),
+        // v80 adds `MarmotConvergenceWindow`: a current-profile room's retained convergence
+        // window, so a fork whose other half arrives after the process was killed still settles
+        // instead of splitting the device off the group for good
+        // (docs/marmot-convergence-window.md). A new table only.
+        AutoMigration(from = 79, to = 80),
     ]
 )
 @OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
@@ -1208,6 +1217,9 @@ abstract class GizaDatabase: RoomDatabase() {
     private val encryptedMarmotSenderRatchetDao: MarmotSenderRatchetDao by lazy {
         EncryptedMarmotSenderRatchetDao(this, rawMarmotSenderRatchetDao(), secretCipherHolder)
     }
+    private val encryptedMarmotConvergenceWindowDao: MarmotConvergenceWindowDao by lazy {
+        EncryptedMarmotConvergenceWindowDao(this, rawMarmotConvergenceWindowDao(), secretCipherHolder)
+    }
     private val encryptedGovernanceProposalDao: GovernanceProposalDao by lazy {
         EncryptedGovernanceProposalDao(this, rawGovernanceProposalDao(), secretCipherHolder)
     }
@@ -1342,6 +1354,9 @@ abstract class GizaDatabase: RoomDatabase() {
 
     internal abstract fun rawMarmotSenderRatchetDao(): MarmotSenderRatchetDao
     fun marmotSenderRatchetDao(): MarmotSenderRatchetDao = encryptedMarmotSenderRatchetDao
+
+    internal abstract fun rawMarmotConvergenceWindowDao(): MarmotConvergenceWindowDao
+    fun marmotConvergenceWindowDao(): MarmotConvergenceWindowDao = encryptedMarmotConvergenceWindowDao
 
     abstract fun mentionDao(): MentionDao
 

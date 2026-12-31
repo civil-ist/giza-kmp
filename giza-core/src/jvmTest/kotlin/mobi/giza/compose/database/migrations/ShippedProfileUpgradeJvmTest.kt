@@ -83,9 +83,10 @@ class ShippedProfileUpgradeJvmTest {
      * (docs/android-performance.md, Phase 1.2), 76 moves a key state's parent onto
      * `GroupKeyStateParent` (docs/giza-library.md, 9a), 77 keys the sessions by their profile
      * (docs/two-profiles-in-one-group.md, D3), 78 adds the Bluetooth mesh's tables
-     * (docs/bluetooth-mesh.md), and 79 adds whether group calls ring (docs/p2p-group-calls.md, G6).
+     * (docs/bluetooth-mesh.md), 79 adds whether group calls ring (docs/p2p-group-calls.md, G6),
+     * and 80 adds a room's convergence window (docs/marmot-convergence-window.md).
      */
-    private val current = 79
+    private val current = 80
 
     private val directory: File = Files.createTempDirectory("giza-shipped-profile").toFile()
     private val file: File = File(directory, "aux.db")
@@ -278,7 +279,10 @@ class ShippedProfileUpgradeJvmTest {
                 assertEquals(entity.columns(), connection.columnsOf(table), "the columns of $table")
                 assertEquals(entity.indexNames(), connection.indexNamesOf(table), "the indices of $table")
             }
-            listOf("MarmotDeviceGroupBlob", "MarmotDeviceGroupState", "MarmotDeviceGroupRetainedEpoch").forEach { table ->
+            listOf(
+                "MarmotDeviceGroupBlob", "MarmotDeviceGroupState", "MarmotDeviceGroupRetainedEpoch",
+                "MarmotConvergenceWindow",
+            ).forEach { table ->
                 connection.prepare("SELECT COUNT(*) FROM `$table`").use { statement ->
                     assertTrue(statement.step())
                     assertEquals(0L, statement.getLong(0), "the migration fabricated $table rows")

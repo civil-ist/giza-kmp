@@ -16,6 +16,7 @@ import mobi.giza.compose.database.dao.InboxKeyDao
 import mobi.giza.compose.database.dao.KeyShareDao
 import mobi.giza.compose.database.dao.MarmotCommitResultDao
 import mobi.giza.compose.database.dao.MarmotKeyPackageBundleDao
+import mobi.giza.compose.database.dao.MarmotConvergenceWindowDao
 import mobi.giza.compose.database.dao.MarmotPublishObligationDao
 import mobi.giza.compose.database.dao.MarmotRetainedEpochSecretDao
 import mobi.giza.compose.database.dao.MarmotSenderRatchetDao
@@ -38,6 +39,7 @@ import mobi.giza.compose.database.model.InboxKeyCeremony
 import mobi.giza.compose.database.model.KeyShareGeneration
 import mobi.giza.compose.database.model.KeyShareMember
 import mobi.giza.compose.database.model.MarmotCommitResult
+import mobi.giza.compose.database.model.MarmotConvergenceWindow
 import mobi.giza.compose.database.model.MarmotKeyPackageBundle
 import mobi.giza.compose.database.model.MarmotPublishObligation
 import mobi.giza.compose.database.model.MarmotRetainedEpochSecret
@@ -145,6 +147,16 @@ internal object RowSecretCodec {
     fun decryptSenderRatchet(cipher: DatabaseSecretCipher, row: MarmotSenderRatchet): MarmotSenderRatchet =
         row.copy(
             record = cipher.decryptBytes(row.record, "MarmotSenderRatchet", "record", row.chatRoomId),
+        )
+
+    fun encryptConvergenceWindow(cipher: DatabaseSecretCipher, row: MarmotConvergenceWindow): MarmotConvergenceWindow =
+        row.copy(
+            record = cipher.encryptBytes(row.record, "MarmotConvergenceWindow", "record", row.chatRoomId),
+        )
+
+    fun decryptConvergenceWindow(cipher: DatabaseSecretCipher, row: MarmotConvergenceWindow): MarmotConvergenceWindow =
+        row.copy(
+            record = cipher.decryptBytes(row.record, "MarmotConvergenceWindow", "record", row.chatRoomId),
         )
 
     fun encryptDkgSession(cipher: DatabaseSecretCipher, session: DkgSession): DkgSession =
@@ -534,6 +546,27 @@ internal class EncryptedMarmotRetainedEpochSecretDao(
         if (marmotRetainedEpochSecrets.isEmpty()) return
         delegate.defenestrate(marmotRetainedEpochSecrets)
         database.scrubFreedPages()
+    }
+
+    override suspend fun deleteForChatRoomId(chatRoomId: HexKey) {
+        delegate.deleteForChatRoomId(chatRoomId)
+        database.scrubFreedPages()
+    }
+}
+
+internal class EncryptedMarmotConvergenceWindowDao(
+    private val database: GizaDatabase,
+    private val delegate: MarmotConvergenceWindowDao,
+    private val holder: DatabaseSecretCipherHolder,
+) : MarmotConvergenceWindowDao by delegate {
+    override suspend fun forChatRoomId(chatRoomId: HexKey): MarmotConvergenceWindow? =
+        delegate.forChatRoomId(chatRoomId)?.let {
+            RowSecretCodec.decryptConvergenceWindow(holder.requireCipher(), it)
+        }
+
+    override suspend fun upsert(marmotConvergenceWindow: MarmotConvergenceWindow) {
+        val cipher = holder.ensureReady(database)
+        delegate.upsert(RowSecretCodec.encryptConvergenceWindow(cipher, marmotConvergenceWindow))
     }
 
     override suspend fun deleteForChatRoomId(chatRoomId: HexKey) {
