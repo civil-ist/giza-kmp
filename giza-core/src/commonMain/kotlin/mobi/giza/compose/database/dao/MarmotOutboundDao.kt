@@ -99,7 +99,6 @@ import mobi.giza.compose.managers.GovernanceManager
 import mobi.giza.compose.managers.MarmotGroupProfileEdit
 import mobi.giza.compose.managers.GovernanceMarker
 import mobi.giza.compose.managers.ChronicleManager
-import mobi.giza.compose.managers.GIZA_ORDINARY_SUPPORTED_COMPONENTS
 import mobi.giza.compose.managers.MarmotGroupFactory
 import mobi.giza.compose.managers.MarmotInboundManager
 import mobi.giza.compose.managers.MarmotInboundManager.EPOCH_RETENTION_WINDOW
@@ -160,7 +159,7 @@ abstract class MarmotOutboundDao(
             relays = relays,
             profile = profile,
             signer = signer,
-            supportedComponents = (engineManager?.supportedComponents ?: GIZA_ORDINARY_SUPPORTED_COMPONENTS)
+            supportedComponents = (engineManager?.supportedComponents ?: database.marmotEngine.ordinarySupportedComponents)
                 .filterNot { it == AppComponentIds.NOSTR_WELCOME_WRAP_KEY_V1 },
             leafComponents = { key -> engineManager?.deviceGroups?.ownTagComponents(key).orEmpty() },
         )
@@ -514,7 +513,11 @@ abstract class MarmotOutboundDao(
                 val manager = database.marmotEngine.groupManager
                 val keyPackagesBytes = peers.map { (_, peerKeyPackage) -> peerKeyPackage.tlsEncodedMarmotKeyPackage }
                 val staged = if (mlsGroup.epoch == 0L && mlsGroup.members().size == 1) {
-                    val requireAccountDevices = MarmotGroupFactory.foundingRequiresAccountDevices(mlsGroup, decodedKeyPackages)
+                    val requireAccountDevices = MarmotGroupFactory.foundingRequiresAccountDevices(
+                        mlsGroup,
+                        decodedKeyPackages,
+                        database.marmotEngine.ordinarySupportedComponents,
+                    )
                     manager.stageFoundingAdd(
                         nostrGroupId = localChatRoom.routingId,
                         keyPackagesBytes = keyPackagesBytes,
@@ -835,7 +838,11 @@ abstract class MarmotOutboundDao(
                         manager.stageFoundingAdd(
                             nostrGroupId = id,
                             keyPackagesBytes = listOf(peerKeyPackage.tlsEncodedMarmotKeyPackage),
-                            requireAccountDevices = MarmotGroupFactory.foundingRequiresAccountDevices(live, listOf(keyPackage)),
+                            requireAccountDevices = MarmotGroupFactory.foundingRequiresAccountDevices(
+                                live,
+                                listOf(keyPackage),
+                                engine.ordinarySupportedComponents,
+                            ),
                         )
                     } else {
                         manager.stageAddMember(id, peerKeyPackage.tlsEncodedMarmotKeyPackage)
@@ -1325,7 +1332,7 @@ abstract class MarmotOutboundDao(
     }
 
     /**
-     * Stages an exempt self-update commit adding any missing [GIZA_ORDINARY_SUPPORTED_COMPONENTS]
+     * Stages an exempt self-update commit adding any missing [MarmotEngine.ordinarySupportedComponents]
      * (such as `0x800d` `AccountDevicesV1`) to this account's own MLS leaf in [localChatRoom].
      *
      * Governed rooms wrap the commit in an [OwnCommitEvent] (`kind:30371`), validate exempt

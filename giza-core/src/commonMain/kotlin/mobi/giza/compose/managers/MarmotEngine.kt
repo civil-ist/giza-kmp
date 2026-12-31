@@ -118,6 +118,14 @@ class MarmotEngine(
     internal val deviceStores: DeviceGroupStores? = null,
     managerFactory: (MlsGroupStateStore, RoomPublishObligationStore) -> MarmotManager? = { _, _ -> null },
     private val restorePreflight: (suspend () -> Unit)? = null,
+    /**
+     * The app components this host's leaves and KeyPackages advertise in ordinary rooms. A host
+     * names its own set; a device-group engine's manager keeps its own list for the device group.
+     * Everything that asks "does my leaf, or my KeyPackage, support what this build supports" reads
+     * it from here, so one engine answers consistently: its KeyPackages, its own-leaf refresh, and
+     * whether a founding Add can require `0x800d`.
+     */
+    val ordinarySupportedComponents: List<Int> = GIZA_ORDINARY_SUPPORTED_COMPONENTS,
 ) {
     private val logger = Logger.withTag("MarmotEngine")
 
@@ -204,10 +212,10 @@ class MarmotEngine(
     private val obligationStore = RoomPublishObligationStore(database) { active }
     // The factory receives these exact stores, so an injected manager cannot write through another pair.
     internal val manager = managerFactory(store, obligationStore)
-    val groupManager = manager?.groupManager ?: MlsGroupManager(store, GIZA_ORDINARY_SUPPORTED_COMPONENTS)
+    val groupManager = manager?.groupManager ?: MlsGroupManager(store, ordinarySupportedComponents)
     val inbound = manager?.inboundProcessor ?: MarmotInboundProcessor(
         groupManager,
-        KeyPackageRotationManager(supportedComponents = GIZA_ORDINARY_SUPPORTED_COMPONENTS),
+        KeyPackageRotationManager(supportedComponents = ordinarySupportedComponents),
     )
     val outbound = manager?.outboundProcessor ?: MarmotOutboundProcessor(groupManager)
 
@@ -1610,7 +1618,7 @@ class MarmotEngine(
     /**
      * Scans active current-profile ordinary rooms owned by [ownerPublicKey] and stages up to
      * [MAX_LEAF_REFRESHES_PER_PASS] exempt self-update commits for any room whose own leaf is
-     * missing components in [GIZA_ORDINARY_SUPPORTED_COMPONENTS] (e.g., `0x800d`).
+     * missing components in [ordinarySupportedComponents] (e.g., `0x800d`).
      *
      * Runs independently of Device Groups so single-device accounts also upgrade their leaves.
      */

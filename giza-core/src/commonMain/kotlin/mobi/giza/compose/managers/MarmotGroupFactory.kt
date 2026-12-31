@@ -189,8 +189,10 @@ object MarmotGroupFactory {
     fun foundingRequiresAccountDevices(
         group: MlsGroup,
         keyPackages: List<MlsKeyPackage>,
+        /** What the creator's engine supports: a creator that does not support `0x800d` never requires it. */
+        supportedComponents: List<Int> = GIZA_ORDINARY_SUPPORTED_COMPONENTS,
     ): Boolean {
-        if (AccountDevicesV1.COMPONENT_ID !in GIZA_ORDINARY_SUPPORTED_COMPONENTS) return false
+        if (AccountDevicesV1.COMPONENT_ID !in supportedComponents) return false
         if (!group.currentGroupState().isCurrentProfile) return false
         if (group.epoch != 0L || group.members().size != 1) return false
         if (AccountDevicesV1.isRequired(group.extensions)) return false
