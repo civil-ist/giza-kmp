@@ -78,7 +78,6 @@ class MarmotScenarioVectorJvmTest(private val file: String) {
         private const val ACCOUNT_DEVICES = "Giza's supported components are fixed per build"
         private const val CIPHERSUITE = "Giza mints every group on MlsCiphersuite.DEFAULT"
         private const val WITNESS = "does not expose it"
-        private const val RELAUNCH = "no relaunch seam"
 
         internal val EXPECTED: Map<String, Status> = mapOf(
             // Pass: run as MDK's engine harness runs them, every outcome met.
@@ -95,6 +94,7 @@ class MarmotScenarioVectorJvmTest(private val file: String) {
             "multigroup-isolation.v1.json" to Status.PASSES,
             "partition-clear-leave.v1.json" to Status.PASSES,
             "queue-faults.v1.json" to Status.PASSES,
+            "restart-delivery-faults.v1.json" to Status.PASSES,
             "three-client-message-exchange.v1.json" to Status.PASSES,
 
             // Diverge: Giza does something else, on purpose or not. The README says which.
@@ -117,7 +117,6 @@ class MarmotScenarioVectorJvmTest(private val file: String) {
             "late-welcome-backfill.v1.json" to Status.REFUSED(RENAME),
             "route-equivalence.v1.json" to Status.REFUSED(RENAME),
             "cross-route-own-commit-recovery.v1.json" to Status.REFUSED(RENAME),
-            "restart-delivery-faults.v1.json" to Status.REFUSED(RELAUNCH),
             "convergence-committer-selected.v1.json" to Status.REFUSED(WITNESS),
             "convergence-witness-selected.v1.json" to Status.REFUSED(WITNESS),
             "convergence-incident.v1.json" to Status.REFUSED(WITNESS),

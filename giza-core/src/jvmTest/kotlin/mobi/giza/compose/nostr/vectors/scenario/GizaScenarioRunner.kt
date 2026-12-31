@@ -120,6 +120,7 @@ internal class GizaScenarioRunner(private val vector: ScenarioVector) {
             "reorder_messages" -> bus.reorder(step.getValue("order").let { it as kotlinx.serialization.json.JsonArray }.map { it as JsonObject })
             "set_partition" -> bus.setPartition(step.strings("allow").toSet())
             "clear_partition" -> bus.setPartition(null)
+            "restart_client" -> client(step.string("client")).restart()
             "assert" -> assertion(step.obj("assertion"))
             "probe_bidirectional_decryptability" -> probe(index, step.strings("clients"))
             else -> throw ScenarioStepFailure("$type passed the capability check but has no execution")
