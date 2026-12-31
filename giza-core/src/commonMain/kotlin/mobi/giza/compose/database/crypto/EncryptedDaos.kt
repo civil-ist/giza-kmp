@@ -91,6 +91,9 @@ internal object RowSecretCodec {
                 "ncryptsecSignaturePrivateKey",
                 bundle.id,
             ),
+            ncryptsecWrapPrivateKey = bundle.ncryptsecWrapPrivateKey?.let {
+                cipher.encryptText(it, "MarmotKeyPackageBundle", "ncryptsecWrapPrivateKey", bundle.id)
+            },
         )
 
     fun decryptKeyPackageBundle(cipher: DatabaseSecretCipher, bundle: MarmotKeyPackageBundle): MarmotKeyPackageBundle =
@@ -113,6 +116,9 @@ internal object RowSecretCodec {
                 "ncryptsecSignaturePrivateKey",
                 bundle.id,
             ),
+            ncryptsecWrapPrivateKey = bundle.ncryptsecWrapPrivateKey?.let {
+                cipher.decryptText(it, "MarmotKeyPackageBundle", "ncryptsecWrapPrivateKey", bundle.id)
+            },
         )
 
     fun encryptAccountPqSeed(cipher: DatabaseSecretCipher, row: AccountPqSeed): AccountPqSeed =

@@ -1,5 +1,6 @@
 package mobi.giza.compose.database.repository
 
+import com.vitorpamplona.crypto.xwing.XWing
 import co.touchlab.kermit.Logger
 import com.vitorpamplona.marmot.appComponents.CurrentProfileGroupFactory
 import com.vitorpamplona.marmot.mip00KeyPackages.KeyPackageUtils
@@ -123,13 +124,16 @@ class DatabaseMarmotRepository(
                     it.dTag == slot && !it.consumed && !it.rotated && PqIdentityProofs.isCurrentFor(it, suiteId, signer)
                 }
                 if (covered && !(mintPrimary && suiteId == MlsCiphersuite.DEFAULT.id)) continue
+                // A fresh X-Wing key for this package alone, so an inviter can send its Welcome as
+                // kind 442 (nostr-welcome-wrap-key-v1.md; docs/post-quantum-ciphersuites.md, Phase 5).
+                val wrapKey = XWing.generateKeyPair()
                 val bundle = CurrentProfileGroupFactory.createKeyPackage(
                     signer = signer,
                     lastResort = true,
                     ciphersuite = checkNotNull(MlsCiphersuite.fromId(suiteId)),
                     supportedComponents = components,
                     joinsFromTreeReference = false,
-                    welcomeWrapKey = null,
+                    welcomeWrapKey = wrapKey,
                     supportedCiphersuites = suites,
                     pqIdentity = pqKeyPair,
                 ) { emptyList() }
@@ -143,7 +147,8 @@ class DatabaseMarmotRepository(
                     clientName = keyPackageClientName,
                     createdAt = createdAt,
                 )
-                queueKeyPackage(publicKey, template, bundle, MarmotProfile.CURRENT, slot)
+                queueKeyPackage(publicKey, template, bundle, MarmotProfile.CURRENT, slot, wrapPrivateKey = wrapKey.privateKey)
+                wrapKey.privateKey.fill(0)
             }
         }
     }
@@ -161,6 +166,7 @@ class DatabaseMarmotRepository(
         bundle: KeyPackageBundle,
         profile: MarmotProfile,
         dTag: String,
+        wrapPrivateKey: ByteArray? = null,
     ) {
         database.unsignedNostrEventDao().upsert(
             UnsignedNostrEvent(
@@ -197,6 +203,7 @@ class DatabaseMarmotRepository(
                 ncryptsecSignaturePrivateKey = bundle.signaturePrivateKey.toHex(),
                 profile = profile.wireName,
                 dTag = dTag,
+                ncryptsecWrapPrivateKey = wrapPrivateKey?.toHex(),
                 createdAt = Instant.fromEpochSeconds(template.createdAt),
             )
         )

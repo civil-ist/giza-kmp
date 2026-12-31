@@ -678,7 +678,8 @@ class MarmotGroupCreationJvmTest {
     }
 
     @Test
-    fun `ordinary current-profile groups and key packages exclude 0x8014 wrap-key advertisement`() = runBlocking<Unit> {
+    /** Ordinary rooms take kind 442 Welcomes since docs/post-quantum-ciphersuites.md, Phase 5. */
+    fun `ordinary current-profile groups and key packages advertise and carry the 0x8014 wrap key`() = runBlocking<Unit> {
         val signer = NostrSignerInternal(KeyPair())
         val created = MarmotGroupFactory.create(
             creator = KeyPair(),
@@ -695,15 +696,7 @@ class MarmotGroupCreationJvmTest {
             ),
         )
         val groupLeafComponents = ComponentsList.supportedOrRequired(leafDict)
-        assertTrue(AppComponentIds.NOSTR_WELCOME_WRAP_KEY_V1 !in groupLeafComponents)
-
-        val kpBundle = CurrentProfileGroupFactory.createKeyPackage(
-            signer = signer,
-            supportedComponents = GIZA_ORDINARY_SUPPORTED_COMPONENTS,
-        )
-        assertEquals(NostrWelcomeWrapKeyV1.Presence.Absent, NostrWelcomeWrapKeyV1.presenceIn(kpBundle.keyPackage))
-        val kpLeafDict = assertNotNull(AppDataDictionary.fromExtensions(kpBundle.keyPackage.leafNode.extensions))
-        assertTrue(AppComponentIds.NOSTR_WELCOME_WRAP_KEY_V1 !in ComponentsList.supportedOrRequired(kpLeafDict))
+        assertTrue(AppComponentIds.NOSTR_WELCOME_WRAP_KEY_V1 in groupLeafComponents)
 
         val repoScope = CoroutineScope(Dispatchers.Default)
         try {
@@ -713,9 +706,10 @@ class MarmotGroupCreationJvmTest {
                 db.marmotKeyPackageBundleDao().getAllMarmotKeyPackageBundles(signer.pubKey).primarySuite().singleOrNull(),
             )
             val publishedKp = KeyPackageUtils.decodeKeyPackage(persisted.tlsEncodedMarmotKeyPackage)
-            assertEquals(NostrWelcomeWrapKeyV1.Presence.Absent, NostrWelcomeWrapKeyV1.presenceIn(publishedKp))
+            assertIs<NostrWelcomeWrapKeyV1.Presence.Present>(NostrWelcomeWrapKeyV1.presenceIn(publishedKp))
             val publishedDict = assertNotNull(AppDataDictionary.fromExtensions(publishedKp.leafNode.extensions))
-            assertTrue(AppComponentIds.NOSTR_WELCOME_WRAP_KEY_V1 !in ComponentsList.supportedOrRequired(publishedDict))
+            assertTrue(AppComponentIds.NOSTR_WELCOME_WRAP_KEY_V1 in ComponentsList.supportedOrRequired(publishedDict))
+            assertNotNull(persisted.ncryptsecWrapPrivateKey)
         } finally {
             repoScope.cancelAndJoin()
         }

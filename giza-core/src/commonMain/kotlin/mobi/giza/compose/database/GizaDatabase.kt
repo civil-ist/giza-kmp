@@ -495,7 +495,7 @@ internal class LinkPreviewDispatchRegistry {
         UnsignedNostrEvent::class,
         Zap::class
     ],
-    version = 81,
+    version = 82,
     autoMigrations = [
         // v2 only adds the DkgSession/DkgParticipantMessage tables, so Room can
         // generate the migration itself — nothing existing changes shape.
@@ -914,6 +914,9 @@ internal class LinkPreviewDispatchRegistry {
         // v81 adds `AccountPqSeed`, each local account's encrypted ML-DSA-44 seed for its `0x8011`
         // identity proof (docs/post-quantum-ciphersuites.md, Phase 1). A new table only.
         AutoMigration(from = 80, to = 81),
+        // v82 adds `MarmotKeyPackageBundle.ncryptsecWrapPrivateKey`, the encrypted private half of a
+        // package's `0x8014` wrap key, null on older rows (docs/post-quantum-ciphersuites.md, Phase 5).
+        AutoMigration(from = 81, to = 82),
     ]
 )
 @OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)

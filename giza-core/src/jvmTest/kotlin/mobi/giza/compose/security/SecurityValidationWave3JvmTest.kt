@@ -1013,6 +1013,7 @@ class SecurityValidationWave3JvmTest {
                 raw.execSQL("ALTER TABLE `MarmotKeyPackage` DROP COLUMN `ciphersuite`")
                 raw.execSQL("ALTER TABLE `MarmotKeyPackage` DROP COLUMN `dTag`")
                 raw.execSQL("DROP TABLE IF EXISTS `AccountPqSeed`")
+                raw.execSQL("ALTER TABLE `MarmotKeyPackageBundle` DROP COLUMN `ncryptsecWrapPrivateKey`")
                 DatabaseStateEpochAuth.writeRow(raw, currentEpoch, legacyV1StateMac)
                 raw.execSQL("PRAGMA user_version = 59")
             }

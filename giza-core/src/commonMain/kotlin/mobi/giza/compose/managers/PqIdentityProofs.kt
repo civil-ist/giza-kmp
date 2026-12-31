@@ -1,6 +1,7 @@
 package mobi.giza.compose.managers
 
 import com.vitorpamplona.marmot.appComponents.AccountDevicesV1
+import com.vitorpamplona.marmot.appComponents.AppComponentIds
 import com.vitorpamplona.marmot.appComponents.CurrentProfileGroupFactory
 import com.vitorpamplona.marmot.appComponents.accountIdentityProof.AccountIdentityProofV3
 import com.vitorpamplona.marmot.appComponents.accountIdentityProof.AccountPqIdentity
@@ -69,9 +70,16 @@ internal class PqIdentityProofs(database: GizaDatabase) {
         /** Whether [signer]'s leaves carry `0x8011`: only a key held on this device signs the kind 490 freely. */
         fun carriesProof(signer: NostrSigner): Boolean = signer is NostrSignerInternal
 
-        /** What [signer]'s KeyPackages and leaves advertise: [GIZA_ORDINARY_SUPPORTED_COMPONENTS], and `0x8011` with its proof. */
+        /**
+         * What this app's ordinary leaves can carry: [GIZA_ORDINARY_SUPPORTED_COMPONENTS] and the
+         * `0x8014` wrap key every KeyPackage now has, since ordinary rooms take kind 442 Welcomes
+         * (docs/post-quantum-ciphersuites.md, Phase 5). The agent bridge keeps the constant alone.
+         */
+        val ORDINARY_COMPONENTS: List<Int> = GIZA_ORDINARY_SUPPORTED_COMPONENTS + AppComponentIds.NOSTR_WELCOME_WRAP_KEY_V1
+
+        /** What [signer]'s KeyPackages and leaves advertise: [ORDINARY_COMPONENTS], and `0x8011` with its proof. */
         fun advertisedComponents(signer: NostrSigner?): List<Int> =
-            CurrentProfileGroupFactory.withPqAdvertisement(GIZA_ORDINARY_SUPPORTED_COMPONENTS, signer != null && carriesProof(signer))
+            CurrentProfileGroupFactory.withPqAdvertisement(ORDINARY_COMPONENTS, signer != null && carriesProof(signer))
 
         /** The post-quantum suite this app runs, `0x0020` (docs/post-quantum-ciphersuites.md, Phase 3). */
         val PQ_SUITE: MlsCiphersuite = MlsCiphersuite.MLS_128_MLKEM768X25519_CHACHA20POLY1305_SHA384_MLDSA44

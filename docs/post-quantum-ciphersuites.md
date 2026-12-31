@@ -560,3 +560,26 @@ P2 (after P5: only Welcomes over 1 MiB need it)
 - **Not built:** the D5 size fallback (MDK inlines up to 1 MiB, so no realistic founding reaches it),
   and founding direct messages on `0x0020`. A DM's package is chosen on the screen, and it stays
   `0x0001`.
+
+### Phase 5
+
+- Every KeyPackage, of either suite, carries a fresh X-Wing `0x8014` wrap key. Its private half
+  is stored in `MarmotKeyPackageBundle.ncryptsecWrapPrivateKey` (Room v82), encrypted like the other
+  three private keys. `PqIdentityProofs.ORDINARY_COMPONENTS` adds `0x8014` to
+  `GIZA_ORDINARY_SUPPORTED_COMPONENTS` for this app's packages, founded leaves and the refresh pump.
+  The constant itself, and so the agent bridge, are unchanged.
+- **Receive:** an ordinary kind 1059 whose rumor is kind 442 goes through `PqWelcomeIntake`. It tries
+  each stored package's wrap key, checks the plaintext, and reads the inviter from the Welcome's
+  GroupInfo signer, since a 442's author is a throwaway key. The result joins through the same
+  `NostrDao` block as a kind 444. A 442 that names its tree by reference is ignored until P2.
+- **Not built: send.** Giza still sends kind 444 to a package with `0x8014`. Its outbound Welcome is
+  a `GiftWrapPayload` the notary seals with the account key, and a 442 needs a throwaway seal key
+  and an HPKE envelope that pipeline can't express. MDK's default `WelcomeReceivePolicy.Transitional`
+  accepts 444, so interop holds. Doing it properly means sealing outside the notary and is a
+  follow-up.
+- **Vectors:** the adapter's `welcome_wrap_key_supported` is now true. The two PQ vectors are refused
+  for `reinit_supported` alone, and the narrowed native vector passes with `0x8011` and `0x8014`
+  expected on every leaf.
+- `PqWelcomeIntakeJvmTest`: wrap keys on every package and encrypted at rest; a kind 442 to Giza's
+  `0x0020` package joins the group with the same secrets; the same envelope for another account
+  joins nothing. `MarmotGroupCreationJvmTest`'s "exclude `0x8014`" test is inverted.

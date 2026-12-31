@@ -143,11 +143,19 @@ class PqIdentityProofsJvmTest {
         assertEquals(0, db.marmotEngine.refreshOwnLeafCapabilitiesOnce(userHex).refreshedCount, "a second pass has nothing to add")
     }
 
-    /** [user] joins [routingId] from a package of every ordinary component but `0x8011`, as a build before Phase 1 published. */
+    /** [user] joins [routingId] from a package of every ordinary component but `0x8011`. */
     private suspend fun inviteWithClassicBundle(peer: MarmotStandIn, user: KeyPair, routingId: String) {
         val userHex = user.pubKey.toHexKey()
         val signer = NostrSignerInternal(user)
-        val kpBundle = CurrentProfileGroupFactory.createKeyPackage(signer = signer, supportedComponents = GIZA_ORDINARY_SUPPORTED_COMPONENTS)
+        // With a wrap key, as every package has since Phase 5, so `0x8011` is the only thing the leaf lacks.
+        val kpBundle = CurrentProfileGroupFactory.createKeyPackage(
+            signer = signer,
+            lastResort = true,
+            ciphersuite = MlsCiphersuite.DEFAULT,
+            supportedComponents = PqIdentityProofs.ORDINARY_COMPONENTS,
+            joinsFromTreeReference = false,
+            welcomeWrapKey = com.vitorpamplona.crypto.xwing.XWing.generateKeyPair(),
+        ) { emptyList() }
         val dTag = KeyPackageUtils.generateRandomDTag()
         val kpEvent = signer.sign(
             KeyPackageEvent.buildCurrentProfileFrom(keyPackage = kpBundle.keyPackage, dTagSlot = dTag, clientName = "test", createdAt = TimeUtils.now() - 60),

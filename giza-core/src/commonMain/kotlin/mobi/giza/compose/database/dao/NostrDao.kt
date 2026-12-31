@@ -1,5 +1,7 @@
 package mobi.giza.compose.database.dao
 
+import mobi.giza.compose.managers.PqWelcomeIntake
+import com.vitorpamplona.marmot.mip02Welcome.MarmotPqWelcomeV1
 import mobi.giza.compose.managers.DisappearingMessageSweeper
 import mobi.giza.compose.managers.applicationSenderIdentity
 import mobi.giza.compose.managers.ConfederationFormation
@@ -1143,14 +1145,23 @@ abstract class NostrDao(
                                     )
                                 }
 
-                            } else if (decryptedGiftWrapPayload.kind == WelcomeEvent.KIND) {
-
+                            } else if (decryptedGiftWrapPayload.kind == WelcomeEvent.KIND || decryptedGiftWrapPayload.kind == MarmotPqWelcomeV1.KIND) {
+                                // A kind 442 is opened with one of this account's wrap keys into the
+                                // Welcome a kind 444 carries, and joins the same way: its author is a
+                                // throwaway key, so the inviter is the Welcome's GroupInfo signer
+                                // (docs/post-quantum-ciphersuites.md, Phase 5).
+                                val pqOpened = if (decryptedGiftWrapPayload.kind == MarmotPqWelcomeV1.KIND) {
+                                    PqWelcomeIntake.open(database, decryptedGiftWrapPayload.content, activeKeyPair.pubKey.toHex())
+                                        ?: return StoreNostrEventOutcome()
+                                } else {
+                                    null
+                                }
                                 val welcomeEvent = WelcomeEvent(
                                     id = decryptedGiftWrapPayload.id, // TODO: Need the ID as string in decryptedGiftWrapPayload...
-                                    pubKey = decryptedGiftWrapPayload.publicKey,
-                                    content = decryptedGiftWrapPayload.content,
+                                    pubKey = pqOpened?.inviterPublicKey ?: decryptedGiftWrapPayload.publicKey,
+                                    content = pqOpened?.welcomeBase64 ?: decryptedGiftWrapPayload.content,
                                     createdAt = decryptedGiftWrapPayload.createdAt.epochSeconds,
-                                    tags = decryptedGiftWrapPayload.tags,
+                                    tags = pqOpened?.let { arrayOf(arrayOf("e", it.keyPackageEventId)) } ?: decryptedGiftWrapPayload.tags,
                                     sig = ""
                                 )
                                 logger.d("welcomeEvent: id=${welcomeEvent.id.take(8)}…")
@@ -1249,7 +1260,7 @@ abstract class NostrDao(
                                             chatRoomId = nostrGroupId,
                                             holderPublicKey = heldByAnother.userPublicKey,
                                             inviteePublicKey = activeKeyPair.pubKey.toHex(),
-                                            inviterPublicKey = decryptedGiftWrapPayload.publicKey,
+                                            inviterPublicKey = welcomeEvent.pubKey,
                                         )
                                     // A room this device holds already ignores a welcome.
                                     } else if (localChatRoom == null && !confederationsId) {

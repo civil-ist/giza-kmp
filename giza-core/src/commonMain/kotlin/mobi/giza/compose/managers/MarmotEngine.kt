@@ -211,7 +211,7 @@ class MarmotEngine(
     // `0x8011` is among what an ordinary leaf can carry, so a leaf without it counts as missing a
     // component and the refresh pump adds the proof (docs/post-quantum-ciphersuites.md, Phase 1);
     // [refreshableMissingComponents] drops it again for an account that signs elsewhere.
-    val groupManager = manager?.groupManager ?: MlsGroupManager(store, CurrentProfileGroupFactory.withPqAdvertisement(GIZA_ORDINARY_SUPPORTED_COMPONENTS, carriesV3 = true))
+    val groupManager = manager?.groupManager ?: MlsGroupManager(store, CurrentProfileGroupFactory.withPqAdvertisement(PqIdentityProofs.ORDINARY_COMPONENTS, carriesV3 = true))
 
     /** Each local account's ML-DSA identity, behind the `0x8011` proof on its KeyPackages and leaves. */
     internal val pqProofs = PqIdentityProofs(database)

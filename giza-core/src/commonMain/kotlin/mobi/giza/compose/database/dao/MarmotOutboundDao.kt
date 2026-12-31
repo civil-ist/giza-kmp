@@ -99,6 +99,7 @@ import mobi.giza.compose.managers.GovernanceManager
 import mobi.giza.compose.managers.GovernanceMarker
 import mobi.giza.compose.managers.ChronicleManager
 import mobi.giza.compose.managers.GIZA_ORDINARY_SUPPORTED_COMPONENTS
+import mobi.giza.compose.managers.PqIdentityProofs
 import mobi.giza.compose.managers.MarmotGroupFactory
 import mobi.giza.compose.managers.MarmotInboundManager
 import mobi.giza.compose.managers.MarmotInboundManager.EPOCH_RETENTION_WINDOW
@@ -159,8 +160,8 @@ abstract class MarmotOutboundDao(
             relays = relays,
             profile = profile,
             signer = signer,
-            supportedComponents = (engineManager?.supportedComponents ?: GIZA_ORDINARY_SUPPORTED_COMPONENTS)
-                .filterNot { it == AppComponentIds.NOSTR_WELCOME_WRAP_KEY_V1 },
+            // With `0x8014`: ordinary rooms take kind 442 Welcomes (docs/post-quantum-ciphersuites.md, Phase 5).
+            supportedComponents = engineManager?.supportedComponents ?: PqIdentityProofs.ORDINARY_COMPONENTS,
             leafComponents = { key -> engineManager?.deviceGroups?.ownTagComponents(key).orEmpty() },
             pqKeyPair = database.marmotEngine.pqProofs::keyPairFor,
         )

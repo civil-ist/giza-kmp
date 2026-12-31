@@ -192,8 +192,8 @@ object MarmotGroupCreation {
             relays = Relays.DefaultDMRelayList.map { it.url },
             profile = profile,
             signer = signer,
-            supportedComponents = (engineManager?.supportedComponents ?: GIZA_ORDINARY_SUPPORTED_COMPONENTS)
-                .filterNot { it == AppComponentIds.NOSTR_WELCOME_WRAP_KEY_V1 },
+            // With `0x8014`: ordinary rooms take kind 442 Welcomes (docs/post-quantum-ciphersuites.md, Phase 5).
+            supportedComponents = engineManager?.supportedComponents ?: PqIdentityProofs.ORDINARY_COMPONENTS,
             leafComponents = { key -> engineManager?.deviceGroups?.ownTagComponents(key).orEmpty() },
             pqKeyPair = database.marmotEngine.pqProofs::keyPairFor,
             ciphersuite = suite,

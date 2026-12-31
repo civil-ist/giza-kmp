@@ -54,7 +54,7 @@ internal object ScenarioCapabilities {
      */
     internal val BUILD_CIPHERSUITES = listOf(0x0001, 0x0020)
     private const val BUILD_REINIT = false
-    private const val BUILD_WELCOME_WRAP_KEY = false
+    private const val BUILD_WELCOME_WRAP_KEY = true
     private const val BUILD_ACCOUNT_IDENTITY_PROOF_V3 = true
 
     /** Why [step] asks for capabilities this build does not have, or null. */

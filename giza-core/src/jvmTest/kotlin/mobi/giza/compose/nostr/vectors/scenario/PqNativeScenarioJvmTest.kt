@@ -11,11 +11,11 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 
 /**
- * MDK's `pq-native-founding-and-messaging` with the two capabilities this build lacks turned off:
- * no ReInit (`0x8010`) and no kind 442 wrap key (`0x8014`), and the leaf expectation narrowed to
- * the `0x8011` that is left. The vendored vector stays refused, and pinned so, until those ship
- * (docs/post-quantum-ciphersuites.md, Phase 4); this runs the rest of it now: three clients found
- * a `0x0020` group that requires `{0x8011}`, message, self-update and stay exactly equivalent.
+ * MDK's `pq-native-founding-and-messaging` with the one capability this build lacks turned off,
+ * ReInit (`0x8010`), and the leaf expectation narrowed to the `0x8011` and `0x8014` that are left.
+ * The vendored vector stays refused, and pinned so, until ReInit ships
+ * (docs/post-quantum-ciphersuites.md, Phases 4 and 5); this runs the rest of it now: three clients
+ * found a `0x0020` group that requires `{0x8011}`, message, self-update and stay exactly equivalent.
  */
 class PqNativeScenarioJvmTest {
 
@@ -28,7 +28,7 @@ class PqNativeScenarioJvmTest {
         val steps = (scenario.getValue("steps") as JsonArray).map { element ->
             val step = element.jsonObject
             if (step["type"] == JsonPrimitive("configure_client_capabilities")) {
-                JsonObject(step + mapOf("reinit_supported" to JsonPrimitive(false), "welcome_wrap_key_supported" to JsonPrimitive(false)))
+                JsonObject(step + mapOf("reinit_supported" to JsonPrimitive(false)))
             } else {
                 step
             }
@@ -36,7 +36,7 @@ class PqNativeScenarioJvmTest {
         val outcomes = (root.getValue("expected_outcomes") as JsonArray).map { element ->
             val outcome = element.jsonObject
             if (outcome["type"] == JsonPrimitive("group_ciphersuite")) {
-                JsonObject(outcome + ("leaf_advertised_app_components" to JsonArray(listOf(JsonPrimitive(0x8011)))))
+                JsonObject(outcome + ("leaf_advertised_app_components" to JsonArray(listOf(JsonPrimitive(0x8011), JsonPrimitive(0x8014)))))
             } else {
                 outcome
             }
@@ -49,10 +49,10 @@ class PqNativeScenarioJvmTest {
     }
 
     @Test
-    fun `the vendored vector is refused only for ReInit and the wrap key`() {
+    fun `the vendored vector is refused only for ReInit`() {
         val reasons = ScenarioCapabilities.refusals(ScenarioVector.all().single { it.file == file })
         assertTrue(reasons.isNotEmpty())
-        assertTrue(reasons.all { "reinit_supported=true" in it && "welcome_wrap_key_supported=true" in it }, "$reasons")
+        assertTrue(reasons.all { "reinit_supported=true" in it && "welcome_wrap_key_supported" !in it }, "$reasons")
     }
 
     @Test

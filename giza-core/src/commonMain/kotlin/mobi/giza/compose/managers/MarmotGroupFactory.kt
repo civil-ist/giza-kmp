@@ -83,7 +83,7 @@ object MarmotGroupFactory {
         profile: MarmotProfile = MarmotProfile.DEFAULT_FOR_NEW_ROOMS,
         signer: NostrSigner? = null,
         encryptedMedia: EncryptedMediaPolicyV2? = GroupMediaPolicy.forNewGroups(),
-        supportedComponents: List<Int> = GIZA_ORDINARY_SUPPORTED_COMPONENTS,
+        supportedComponents: List<Int> = PqIdentityProofs.ORDINARY_COMPONENTS,
         leafComponents: (signatureKey: ByteArray) -> List<ComponentData> = { emptyList() },
         /**
          * The creator's ML-DSA keypair for its leaf's `0x8011` proof, given its signer; null, or
@@ -123,7 +123,7 @@ object MarmotGroupFactory {
         relays: List<String>,
         profile: MarmotProfile = MarmotProfile.DEFAULT_FOR_NEW_ROOMS,
         encryptedMedia: EncryptedMediaPolicyV2? = GroupMediaPolicy.forNewGroups(),
-        supportedComponents: List<Int> = GIZA_ORDINARY_SUPPORTED_COMPONENTS,
+        supportedComponents: List<Int> = PqIdentityProofs.ORDINARY_COMPONENTS,
         leafComponents: (signatureKey: ByteArray) -> List<ComponentData> = { emptyList() },
         /**
          * The creator's ML-DSA keypair for its leaf's `0x8011` proof, given its signer; null, or
