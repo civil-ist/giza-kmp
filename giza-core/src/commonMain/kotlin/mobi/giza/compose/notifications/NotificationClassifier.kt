@@ -107,6 +107,8 @@ object NotificationClassifier {
         Line.TYPE_GROUP_PROFILE_SIGNED,
         Line.TYPE_GROUP_POST_SIGNED,
         Line.TYPE_GROUP_HOST_SIGNED,
+        // A member's own event of a host's kind, in the host's words: the transcript, as the host line beside it.
+        Line.TYPE_HOST_RECEIVED,
         Line.TYPE_GROUP_RELAYS_SIGNED,
         Line.TYPE_CONFEDERATION_WITHDRAWN,
         Line.TYPE_CONFEDERATION_CEREMONY_STARTED,

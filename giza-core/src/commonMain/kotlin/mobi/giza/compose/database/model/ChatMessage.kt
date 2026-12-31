@@ -637,6 +637,12 @@ data class ChatMessage(
         const val TYPE_GROUP_HOST_SIGNED = "groupHostSigned"
 
         /**
+         * A member's own event of a kind a host claims (`HostKind.received`), in the host's words:
+         * Mantra's submissions. A notice from the member, not a bubble, since the words are the host's.
+         */
+        const val TYPE_HOST_RECEIVED = "hostReceived"
+
+        /**
          * The group signed one of its relay lists (`GroupRelaySet`): a system line
          * naming which, since the list itself is on the group's relays screen.
          *
@@ -923,6 +929,7 @@ data class ChatMessage(
             TYPE_CHANGE_REJECTED,
             TYPE_FOUNDING_ADMINS_MISSING,
             TYPE_WELCOME_REFUSED_OTHER_PROFILE,
+            TYPE_HOST_RECEIVED,
         )
 
         const val TYPE_UNDECRYPTABLE_OUTER_LAYER = "undecryptableOuterLayer"
@@ -1594,18 +1601,47 @@ data class ChatMessage(
             // A host whose line throws is treated as one with no line, for the same arms: this runs
             // inside the transaction that files the group's event, and an exception out of here
             // would undo the filing and fail again on every retry, for one line's sake.
-            extensions.kinds[event.kind]?.line?.takeIf {
-                GroupSignedEvent.fromEvent(event, chatRoomId = groupId).verifies()
-            }?.let { hostLine ->
-                val room = object : HostChatRoom {
-                    override val chatRoomId: String = groupId
+            val hostKind = extensions.kinds[event.kind]
+            val groupSigned = hostKind != null && GroupSignedEvent.fromEvent(event, chatRoomId = groupId).verifies()
+            val hostRoom = object : HostChatRoom {
+                override val chatRoomId: String = groupId
 
-                    override suspend fun signedEvents(kind: Kind): List<GroupSignedEvent> =
-                        database.groupSignedEventDao().getByChatRoomIdAndKind(groupId, kind)
+                override suspend fun signedEvents(kind: Kind): List<GroupSignedEvent> =
+                    database.groupSignedEventDao().getByChatRoomIdAndKind(groupId, kind)
+            }
+
+            // A member's own event of a host's kind, not the group's signature on one (`HostKind.received`):
+            // Mantra's submissions. From the sender the room authenticated, and never an event the
+            // group's key verifies, which is the group speaking and `line`'s to say. A host whose
+            // filing throws is one with no `received`, as a host whose line throws is one with no line.
+            hostKind?.received?.takeIf { !groupSigned }?.let { hostReceived ->
+                val answer = try {
+                    Result.success(hostReceived.received(event, hostRoom, authenticatedSender))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    logger.e("The host couldn't file ${event.id} of kind ${event.kind}", e)
+                    null
                 }
+                if (answer == null) return@let
+                val content = answer.getOrNull() ?: return null
+                return ChatMessage(
+                    giftWrapPayloadId = null,
+                    messageType = TYPE_HOST_RECEIVED,
+                    marmotGroupEventId = marmotGroupEventId,
+                    marmotInnerEventId = marmotInnerEventId,
+                    senderPublicKey = authenticatedSender,
+                    isUserMessage = isUserMessage,
+                    chatRoomId = groupId,
+                    createdAt = createdAt,
+                    content = content,
+                )
+            }
+
+            hostKind?.line?.takeIf { groupSigned }?.let { hostLine ->
                 // Wrapped, so a host's null (no line) is told apart from its failure (no answer).
                 val answer = try {
-                    Result.success(hostLine.line(event, room))
+                    Result.success(hostLine.line(event, hostRoom))
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Throwable) {

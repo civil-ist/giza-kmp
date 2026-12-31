@@ -56,7 +56,22 @@ data class HostKind(
      * public (docs/group-nostr-profile-and-posts.md, D7).
      */
     val broadcast: HostBroadcast? = null,
+    /**
+     * A member's own event of [kind] in the room, not the group's signature on one: Mantra's
+     * submissions, a member putting work in front of the group to take up. The host files it where it
+     * keeps its own data and returns the room's line, or null for none. Asked only for an event whose
+     * sender the room authenticated, and never for one the group's key verifies, which is [line]'s.
+     * Never on a retired wallet kind, whose member's event the library refuses itself. Without one,
+     * or when it throws, such an event goes on to the library's arms, as before the host claimed it.
+     */
+    val received: HostReceived? = null,
 )
+
+/** A host's handling of a member's own event of a kind it claims. */
+fun interface HostReceived {
+    /** Files [event], sent by [senderPublicKey] into [room]; the room's line for it, or null for none. */
+    suspend fun received(event: Event, room: HostChatRoom, senderPublicKey: HexKey): String?
+}
 
 /** A host's words for a proposal of a kind it claims. */
 fun interface ProposalDescription {
@@ -167,6 +182,8 @@ class GizaExtensions(
         require(keptOnDevice.isEmpty()) { "a host chronicles no kind it keeps on the device, not $keptOnDevice" }
         val wallet = chronicle.filter { RetiredKinds.isRetired(it) }
         require(wallet.isEmpty()) { "a host chronicles no retired wallet kind, not $wallet" }
+        val takesWallet = kinds.filter { it.received != null && RetiredKinds.isRetired(it.kind) }.map { it.kind }
+        require(takesWallet.isEmpty()) { "a host takes no member's event of a retired wallet kind, not $takesWallet" }
         kinds.forEach { claimed ->
             require(!KindRegistry.isLibraryKind(claimed.kind) || RetiredKinds.isRetired(claimed.kind)) {
                 "kind ${claimed.kind} is the library's (docs/kind-registry.md): a host claims a kind outside " +
