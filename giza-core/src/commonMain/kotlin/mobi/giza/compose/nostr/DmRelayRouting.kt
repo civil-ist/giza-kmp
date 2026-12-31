@@ -7,6 +7,7 @@ import com.vitorpamplona.quartz.nip01Core.relay.normalizer.isDialableFromOthers
 import com.vitorpamplona.quartz.nip01Core.relay.normalizer.isLocalHost
 import com.vitorpamplona.quartz.nip17Dm.settings.DmRelayListEvent
 import com.vitorpamplona.quartz.nip17Dm.settings.tags.RelayTag
+import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.model.NostrEvent
 
 /**
@@ -17,6 +18,28 @@ import mobi.giza.compose.database.model.NostrEvent
  */
 object DmRelayRouting {
     const val MAX_ANNOUNCED_DM_RELAYS = 5
+
+    /**
+     * Where a wrap for one recipient goes: [relays], the default DM relays with the recipient's
+     * verified inbox, and whether that inbox ([inboxKnown]) was there to add. With it unknown the
+     * wrap still leaves for the defaults, and is owed to the inbox once it is found
+     * (`InboxRedelivery`).
+     */
+    data class Targets(val relays: List<NormalizedRelayUrl>, val inboxKnown: Boolean)
+
+    /**
+     * The one answer to "where does a wrap for [recipient] go", for every producer of one
+     * (docs/nip17-inbox-routing.md, Phase 2): each used to read the list itself, so a fix to one
+     * missed the rest.
+     */
+    suspend fun targetsFor(database: GizaDatabase, recipient: HexKey): Targets {
+        val candidates = database.nostrEventDao().getNostrEventsByPublicKeyAndKind(
+            publicKey = recipient.lowercase(),
+            kind = DmRelayListEvent.KIND,
+        )
+        val announced = extractVerifiedAnnouncedRelays(candidates, recipient)
+        return Targets(relays = unionWithDefaults(announced), inboxKnown = announced.isNotEmpty())
+    }
 
     /**
      * [raw] as a relay anyone else could dial, or null: [RelayUrlSecurity]'s `wss://` with no

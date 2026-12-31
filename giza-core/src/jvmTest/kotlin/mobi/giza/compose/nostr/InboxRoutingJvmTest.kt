@@ -3,7 +3,6 @@ package mobi.giza.compose.nostr
 import kotlinx.coroutines.runBlocking
 import mobi.giza.compose.database.model.intermdiate.LocalChatRoom
 import kotlin.test.AfterTest
-import kotlin.test.Ignore
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -66,7 +65,6 @@ class InboxRoutingJvmTest {
         assertEquals(listOf("hello alice"), alice.receivedTexts())
     }
 
-    @Ignore("docs/nip17-inbox-routing.md: passes once Phase 2 routes to an inbox Phase 1 found")
     @Test
     fun `with no shared relay, both directions arrive`() = runBlocking {
         net.down += sharedDefault
@@ -82,7 +80,6 @@ class InboxRoutingJvmTest {
         assertEquals(listOf("hello alice"), alice.receivedTexts(), "bob's reply did not reach alice's inbox")
     }
 
-    @Ignore("docs/nip17-inbox-routing.md: passes once Phase 2 routes to an inbox Phase 1 found")
     @Test
     fun `with no shared relay, a message sent while the reader is off arrives when they return`() = runBlocking {
         net.down += sharedDefault

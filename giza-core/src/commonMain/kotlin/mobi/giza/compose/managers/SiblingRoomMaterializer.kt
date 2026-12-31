@@ -490,6 +490,10 @@ object SiblingRoomMaterializer {
             database.synchronizeNostrEventRequestDao().insert(
                 MemberProfileSync.profileRequests(profileKeysToSync.toList()),
             )
+            // And their inboxes wherever they announced them (docs/nip17-inbox-routing.md, Phase 1).
+            database.synchronizeNostrEventRequestDao().insertIfAbsent(
+                mobi.giza.compose.nostr.InboxDiscovery.requests(profileKeysToSync.toList(), hints = group.roomRelays()),
+            )
         }
 
         return roomId

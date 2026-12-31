@@ -21,6 +21,21 @@ interface GiftWrapMessageDao {
     )
     suspend fun getUnopenedAddressedTo(receiverPublicKey: String): List<mobi.giza.compose.database.model.GiftWrapMessage>
 
+    /**
+     * Wraps this device sent to [receiverPublicKey] and stored since [since], that have not
+     * expired by [now]: what a newly found inbox of theirs is owed (docs/nip17-inbox-routing.md,
+     * Phase 2). A wrap's own `createdAt` is back-dated by NIP-59, so the window is on [savedAt].
+     */
+    @Query(
+        "SELECT * FROM GiftWrapMessage WHERE receiverPublicKey = :receiverPublicKey " +
+            "AND savedAt >= :since AND (expiresAt IS NULL OR expiresAt > :now) ORDER BY savedAt ASC"
+    )
+    suspend fun getSentToSince(
+        receiverPublicKey: String,
+        since: kotlin.time.Instant,
+        now: kotlin.time.Instant,
+    ): List<mobi.giza.compose.database.model.GiftWrapMessage>
+
     @Upsert
     suspend fun upsert(giftWrapMessage: mobi.giza.compose.database.model.GiftWrapMessage)
 

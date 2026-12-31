@@ -2,6 +2,7 @@ package mobi.giza.compose.database.dao
 
 import com.vitorpamplona.quartz.nip65RelayList.AdvertisedRelayListEvent
 import mobi.giza.compose.nostr.InboxDiscovery
+import mobi.giza.compose.nostr.InboxRedelivery
 import mobi.giza.compose.managers.DisappearingMessageSweeper
 import mobi.giza.compose.managers.applicationSenderIdentity
 import mobi.giza.compose.managers.ConfederationFormation
@@ -598,6 +599,12 @@ abstract class NostrDao(
         }
 
         followOutboxForInbox(nostrEvent, level, activeKeyPair)
+        // A peer's inbox, found or moved: what we sent them while it was unknown is owed there
+        // (docs/nip17-inbox-routing.md, Phase 2).
+        if (nostrEvent.kind == DmRelayListEvent.KIND && !nostrEvent.pubKey.equals(activeKeyPair.pubKey.toHex(), ignoreCase = true)) {
+            val queued = InboxRedelivery.redeliver(database, nostrEvent.pubKey)
+            if (queued > 0) logger.i("Queued $queued broadcast(s) to the inbox ${nostrEvent.pubKey.take(8)}… announced")
+        }
 
         // Index nostrEvent
         logger.i("Index Nostr Event: ${nostrEvent.id}")

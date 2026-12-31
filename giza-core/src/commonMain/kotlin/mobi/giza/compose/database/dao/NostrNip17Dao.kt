@@ -230,16 +230,11 @@ abstract class NostrNip17Dao(
             )
         }
 
-        // Broadcast to union(DefaultDMRelayList, verified recipient kind:10050).
-        val chatMessageRelayListEvents = database.nostrEventDao().getNostrEventsByPublicKeyAndKind(
-            publicKey = receiverPublicKey.pubKey.lowercase(),
-            kind = DmRelayListEvent.KIND,
-        )
-        val targetRelays = DmRelayRouting.unionWithDefaults(
-            DmRelayRouting.extractVerifiedAnnouncedRelays(chatMessageRelayListEvents, receiverPublicKey.pubKey)
-        )
-        val inboxKnown = DmRelayRouting.extractVerifiedEvent(chatMessageRelayListEvents, receiverPublicKey.pubKey) != null
-        logger.d("Broadcast gift wrap ${nostrEvent.id.take(8)}… for ${receiverPublicKey.pubKey.take(8)}… (inbox ${if (inboxKnown) "known" else "unknown"}) to ${targetRelays.map { it.url }}")
+        // Broadcast to the default DM relays and the recipient's verified inbox; with the inbox
+        // unknown, InboxRedelivery sends it on once it is found (docs/nip17-inbox-routing.md).
+        val targets = DmRelayRouting.targetsFor(database, receiverPublicKey.pubKey)
+        val targetRelays = targets.relays
+        logger.d("Broadcast gift wrap ${nostrEvent.id.take(8)}… for ${receiverPublicKey.pubKey.take(8)}… (inbox ${if (targets.inboxKnown) "known" else "unknown"}) to ${targetRelays.map { it.url }}")
 
         targetRelays.forEach { relayUrl ->
             logger.d("Submit BroadcastNostrEventRequest to $relayUrl")
