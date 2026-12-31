@@ -27,6 +27,7 @@ import mobi.giza.compose.database.crypto.EncryptedMarmotDeviceGroupRetainedEpoch
 import mobi.giza.compose.database.crypto.EncryptedMarmotDeviceGroupStateDao
 import mobi.giza.compose.database.crypto.EncryptedMarmotKeyPackageBundleDao
 import mobi.giza.compose.database.crypto.EncryptedMarmotPublishObligationDao
+import mobi.giza.compose.database.crypto.EncryptedAccountPqSeedDao
 import mobi.giza.compose.database.crypto.EncryptedMarmotRetainedEpochSecretDao
 import mobi.giza.compose.database.crypto.EncryptedMarmotSenderRatchetDao
 import mobi.giza.compose.database.crypto.EncryptedShareRefreshDao
@@ -78,6 +79,7 @@ import mobi.giza.compose.database.dao.MarmotKeyPackageBundleDao
 import mobi.giza.compose.database.dao.MarmotRoutingDao
 import mobi.giza.compose.database.dao.MarmotPublishObligationDao
 import mobi.giza.compose.database.dao.MarmotKeyPackageDao
+import mobi.giza.compose.database.dao.AccountPqSeedDao
 import mobi.giza.compose.database.dao.MarmotRetainedEpochSecretDao
 import mobi.giza.compose.database.dao.MarmotDeviceGroupBlobDao
 import mobi.giza.compose.database.dao.MarmotDeviceGroupRetainedEpochDao
@@ -168,6 +170,7 @@ import mobi.giza.compose.database.model.InReplyToRelation
 import mobi.giza.compose.database.model.MarmotCommitResult
 import mobi.giza.compose.database.model.MarmotGroupEvent
 import mobi.giza.compose.database.model.MarmotInnerEvent
+import mobi.giza.compose.database.model.AccountPqSeed
 import mobi.giza.compose.database.model.MarmotKeyPackage
 import mobi.giza.compose.database.model.MarmotKeyPackageBundle
 import mobi.giza.compose.database.model.MarmotRouting
@@ -462,6 +465,7 @@ internal class LinkPreviewDispatchRegistry {
         MarmotCommitResult::class,
         MarmotGroupEvent::class,
         MarmotInnerEvent::class,
+        AccountPqSeed::class,
         MarmotKeyPackage::class,
         MarmotKeyPackageBundle::class,
         MarmotRouting::class,
@@ -491,7 +495,7 @@ internal class LinkPreviewDispatchRegistry {
         UnsignedNostrEvent::class,
         Zap::class
     ],
-    version = 80,
+    version = 81,
     autoMigrations = [
         // v2 only adds the DkgSession/DkgParticipantMessage tables, so Room can
         // generate the migration itself — nothing existing changes shape.
@@ -907,6 +911,9 @@ internal class LinkPreviewDispatchRegistry {
         // a peer's package of its own suite, and a device's slots can be paired
         // (docs/post-quantum-ciphersuites.md, Phase 0). A null suite is decoded, never assumed.
         AutoMigration(from = 79, to = 80),
+        // v81 adds `AccountPqSeed`, each local account's encrypted ML-DSA-44 seed for its `0x8011`
+        // identity proof (docs/post-quantum-ciphersuites.md, Phase 1). A new table only.
+        AutoMigration(from = 80, to = 81),
     ]
 )
 @OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
@@ -1206,6 +1213,9 @@ abstract class GizaDatabase: RoomDatabase() {
     private val encryptedMarmotKeyPackageBundleDao: MarmotKeyPackageBundleDao by lazy {
         EncryptedMarmotKeyPackageBundleDao(this, rawMarmotKeyPackageBundleDao(), secretCipherHolder)
     }
+    private val encryptedAccountPqSeedDao: AccountPqSeedDao by lazy {
+        EncryptedAccountPqSeedDao(this, rawAccountPqSeedDao(), secretCipherHolder)
+    }
     private val encryptedMarmotRetainedEpochSecretDao: MarmotRetainedEpochSecretDao by lazy {
         EncryptedMarmotRetainedEpochSecretDao(this, rawMarmotRetainedEpochSecretDao(), secretCipherHolder)
     }
@@ -1341,6 +1351,8 @@ abstract class GizaDatabase: RoomDatabase() {
 
     abstract fun marmotOutboundDao(): MarmotOutboundDao
 
+    internal abstract fun rawAccountPqSeedDao(): AccountPqSeedDao
+    fun accountPqSeedDao(): AccountPqSeedDao = encryptedAccountPqSeedDao
     internal abstract fun rawMarmotRetainedEpochSecretDao(): MarmotRetainedEpochSecretDao
     fun marmotRetainedEpochSecretDao(): MarmotRetainedEpochSecretDao = encryptedMarmotRetainedEpochSecretDao
 

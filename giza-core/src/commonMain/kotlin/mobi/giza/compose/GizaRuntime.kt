@@ -868,6 +868,9 @@ internal class IdentityTransitionCoordinator(
         onSlotPreparedForTest?.invoke()
         activeIdentity.value = identity
         _activeDeviceGroupRouter.value = if (owner != null) database.marmotEngine.deviceGroupRouter else null
+        // Signs the classical half of each refreshed leaf's `0x8011` proof
+        // (docs/post-quantum-ciphersuites.md, Phase 1).
+        database.marmotEngine.accountSigner = identity?.signer
         if (identity != null && identity.canSign) {
             database.marmotEngine.scheduleLeafCapabilityRefreshPump(identity.nostrPublicKey)
         }

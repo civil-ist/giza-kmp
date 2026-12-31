@@ -69,9 +69,17 @@ class NotaryEngine(
     companion object {
         private const val TAG = "NotaryEngine"
 
-        internal fun hasRequiredOrdinaryComponents(tlsEncodedKeyPackage: ByteArray): Boolean = runCatching {
+        /**
+         * Whether a package advertises all of [required]. A package from before `0x8011` falls short
+         * for an account whose leaves now carry it, so the notary publishes its replacement
+         * (docs/post-quantum-ciphersuites.md, Phase 1).
+         */
+        internal fun hasRequiredOrdinaryComponents(
+            tlsEncodedKeyPackage: ByteArray,
+            required: List<Int> = GIZA_ORDINARY_SUPPORTED_COMPONENTS,
+        ): Boolean = runCatching {
             val kp = KeyPackageUtils.decodeKeyPackage(tlsEncodedKeyPackage)
-            AccountDevicesV1.advertised(kp.leafNode.extensions).containsAll(GIZA_ORDINARY_SUPPORTED_COMPONENTS)
+            AccountDevicesV1.advertised(kp.leafNode.extensions).containsAll(required)
         }.getOrDefault(false)
 
         private fun defaultElapsedMillis(): () -> Long {
@@ -517,7 +525,7 @@ class NotaryEngine(
         ).distinctUntilChanged().map { activeBundles ->
             val covered = activeBundles.filter { bundle ->
                 bundle.profileOrLegacy != MarmotProfile.CURRENT ||
-                    hasRequiredOrdinaryComponents(bundle.tlsEncodedMarmotKeyPackage)
+                    hasRequiredOrdinaryComponents(bundle.tlsEncodedMarmotKeyPackage, PqIdentityProofs.advertisedComponents(signer))
             }.map { it.profileOrLegacy }.toSet()
             val missing = MarmotProfile.PUBLISHED.filterNot { it in covered }.toSet()
             if (missing.isEmpty()) emptyList() else listOf(missing)

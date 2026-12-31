@@ -162,6 +162,7 @@ abstract class MarmotOutboundDao(
             supportedComponents = (engineManager?.supportedComponents ?: GIZA_ORDINARY_SUPPORTED_COMPONENTS)
                 .filterNot { it == AppComponentIds.NOSTR_WELCOME_WRAP_KEY_V1 },
             leafComponents = { key -> engineManager?.deviceGroups?.ownTagComponents(key).orEmpty() },
+            pqKeyPair = database.marmotEngine.pqProofs::keyPairFor,
         )
         return runWithGateRollbackOnFailure {
             persistCreatedMlsDirectMessageChatRoom(
@@ -1351,7 +1352,7 @@ abstract class MarmotOutboundDao(
         val state = group.currentGroupState()
         if (!state.isCurrentProfile || state.isDisbanded) return false
         if (DeviceRosterRules.rosterOf(group.view().extensions) != null) return false
-        if (engine.groupManager.ownLeafMissingComponents(routingId).isEmpty()) return false
+        if (engine.refreshableMissingComponents(routingId).isEmpty()) return false
         if (!engine.canPrepareLocalCommit(routingId)) return false
         if (!engine.inbound.convergenceStatus(routingId).allowsOutboundWork) return false
 
@@ -1363,6 +1364,7 @@ abstract class MarmotOutboundDao(
             ) != null
         }
 
+        val pqProof = engine.ownLeafPqProof(routingId)
         return try {
             var staged = false
             engine.prepareGatedCommit(
@@ -1381,7 +1383,11 @@ abstract class MarmotOutboundDao(
                     staged = true
                 },
             ) { mgr, id ->
-                mgr.stageLeafRefresh(id)
+                // The leaf carries `0x8011` from here on (docs/post-quantum-ciphersuites.md, Phase 1),
+                // over the key it still holds: a proof made for another key would be refused by every peer.
+                val proof = pqProof?.takeIf { (_, key) -> mgr.ownLeafSignatureKey(id)?.contentEquals(key) == true }?.first
+                if (pqProof != null && proof == null) throw IllegalStateException("Live group state changed under the leaf's post-quantum proof")
+                mgr.stageLeafRefresh(id, proof)
             }
             staged
         } catch (_: MarmotCommitPendingException) {

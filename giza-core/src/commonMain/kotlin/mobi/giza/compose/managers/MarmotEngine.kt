@@ -6,6 +6,8 @@ import co.touchlab.kermit.Logger
 import com.vitorpamplona.marmot.GroupEventResult
 import com.vitorpamplona.marmot.MarmotInboundProcessor
 import com.vitorpamplona.marmot.MarmotOutboundProcessor
+import com.vitorpamplona.marmot.appComponents.AppComponentIds
+import com.vitorpamplona.marmot.appComponents.CurrentProfileGroupFactory
 import com.vitorpamplona.marmot.appComponents.DeviceRosterRules
 import com.vitorpamplona.marmot.client.MarmotIngestResult
 import com.vitorpamplona.marmot.client.MarmotManager
@@ -15,6 +17,7 @@ import com.vitorpamplona.marmot.groups.MlsGroupManager
 import com.vitorpamplona.marmot.groups.MlsGroupStateStore
 import com.vitorpamplona.marmot.groups.currentGroupState
 import com.vitorpamplona.marmot.mip00KeyPackages.KeyPackageRotationManager
+import com.vitorpamplona.marmot.mip01Groups.MlsCiphersuite
 import com.vitorpamplona.marmot.mip03GroupMessages.GroupEventEncryption
 import com.vitorpamplona.marmot.protocolCore.ConvergenceResolution
 import com.vitorpamplona.marmot.protocolCore.LocalOutboundGate
@@ -30,6 +33,7 @@ import com.vitorpamplona.quartz.marmot.mip03GroupMessages.GroupEvent
 import com.vitorpamplona.quartz.nip01Core.core.Event
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
 import com.vitorpamplona.quartz.nip01Core.core.hexToByteArray
+import com.vitorpamplona.quartz.nip01Core.signers.NostrSigner
 import com.vitorpamplona.quartz.utils.TimeUtils
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
@@ -204,7 +208,49 @@ class MarmotEngine(
     private val obligationStore = RoomPublishObligationStore(database) { active }
     // The factory receives these exact stores, so an injected manager cannot write through another pair.
     internal val manager = managerFactory(store, obligationStore)
-    val groupManager = manager?.groupManager ?: MlsGroupManager(store, GIZA_ORDINARY_SUPPORTED_COMPONENTS)
+    // `0x8011` is among what an ordinary leaf can carry, so a leaf without it counts as missing a
+    // component and the refresh pump adds the proof (docs/post-quantum-ciphersuites.md, Phase 1);
+    // [refreshableMissingComponents] drops it again for an account that signs elsewhere.
+    val groupManager = manager?.groupManager ?: MlsGroupManager(store, CurrentProfileGroupFactory.withPqAdvertisement(GIZA_ORDINARY_SUPPORTED_COMPONENTS, carriesV3 = true))
+
+    /** Each local account's ML-DSA identity, behind the `0x8011` proof on its KeyPackages and leaves. */
+    internal val pqProofs = PqIdentityProofs(database)
+
+    /**
+     * The signer of the profile this engine runs for, which signs the classical half of a leaf's
+     * `0x8011` proof. Set by the host when the profile becomes active; null until then, and a
+     * leaf refresh then adds no proof.
+     */
+    @kotlin.concurrent.Volatile
+    var accountSigner: NostrSigner? = null
+
+    /**
+     * [MlsGroupManager.ownLeafMissingComponents], less `0x8011` when no signer on this device can
+     * make its proof: a leaf refreshed without one would still lack it, and be refreshed forever.
+     */
+    internal suspend fun refreshableMissingComponents(routingId: HexKey): Set<Int> {
+        val missing = groupManager.ownLeafMissingComponents(routingId)
+        val signer = accountSigner
+        val group = groupFor(routingId)
+        val ownIdentity = group?.memberIdentityHex(group.leafIndex)
+        val canProve = signer != null && PqIdentityProofs.carriesProof(signer) && ownIdentity.equals(signer.pubKey, ignoreCase = true)
+        return if (canProve) missing else missing - AppComponentIds.ACCOUNT_IDENTITY_PROOF_V3
+    }
+
+    /**
+     * A `0x8011` proof for this device's own leaf in [routingId], with the signature key it covers,
+     * or null when no local signer can make one. Made outside any state transition (it signs and
+     * reads the seed); the caller checks the key is still the leaf's before staging.
+     */
+    internal suspend fun ownLeafPqProof(routingId: HexKey): Pair<ByteArray, ByteArray>? {
+        val signer = accountSigner ?: return null
+        val group = groupFor(routingId) ?: return null
+        if (group.memberIdentityHex(group.leafIndex)?.equals(signer.pubKey, ignoreCase = true) != true) return null
+        val key = groupManager.ownLeafSignatureKey(routingId) ?: return null
+        val suite = MlsCiphersuite.fromId(group.cipherSuite.id) ?: return null
+        val proof = pqProofs.proofFor(signer, suite, key) ?: return null
+        return proof to key
+    }
     val inbound = manager?.inboundProcessor ?: MarmotInboundProcessor(
         groupManager,
         KeyPackageRotationManager(supportedComponents = GIZA_ORDINARY_SUPPORTED_COMPONENTS),
@@ -1636,7 +1682,7 @@ class MarmotEngine(
             val state = group.currentGroupState()
             if (!state.isCurrentProfile || state.isDisbanded) continue
             if (DeviceRosterRules.rosterOf(group.view().extensions) != null) continue
-            if (groupManager.ownLeafMissingComponents(routingId).isEmpty()) continue
+            if (refreshableMissingComponents(routingId).isEmpty()) continue
             if (refreshed >= MAX_LEAF_REFRESHES_PER_PASS) {
                 needsMoreWork = true
                 break

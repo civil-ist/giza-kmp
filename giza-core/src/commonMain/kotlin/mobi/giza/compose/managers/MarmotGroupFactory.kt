@@ -10,6 +10,7 @@ import com.vitorpamplona.marmot.groups.MarmotGroupPolicy
 import com.vitorpamplona.marmot.groups.currentGroupState
 import com.vitorpamplona.marmot.mip01Groups.MarmotGroupData
 import com.vitorpamplona.marmot.mip01Groups.MlsCiphersuite
+import com.vitorpamplona.crypto.mldsa.MlDsaKeyPair
 import com.vitorpamplona.mls.components.AppDataDictionary
 import com.vitorpamplona.mls.components.ComponentData
 import com.vitorpamplona.mls.components.ComponentsList
@@ -83,6 +84,12 @@ object MarmotGroupFactory {
         encryptedMedia: EncryptedMediaPolicyV2? = GroupMediaPolicy.forNewGroups(),
         supportedComponents: List<Int> = GIZA_ORDINARY_SUPPORTED_COMPONENTS,
         leafComponents: (signatureKey: ByteArray) -> List<ComponentData> = { emptyList() },
+        /**
+         * The creator's ML-DSA keypair for its leaf's `0x8011` proof, given its signer; null, or
+         * returning null, founds a leaf with the `0x8009` proof alone
+         * (docs/post-quantum-ciphersuites.md, Phase 1).
+         */
+        pqKeyPair: (suspend (NostrSigner) -> MlDsaKeyPair?)? = null,
     ): Created {
         val creatorHex = creator.pubKey.toHexKey()
         val effectiveSigner = signer ?: creator.privKey?.let { NostrSignerInternal(creator) }
@@ -98,6 +105,7 @@ object MarmotGroupFactory {
             encryptedMedia = encryptedMedia,
             supportedComponents = supportedComponents,
             leafComponents = leafComponents,
+            pqKeyPair = pqKeyPair,
         )
     }
 
@@ -113,6 +121,12 @@ object MarmotGroupFactory {
         encryptedMedia: EncryptedMediaPolicyV2? = GroupMediaPolicy.forNewGroups(),
         supportedComponents: List<Int> = GIZA_ORDINARY_SUPPORTED_COMPONENTS,
         leafComponents: (signatureKey: ByteArray) -> List<ComponentData> = { emptyList() },
+        /**
+         * The creator's ML-DSA keypair for its leaf's `0x8011` proof, given its signer; null, or
+         * returning null, founds a leaf with the `0x8009` proof alone
+         * (docs/post-quantum-ciphersuites.md, Phase 1).
+         */
+        pqKeyPair: (suspend (NostrSigner) -> MlDsaKeyPair?)? = null,
     ): Created {
         val creatorHex = creatorPublicKey
         val admins = (listOf(creatorHex) + adminPublicKeys.filterNot { it == creatorHex }).distinct()
@@ -139,6 +153,7 @@ object MarmotGroupFactory {
                 val activeSigner = requireNotNull(signer) {
                     "A current-profile room needs an identity that can sign: its leaf carries an account identity proof"
                 }
+                val pq = pqKeyPair?.invoke(activeSigner)
                 val routingId = RandomInstance.bytes(32)
                 // The routing id is an address; the room id is what every member keys
                 // the room on and what a joiner has to be told. It rides in the
@@ -162,7 +177,8 @@ object MarmotGroupFactory {
                     // "Allow peer-to-peer files", on by default (docs/p2p-media-webtorrent.md, D6).
                     encryptedMedia = encryptedMedia,
                     ciphersuite = MlsCiphersuite.DEFAULT,
-                    supportedComponents = supportedComponents,
+                    supportedComponents = CurrentProfileGroupFactory.withPqAdvertisement(supportedComponents, carriesV3 = pq != null),
+                    pqIdentity = pq,
                     leafComponents = leafComponents,
                 )
                 Created(group = group, routingId = routingId.toHexKey(), profile = profile)

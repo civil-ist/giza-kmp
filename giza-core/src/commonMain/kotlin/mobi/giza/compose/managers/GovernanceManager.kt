@@ -741,6 +741,8 @@ object GovernanceManager {
         val routingId = localChatRoom.routingId
         val me = localChatRoom.chatRoom.userPublicKey
         engine.ensureRestored()
+        // Made before the transition, which it must not hold while it signs (docs/post-quantum-ciphersuites.md, Phase 1).
+        val pqProof = engine.ownLeafPqProof(routingId)
         val (staged, commitEvent, epoch) = engine.withStateTransition(allowDuringDeferredConvergenceReset = false) {
             if (!engine.canPrepareLocalCommit(routingId)) return@withStateTransition null
             if (!engine.inbound.convergenceStatus(routingId).allowsOutboundWork) return@withStateTransition null
@@ -750,7 +752,7 @@ object GovernanceManager {
             val state = live.currentGroupState()
             if (!state.isCurrentProfile || state.isDisbanded) return@withStateTransition null
             if (DeviceRosterRules.rosterOf(live.view().extensions) != null) return@withStateTransition null
-            if (engine.groupManager.ownLeafMissingComponents(routingId).isEmpty()) return@withStateTransition null
+            if (engine.refreshableMissingComponents(routingId).isEmpty()) return@withStateTransition null
             if (live.saveState().pendingProposals.isNotEmpty()) {
                 logger.w(
                     "Skipping exempt leaf refresh for ${localChatRoom.chatRoom.id.take(8)}…: " +
@@ -759,8 +761,10 @@ object GovernanceManager {
                 return@withStateTransition null
             }
 
+            val proof = pqProof?.takeIf { (_, key) -> engine.groupManager.ownLeafSignatureKey(routingId)?.contentEquals(key) == true }?.first
+            if (pqProof != null && proof == null) return@withStateTransition null
             val candidate = try {
-                engine.groupManager.stageLeafRefresh(routingId)
+                engine.groupManager.stageLeafRefresh(routingId, proof)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: IllegalStateException) {

@@ -386,8 +386,9 @@ phase that touches `ScenarioCapabilities` rebases on whatever of theirs has land
 
 ```
 P0 ──► P1 ──► P3 ──► P4
-  └─► P2 ──┘   └─► P5 ──► P7 ──► P8
+               └─► P5 ──► P7 ──► P8
 P6 (upstream, from day one) ─────┘
+P2 (after P5: only Welcomes over 1 MiB need it)
 ```
 
 ## Risks
@@ -397,8 +398,12 @@ P6 (upstream, from day one) ─────┘
   two signatures of 2,420, the 3,836-byte `0x8011` and the 1,220-byte `0x8014`), or about 19 KB as
   a kind 30443. The `0x0001` KeyPackage grows from about 0.5 KB to 5.5 KB with `0x8011` and
   `0x8014`. A `0x0020` leaf in the tree is about 9 KB. A Welcome is base64-encoded three times
-  inside its gift wrap (×2.4), so an inline tree passes 64 KiB at about three members. That makes
-  P2 a prerequisite for useful PQ groups, and D5 the safety net. The Bluetooth mesh carries at most
+  inside its gift wrap (×2.4), so an inline tree passes 64 KiB at about three members.
+  **Corrected while building:** 64 KiB is not the limit that matters. MDK sends the tree inline up to
+  1 MiB of gift-wrapped event (`RatchetTreeSendPolicy.INLINE_THRESHOLD_BYTES`, after MDK's own
+  constant), Marmot asks group and inbox relays to take 2 MiB events, and White Noise holds a
+  by-reference invite for the user's consent unless the blob is on its own servers. So P2 is not a
+  prerequisite for P3. It moves after P5, and D5's fallback applies only past 1 MiB. The Bluetooth mesh carries at most
   60 KB per event (`GizaPayload.kt:90`), so a PQ Welcome or a large commit will not cross it.
 - **Speed on phones.** Android and iOS run ML-DSA and ML-KEM in pure Kotlin. Joining an
   `n`-member group verifies about `2n` ML-DSA signatures (the leaf plus `0x8011`), and minting a
@@ -467,4 +472,31 @@ P6 (upstream, from day one) ─────┘
 - **Not built:** the size and timing measurements move to P3, where Giza first mints `0x0020`.
 - `KeyPackageSuiteSelectionJvmTest`: the older `0x0001` package wins for a `0x0001` room over a
   newer `0x0020` one, a pre-column row is decoded, and the media secret follows the suite.
+
+### Phase 1
+
+- `AccountPqSeed` (Room v81) keeps each account's 32-byte ML-DSA seed, encrypted at rest by
+  `EncryptedAccountPqSeedDao` like every other secret column. `GizaPqSeedStore` puts it behind
+  marmot-kmp's fail-closed `AccountPqSeedStore`, and `PqIdentityProofs`, on `MarmotEngine`, holds
+  one `AccountPqIdentity` per account.
+- KeyPackages (`DatabaseMarmotRepository`), founded rooms (`MarmotGroupFactory`, through
+  `MarmotGroupCreation` and the direct-message path) and leaf refreshes, both ungoverned
+  (`MarmotOutboundDao`) and governed (`GovernanceManager`), carry `0x8011` beside `0x8009`. The
+  engine's ordinary `MlsGroupManager` counts `0x8011` as supported, so the existing refresh pump
+  adds it to every room's leaf, one commit per room. The proof is made outside the state
+  transition, and staging checks that the leaf still holds the key it covers.
+- The notary's "has every required component" check now asks for what the signer advertises, so
+  an existing package without `0x8011` is replaced once.
+- **Departure (D2):** the seed is drawn at random for every profile, phrase profiles included. Deriving
+  it from the phrase needs a permanent derivation tag (open question 2), which is the user's call.
+  Until then a phrase restore draws a new seed, and peers' pins see a key change.
+- **Departure (remote signers):** only a profile whose key is on this device carries `0x8011`. A NIP-46
+  signer would be asked for a kind 490 per room on every refresh. Those profiles keep `{0x8009}`,
+  which fits every group that does not require `0x8011`.
+- **Unchanged:** new rooms still require `{0x8009}` only. marmot-kmp's `NewGroupPqSelection.DEFAULT`
+  is `KEEP_V2` because White Noise before MDK 0.24 publishes no `0x8011`. Device-group (opt-in)
+  managers don't get `pqIdentity` yet. The agent bridge keeps `{0x8009}`.
+- `PqIdentityProofsJvmTest`: the seed is encrypted and stable, a published package carries a
+  verifying `0x8011`, an old package is replaced, and a room's leaf gains the proof, which the
+  peer accepts.
 

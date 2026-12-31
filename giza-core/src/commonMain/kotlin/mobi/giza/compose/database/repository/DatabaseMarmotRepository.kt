@@ -26,7 +26,8 @@ import mobi.giza.compose.database.model.MarmotKeyPackageBundle
 import mobi.giza.compose.database.model.UnsignedNostrEvent
 import mobi.giza.compose.exceptions.MarmotMissingChatGroupException
 import mobi.giza.compose.extensions.toHex
-import mobi.giza.compose.managers.GIZA_ORDINARY_SUPPORTED_COMPONENTS
+import mobi.giza.compose.managers.PqIdentityProofs
+import com.vitorpamplona.marmot.mip01Groups.MlsCiphersuite
 import mobi.giza.compose.nostr.DeliveryReceipt
 import mobi.giza.compose.nostr.MarmotDirectMessage
 import mobi.giza.compose.nostr.MarmotProfile
@@ -85,10 +86,18 @@ class DatabaseMarmotRepository(
         val now = TimeUtils.now()
 
         if (MarmotProfile.CURRENT in profiles) {
+            // With the `0x8011` proof beside `0x8009` when the account signs on this device
+            // (docs/post-quantum-ciphersuites.md, Phase 1). A seed store that cannot answer throws:
+            // nothing is minted rather than a package under a second key.
             val bundle = CurrentProfileGroupFactory.createKeyPackage(
                 signer = signer,
-                supportedComponents = GIZA_ORDINARY_SUPPORTED_COMPONENTS,
-            )
+                lastResort = true,
+                ciphersuite = MlsCiphersuite.DEFAULT,
+                supportedComponents = PqIdentityProofs.advertisedComponents(signer),
+                joinsFromTreeReference = false,
+                welcomeWrapKey = null,
+                pqIdentity = database.marmotEngine.pqProofs.keyPairFor(signer),
+            ) { emptyList() }
             val existingForProfile = database.marmotKeyPackageBundleDao()
                 .getAllMarmotKeyPackageBundles(publicKey)
                 .filter { it.profileOrLegacy == MarmotProfile.CURRENT }

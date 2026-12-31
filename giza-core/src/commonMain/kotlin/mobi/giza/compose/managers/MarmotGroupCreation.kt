@@ -180,6 +180,7 @@ object MarmotGroupCreation {
             supportedComponents = (engineManager?.supportedComponents ?: GIZA_ORDINARY_SUPPORTED_COMPONENTS)
                 .filterNot { it == AppComponentIds.NOSTR_WELCOME_WRAP_KEY_V1 },
             leafComponents = { key -> engineManager?.deviceGroups?.ownTagComponents(key).orEmpty() },
+            pqKeyPair = database.marmotEngine.pqProofs::keyPairFor,
         )
         val group = created.group
 
