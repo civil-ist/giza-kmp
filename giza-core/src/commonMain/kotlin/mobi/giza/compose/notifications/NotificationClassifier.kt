@@ -72,6 +72,7 @@ object NotificationClassifier {
         Line.TYPE_GROUP_DISBANDED,
         Line.TYPE_ADMIN_ADDED,
         Line.TYPE_ADMIN_REMOVED,
+        Line.TYPE_GROUP_RENAMED,
     )
 
     /** Steps, protocol, history and refusals: the transcript, not news. */

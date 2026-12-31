@@ -3,6 +3,7 @@ package mobi.giza.compose.nostr.vectors.scenario
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import com.vitorpamplona.quartz.nip01Core.core.toHexKey
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -53,6 +54,28 @@ class ScenarioVectorPinsJvmTest {
             if (outcome["type"] == JsonPrimitive("client_state")) JsonObject(outcome + ("epoch" to JsonPrimitive(3))) else outcome
         }
         assertEquals(3, failuresOf(vector).count { it.kind == "client_state_mismatch" })
+    }
+
+    /**
+     * The clients' keys are MDK's (`deterministic_nostr_keys(pad32(label))`), so a tie between
+     * same-depth branches falls as it did when the vectors were recorded: bob's key sorts below
+     * alice's, which is why bob's rename is `fork-recovery-incident`'s `winner-branch`. The
+     * values were computed independently of this code, from the derivation in client.rs.
+     */
+    @Test
+    fun `scenario clients carry MDK's harness identities`() {
+        assertEquals("f5281447640d6e1de23eb59753086b94b29648c7d883e0479418c1aba4b3a008", GizaScenarioClient.mdkIdentity("alice").pubKey.toHexKey())
+        assertEquals("793dc81a03aead8b1f82608c9b9ea4a3de318fb0f4409d2e8e45ee09e570f9d3", GizaScenarioClient.mdkIdentity("bob").pubKey.toHexKey())
+    }
+
+    @Test
+    fun `a name or description the group was not given fails the run`() {
+        for ((field, wrong) in listOf("name" to "before", "description" to "")) {
+            val vector = tampered("group-profile-update.v1.json") { outcome ->
+                if (outcome["type"] == JsonPrimitive("group_profile")) JsonObject(outcome + (field to JsonPrimitive(wrong))) else outcome
+            }
+            assertEquals(2, failuresOf(vector).count { it.kind == "group_profile_mismatch" }, "a wrong $field went unnoticed")
+        }
     }
 
     @Test

@@ -3311,9 +3311,8 @@ class MarmotEngine(
         val chatRoomId = database.marmotRoutingDao().chatRoomIdFor(obligation.groupId)
         val localChatRoom = database.chatRoomDao().findChatRoomById(chatRoomId) ?: return@withSideEffectsLock
         val group = groupManager.getGroup(obligation.groupId) ?: return@withSideEffectsLock
-        val priorIncarnations = runCatching {
-            PromotionManager.allMemberIncarnations(MlsGroup.restore(obligation.priorState))
-        }.getOrNull()
+        val priorGroup = runCatching { MlsGroup.restore(obligation.priorState) }.getOrNull()
+        val priorIncarnations = priorGroup?.let { runCatching { PromotionManager.allMemberIncarnations(it) }.getOrNull() }
         val validCommit = GovernanceGate.isValidFramedCommit(
             priorState = obligation.priorState,
             framedCommitBytes = obligation.outboundBytes,
@@ -3342,6 +3341,7 @@ class MarmotEngine(
             priorIncarnations = priorIncarnations,
             commitMembershipDelta = commitMembershipDelta,
             accountInternalDeviceChange = accountInternalDeviceChange,
+            priorProfile = priorGroup?.let { MarmotInboundManager.PriorProfile(it.currentGroupState().profile) },
             // This device's own commit, dated now.
             commitCreatedAt = null,
         )
