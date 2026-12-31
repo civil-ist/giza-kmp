@@ -1050,7 +1050,7 @@ abstract class NostrDao(
 
                                     // Add participants...
                                     val participants = decryptedGiftWrapPayload.participantPTags(
-                                        NormalizedRelayUrl(relayURL) // TODO: Get relayURL for publicKey profile...
+                                        announcedDmRelayOf(decryptedGiftWrapPayload.publicKey)
                                     ).map {
                                         Participant(
                                             participantPublicKey = it.pubKey,
@@ -3582,6 +3582,19 @@ abstract class NostrDao(
         )
     }
 
+    /**
+     * Where [publicKey] says it reads direct messages: the first relay of its newest verified kind
+     * 10050 this device holds, or null. Recorded as a NIP-17 author's relay when a message of theirs
+     * opens a room, and from there written into the `p` tags of what this device sends them. Not the
+     * relay the message arrived on: that is this device's own inbox, and recording it would tell the
+     * room the author reads there (Nip17DistinctRelaysJvmTest).
+     */
+    private suspend fun announcedDmRelayOf(publicKey: HexKey): NormalizedRelayUrl? =
+        DmRelayRouting.extractVerifiedAnnouncedRelays(
+            database.nostrEventDao().getNostrEventsByPublicKeyAndKind(publicKey = publicKey.lowercase(), kind = DmRelayListEvent.KIND),
+            publicKey,
+        ).firstOrNull()
+
     private suspend fun getOrCreateNip17ChatRoom(
         decryptedGiftWrapPayload: GiftWrapPayload,
         activeKeyPair: KeyPair,
@@ -3602,7 +3615,7 @@ abstract class NostrDao(
         }
 
         val participants = decryptedGiftWrapPayload.participantPTags(
-            NormalizedRelayUrl(relayURL) // TODO: Get relayURL for publicKey profile...
+            announcedDmRelayOf(decryptedGiftWrapPayload.publicKey)
         ).map {
             Participant(
                 participantPublicKey = it.pubKey,
