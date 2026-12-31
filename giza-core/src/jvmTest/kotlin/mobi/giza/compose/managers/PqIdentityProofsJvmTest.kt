@@ -1,5 +1,6 @@
 package mobi.giza.compose.managers
 
+import mobi.giza.compose.database.primarySuite
 import androidx.room3.Room
 import com.vitorpamplona.marmot.appComponents.AppComponentIds
 import com.vitorpamplona.marmot.appComponents.CurrentProfileGroupFactory
@@ -84,7 +85,7 @@ class PqIdentityProofsJvmTest {
 
         marmotRepo.publishMarmotKeyPackageBundle(signer, setOf(MarmotProfile.CURRENT))
 
-        val bundle = db.marmotKeyPackageBundleDao().getAllMarmotKeyPackageBundles(userHex).single()
+        val bundle = db.marmotKeyPackageBundleDao().getAllMarmotKeyPackageBundles(userHex).primarySuite().single()
         val keyPackage = KeyPackageUtils.decodeKeyPackage(bundle.tlsEncodedMarmotKeyPackage)
         val expected = db.marmotEngine.pqProofs.identityFor(userHex).keyPair().publicKey
         val proven = assertNotNull(AccountIdentityProofs.verifiedPqPubKey(keyPackage.leafNode, MlsCiphersuite.DEFAULT), "the leaf's 0x8011 does not verify")

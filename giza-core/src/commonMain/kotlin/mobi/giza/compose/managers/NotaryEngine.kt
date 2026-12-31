@@ -523,10 +523,15 @@ class NotaryEngine(
         val missingProfileBatches = marmotRepository.observeActiveMarmotKeyPackageBundles(
             publicKey = signer.pubKey
         ).distinctUntilChanged().map { activeBundles ->
-            val covered = activeBundles.filter { bundle ->
-                bundle.profileOrLegacy != MarmotProfile.CURRENT ||
-                    hasRequiredOrdinaryComponents(bundle.tlsEncodedMarmotKeyPackage, PqIdentityProofs.advertisedComponents(signer))
-            }.map { it.profileOrLegacy }.toSet()
+            // The current profile is covered by a package of each suite the account runs, each
+            // advertising what its packages now do (docs/post-quantum-ciphersuites.md, Phases 1 and 3).
+            val covered = MarmotProfile.PUBLISHED.filter { profile ->
+                if (profile == MarmotProfile.CURRENT) {
+                    PqIdentityProofs.coversCurrentProfile(activeBundles, signer)
+                } else {
+                    activeBundles.any { it.profileOrLegacy == profile }
+                }
+            }.toSet()
             val missing = MarmotProfile.PUBLISHED.filterNot { it in covered }.toSet()
             if (missing.isEmpty()) emptyList() else listOf(missing)
         }
@@ -540,7 +545,9 @@ class NotaryEngine(
                 // TODO: We shouldn't try to create a key package without profile
                 //  we should be check profile in the query to get updates
                 logger.d("Need to create new key package bundle(s): $missing")
-                marmotRepository.publishMarmotKeyPackageBundle(
+                // Only what is missing: a consumed `0x0020` package refills its own slot and
+                // leaves a current primary in place (docs/post-quantum-ciphersuites.md, Phase 3).
+                marmotRepository.refillMarmotKeyPackageSlots(
                     signer = signer,
                     profiles = missing,
                 )

@@ -500,3 +500,31 @@ P2 (after P5: only Welcomes over 1 MiB need it)
   verifying `0x8011`, an old package is replaced, and a room's leaf gains the proof, which the
   peer accepts.
 
+
+### Phase 3
+
+- An account carrying `0x8011` publishes a `0x0020` KeyPackage into
+  `KeyPackageSlots.deriveSuiteSlotHex(primary, 0x0020)`, and every package it publishes lists
+  `[0x0001, 0x0020]`. A NIP-46 profile, which has no `0x8011`, keeps `[0x0001]` alone, because White
+  Noise's PQ groups require the proof.
+- A bundle's suite is decoded from its stored KeyPackage (`PqIdentityProofs.suiteOf`), so no schema
+  change was needed. The primary slot is the `0x0001` bundle's.
+- `publishMarmotKeyPackageBundle` still always mints the primary, as a rotation asks, and mints a
+  further suite only when its slot has no current package. The new `refillMarmotKeyPackageSlots`,
+  which the notary now calls, mints only uncovered slots, so a consumed `0x0020` package refills
+  its own slot and leaves the primary alone. The notary's coverage check
+  (`PqIdentityProofs.coversCurrentProfile`) wants a current package of each suite.
+- Founded rooms list both suites, and the engine's ordinary manager sets `supportedCiphersuites`
+  from the bound signer, so the refresh pump also refreshes a leaf that lacks `0x0020` (one commit
+  per room, folded into the `0x8011` refresh when both are due).
+- The DKG `dkg_kp` pin names the primary package. Keyed rooms are founded on `0x0001`.
+- **Measured:** the kind:30443 content is 5,752 bytes for `0x0001` (with `0x8011`) and 16,900 for
+  `0x0020`, both without `0x8014`. The estimates, which included `0x8014`, were about 7.5 KB and
+  19 KB.
+- `PqSuiteJoinJvmTest`: the slot derivation, the primary listing `0x0020`, a verifying `0x8011`
+  under `0x0020`, refill behaviour, and Giza joining a `0x0020` group an MDK-shaped inviter founds
+  (same epoch and exporter secret, and its leaf proven under `0x0020`). Tests that encoded "one
+  KeyPackage" now look at the primary slot through the `primarySuite()` and `primaryKeyPackage()`
+  fixtures.
+- **Not built:** sending or receiving application messages across the `0x0020` group in a test.
+  The shared exporter secret covers the outer layer, and MLS framing is mls-kmp's.

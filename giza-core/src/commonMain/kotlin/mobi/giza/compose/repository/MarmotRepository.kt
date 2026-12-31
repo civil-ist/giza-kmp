@@ -28,6 +28,17 @@ interface MarmotRepository {
         profiles: Set<MarmotProfile> = MarmotProfile.PUBLISHED,
     ): Unit = throw UnsupportedOperationException("publishMarmotKeyPackageBundle(NostrSigner) not implemented")
 
+    /**
+     * Publish only the KeyPackages [profiles] lack: a slot with no current package, as when a
+     * Welcome consumed the `0x0020` one and the primary is still good
+     * (docs/post-quantum-ciphersuites.md, Phase 3). [publishMarmotKeyPackageBundle] always mints
+     * the primary; this leaves a current one in place.
+     */
+    suspend fun refillMarmotKeyPackageSlots(
+        signer: NostrSigner,
+        profiles: Set<MarmotProfile>,
+    ) = publishMarmotKeyPackageBundle(signer, profiles)
+
     suspend fun rotateMarmotKeyPackageBundle(marmotKeyPackageBundle: MarmotKeyPackageBundle)
 
     suspend fun observeMarmotKeyPackageBundles(publicKey: HexKey): Flow<List<MarmotKeyPackageBundle>>

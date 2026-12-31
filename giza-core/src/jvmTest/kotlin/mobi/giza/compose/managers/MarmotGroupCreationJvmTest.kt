@@ -1,5 +1,7 @@
 package mobi.giza.compose.managers
 
+import mobi.giza.compose.database.keyPackageSuite
+import mobi.giza.compose.database.primarySuite
 import androidx.room3.Room
 import com.vitorpamplona.marmot.groups.currentAdminIdentities
 import com.vitorpamplona.marmot.groups.currentGroupState
@@ -708,7 +710,7 @@ class MarmotGroupCreationJvmTest {
             val marmotRepo = DatabaseMarmotRepository(db, repoScope, keyPackageClientName = mobi.giza.compose.TestHost.keyPackageClientName)
             marmotRepo.publishMarmotKeyPackageBundle(signer, setOf(MarmotProfile.CURRENT))
             val persisted = assertNotNull(
-                db.marmotKeyPackageBundleDao().getAllMarmotKeyPackageBundles(signer.pubKey).singleOrNull(),
+                db.marmotKeyPackageBundleDao().getAllMarmotKeyPackageBundles(signer.pubKey).primarySuite().singleOrNull(),
             )
             val publishedKp = KeyPackageUtils.decodeKeyPackage(persisted.tlsEncodedMarmotKeyPackage)
             assertEquals(NostrWelcomeWrapKeyV1.Presence.Absent, NostrWelcomeWrapKeyV1.presenceIn(publishedKp))

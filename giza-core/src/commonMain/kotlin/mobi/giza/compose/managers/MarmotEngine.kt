@@ -223,6 +223,12 @@ class MarmotEngine(
      */
     @kotlin.concurrent.Volatile
     var accountSigner: NostrSigner? = null
+        set(value) {
+            field = value
+            // What a refreshed leaf lists: `0x0020` beside `0x0001` for an account that carries
+            // `0x8011` (docs/post-quantum-ciphersuites.md, Phase 3). A device-group manager keeps its own.
+            if (manager == null) groupManager.supportedCiphersuites = PqIdentityProofs.supportedCiphersuites(value)
+        }
 
     /**
      * [MlsGroupManager.ownLeafMissingComponents], less `0x8011` when no signer on this device can
@@ -236,6 +242,14 @@ class MarmotEngine(
         val canProve = signer != null && PqIdentityProofs.carriesProof(signer) && ownIdentity.equals(signer.pubKey, ignoreCase = true)
         return if (canProve) missing else missing - AppComponentIds.ACCOUNT_IDENTITY_PROOF_V3
     }
+
+    /**
+     * Whether this device's own leaf in [routingId] is due a refresh: it lacks a component it can
+     * carry ([refreshableMissingComponents]), or a suite this account runs that it does not list.
+     */
+    internal suspend fun ownLeafNeedsRefresh(routingId: HexKey): Boolean =
+        refreshableMissingComponents(routingId).isNotEmpty() ||
+            (manager == null && groupManager.ownLeafMissingCiphersuites(routingId).isNotEmpty())
 
     /**
      * A `0x8011` proof for this device's own leaf in [routingId], with the signature key it covers,
@@ -1682,7 +1696,7 @@ class MarmotEngine(
             val state = group.currentGroupState()
             if (!state.isCurrentProfile || state.isDisbanded) continue
             if (DeviceRosterRules.rosterOf(group.view().extensions) != null) continue
-            if (refreshableMissingComponents(routingId).isEmpty()) continue
+            if (!ownLeafNeedsRefresh(routingId)) continue
             if (refreshed >= MAX_LEAF_REFRESHES_PER_PASS) {
                 needsMoreWork = true
                 break

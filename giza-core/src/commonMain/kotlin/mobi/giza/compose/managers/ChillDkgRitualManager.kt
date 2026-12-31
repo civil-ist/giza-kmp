@@ -1,5 +1,6 @@
 package mobi.giza.compose.managers
 
+import com.vitorpamplona.marmot.mip01Groups.MlsCiphersuite
 import mobi.giza.compose.nostr.MessageTime
 import mobi.giza.compose.database.repository.DisappearingSettingsStore
 import mobi.giza.compose.database.model.isGuardedSubgroup
@@ -1894,7 +1895,12 @@ object ChillDkgRitualManager {
         val activeBundle = runCatching {
             database.marmotKeyPackageBundleDao()
                 .getAllMarmotKeyPackageBundles(userPublicKey)
-                .firstOrNull { !it.consumed && !it.rotated && it.profileOrLegacy in MarmotProfile.PUBLISHED }
+                // The primary slot's: a keyed room is founded on `0x0001`, and its founder adds the
+                // package pinned here (docs/post-quantum-ciphersuites.md, Phase 3).
+                .firstOrNull {
+                    !it.consumed && !it.rotated && it.profileOrLegacy in MarmotProfile.PUBLISHED &&
+                        PqIdentityProofs.suiteOf(it) == MlsCiphersuite.DEFAULT.id
+                }
         }.onFailure { e ->
             if (e is CancellationException) throw e
             logger.w("Could not read active KeyPackage bundle for ceremony ${session.id}", e)

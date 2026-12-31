@@ -178,6 +178,9 @@ object MarmotGroupFactory {
                     encryptedMedia = encryptedMedia,
                     ciphersuite = MlsCiphersuite.DEFAULT,
                     supportedComponents = CurrentProfileGroupFactory.withPqAdvertisement(supportedComponents, carriesV3 = pq != null),
+                    // Every suite the creator runs, so the group can tell when all its leaves could
+                    // move to `0x0020` (docs/post-quantum-ciphersuites.md, Phase 3).
+                    supportedCiphersuites = if (pq != null) listOf(MlsCiphersuite.DEFAULT.id, PqIdentityProofs.PQ_SUITE.id) else emptyList(),
                     pqIdentity = pq,
                     leafComponents = leafComponents,
                 )

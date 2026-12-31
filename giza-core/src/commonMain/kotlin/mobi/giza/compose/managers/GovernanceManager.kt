@@ -752,7 +752,7 @@ object GovernanceManager {
             val state = live.currentGroupState()
             if (!state.isCurrentProfile || state.isDisbanded) return@withStateTransition null
             if (DeviceRosterRules.rosterOf(live.view().extensions) != null) return@withStateTransition null
-            if (engine.refreshableMissingComponents(routingId).isEmpty()) return@withStateTransition null
+            if (!engine.ownLeafNeedsRefresh(routingId)) return@withStateTransition null
             if (live.saveState().pendingProposals.isNotEmpty()) {
                 logger.w(
                     "Skipping exempt leaf refresh for ${localChatRoom.chatRoom.id.take(8)}…: " +

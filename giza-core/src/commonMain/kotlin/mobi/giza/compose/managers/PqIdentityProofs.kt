@@ -1,9 +1,11 @@
 package mobi.giza.compose.managers
 
+import com.vitorpamplona.marmot.appComponents.AccountDevicesV1
 import com.vitorpamplona.marmot.appComponents.CurrentProfileGroupFactory
 import com.vitorpamplona.marmot.appComponents.accountIdentityProof.AccountIdentityProofV3
 import com.vitorpamplona.marmot.appComponents.accountIdentityProof.AccountPqIdentity
 import com.vitorpamplona.marmot.appComponents.accountIdentityProof.AccountPqSeedStore
+import com.vitorpamplona.marmot.mip00KeyPackages.KeyPackageUtils
 import com.vitorpamplona.marmot.mip01Groups.MlsCiphersuite
 import com.vitorpamplona.crypto.mldsa.MlDsaKeyPair
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
@@ -12,6 +14,8 @@ import com.vitorpamplona.quartz.nip01Core.signers.NostrSignerInternal
 import mobi.giza.compose.PlatformLock
 import mobi.giza.compose.database.GizaDatabase
 import mobi.giza.compose.database.model.AccountPqSeed
+import mobi.giza.compose.database.model.MarmotKeyPackageBundle
+import mobi.giza.compose.nostr.MarmotProfile
 
 /**
  * Where an account's ML-DSA-44 seed lives: the encrypted `AccountPqSeed` row. Fail-closed as
@@ -68,5 +72,38 @@ internal class PqIdentityProofs(database: GizaDatabase) {
         /** What [signer]'s KeyPackages and leaves advertise: [GIZA_ORDINARY_SUPPORTED_COMPONENTS], and `0x8011` with its proof. */
         fun advertisedComponents(signer: NostrSigner?): List<Int> =
             CurrentProfileGroupFactory.withPqAdvertisement(GIZA_ORDINARY_SUPPORTED_COMPONENTS, signer != null && carriesProof(signer))
+
+        /** The post-quantum suite this app runs, `0x0020` (docs/post-quantum-ciphersuites.md, Phase 3). */
+        val PQ_SUITE: MlsCiphersuite = MlsCiphersuite.MLS_128_MLKEM768X25519_CHACHA20POLY1305_SHA384_MLDSA44
+
+        /**
+         * The suites [signer]'s KeyPackages and leaves list, `0x0001` first. `0x0020` only with the
+         * `0x8011` proof: White Noise's post-quantum groups require it, so a package of that suite
+         * without it could be added nowhere.
+         */
+        fun supportedCiphersuites(signer: NostrSigner?): List<Int> =
+            if (signer != null && carriesProof(signer)) listOf(MlsCiphersuite.DEFAULT.id, PQ_SUITE.id) else listOf(MlsCiphersuite.DEFAULT.id)
+
+        /** The suite of a stored package, or null when its bytes do not decode. */
+        fun suiteOf(bundle: MarmotKeyPackageBundle): Int? =
+            runCatching { KeyPackageUtils.decodeKeyPackage(bundle.tlsEncodedMarmotKeyPackage).cipherSuite }.getOrNull()
+
+        /**
+         * Whether [bundle] is a package of [suite] that advertises everything [signer]'s packages
+         * now do: its components and every suite it runs. One from before `0x8011` or `0x0020`
+         * falls short and is replaced.
+         */
+        fun isCurrentFor(bundle: MarmotKeyPackageBundle, suite: Int, signer: NostrSigner): Boolean = runCatching {
+            val keyPackage = KeyPackageUtils.decodeKeyPackage(bundle.tlsEncodedMarmotKeyPackage)
+            keyPackage.cipherSuite == suite &&
+                AccountDevicesV1.advertised(keyPackage.leafNode.extensions).containsAll(advertisedComponents(signer)) &&
+                keyPackage.leafNode.capabilities.ciphersuites.containsAll(supportedCiphersuites(signer))
+        }.getOrDefault(false)
+
+        /** Whether [active] holds a current-profile package of every suite [signer] runs, each current. */
+        fun coversCurrentProfile(active: List<MarmotKeyPackageBundle>, signer: NostrSigner): Boolean =
+            supportedCiphersuites(signer).all { suite ->
+                active.any { it.profileOrLegacy == MarmotProfile.CURRENT && !it.consumed && !it.rotated && isCurrentFor(it, suite, signer) }
+            }
     }
 }

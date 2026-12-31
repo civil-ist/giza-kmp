@@ -1,5 +1,7 @@
 package mobi.giza.compose.database.repository
 
+import mobi.giza.compose.database.keyPackageSuite
+import mobi.giza.compose.database.primarySuite
 import androidx.room3.Room
 import com.vitorpamplona.crypto.random.RandomInstance
 import com.vitorpamplona.marmot.appComponents.AppComponentIds
@@ -74,7 +76,7 @@ class CurrentProfileKeyPackageJvmTest {
     /** What the notary does with a queued kind:30443: signs it as the identity. */
     private suspend fun signedKeyPackageEvents(): List<KeyPackageEvent> =
         db.unsignedNostrEventDao().getAllUnprocessedUnsignedNostrEvents()
-            .filter { it.kind == KeyPackageEvent.KIND && it.pubKey == userHex }
+            .filter { it.kind == KeyPackageEvent.KIND && it.pubKey == userHex && it.keyPackageSuite() == com.vitorpamplona.marmot.mip01Groups.MlsCiphersuite.DEFAULT.id }
             .map { unsigned ->
                 NostrSignerSync(user).signNormal<KeyPackageEvent>(
                     createdAt = unsigned.createdAt.epochSeconds,
@@ -93,7 +95,7 @@ class CurrentProfileKeyPackageJvmTest {
         val current = assertNotNull(signedKeyPackageEvents().singleOrNull(), "not exactly one package")
         assertTrue(current.isCurrentProfile(), "the one package is not on the current profile")
 
-        val bundles = db.marmotKeyPackageBundleDao().getAllMarmotKeyPackageBundles(userHex)
+        val bundles = db.marmotKeyPackageBundleDao().getAllMarmotKeyPackageBundles(userHex).primarySuite()
         assertEquals(listOf(MarmotProfile.CURRENT), bundles.map { it.profileOrLegacy })
         assertEquals(listOf(current.id), bundles.map { it.id }, "the bundle is not keyed on the event's id")
     }
@@ -141,11 +143,11 @@ class CurrentProfileKeyPackageJvmTest {
     @Test
     fun `a rotation republishes into the same slot`() = runBlocking {
         marmotRepository.publishMarmotKeyPackageBundle(user)
-        val firstSlots = db.marmotKeyPackageBundleDao().getAllMarmotKeyPackageBundles(userHex)
+        val firstSlots = db.marmotKeyPackageBundleDao().getAllMarmotKeyPackageBundles(userHex).primarySuite()
             .associate { it.profileOrLegacy to it.dTag }
 
         marmotRepository.publishMarmotKeyPackageBundle(user)
-        val bundles = db.marmotKeyPackageBundleDao().getAllMarmotKeyPackageBundles(userHex)
+        val bundles = db.marmotKeyPackageBundleDao().getAllMarmotKeyPackageBundles(userHex).primarySuite()
 
         assertEquals(2, bundles.size)
         MarmotProfile.PUBLISHED.forEach { profile ->
@@ -231,13 +233,13 @@ class CurrentProfileKeyPackageJvmTest {
     @Test
     fun `republishing into the same slot retires the prior bundle and advances createdAt`() = runBlocking {
         marmotRepository.publishMarmotKeyPackageBundle(user)
-        val first = db.marmotKeyPackageBundleDao().getAllMarmotKeyPackageBundles(userHex).single()
+        val first = db.marmotKeyPackageBundleDao().getAllMarmotKeyPackageBundles(userHex).primarySuite().single()
         assertFalse(first.rotated)
 
         // Even within the same wall-clock second, the replacement must get a strictly newer createdAt
         // and mark the prior bundle in that dTag slot rotated so it cannot linger as a zombie.
         marmotRepository.publishMarmotKeyPackageBundle(user)
-        val bundles = db.marmotKeyPackageBundleDao().getAllMarmotKeyPackageBundles(userHex)
+        val bundles = db.marmotKeyPackageBundleDao().getAllMarmotKeyPackageBundles(userHex).primarySuite()
             .associateBy { it.id }
         assertEquals(2, bundles.size)
         val secondId = (bundles.keys - first.id).single()
@@ -251,17 +253,17 @@ class CurrentProfileKeyPackageJvmTest {
             "replacement createdAt (${second.createdAt}) must be strictly greater than prior (${firstAfter.createdAt})"
         )
 
-        val active = marmotRepository.observeActiveMarmotKeyPackageBundles(userHex).first()
+        val active = marmotRepository.observeActiveMarmotKeyPackageBundles(userHex).first().primarySuite()
         assertEquals(listOf(second.id), active.map { it.id })
     }
 
     @Test
     fun `retireSupersededKeyPackageBundles heals zombie unrotated bundle while preserving legacy and other slots`() = runBlocking {
         marmotRepository.publishMarmotKeyPackageBundle(user)
-        val first = db.marmotKeyPackageBundleDao().getAllMarmotKeyPackageBundles(userHex).single()
+        val first = db.marmotKeyPackageBundleDao().getAllMarmotKeyPackageBundles(userHex).primarySuite().single()
 
         marmotRepository.publishMarmotKeyPackageBundle(user)
-        val second = db.marmotKeyPackageBundleDao().getAllMarmotKeyPackageBundles(userHex)
+        val second = db.marmotKeyPackageBundleDao().getAllMarmotKeyPackageBundles(userHex).primarySuite()
             .single { it.id != first.id }
 
         // Simulate pre-fix corrupted DB state: older bundle unrotated + unconsumed, newer bundle consumed + unrotated.
@@ -297,7 +299,7 @@ class CurrentProfileKeyPackageJvmTest {
         val healedSecond = assertNotNull(db.marmotKeyPackageBundleDao().getMarmotKeyPackageBundleById(second.id))
         assertFalse(healedSecond.rotated, "newest bundle in the slot must stay rotated=false")
 
-        val activePublished = marmotRepository.observeActiveMarmotKeyPackageBundles(userHex).first()
+        val activePublished = marmotRepository.observeActiveMarmotKeyPackageBundles(userHex).first().primarySuite()
             .filter { it.profileOrLegacy in MarmotProfile.PUBLISHED }
         assertTrue(activePublished.isEmpty(), "after healing, CURRENT has no zombie active bundle so Notary can mint a fresh one")
 
@@ -310,7 +312,7 @@ class CurrentProfileKeyPackageJvmTest {
     @Test
     fun `retireSupersededKeyPackageBundles keeps lowest id on equal createdAt per NIP-01`() = runBlocking {
         marmotRepository.publishMarmotKeyPackageBundle(user)
-        val templateBundle = db.marmotKeyPackageBundleDao().getAllMarmotKeyPackageBundles(userHex).single()
+        val templateBundle = db.marmotKeyPackageBundleDao().getAllMarmotKeyPackageBundles(userHex).primarySuite().single()
 
         val sharedTimestamp = Instant.fromEpochSeconds(templateBundle.createdAt.epochSeconds)
         val lowId = "0".repeat(64)

@@ -1352,7 +1352,7 @@ abstract class MarmotOutboundDao(
         val state = group.currentGroupState()
         if (!state.isCurrentProfile || state.isDisbanded) return false
         if (DeviceRosterRules.rosterOf(group.view().extensions) != null) return false
-        if (engine.refreshableMissingComponents(routingId).isEmpty()) return false
+        if (!engine.ownLeafNeedsRefresh(routingId)) return false
         if (!engine.canPrepareLocalCommit(routingId)) return false
         if (!engine.inbound.convergenceStatus(routingId).allowsOutboundWork) return false
 

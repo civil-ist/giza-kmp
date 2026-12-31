@@ -1,5 +1,6 @@
 package mobi.giza.compose.nostr.vectors.scenario
 
+import mobi.giza.compose.database.primaryKeyPackage
 import androidx.room3.Room
 import com.vitorpamplona.marmot.appComponents.AccountDevicesV1
 import com.vitorpamplona.marmot.groups.currentAdminIdentities
@@ -96,7 +97,7 @@ internal class GizaScenarioClient(
 
     private suspend fun publishKeyPackage() {
         marmot.publishMarmotKeyPackageBundle(keyPair, setOf(MarmotProfile.CURRENT))
-        val unsigned = db.unsignedNostrEventDao().observeUnsignedNostrEvents(hex).first().single { it.kind == KeyPackageEvent.KIND }
+        val unsigned = db.unsignedNostrEventDao().observeUnsignedNostrEvents(hex).first().primaryKeyPackage(hex)
         val signed = NostrSignerSync(keyPair).signNormal<KeyPackageEvent>(
             createdAt = unsigned.createdAt.epochSeconds, kind = unsigned.kind, tags = unsigned.tags, content = unsigned.content,
         )

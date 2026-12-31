@@ -1,5 +1,7 @@
 package mobi.giza.compose.database.dao
 
+import mobi.giza.compose.database.keyPackageSuite
+import mobi.giza.compose.database.primarySuite
 import androidx.room3.Room
 import com.vitorpamplona.quartz.marmot.mip02Welcome.WelcomeEvent
 import com.vitorpamplona.quartz.nip01Core.core.HexKey
@@ -55,7 +57,7 @@ class WelcomeForOtherProfileJvmTest {
         suspend fun publish() {
             DatabaseMarmotRepository(db, CoroutineScope(Dispatchers.Default), keyPackageClientName = TestHost.keyPackageClientName)
                 .publishMarmotKeyPackageBundle(keyPair)
-            val bundle = db.marmotKeyPackageBundleDao().getAllMarmotKeyPackageBundles(publicKey).single()
+            val bundle = db.marmotKeyPackageBundleDao().getAllMarmotKeyPackageBundles(publicKey).primarySuite().single()
             keyPackage = MarmotKeyPackage(
                 id = bundle.id,
                 publicKey = publicKey,
@@ -153,7 +155,7 @@ class WelcomeForOtherProfileJvmTest {
         assertTrue(ChatMessage.TYPE_WELCOME_REFUSED_OTHER_PROFILE in ChatMessage.MEMBERSHIP_TYPES, "a notice, not a bubble")
         assertEquals(
             1,
-            deviceDb.marmotKeyPackageBundleDao().getAllMarmotKeyPackageBundles(invitee.publicKey).size,
+            deviceDb.marmotKeyPackageBundleDao().getAllMarmotKeyPackageBundles(invitee.publicKey).primarySuite().size,
             "the invitee's key package is left for an invite it can take"
         )
     }

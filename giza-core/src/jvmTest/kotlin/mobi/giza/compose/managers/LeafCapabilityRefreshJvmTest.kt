@@ -1,5 +1,6 @@
 package mobi.giza.compose.managers
 
+import mobi.giza.compose.database.primarySuite
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.room3.Room
 import fr.acinq.bitcoin.ByteVector32
@@ -197,6 +198,7 @@ class LeafCapabilityRefreshJvmTest {
                                 NotaryEngine.hasRequiredOrdinaryComponents(it.tlsEncodedMarmotKeyPackage)
                         }
                     }
+                    .primarySuite()
                     .single {
                         it.id != legacyRow.id &&
                             it.profileOrLegacy == MarmotProfile.CURRENT
@@ -206,7 +208,8 @@ class LeafCapabilityRefreshJvmTest {
             assertEquals(legacyRow.dTag, rotatedRow.dTag)
             assertTrue(NotaryEngine.hasRequiredOrdinaryComponents(rotatedRow.tlsEncodedMarmotKeyPackage))
 
-            val allAfter = db.marmotKeyPackageBundleDao().getAllMarmotKeyPackageBundles(userHex)
+            // The primary slot; a `0x0020` package joins it in its own (docs/post-quantum-ciphersuites.md, Phase 3).
+            val allAfter = db.marmotKeyPackageBundleDao().getAllMarmotKeyPackageBundles(userHex).primarySuite()
             assertEquals(2, allAfter.size, "Must rotate exactly once without looping")
             assertTrue(allAfter.single { it.id == legacyRow.id }.rotated)
         } finally {

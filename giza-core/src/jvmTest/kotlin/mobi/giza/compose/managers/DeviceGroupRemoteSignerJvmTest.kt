@@ -1,5 +1,7 @@
 package mobi.giza.compose.managers
 
+import mobi.giza.compose.database.keyPackageSuite
+import mobi.giza.compose.database.primarySuite
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.room3.Room
 import com.vitorpamplona.marmot.GroupEventResult
@@ -443,7 +445,7 @@ class DeviceGroupRemoteSignerJvmTest {
         // Publish current-profile KeyPackage via the device's NostrSigner (never touching raw nsec).
         device.marmotRepo.publishMarmotKeyPackageBundle(device.signer, setOf(MarmotProfile.CURRENT))
         val unsigned = device.db.unsignedNostrEventDao().getAllUnprocessedUnsignedNostrEvents()
-            .last { it.kind == KeyPackageEvent.KIND && it.pubKey == device.owner }
+            .last { it.kind == KeyPackageEvent.KIND && it.pubKey == device.owner && it.keyPackageSuite() == com.vitorpamplona.marmot.mip01Groups.MlsCiphersuite.DEFAULT.id }
         val signedKp: KeyPackageEvent = device.signer.sign(
             createdAt = unsigned.createdAt.epochSeconds,
             kind = unsigned.kind,
