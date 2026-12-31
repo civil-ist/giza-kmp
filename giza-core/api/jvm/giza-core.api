@@ -2912,6 +2912,7 @@ public final class mobi/giza/compose/database/dao/NostrEventDao$DefaultImpls {
 
 public abstract interface class mobi/giza/compose/database/dao/NostrEventRelayDao {
 	public abstract fun getRelayUrls (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public abstract fun insertIfAbsent (Lmobi/giza/compose/database/model/NostrEventRelay;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public abstract fun upsert (Lmobi/giza/compose/database/model/NostrEventRelay;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 }
 
